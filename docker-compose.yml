@@ -79,6 +79,12 @@ services:
     # :3000).
     ports:
       - "${APP_PORT:-3000}:3000"
+    # Reverse proxy on THIS host (nginx, Caddy)? Publish on loopback only, so
+    # the proxy is the sole way in and clients cannot forge the client-IP
+    # header the auth rate limiter reads. Replace the line above with:
+    #   - "127.0.0.1:3000:3000"
+    # Then set CLIENT_IP_HEADER or TRUSTED_PROXY_IPS in .env. See DEPLOYMENT.md
+    # § "Client IP and rate limiting".
     # Belt and braces: pin the internal port so a stray PORT in .env can never
     # move it. `environment:` wins over `env_file:`.
     environment:

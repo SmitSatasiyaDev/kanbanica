@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEV_DATABASE_URL } from "@/config/dev-database";
+import { clientIpHeaderSchema, trustedProxyIpsSchema } from "@/lib/client-ip";
 
 const optionalString = z.preprocess(
   (value) => (value === "" ? undefined : value),
@@ -61,6 +62,11 @@ const envSchema = z.object({
     (v) => v === "true" || v === "1",
     z.boolean()
   ),
+  // How the auth rate limiter finds the real client IP behind a reverse proxy.
+  // Both optional; unset keeps Better Auth's default. See lib/client-ip.ts and
+  // DEPLOYMENT.md § HTTPS / reverse proxy.
+  TRUSTED_PROXY_IPS: trustedProxyIpsSchema,
+  CLIENT_IP_HEADER: clientIpHeaderSchema,
   STORAGE_DRIVER: z.enum(["local", "s3", "r2"]).default("local"),
   S3_ENDPOINT: z.string().min(1).default("http://localhost:9000"),
   S3_REGION: z.string().min(1).default("auto"),

@@ -15,6 +15,8 @@ import {
   SIGN_IN_CODE_TTL_SECONDS,
   signInOtpIdentifier,
 } from "@/lib/auth-code";
+import { DISABLED_AUTH_PATHS } from "@/lib/auth-disabled-paths";
+import { buildIpAddressConfig } from "@/lib/client-ip";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
 import { magicLinkTemplate } from "@/lib/email/templates/magic-link";
@@ -105,6 +107,11 @@ let authRef:
     }
   | undefined;
 
+const ipAddress = buildIpAddressConfig({
+  clientIpHeader: env.CLIENT_IP_HEADER,
+  trustedProxyIps: env.TRUSTED_PROXY_IPS,
+});
+
 export const auth = betterAuth({
   database: drizzleAdapter(db, {
     provider: "pg",
@@ -117,6 +124,9 @@ export const auth = betterAuth({
   }),
   secret: env.APP_SECRET,
   baseURL: env.APP_URL,
+  // Unused emailOTP routes (password reset, email verify/change, ...) answer
+  // 404. See lib/auth-disabled-paths.ts for why.
+  disabledPaths: [...DISABLED_AUTH_PATHS],
   socialProviders: {
     ...(googleOAuth ? { google: googleOAuth } : {}),
   },
@@ -211,7 +221,12 @@ export const auth = betterAuth({
     }),
     // Verification-code sign-in. The code is minted inside `sendMagicLink`
     // below and emailed together with the link, so this plugin's own send
-    // route is never used (its sender is a no-op and the route is blocked).
+    // route is never used (its sender is a no-op). Only `/sign-in/email-otp`
+    // is meant to be reachable: every other route the plugin registers is
+    // switched off by `disabledPaths` further down (DISABLED_AUTH_PATHS).
+    // `disableSignUp` stays off on purpose: a brand-new email's first sign-in
+    // can be this code (the magic-link verify step is what normally creates
+    // the user), so the code route has to be able to create the account.
     // Stored hashed in the `verification` table; 5 wrong tries lock the code.
     emailOTP({
       otpLength: 6,
@@ -292,6 +307,12 @@ export const auth = betterAuth({
       maxAge: 60,
     },
   },
+  // Which request header(s) carry the client IP the rate limiter keys on.
+  // Unset (the default) leaves Better Auth's own behaviour: read
+  // X-Forwarded-For, trust it only when it holds a single address. Set
+  // CLIENT_IP_HEADER / TRUSTED_PROXY_IPS to match your proxy; see
+  // lib/client-ip.ts and DEPLOYMENT.md § HTTPS / reverse proxy.
+  advanced: ipAddress ? { ipAddress } : undefined,
   // Throttle auth endpoints (in-memory store; fine for a single instance).
   // Stricter limits on the credential/magic-link entry points to curb abuse
   // (magic-link email spam, password guessing).
@@ -306,8 +327,6 @@ export const auth = betterAuth({
       "/request-password-reset": { window: 60, max: 3 },
       "/reset-password": { window: 60, max: 5 },
       "/sign-in/email-otp": { window: 60, max: 10 },
-      // Unused (the code ships in the magic-link email); keep it near-closed.
-      "/email-otp/send-verification-otp": { window: 3600, max: 1 },
     },
   },
   hooks: {

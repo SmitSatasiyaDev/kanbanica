@@ -136,6 +136,8 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Allow visitors to register at `/signup` with email + password. Off = invite-only. |
 | `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Auto-promote the first user to sign in to platform admin instead of using the `/setup` wizard — see [§5 Create your first admin](#5-create-your-first-admin). |
 | `EMAIL_WEBHOOK_SECRET` | optional | — | Auth for the SMTP provider delivery webhook. |
+| `CLIENT_IP_HEADER` | optional | — | Header your reverse proxy overwrites with the client IP (e.g. `x-real-ip`); the auth rate limiter reads the IP from it. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
+| `TRUSTED_PROXY_IPS` | optional | — | Comma-separated proxy IPs/CIDRs to skip when reading a chained `X-Forwarded-For`. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
 | `STORAGE_DRIVER` | optional | `local` | `local` (./uploads volume) or `s3` / `r2`. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | needed if `STORAGE_DRIVER=s3\|r2` and not configured in-app | MinIO-style defaults | Object-storage credentials. `S3_ENDPOINT` for R2/MinIO; omit for AWS S3. |
 | `S3_PUBLIC_URL` | optional | — | CDN/public origin for serving stored files. |
@@ -346,11 +348,15 @@ docker compose exec app pnpm make:admin you@yourcompany.com
 
 Run a reverse proxy in front of the app on port 3000 to terminate TLS on your domain.
 
+If the proxy runs on the same host, bind the app to loopback so nobody can skip the proxy (and forge client-IP headers) by connecting to port 3000 directly. In `docker-compose.yml` that is `"127.0.0.1:3000:3000"` instead of `"${APP_PORT:-3000}:3000"`; for a bare `pnpm start`, pass `-H 127.0.0.1`. The default compose file still publishes the port on all interfaces so existing setups keep working, so this is a change you make yourself.
+
 **Caddy** (automatic HTTPS) — `Caddyfile`:
 
 ```
 tasks.yourcompany.com {
-    reverse_proxy localhost:3000
+    reverse_proxy localhost:3000 {
+        header_up X-Real-IP {remote_host}
+    }
 }
 ```
 
@@ -367,6 +373,11 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
+        # Client IP for auth rate limiting. OVERWRITE the headers with
+        # $remote_addr; never use $proxy_add_x_forwarded_for, which appends to
+        # whatever the client sent.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
     }
     # Real-time (SSE): do not buffer this endpoint, or live updates lag/stall.
     location /api/me/notifications/stream {
@@ -380,6 +391,25 @@ server {
     }
 }
 ```
+
+### Client IP and rate limiting
+
+Sign-in, sign-up, password-reset and magic-link requests are throttled per client IP. The app has to learn that IP from a request header, and a header is only trustworthy when your proxy sets it. Two optional variables tell the app which one to trust:
+
+| Variable | Use when | Effect |
+|---|---|---|
+| `CLIENT_IP_HEADER` | Your proxy **overwrites** one header with the client address on every request (the nginx and Caddy snippets above set `X-Real-IP`). | The IP is read from that header only. A client-supplied `X-Forwarded-For` is ignored. Example: `CLIENT_IP_HEADER=x-real-ip`. |
+| `TRUSTED_PROXY_IPS` | Your proxy (or a chain of proxies) **appends** to `X-Forwarded-For`. Comma-separated IPs or CIDR ranges, e.g. `127.0.0.1,172.18.0.0/16`. | The `X-Forwarded-For` chain is read right to left, listed proxies are skipped, and the first address that is not listed is the client. Fake addresses a client puts at the left are ignored. |
+
+An invalid value in either variable stops the app at startup, so a typo cannot silently leave you unprotected. The two can be combined.
+
+**When neither is set** the app uses Better Auth's default: it reads `X-Forwarded-For` and accepts it only if it holds exactly one address. Rate limiting stays on, and nobody is locked out, but:
+
+- If clients can reach the app without a proxy that overwrites the header, a client can send a fresh fake `X-Forwarded-For` on each request and never hit the limit, which allows unlimited password guessing. Bind the app to `127.0.0.1` behind a proxy (above) and set one of the variables.
+- If your proxy **appends** to `X-Forwarded-For` (nginx `$proxy_add_x_forwarded_for`, many load balancers), the header has several addresses, no client IP can be resolved, and all users share one bucket per endpoint. That fails safe but a burst from one user can throttle everyone. Set `TRUSTED_PROXY_IPS`.
+- If your proxy sends no client header at all, Next.js fills in the proxy's own address, so everyone shares the proxy's bucket. Add the `proxy_set_header` lines above.
+
+Only set these variables when the app is reachable **only** through the proxy. If it is also reachable directly, a client can send the trusted header itself. Using Cloudflare or another CDN in front needs extra setup that is not covered here.
 
 **Upload size limits.** The MCP endpoint (`/api/mcp`) accepts up to 40 MB per request (images and files travel as base64), so the proxy must allow it: `client_max_body_size 45m;` for nginx as above. Caddy has no request body limit by default. If the site is behind Cloudflare, note that its request body limit is 100 MB, so 40 MB fits.
 

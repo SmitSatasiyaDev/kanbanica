@@ -30,6 +30,14 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+### Security
+- Upgraded Next.js to 16.4.6, which fixes seven moderate advisories present in
+  16.4.4 (including an image-optimizer SVG bypass).
+- Refreshed transitive packages with known advisories inside their existing
+  ranges: `hono`, `@hono/node-server`, `qs`, `cross-spawn` (via the MCP SDK) and
+  `engine.io` (via `react-email`). `react-email` is now 6.11.17 and
+  `@react-email/render` 2.3.1.
+
 ## [0.7.0] - 2026-10-27
 
 **Connect AI agents to Kanbanica over MCP, plus a round of security and permission fixes.**
