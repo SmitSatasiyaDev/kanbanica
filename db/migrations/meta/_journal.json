@@ -295,6 +295,20 @@
       "when": 1793095253604,
       "tag": "0041_credential_account_id",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796124099485,
+      "tag": "0042_auth_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796124106774,
+      "tag": "0043_membership_orphans",
+      "breakpoints": true
     }
   ]
 }

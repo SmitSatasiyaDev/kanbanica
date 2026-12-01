@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  APP_SECRET_SHORT_WARNING,
+  isAppSecretTooShort,
+} from "@/lib/app-secret";
 import { DEV_DATABASE_URL } from "@/config/dev-database";
 import { clientIpHeaderSchema, trustedProxyIpsSchema } from "@/lib/client-ip";
 
@@ -126,6 +130,12 @@ function resolveAppUrl(): string {
 }
 
 export const env = { ...parsedEnv, APP_URL: resolveAppUrl() };
+
+// Warn only; a short secret still boots so existing deployments are not broken
+// by an upgrade. Skipped during `next build`, which uses a placeholder secret.
+if (isProduction && !isBuildPhase && isAppSecretTooShort(env.APP_SECRET)) {
+  console.warn(APP_SECRET_SHORT_WARNING);
+}
 
 // No "at least one auth provider" check here (SMTP/Google/ALLOW_PASSWORD_SIGNUP
 // can now also come from the DB, which this eager, env-only parse can't see —

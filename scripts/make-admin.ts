@@ -1,31 +1,23 @@
 import { existsSync } from "node:fs";
-import { eq } from "drizzle-orm";
-import { ADMIN_ROLE } from "@/config/platform";
+import { promoteToAdmin } from "./admin-cli";
 
 if (existsSync(".env")) {
   process.loadEnvFile();
 }
 
 async function main() {
-  const email = process.argv[2];
-  if (!email) {
+  const rawEmail = process.argv[2];
+  if (!rawEmail) {
     console.error("Usage: pnpm make:admin <email>");
     process.exit(1);
   }
 
-  const [{ db }, { user }] = await Promise.all([
-    import("@/lib/db"),
-    import("@/db/schema"),
-  ]);
+  const { db } = await import("@/lib/db");
 
-  const [updated] = await db
-    .update(user)
-    .set({ role: ADMIN_ROLE, updatedAt: new Date() })
-    .where(eq(user.email, email))
-    .returning({ email: user.email, role: user.role });
+  const updated = await promoteToAdmin(db, rawEmail);
 
   if (!updated) {
-    console.error(`No user found with email: ${email}`);
+    console.error(`No user found with email: ${rawEmail}`);
     process.exit(1);
   }
 

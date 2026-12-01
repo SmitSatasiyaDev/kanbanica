@@ -196,6 +196,11 @@ export const auth = betterAuth({
     // proven ownership of the email, so send them into the app (via the
     // signup callbackURL → /post-auth) instead of dropping them on /login.
     autoSignInAfterVerification: true,
+    // An unverified password user who signs in with the right password while
+    // SMTP is configured gets a fresh verification email, so the "check your
+    // inbox" message is true. Without SMTP verification is not required (see
+    // the before hook), so nothing is sent.
+    sendOnSignIn: true,
     // Serves BOTH new sign-ups and email changes — Better Auth passes an
     // identical payload for each, so the copy is deliberately neutral.
     sendVerificationEmail: async ({ user, url }) => {
@@ -322,10 +327,11 @@ export const auth = betterAuth({
     errorURL: "/login",
   },
   session: {
-    cookieCache: {
-      enabled: true,
-      maxAge: 60,
-    },
+    // No cookie cache: every session read goes to the session table, so a
+    // revoked session (sign-out elsewhere, ban, account deletion, password
+    // reset) stops working at once. Server Components cannot refresh the cache
+    // cookie anyway (no nextCookies plugin).
+    cookieCache: { enabled: false },
   },
   // Which request header(s) carry the client IP the rate limiter keys on.
   // Unset (the default) leaves Better Auth's own behaviour: read

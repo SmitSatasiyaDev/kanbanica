@@ -43,6 +43,7 @@ vi.mock("drizzle-orm", async (orig) => {
 import { workspaceMember } from "@/db/schema";
 import { transferOwnership } from "@/app/actions/workspace";
 import { db } from "@/lib/db";
+import { requireMemberCapacity } from "@/lib/workspace-limits";
 import { authz, dbState } from "@/test/authz-mock";
 
 const input = {
@@ -77,6 +78,8 @@ beforeEach(() => {
   h.refresh.mockReset();
   h.eq.mockClear();
   h.and.mockClear();
+  vi.mocked(requireMemberCapacity).mockReset();
+  vi.mocked(requireMemberCapacity).mockResolvedValue(null);
   h.getSession.mockResolvedValue({ user: { id: "u1" } });
   authz.memberships = { "ws-1": "OWNER" };
 });
@@ -146,5 +149,65 @@ describe("transferOwnership", () => {
 
     expect(db.transaction).not.toHaveBeenCalled();
     expect(dbState.writes).toEqual([]);
+  });
+
+  it("a guest target takes a member seat first", async () => {
+    dbState.selectQueue.push(
+      [{ name: "W1" }],
+      [{ id: "wm-V", role: "GUEST" }],
+      [{ id: "wm-owner" }]
+    );
+
+    expect(await transferOwnership(input)).toEqual({ ok: true });
+
+    expect(requireMemberCapacity).toHaveBeenCalledWith(
+      expect.anything(),
+      "ws-1",
+      "members",
+      1
+    );
+    const gateOrder = vi.mocked(requireMemberCapacity).mock
+      .invocationCallOrder[0];
+    const firstUpdateOrder = vi.mocked(db.update).mock.invocationCallOrder[0];
+    expect(gateOrder).toBeLessThan(firstUpdateOrder);
+  });
+
+  it("a full member bucket refuses a guest target and writes nothing", async () => {
+    const full = { error: "full", code: "MEMBER_LIMIT_REACHED" as const };
+    vi.mocked(requireMemberCapacity).mockResolvedValue(full);
+    dbState.selectQueue.push(
+      [{ name: "W1" }],
+      [{ id: "wm-V", role: "GUEST" }],
+      [{ id: "wm-owner" }]
+    );
+
+    expect(await transferOwnership(input)).toEqual(full);
+
+    expect(dbState.writes).toEqual([]);
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it("a member target does not touch the seat gate", async () => {
+    dbState.selectQueue.push(
+      [{ name: "W1" }],
+      [{ id: "wm-V", role: "MEMBER" }],
+      [{ id: "wm-owner" }]
+    );
+
+    expect(await transferOwnership(input)).toEqual({ ok: true });
+
+    expect(requireMemberCapacity).not.toHaveBeenCalled();
+  });
+
+  it("a successful transfer refreshes the workspace", async () => {
+    dbState.selectQueue.push(
+      [{ name: "W1" }],
+      [{ id: "wm-V", role: "MEMBER" }],
+      [{ id: "wm-owner" }]
+    );
+
+    await transferOwnership(input);
+
+    expect(h.refresh).toHaveBeenCalledWith("ws-1");
   });
 });

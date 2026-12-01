@@ -43,6 +43,34 @@ async function channelInWorkspace(channelId: string, workspaceId: string) {
   return !!ch && ch.workspaceId === workspaceId;
 }
 
+// The caller's role in one channel, or null when they are not in it.
+async function channelRoleOf(
+  userId: string,
+  channelId: string
+): Promise<"ADMIN" | "MEMBER" | null> {
+  const [row] = await db
+    .select({ role: channelMember.role })
+    .from(channelMember)
+    .where(
+      and(eq(channelMember.channelId, channelId), eq(channelMember.userId, userId))
+    )
+    .limit(1);
+  return row?.role ?? null;
+}
+
+// Guests only reach channels they were added to. Other workspace roles see
+// every channel of the workspace, so they need no lookup.
+async function guestCanSee(
+  role: string,
+  userId: string,
+  channelId: string
+): Promise<boolean> {
+  if (role !== "GUEST") {
+    return true;
+  }
+  return (await channelRoleOf(userId, channelId)) !== null;
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface ChannelSummary {
@@ -103,6 +131,15 @@ export async function getChannels(
     .where(eq(channel.workspaceId, workspaceId))
     .orderBy(asc(channel.createdAt));
 
+  if (membership.role === "GUEST") {
+    const mine = await db
+      .select({ channelId: channelMember.channelId })
+      .from(channelMember)
+      .where(eq(channelMember.userId, sessionUser.id));
+    const ids = new Set(mine.map((m) => m.channelId));
+    return { channels: channels.filter((c) => ids.has(c.id)) };
+  }
+
   return { channels };
 }
 
@@ -133,6 +170,10 @@ export async function getChannelDetails(
     .limit(1);
 
   if (!ch) {
+    return { error: "Channel not found" };
+  }
+
+  if (!(await guestCanSee(membership.role, sessionUser.id, channelId))) {
     return { error: "Channel not found" };
   }
 
@@ -269,6 +310,10 @@ export async function getChannelMembers(
     return { error: "Channel not found" };
   }
 
+  if (!(await guestCanSee(membership.role, sessionUser.id, channelId))) {
+    return { error: "Channel not found" };
+  }
+
   const rows = await db
     .select({
       userId: channelMember.userId,
@@ -313,6 +358,10 @@ export async function addChannelMember(
     return { error: "Unauthorized" };
   }
 
+  if (membership.role === "GUEST") {
+    return { error: "Guests can't add channel members" };
+  }
+
   // Verify target is a workspace member
   const targetMembership = await requireWorkspaceMember(userId, workspaceId);
   if (!targetMembership) {
@@ -328,6 +377,26 @@ export async function addChannelMember(
 
   if (!ch) {
     return { error: "Channel not found" };
+  }
+
+  // Channel managers (workspace OWNER/ADMIN or channel ADMIN) may grant any
+  // role and change an existing member's role. Everyone else may only add
+  // plain members and never touches an existing row.
+  const isManager =
+    membership.role === "OWNER" ||
+    membership.role === "ADMIN" ||
+    (await channelRoleOf(sessionUser.id, channelId)) === "ADMIN";
+
+  if (!isManager) {
+    if (role !== "MEMBER") {
+      return { error: "Only channel admins can grant the admin role" };
+    }
+    await db
+      .insert(channelMember)
+      .values({ channelId, userId, role, joinedAt: new Date() })
+      .onConflictDoNothing();
+    void refreshWorkspace(workspaceId);
+    return { ok: true };
   }
 
   try {
@@ -350,6 +419,7 @@ export async function addChannelMember(
       );
   }
 
+  void refreshWorkspace(workspaceId);
   return { ok: true };
 }
 
@@ -374,6 +444,17 @@ export async function removeChannelMember(
     return { error: "Channel not found" };
   }
 
+  // Anyone may leave; removing someone else needs a channel manager.
+  if (userId !== sessionUser.id) {
+    const isManager =
+      membership.role === "OWNER" ||
+      membership.role === "ADMIN" ||
+      (await channelRoleOf(sessionUser.id, channelId)) === "ADMIN";
+    if (!isManager) {
+      return { error: "Only channel admins can remove members" };
+    }
+  }
+
   await db
     .delete(channelMember)
     .where(
@@ -383,6 +464,7 @@ export async function removeChannelMember(
       )
     );
 
+  void refreshWorkspace(workspaceId);
   return { ok: true };
 }
 
@@ -406,6 +488,10 @@ export async function getChannelMessages(
   }
 
   if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
+  }
+
+  if (!(await guestCanSee(membership.role, sessionUser.id, channelId))) {
     return { error: "Channel not found" };
   }
 
@@ -507,6 +593,10 @@ export async function sendChannelMessage(
     return { error: "Channel not found" };
   }
 
+  if (!(await guestCanSee(membership.role, sessionUser.id, channelId))) {
+    return { error: "Channel not found" };
+  }
+
   const trimmed = content.trim();
   if (!trimmed && (!attachmentIds || attachmentIds.length === 0)) {
     return { error: "Message cannot be empty" };
@@ -541,10 +631,13 @@ export async function sendChannelMessage(
   }
 
   // Send mention notifications, only to ACTIVE members of this workspace
-  const mentionedMembers =
+  const mentionedRows =
     mentionedUserIds && mentionedUserIds.length > 0
       ? await db
-          .select({ userId: workspaceMember.userId })
+          .select({
+            userId: workspaceMember.userId,
+            role: workspaceMember.role,
+          })
           .from(workspaceMember)
           .where(
             and(
@@ -554,6 +647,31 @@ export async function sendChannelMessage(
             )
           )
       : [];
+
+  // Guests only see channels they belong to, so a mentioned guest outside
+  // this channel must not get the message text in a notification.
+  const guestIds = mentionedRows.flatMap((m) =>
+    m.role === "GUEST" && m.userId ? [m.userId] : []
+  );
+  const guestsInChannel =
+    guestIds.length > 0
+      ? new Set(
+          (
+            await db
+              .select({ userId: channelMember.userId })
+              .from(channelMember)
+              .where(
+                and(
+                  eq(channelMember.channelId, channelId),
+                  inArray(channelMember.userId, guestIds)
+                )
+              )
+          ).map((r) => r.userId)
+        )
+      : new Set<string>();
+  const mentionedMembers = mentionedRows.filter(
+    (m) => m.role !== "GUEST" || (!!m.userId && guestsInChannel.has(m.userId))
+  );
 
   if (mentionedMembers.length > 0) {
     const [ch] = await db
@@ -599,6 +717,10 @@ export async function deleteChannelMessage(
   }
 
   if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
+  }
+
+  if (!(await guestCanSee(membership.role, sessionUser.id, channelId))) {
     return { error: "Channel not found" };
   }
 

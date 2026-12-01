@@ -2,9 +2,10 @@
  * Better Auth endpoints that must never be reachable over HTTP.
  *
  * The `emailOTP` plugin is mounted only so `/sign-in/email-otp` can verify the
- * code that `sendMagicLink` mints server-side and emails with the magic link
- * (see lib/auth.ts). The plugin also exposes a full OTP password-reset,
- * email-verification and email-change surface. Those routes would let an
+ * code that `sendMagicLink` mints server-side (the code is never emailed;
+ * /login/code shows it when the link is opened in another browser). The
+ * plugin also exposes a full OTP password-reset, email-verification and
+ * email-change surface. Those routes would let an
  * unauthenticated caller request a code for any email (the sender is a no-op,
  * so the victim sees nothing), brute-force it, and reset the password, which
  * creates a credential account if the user has none.

@@ -34,7 +34,42 @@ dated section, e.g.:
 - **Check admin emails before upgrading.** Run
   `select email from "user" where email <> lower(email);`. Under invite-only, an
   account stored with a mixed-case email can no longer sign in by magic link or
-  Google, because it is treated as a new user. Lowercase those emails first.
+  Google, because it is treated as a new user. Lowercase those emails first. For an
+  admin created with `pnpm create:admin`, re-running
+  `pnpm create:admin <email> --password-stdin` now finds the mixed-case row and
+  lowercases it (it also sets the password you pipe in and signs that user out
+  everywhere).
+- **Two migrations.** `0042` adds indexes on `session.user_id`, `account.user_id`
+  and `verification.identifier`; writes to those tables wait while they build
+  (seconds). `0043` removes project and channel memberships of people who are no
+  longer workspace members, after copying them to
+  `space_member_orphans_backup_0043` and `channel_member_orphans_backup_0043`.
+  People who rejoin later start without their old project access. The backup
+  tables are outside the Drizzle schema (`pnpm db:push` offers to drop them) and
+  keep user ids; restore and drop instructions are in `DEPLOYMENT.md` § 8 (the SQL
+  file's header points there). Back up the database before upgrading.
+- **Sessions end immediately** when revoked, banned, deleted or reset (no 60 s
+  cache). An open notification stream closes within 60 s.
+- **`pnpm create:admin`** takes `--password-stdin`; the password as an argument
+  still works, with a warning. It lowercases emails, fixes the case of an existing
+  row, and signs the user out everywhere when it resets their password. With
+  `--password-stdin` and nothing piped in (a terminal on stdin), it exits with a
+  usage hint instead of waiting. A failed run no longer prints the password hash.
+- **A short `APP_SECRET`** (under 32 characters) now logs a warning in production.
+  It is a warning only; nothing refuses to start.
+- **Impersonate** in the legacy admin panel now works: it signs you in as the user
+  for up to an hour, with a red banner and an exit button. The banner shows only
+  on workspace pages (`/<workspaceId>/...`), not in Orbit, the legacy admin panel
+  or onboarding. The request is refused when the browser's origin differs from
+  `APP_URL`, so open the admin panel at the `APP_URL` address.
+- **Channels:** guests see only the channels they were added to, and a mention
+  notifies a guest only if they are in that channel. Only workspace owners and
+  admins and channel admins can grant channel admin or remove other members. Other
+  members can still add people, as members only; the add-member dialog now shows
+  the error when an add is refused.
+- **Unverified password users** get a new verification email when they sign in
+  while SMTP is configured.
+- **Transferring ownership to a guest** now needs a free member seat.
 - **Invite-only sign-up.** With the Orbit password sign-up switch off (the default),
   a new account by any method (password, magic link, sign-in code or Google) needs
   an invitation: a workspace invite for that email, or an active invite link.
@@ -78,6 +113,23 @@ dated section, e.g.:
   `TRUSTED_PROXY_IPS`, so a spoofed `X-Forwarded-For` no longer evades it.
 - Switched off the unused `emailOTP` password-reset, email-verification and
   email-change routes (they now return 404).
+- Page titles no longer reveal the names of projects, lists, sprints or tasks the
+  visitor cannot open, and the project settings pages check access themselves.
+- Pinned tasks hide pins in projects the user has lost access to.
+- Revoked, banned or deleted sessions stop working at once: the session cookie
+  cache is off, and the notification stream re-checks its session every 60 s.
+- Removing a workspace member also removes their project and channel memberships,
+  so old access no longer returns when they rejoin.
+- Any workspace member, guests included, could add themselves to a channel as
+  channel admin and then delete channels; granting channel admin now needs a
+  workspace admin or channel admin.
+- Guests no longer receive every channel's name: the workspace layout stopped
+  loading the channel list (the sidebar never showed it).
+- The legacy admin impersonation route no longer returns the session token, and
+  it refuses a request whose `Origin` differs from `APP_URL` (the server-side
+  Better Auth call skips Better Auth's own origin check).
+- Saved integration secrets are decrypted only with a full-length (16-byte)
+  authentication tag.
 - Upgraded Next.js to 16.4.6, which fixes seven moderate advisories present in
   16.4.4 (including an image-optimizer SVG bypass).
 - Refreshed transitive packages with known advisories inside their existing
@@ -93,6 +145,11 @@ dated section, e.g.:
   restart.
 - The Orbit password sign-up switch now describes what it controls: open
   registration by every method when on, invite-only when off.
+- "Sign in here instead" on `/login/code` no longer burns the code and link of a
+  new user this browser can't admit (no invitation here). It shows the code again
+  with an explanation, so it can still be typed in the browser that holds the
+  invitation. The sign-in screens now say the code is shown after opening the
+  emailed link, not sent by email.
 
 ## [0.7.0] - 2026-10-27
 

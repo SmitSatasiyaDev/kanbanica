@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { list, task, workspace } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { taskPageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
   getSpacePermission,
@@ -20,17 +21,8 @@ interface TaskPageProps {
 export async function generateMetadata({
   params,
 }: TaskPageProps): Promise<Metadata> {
-  const { taskId } = await params;
-  const row = await db
-    .select({ title: task.title })
-    .from(task)
-    .where(and(eq(task.id, taskId), notDeleted()))
-    .limit(1)
-    .then((r) => r[0]);
-  if (!row) {
-    return { title: "Task" };
-  }
-  return { title: row.title };
+  const { workspaceId, taskId } = await params;
+  return { title: (await taskPageTitle(workspaceId, taskId)) ?? "Task" };
 }
 
 export default async function TaskPage({ params }: TaskPageProps) {

@@ -3,6 +3,7 @@
 import { and, count, eq, max } from "drizzle-orm";
 import { list, pinnedTask, space, task } from "@/db/schema";
 import { db } from "@/lib/db";
+import { getAccessibleSpaceIds } from "@/lib/permissions";
 import { notDeleted } from "@/lib/task-visibility";
 
 export async function pinTask(
@@ -86,6 +87,7 @@ export async function getPinnedTasks(
       listId: task.listId,
       listName: list.name,
       spaceId: list.spaceId,
+      taskSpaceId: task.spaceId,
       spaceName: space.name,
       orderIndex: pinnedTask.orderIndex,
       pinnedAt: pinnedTask.pinnedAt,
@@ -103,8 +105,23 @@ export async function getPinnedTasks(
     )
     .orderBy(pinnedTask.orderIndex);
 
+  if (rows.length === 0) {
+    return { pinnedTasks: [] };
+  }
+
+  // A pin outlives a lost project permission; only list pins the user can still open.
+  const [active, archived] = await Promise.all([
+    getAccessibleSpaceIds(userId, workspaceId),
+    getAccessibleSpaceIds(userId, workspaceId, true),
+  ]);
+  const accessible = new Set([...active, ...archived]);
+  const visible = rows.filter((r) => {
+    const spaceId = r.spaceId ?? r.taskSpaceId;
+    return spaceId !== null && accessible.has(spaceId);
+  });
+
   return {
-    pinnedTasks: rows.map((r) => ({
+    pinnedTasks: visible.map((r) => ({
       id: r.id,
       taskId: r.taskId,
       taskTitle: r.taskTitle,

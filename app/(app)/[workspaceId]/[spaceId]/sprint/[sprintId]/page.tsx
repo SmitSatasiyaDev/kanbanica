@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { space, sprint, user, workspaceMember } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { sprintPageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
   getSpacePermission,
@@ -19,25 +20,9 @@ interface SprintPageProps {
 export async function generateMetadata({
   params,
 }: SprintPageProps): Promise<Metadata> {
-  const { spaceId, sprintId } = await params;
-  const [spaceRow, sprintRow] = await Promise.all([
-    db
-      .select({ name: space.name })
-      .from(space)
-      .where(eq(space.id, spaceId))
-      .limit(1)
-      .then((r) => r[0]),
-    db
-      .select({ name: sprint.name })
-      .from(sprint)
-      .where(eq(sprint.id, sprintId))
-      .limit(1)
-      .then((r) => r[0]),
-  ]);
-  if (!sprintRow || !spaceRow) {
-    return { title: "Sprint" };
-  }
-  return { title: `${sprintRow.name} · ${spaceRow.name}` };
+  const { workspaceId, spaceId, sprintId } = await params;
+  const title = await sprintPageTitle(workspaceId, spaceId, sprintId);
+  return { title: title ?? "Sprint" };
 }
 
 export default async function SprintPage({ params }: SprintPageProps) {

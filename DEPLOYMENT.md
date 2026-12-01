@@ -128,7 +128,7 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | Variable | Required? | Default | Purpose |
 |----------|-----------|---------|---------|
 | `DATABASE_URL` | ✅ always | — | PostgreSQL connection string (Docker: host `postgres`, port `5432`). |
-| `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). |
+| `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). Also keys the encryption of secrets saved in Settings → Integrations; rotating it signs everyone out and makes those unreadable (re-enter them). A production server warns when it is shorter than 32 characters. |
 | `APP_URL` | ✅ always | — | Public URL; used for auth, invite links, email content, file URLs. **Runtime** — change it and restart, no rebuild. (`NEXT_PUBLIC_APP_URL` is the deprecated old name and still works.) |
 | `NODE_ENV` | — | `development` | Set to `production` in prod (compose/images already do). |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. Unset in dev → emails logged to console. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
@@ -349,7 +349,15 @@ docker compose exec app pnpm make:admin you@yourcompany.com
 | Script | Use when |
 |---|---|
 | `scripts/make-admin.ts <email>` | The user **already signed in** — promotes that existing account. |
-| `scripts/create-admin.ts <email> <password> [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. |
+| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
+
+Pipe the password in so it never lands in your shell history or the process list:
+
+```bash
+IFS= read -rs PW && printf '%s' "$PW" | docker compose exec -T app pnpm create:admin you@yourcompany.com --password-stdin "Your Name"
+```
+
+The old form, `create-admin.ts <email> <password> [name]`, still works but is deprecated: it prints a warning because the password is visible in `ps` and shell history. The script lowercases the email, and it finds an existing account whatever its capitalization (fixing the stored case). If two accounts differ only by case, it stops and changes nothing.
 
 ---
 
@@ -491,6 +499,51 @@ docker compose up -d
 The `migrate` service applies any new migrations automatically before the app starts. Building from source: `git pull && docker compose -f docker-compose.build.yml up -d --build`.
 
 Pinning a version? Bump `IMAGE_TAG` and re-run those two commands. Because `app`, `worker` and `migrate` all resolve to the same `${IMAGE_TAG}`, there is no way to end up running an app against a schema its worker never migrated to.
+
+### Upgrading to the hardening release (migrations 0042 and 0043)
+
+Run migrations before starting the new app. The compose `migrate` service already does this; on other platforms follow [Platforms that aren't Docker Compose](#platforms-that-arent-docker-compose). Take a database backup first ([Backups & Restore](#7-backups--restore)): `0043` deletes rows.
+
+- **`0042` adds three indexes** (`session.user_id`, `account.user_id`, `verification.identifier`). The migration runs in one transaction, so it can't use `CREATE INDEX CONCURRENTLY`. Writes to those tables wait while the indexes build, which takes seconds on a normal instance. Sign-ins block briefly; reads are unaffected.
+- **`0043` removes orphaned project and channel memberships.** These are `space_member` and `channel_member` rows of people who are no longer active members of the workspace that owns the project or channel. They grant nothing today, so little visible changes: removed people stop appearing in a project's **Members** settings page, and someone removed and later re-invited now starts without their old project and channel access. Before deleting, the migration copies the rows into two backup tables.
+- **Sessions end immediately when revoked.** The session cookie cache is gone, so a revoked, banned or deleted session stops working at once, and an open notification stream closes within 60 seconds. People who are signed in at upgrade time stay signed in.
+
+#### The 0043 backup tables
+
+| Table | Holds |
+|---|---|
+| `space_member_orphans_backup_0043` | The deleted `space_member` rows (`id`, `space_id`, `user_id`, `permission`, `created_at`, `updated_at`). |
+| `channel_member_orphans_backup_0043` | The deleted `channel_member` rows (`channel_id`, `user_id`, `role`, `joined_at`). |
+
+Three things to know:
+
+- They are **not in the Drizzle schema**. `pnpm db:push` (a development command) offers to drop them. Don't use `db:push` against a database that still has them.
+- They **keep user ids**, and account deletion does not clear them. Don't keep them longer than you need.
+- Migrations never touch them again, so nothing drops them for you.
+
+**Restore (only if someone needs the old access back).** Don't use a positional `INSERT ... SELECT *`: it fails on conflicts and breaks if a column is added later. Name the columns, skip rows that already exist, and skip rows whose project or channel is gone:
+
+```sql
+INSERT INTO space_member (id, space_id, user_id, permission, created_at, updated_at)
+SELECT b.id, b.space_id, b.user_id, b.permission, b.created_at, b.updated_at
+FROM space_member_orphans_backup_0043 b
+WHERE EXISTS (SELECT 1 FROM space s WHERE s.id = b.space_id)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO channel_member (channel_id, user_id, role, joined_at)
+SELECT b.channel_id, b.user_id, b.role, b.joined_at
+FROM channel_member_orphans_backup_0043 b
+WHERE EXISTS (SELECT 1 FROM channel c WHERE c.id = b.channel_id)
+ON CONFLICT DO NOTHING;
+```
+
+Restored rows grant access only to people who are active workspace members again. To restore one person only, add `AND b.user_id = '<user id>'` to each query.
+
+**Drop** the tables once you've confirmed the release works and nobody needs old access restored. A few weeks is a sensible wait, and the sooner the better because they hold user ids. Dropping loses the backup for good; take a `pg_dump` first if you want to keep one:
+
+```bash
+docker compose exec -T postgres psql -U ${POSTGRES_USER:-kanbanica} -d ${POSTGRES_DB:-kanbanica} -c 'DROP TABLE IF EXISTS space_member_orphans_backup_0043, channel_member_orphans_backup_0043;'
+```
 
 ---
 

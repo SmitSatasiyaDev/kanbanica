@@ -73,7 +73,10 @@ export default function AdminUserDetailPage({
     });
     if (res.ok) {
       window.location.href = "/";
+      return;
     }
+    const body = await res.json().catch(() => ({}));
+    toast.error(body.error ?? "Couldn't impersonate user");
   }
 
   async function handleDelete() {

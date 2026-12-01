@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { task } from "@/db/schema";
+import { task, workspaceMember } from "@/db/schema";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import {
   authz,
@@ -389,6 +389,9 @@ describe("bulk actions limit task ids to the authorized space", () => {
     );
 
     expect(res).toMatchObject({ ok: true });
+    // The assignee check only accepts ACTIVE members of this workspace.
+    expect(whereHasEq(workspaceMember.workspaceId, "ws-1")).toBe(true);
+    expect(whereHasEq(workspaceMember.status, "ACTIVE")).toBe(true);
     expect(whereHasEq(effectiveTaskSpaceId, "space-A")).toBe(true);
     expect(dbState.writes).toEqual([]);
   });

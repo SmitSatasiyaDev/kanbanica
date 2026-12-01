@@ -1,6 +1,6 @@
 import { rateLimit } from "@/lib/rate-limit";
 
-/** Sign-in verification code policy (emailed together with the magic link). */
+/** Sign-in verification code policy. The code is derived from the magic-link token and only shown on the cross-browser fallback page (/login/code). */
 export const SIGN_IN_CODE_TTL_SECONDS = 10 * 60;
 export const SIGN_IN_CODE_MAX_ATTEMPTS = 5;
 

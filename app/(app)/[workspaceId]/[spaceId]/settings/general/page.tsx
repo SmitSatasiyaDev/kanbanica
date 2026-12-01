@@ -1,11 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { SpaceGeneralSettingsForm } from "@/components/space/space-general-settings-form";
 import { space } from "@/db/schema";
-import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { requireSpaceSettingsPage } from "@/lib/page-guards";
+import { spaceSettingsTitle } from "@/lib/page-metadata";
 import { getWorkspaceMembership } from "@/lib/permissions";
 
 interface PageProps {
@@ -16,25 +16,13 @@ export async function generateMetadata({
   params,
 }: PageProps): Promise<Metadata> {
   const { spaceId, workspaceId } = await params;
-  const row = await db
-    .select({ name: space.name })
-    .from(space)
-    .where(and(eq(space.id, spaceId), eq(space.workspaceId, workspaceId)))
-    .limit(1)
-    .then((r) => r[0]);
-  if (!row) {
-    return { title: "Project Settings" };
-  }
-  return { title: `${row.name} · Settings` };
+  const title = await spaceSettingsTitle(workspaceId, spaceId);
+  return { title: title ?? "Project Settings" };
 }
 
 export default async function SpaceGeneralSettingsPage({ params }: PageProps) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
-
   const { workspaceId, spaceId } = await params;
+  const { userId } = await requireSpaceSettingsPage(workspaceId, spaceId);
 
   const [s] = await db
     .select({
@@ -50,7 +38,7 @@ export default async function SpaceGeneralSettingsPage({ params }: PageProps) {
     notFound();
   }
 
-  const wm = await getWorkspaceMembership(session.user.id, workspaceId);
+  const wm = await getWorkspaceMembership(userId, workspaceId);
   if (!wm) {
     notFound();
   }

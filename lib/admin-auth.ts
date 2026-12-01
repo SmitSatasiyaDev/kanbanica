@@ -6,8 +6,10 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 
 // Returns the session if the user is a platform admin, otherwise returns null.
-// Re-reads role + banned from the DB (not the cached session) so a demoted or
-// banned admin loses access immediately, matching requireAdmin() in lib/authz.ts.
+// Re-reads role + banned from the user row rather than trusting the session
+// object, so a demoted or banned admin loses access on the next request even if
+// a session cache is ever turned back on, matching requireAdmin() in
+// lib/authz.ts.
 export async function getAdminSession() {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user) {

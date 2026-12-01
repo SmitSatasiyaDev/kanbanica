@@ -33,7 +33,12 @@ const exportsName = (source: string, name: string) => {
 
 describe("server action boundary", () => {
   it("server/*.ts are not server-action modules", () => {
-    for (const file of ["server/pinned-task.ts", "server/list-pin.ts"]) {
+    for (const file of [
+      "server/pinned-task.ts",
+      "server/list-pin.ts",
+      "lib/page-metadata.ts",
+      "scripts/admin-cli.ts",
+    ]) {
       expect(USE_SERVER.test(read(file)), file).toBe(false);
     }
   });

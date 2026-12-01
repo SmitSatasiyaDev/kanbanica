@@ -115,8 +115,8 @@ const post = (path: string, body: Record<string, unknown>) =>
   );
 const signUp = (email: string) =>
   post("/sign-up/email", { email, password: PASSWORD, name: "Test User" });
-const signIn = (email: string) =>
-  post("/sign-in/email", { email, password: PASSWORD });
+const signIn = (email: string, password = PASSWORD) =>
+  post("/sign-in/email", { email, password });
 
 /** Per-email resend cooldown: move the clock on before asking again. */
 function advanceClock() {
@@ -331,5 +331,53 @@ describe("email verification follows SMTP per request (no restart)", () => {
 
     h.smtp.configured = false;
     expect((await signIn(email)).status).toBe(200);
+  });
+
+  it("unverified sign-in resends the verification email while SMTP is configured", async () => {
+    const email = nextEmail();
+    h.signup.enabled = true;
+    h.smtp.configured = true;
+    h.policy.mockResolvedValue(ALLOW);
+    expect((await signUp(email)).status).toBe(200);
+    h.sent.length = 0;
+
+    const blocked = await signIn(email);
+    expect(blocked.status).toBe(403);
+    expect(((await blocked.json()) as { code?: string }).code).toBe(
+      "EMAIL_NOT_VERIFIED"
+    );
+    await vi.waitFor(() =>
+      expect(h.sent.filter((m) => m.to === email)).toHaveLength(1)
+    );
+    expect(h.sent.find((m) => m.to === email)?.subject).toContain(
+      "Verify your email"
+    );
+  });
+
+  it("wrong password sends nothing", async () => {
+    const email = nextEmail();
+    h.signup.enabled = true;
+    h.smtp.configured = true;
+    h.policy.mockResolvedValue(ALLOW);
+    expect((await signUp(email)).status).toBe(200);
+    h.sent.length = 0;
+
+    expect((await signIn(email, "not-the-password-at-all")).status).toBe(401);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.sent.filter((m) => m.to === email)).toHaveLength(0);
+  });
+
+  it("SMTP off: unverified user signs in and gets no mail", async () => {
+    const email = nextEmail();
+    h.signup.enabled = true;
+    h.smtp.configured = true;
+    h.policy.mockResolvedValue(ALLOW);
+    expect((await signUp(email)).status).toBe(200);
+    h.sent.length = 0;
+    h.smtp.configured = false;
+
+    expect((await signIn(email)).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.sent.filter((m) => m.to === email)).toHaveLength(0);
   });
 });

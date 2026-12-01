@@ -82,6 +82,9 @@ describe("promoteFirstUserIfAlone", () => {
     expect(sql).toContain('"user"."id" = $1');
     expect(params).toEqual(["u1"]);
     expect(sql).toContain('(select count(*) from "user") = 1');
+    expect(sql).toContain(
+      '("user"."id" = $1 and (select count(*) from "user") = 1)'
+    );
   });
 
   it("returns true and audits when the row is updated", async () => {

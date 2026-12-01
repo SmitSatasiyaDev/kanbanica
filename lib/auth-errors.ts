@@ -28,7 +28,7 @@ const MESSAGES: Record<string, string> = {
   TOKEN_EXPIRED: "This link has expired. Request a new one.",
   PASSWORD_TOO_SHORT: "Password must be at least 8 characters.",
   PASSWORD_TOO_LONG: "Password must be at most 128 characters.",
-  // Sign-in verification code (emailed with the magic link).
+  // Sign-in verification code (shown on /login/code, never emailed).
   INVALID_OTP: "Incorrect verification code. Please try again.",
   OTP_EXPIRED: "Verification code expired. Please request a new code.",
   TOO_MANY_ATTEMPTS: "Too many attempts. Please request a new code.",

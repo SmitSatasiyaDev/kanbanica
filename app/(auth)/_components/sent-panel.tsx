@@ -10,8 +10,9 @@ const linkButton =
 /**
  * "Check your inbox" → optional dedicated verification-code screen.
  *
- * The emailed message already carries both the sign-in link and the code, so
- * opening the code screen sends nothing; only "Resend email" does.
+ * The email holds only the sign-in link. Opened in another browser, that link
+ * shows a 6-digit code, which the user types here. Opening this screen sends
+ * nothing; only "Resend email" does.
  */
 export function SentPanel({
   email,
@@ -59,7 +60,8 @@ export function SentPanel({
             Verify your email
           </h2>
           <p className="text-sm leading-relaxed text-base-content/70">
-            Enter the 6-digit verification code we sent to {emailLabel}.
+            Opened the link on another device? It shows a 6-digit code. Enter
+            it here to finish signing in as {emailLabel}.
           </p>
         </div>
         <SignInCodeForm email={email} key={formKey} />
@@ -70,7 +72,7 @@ export function SentPanel({
             </p>
           )}
           <p>
-            {"Didn't receive the code? "}
+            {"Didn't get the email? "}
             <button
               className={linkButton}
               disabled={resending}

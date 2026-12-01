@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { taskSprint } from "@/db/schema";
+import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import {
   authz,
   dbState,
@@ -32,7 +33,19 @@ const h = vi.hoisted(() => ({
   closeSprintAndRollover: vi.fn(),
   writeActivityLog: vi.fn(),
   refreshWorkspace: vi.fn(),
+  eq: vi.fn(),
+  and: vi.fn(),
 }));
+
+// The mocked db never evaluates WHERE, so guards that live only in SQL are
+// proved by recording the conditions the actions build. The real builders
+// still run.
+vi.mock("drizzle-orm", async (orig) => {
+  const actual = await orig<typeof import("drizzle-orm")>();
+  h.eq.mockImplementation(actual.eq);
+  h.and.mockImplementation(actual.and);
+  return { ...actual, eq: h.eq, and: h.and };
+});
 
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
@@ -81,11 +94,24 @@ beforeEach(() => {
   h.closeSprintAndRollover.mockReset();
   h.writeActivityLog.mockReset();
   h.refreshWorkspace.mockReset();
+  h.eq.mockClear();
+  h.and.mockClear();
   h.getSession.mockResolvedValue({ user: { id: "u1" } });
   authz.memberships = { "ws-1": "OWNER" };
   authz.perms = { "ws-1/space-A": "full_access" };
   authz.spaces = { "space-A": "ws-1" };
 });
+
+// True when some `and(...)` was given the condition `eq(column, value)`.
+function whereHasEq(column: unknown, value: unknown) {
+  return h.eq.mock.calls.some((args: unknown[], i: number) => {
+    if (args[0] !== column || args[1] !== value) {
+      return false;
+    }
+    const cond = h.eq.mock.results[i].value;
+    return h.and.mock.calls.some((a: unknown[]) => a.includes(cond));
+  });
+}
 
 describe("space-level actions refuse a space outside the workspace", () => {
   const calls: [string, () => Promise<unknown>][] = [
@@ -265,6 +291,9 @@ describe("markAllSprintTasksDone", () => {
     expect(result).toEqual({ affected: 1 });
     expect(dbState.writes).toHaveLength(1);
     expect(dbState.writes[0].op).toBe("update");
+    // The sprint's task lookup is limited to the sprint's own space, so a task
+    // of another space that sits in the sprint is never marked done.
+    expect(whereHasEq(effectiveTaskSpaceId, "space-A")).toBe(true);
     expect(h.writeActivityLog).toHaveBeenCalledWith(
       "task-1",
       "u1",

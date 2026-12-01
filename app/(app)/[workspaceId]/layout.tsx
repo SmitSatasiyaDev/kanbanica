@@ -1,13 +1,13 @@
 import { and, asc, count, eq, inArray, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { ImpersonationBanner } from "@/components/admin/impersonation-banner";
 import { TimezoneProvider } from "@/components/common/timezone-provider";
 import { RealtimeProvider } from "@/components/realtime/realtime-provider";
 import { ThemeProvider } from "@/components/theme/theme-provider";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { ADMIN_ROLE } from "@/config/platform";
 import {
-  channel,
   list,
   space,
   spaceMember,
@@ -55,7 +55,6 @@ export default async function WorkspaceLayout({
     allMemberships,
     spaceIds,
     archivedSpaceIds,
-    channels,
   ] = await Promise.all([
     db
       .select({
@@ -94,15 +93,6 @@ export default async function WorkspaceLayout({
       .orderBy(asc(workspaceMember.createdAt)),
     getAccessibleSpaceIds(userId, workspaceId),
     getAccessibleSpaceIds(userId, workspaceId, true),
-    db
-      .select({
-        id: channel.id,
-        name: channel.name,
-        createdAt: channel.createdAt,
-      })
-      .from(channel)
-      .where(eq(channel.workspaceId, workspaceId))
-      .orderBy(asc(channel.createdAt)),
   ]);
 
   if (!ws) {
@@ -349,6 +339,9 @@ export default async function WorkspaceLayout({
       initialTheme={ws.theme}
       workspaceId={workspaceId}
     >
+      {session.session.impersonatedBy ? (
+        <ImpersonationBanner name={session.user.name || session.user.email} />
+      ) : null}
       <TimezoneProvider
         autoDetect={(currentUserRow?.timezone ?? "UTC") === "UTC"}
         timezone={currentUserRow?.timezone ?? "UTC"}
@@ -363,7 +356,6 @@ export default async function WorkspaceLayout({
               canManageList: isAdminOrOwner,
               sprintDateFormat: s.sprintDateFormat ?? "MM/DD",
             }))}
-            channels={channels}
             isPlatformAdmin={session.user.role === ADMIN_ROLE}
             mcpEnabled={mcpEnabled}
             role={membership.role}

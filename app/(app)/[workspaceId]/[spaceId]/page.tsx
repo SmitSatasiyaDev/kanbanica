@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { list, space } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { spacePageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
   getSpacePermission,
@@ -19,14 +20,8 @@ interface SpacePageProps {
 export async function generateMetadata({
   params,
 }: SpacePageProps): Promise<Metadata> {
-  const { spaceId } = await params;
-  const spaceRow = await db
-    .select({ name: space.name })
-    .from(space)
-    .where(eq(space.id, spaceId))
-    .limit(1)
-    .then((r) => r[0]);
-  return { title: spaceRow?.name ?? "Space" };
+  const { workspaceId, spaceId } = await params;
+  return { title: (await spacePageTitle(workspaceId, spaceId)) ?? "Space" };
 }
 
 export default async function SpacePage({ params }: SpacePageProps) {

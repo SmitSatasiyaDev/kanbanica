@@ -3,8 +3,9 @@
 // Google sign-ins. Not in a "use server" file: those cannot export constants.
 export const REAUTH_MAX_AGE_MS = 10 * 60 * 1000;
 
-// `string` is accepted because the session cookie cache can hand back dates as
-// ISO strings. An unparseable date is never "recent".
+// `string` is accepted because a session that went through JSON (a serialized
+// or cached session payload) carries dates as ISO strings. An unparseable date
+// is never "recent".
 export function isRecentSignIn(
   sessionCreatedAt: Date | string,
   now: number = Date.now()

@@ -1,23 +1,17 @@
 import { and, eq } from "drizzle-orm";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { SprintSettingsForm } from "@/components/sprint/sprint-settings-form";
 import { space } from "@/db/schema";
-import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { getWorkspaceMembership } from "@/lib/permissions";
+import { requireSpaceSettingsPage } from "@/lib/page-guards";
 
 interface PageProps {
   params: Promise<{ workspaceId: string; spaceId: string }>;
 }
 
 export default async function SprintSettingsPage({ params }: PageProps) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
-
   const { workspaceId, spaceId } = await params;
+  await requireSpaceSettingsPage(workspaceId, spaceId);
 
   const [s] = await db
     .select({
@@ -35,11 +29,6 @@ export default async function SprintSettingsPage({ params }: PageProps) {
     .where(and(eq(space.id, spaceId), eq(space.workspaceId, workspaceId)));
 
   if (!s) {
-    notFound();
-  }
-
-  const wm = await getWorkspaceMembership(session.user.id, workspaceId);
-  if (!wm) {
     notFound();
   }
 
