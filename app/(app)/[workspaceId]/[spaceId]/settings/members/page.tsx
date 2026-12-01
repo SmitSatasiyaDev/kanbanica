@@ -1,13 +1,10 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
 import { SpaceMembersManager } from "@/components/space/space-members-manager";
 import { PRODUCT_NAME } from "@/config/platform";
 import { spaceMember, workspaceMember } from "@/db/schema";
 import { user } from "@/db/schema/auth";
-import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { getWorkspaceMembership } from "@/lib/permissions";
+import { requireSpaceSettingsPage } from "@/lib/page-guards";
 
 interface PageProps {
   params: Promise<{ workspaceId: string; spaceId: string }>;
@@ -16,17 +13,8 @@ interface PageProps {
 export const metadata = { title: `Project Members — ${PRODUCT_NAME}` };
 
 export default async function SpaceMembersPage({ params }: PageProps) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
-
   const { workspaceId, spaceId } = await params;
-
-  const wm = await getWorkspaceMembership(session.user.id, workspaceId);
-  if (!wm) {
-    notFound();
-  }
+  await requireSpaceSettingsPage(workspaceId, spaceId);
 
   const spaceMembers = await db
     .select({

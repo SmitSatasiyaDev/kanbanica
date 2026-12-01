@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { emailEvents, emailOutbox } from "@/db/schema";
+import { requireAdmin } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { formatDateTime } from "@/lib/utils";
 
@@ -37,6 +38,7 @@ function outboxStatusClass(status: string): string {
 }
 
 export default async function OrbitEmailPage() {
+  await requireAdmin();
   const [outbox, events, [outboxTotal], [eventsTotal]] = await Promise.all([
     db
       .select()

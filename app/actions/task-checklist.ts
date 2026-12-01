@@ -6,23 +6,24 @@ import { headers } from "next/headers";
 import { checklist, checklistItem } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { getSpacePermission, hasPermissionLevel } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import {
+  authorizeChecklist,
+  authorizeChecklistItem,
+  authorizeTask,
+  deniedError,
+  isDenied,
+} from "@/lib/services/resource-context";
+import {
+  type TaskContext,
+  taskRevalidatePaths,
+} from "@/lib/services/task-context";
 
-function revalidateList(workspaceId: string, spaceId: string, listId: string) {
-  void refreshWorkspace(workspaceId, [
-    `/${workspaceId}/${spaceId}/list/${listId}`,
-  ]);
-}
-
-// Checklist mutations require at least "edit" permission
-async function requireEditAccess(
-  userId: string,
-  workspaceId: string,
-  spaceId: string
-) {
-  const permission = await getSpacePermission(userId, workspaceId, spaceId);
-  return permission !== null && hasPermissionLevel(permission, "edit");
+// Location always comes from the task row, never from the ids the caller sends.
+function refreshTask(ctx: TaskContext) {
+  void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+    taskId: ctx.taskId,
+  });
 }
 
 async function nextChecklistOrder(taskId: string) {
@@ -42,11 +43,14 @@ async function nextItemOrder(checklistId: string) {
 }
 
 // ─── Checklist CRUD ────────────────────────────────────────────────────────
+// The workspace / space / list arguments are kept for API compatibility but are
+// ignored: every action authorizes against the real location of the task,
+// checklist or item it names.
 
 export async function createChecklist(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   taskId: string,
   name: string
 ): Promise<{ checklistId: string } | { error: string }> {
@@ -55,9 +59,14 @@ export async function createChecklist(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Task not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
   const trimmed = name.trim();
   if (!trimmed) {
@@ -67,19 +76,19 @@ export async function createChecklist(
   const checklistId = createId();
   await db.insert(checklist).values({
     id: checklistId,
-    taskId,
+    taskId: ctx.taskId,
     name: trimmed,
-    orderIndex: await nextChecklistOrder(taskId),
+    orderIndex: await nextChecklistOrder(ctx.taskId),
   });
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { checklistId };
 }
 
 export async function updateChecklist(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   checklistId: string,
   name: string
 ): Promise<{ ok: true } | { error: string }> {
@@ -88,9 +97,14 @@ export async function updateChecklist(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeChecklist(session.user.id, checklistId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Checklist not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
   const trimmed = name.trim();
   if (!trimmed) {
@@ -100,16 +114,16 @@ export async function updateChecklist(
   await db
     .update(checklist)
     .set({ name: trimmed, updatedAt: new Date() })
-    .where(eq(checklist.id, checklistId));
+    .where(eq(checklist.id, ctx.checklistId));
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { ok: true };
 }
 
 export async function deleteChecklist(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   checklistId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -117,22 +131,27 @@ export async function deleteChecklist(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeChecklist(session.user.id, checklistId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Checklist not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
-  await db.delete(checklist).where(eq(checklist.id, checklistId));
+  await db.delete(checklist).where(eq(checklist.id, ctx.checklistId));
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { ok: true };
 }
 
 // ─── Checklist Item CRUD ──────────────────────────────────────────────────
 
 export async function addChecklistItem(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   checklistId: string,
   title: string
 ): Promise<{ itemId: string } | { error: string }> {
@@ -141,9 +160,14 @@ export async function addChecklistItem(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeChecklist(session.user.id, checklistId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Checklist not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
   const trimmed = title.trim();
   if (!trimmed) {
@@ -153,19 +177,19 @@ export async function addChecklistItem(
   const itemId = createId();
   await db.insert(checklistItem).values({
     id: itemId,
-    checklistId,
+    checklistId: ctx.checklistId,
     title: trimmed,
-    orderIndex: await nextItemOrder(checklistId),
+    orderIndex: await nextItemOrder(ctx.checklistId),
   });
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { itemId };
 }
 
 export async function updateChecklistItem(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   itemId: string,
   title: string
 ): Promise<{ ok: true } | { error: string }> {
@@ -174,9 +198,14 @@ export async function updateChecklistItem(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeChecklistItem(session.user.id, itemId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Item not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
   const trimmed = title.trim();
   if (!trimmed) {
@@ -186,16 +215,16 @@ export async function updateChecklistItem(
   await db
     .update(checklistItem)
     .set({ title: trimmed, updatedAt: new Date() })
-    .where(eq(checklistItem.id, itemId));
+    .where(eq(checklistItem.id, ctx.itemId));
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { ok: true };
 }
 
 export async function toggleChecklistItem(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   itemId: string
 ): Promise<{ isChecked: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -203,20 +232,16 @@ export async function toggleChecklistItem(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeChecklistItem(session.user.id, itemId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Item not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
-  const [item] = await db
-    .select({ isChecked: checklistItem.isChecked })
-    .from(checklistItem)
-    .where(eq(checklistItem.id, itemId))
-    .limit(1);
-  if (!item) {
-    return { error: "Item not found" };
-  }
-
-  const newChecked = !item.isChecked;
+  const newChecked = !ctx.isChecked;
   await db
     .update(checklistItem)
     .set({
@@ -225,16 +250,16 @@ export async function toggleChecklistItem(
       checkedAt: newChecked ? new Date() : null,
       updatedAt: new Date(),
     })
-    .where(eq(checklistItem.id, itemId));
+    .where(eq(checklistItem.id, ctx.itemId));
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { isChecked: newChecked };
 }
 
 export async function deleteChecklistItem(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   itemId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -242,12 +267,17 @@ export async function deleteChecklistItem(
     return { error: "Unauthorized" };
   }
 
-  if (!(await requireEditAccess(session.user.id, workspaceId, spaceId))) {
-    return { error: "Forbidden" };
+  const authz = await authorizeChecklistItem(session.user.id, itemId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Item not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
-  await db.delete(checklistItem).where(eq(checklistItem.id, itemId));
+  await db.delete(checklistItem).where(eq(checklistItem.id, ctx.itemId));
 
-  revalidateList(workspaceId, spaceId, listId);
+  refreshTask(ctx);
   return { ok: true };
 }

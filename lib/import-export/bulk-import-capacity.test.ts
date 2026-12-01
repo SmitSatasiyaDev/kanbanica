@@ -15,10 +15,10 @@ vi.mock("@/lib/permissions", () => ({
 vi.mock("@/app/actions/custom-field", () => ({
   getCustomFieldDefinitions: vi.fn(async () => []),
 }));
-vi.mock("@/app/actions/space", () => ({
+vi.mock("@/lib/space-recipients", () => ({
   spaceRecipientUserIds: vi.fn(async () => []),
 }));
-vi.mock("@/app/actions/task-tag", () => ({
+vi.mock("@/lib/tags", () => ({
   findOrCreateTagsByNames: h.findOrCreateTagsByNames,
 }));
 vi.mock("@/lib/activity-log", () => ({ writeActivityLogBulk: vi.fn() }));

@@ -6,6 +6,7 @@ import { MemberLimitsSettingsForm } from "@/components/workspace/member-limits-s
 import { PRODUCT_NAME } from "@/config/platform";
 import { workspace } from "@/db/schema";
 import { db } from "@/lib/db";
+import { requireWorkspaceAdminPage } from "@/lib/page-guards";
 import {
   getWorkspaceMemberCapacity,
   getWorkspaceTaskUsage,
@@ -21,6 +22,7 @@ export default async function LimitsSettingsPage({
   params,
 }: LimitsSettingsPageProps) {
   const { workspaceId } = await params;
+  await requireWorkspaceAdminPage(workspaceId);
 
   const [ws] = await db
     .select({ id: workspace.id, maxTasks: workspace.maxTasks })

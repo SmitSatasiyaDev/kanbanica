@@ -1,4 +1,4 @@
-"use server";
+// Internal helpers, not server actions: the caller must authorize first.
 
 import { and, count, eq, max } from "drizzle-orm";
 import { list, pinnedTask, space, task } from "@/db/schema";

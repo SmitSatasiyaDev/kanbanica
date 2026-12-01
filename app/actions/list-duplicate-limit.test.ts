@@ -10,9 +10,9 @@ vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock("@/lib/auth", () => ({
   auth: { api: { getSession: vi.fn(async () => ({ user: { id: "u1" } })) } },
 }));
-vi.mock("@/lib/permissions", () => ({
-  getWorkspaceMembership: vi.fn(async () => ({ role: "OWNER" })),
-}));
+vi.mock("@/lib/permissions", async () =>
+  (await import("@/test/authz-mock")).permissionsMock()
+);
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 vi.mock("@/lib/workspace-limits", () => ({
   requireTaskCapacity: h.requireTaskCapacity,
@@ -49,6 +49,15 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { duplicateList } from "@/app/actions/list";
+import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { authz, listRow } from "@/test/authz-mock";
+
+// authorizeList reads the list's own location first.
+const ownList = listRow({
+  workspaceId: "ws-1",
+  spaceId: "sp-1",
+  listId: "l1",
+});
 
 const source = {
   id: "l1",
@@ -73,12 +82,18 @@ const mkTask = (id: string, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-// select order in duplicateList: source, statuses, tasks, max(order index)
+// select order in duplicateList: list context, source, statuses, tasks,
+// max(order index)
 function seed(tasks: unknown[]) {
-  h.selectQueue.push([source], [], tasks, [{ maxIdx: 0 }]);
+  h.selectQueue.push([ownList], [source], [], tasks, [{ maxIdx: 0 }]);
 }
 
 beforeEach(() => {
+  authz.reset();
+  authz.memberships = { "ws-1": "OWNER" };
+  authz.perms = { "ws-1/sp-1": "full_access" };
+  authz.spaces = { "sp-1": "ws-1" };
+  vi.mocked(refreshWorkspace).mockClear();
   h.selectQueue.length = 0;
   h.inserts.length = 0;
   h.requireTaskCapacity.mockReset().mockResolvedValue({ seqBase: 10 });
@@ -96,6 +111,24 @@ describe("duplicateList — task limit", () => {
 
     expect(res).toHaveProperty("listId");
     expect(h.requireTaskCapacity).toHaveBeenCalledWith(tx, "ws-1", 3);
+  });
+
+  it("gates capacity on the list's own workspace, not the caller's workspace id", async () => {
+    seed([mkTask("a"), mkTask("b"), mkTask("c")]);
+
+    await duplicateList("ws-9", "sp-9", "l1", { name: "Copy" });
+
+    expect(h.requireTaskCapacity).toHaveBeenCalledWith(tx, "ws-1", 3);
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+    for (const ins of h.inserts) {
+      const rows = ([] as Record<string, unknown>[]).concat(
+        ins.values as Record<string, unknown>[]
+      );
+      for (const r of rows) {
+        expect(r.workspaceId ?? "ws-1").toBe("ws-1");
+        expect(r.spaceId ?? "sp-1").toBe("sp-1");
+      }
+    }
   });
 
   it("is rejected whole when the tasks don't fit — no list, status or task rows are inserted", async () => {
@@ -121,7 +154,7 @@ describe("duplicateList — task limit", () => {
   });
 
   it("copyTasks=false creates no tasks, so nothing to reserve", async () => {
-    h.selectQueue.push([source], [], [{ maxIdx: 0 }]);
+    h.selectQueue.push([ownList], [source], [], [{ maxIdx: 0 }]);
 
     const res = await duplicateList("ws-1", "sp-1", "l1", {
       name: "Copy",
@@ -132,8 +165,8 @@ describe("duplicateList — task limit", () => {
     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
   });
 
-  it("a list from another space is rejected before any gate", async () => {
-    h.selectQueue.push([{ ...source, spaceId: "other-space" }]);
+  it("a list from another workspace is rejected before any gate", async () => {
+    h.selectQueue.push([listRow()]);
 
     expect(await duplicateList("ws-1", "sp-1", "l1")).toEqual({
       error: "List not found",

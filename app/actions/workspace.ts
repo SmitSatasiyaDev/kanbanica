@@ -1227,6 +1227,22 @@ export async function transferOwnership(data: {
     return { error: "Workspace name does not match" };
   }
 
+  // The target id comes from the client: it must be an active member row of
+  // this workspace, not a row of another workspace or a pending invite.
+  const [target] = await db
+    .select({ id: workspaceMember.id })
+    .from(workspaceMember)
+    .where(
+      and(
+        eq(workspaceMember.id, data.targetMemberId),
+        eq(workspaceMember.workspaceId, data.workspaceId),
+        eq(workspaceMember.status, "ACTIVE")
+      )
+    );
+  if (!target) {
+    return { error: "Member not found" };
+  }
+
   const [ownerMember] = await db
     .select({ id: workspaceMember.id })
     .from(workspaceMember)
@@ -1238,11 +1254,22 @@ export async function transferOwnership(data: {
       )
     );
 
+  // Promoting the caller's own row and then demoting it would leave the
+  // workspace without an owner.
+  if (ownerMember && target.id === ownerMember.id) {
+    return { error: "You are already the owner" };
+  }
+
   await db.transaction(async (tx) => {
     await tx
       .update(workspaceMember)
       .set({ role: "OWNER", updatedAt: new Date() })
-      .where(eq(workspaceMember.id, data.targetMemberId));
+      .where(
+        and(
+          eq(workspaceMember.id, data.targetMemberId),
+          eq(workspaceMember.workspaceId, data.workspaceId)
+        )
+      );
     if (ownerMember) {
       await tx
         .update(workspaceMember)

@@ -9,6 +9,7 @@ import { INVITE_LINK_ROLES, type InviteLinkRole } from "@/db/schema/workspace";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { requireWorkspaceAdminPage } from "@/lib/page-guards";
 import { getWorkspaceMemberCapacity } from "@/lib/workspace-limits";
 
 interface MembersPageProps {
@@ -19,6 +20,7 @@ export const metadata = { title: `Members — ${PRODUCT_NAME}` };
 
 export default async function MembersPage({ params }: MembersPageProps) {
   const { workspaceId } = await params;
+  await requireWorkspaceAdminPage(workspaceId);
 
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {

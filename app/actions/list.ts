@@ -9,7 +9,6 @@ import {
   list,
   listStatus,
   space,
-  spaceMember,
   task,
   taskAssignee,
   taskDependency,
@@ -17,47 +16,23 @@ import {
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { getWorkspaceMembership } from "@/lib/permissions";
+import {
+  getAccessibleSpaceIds,
+  getWorkspaceMembership,
+} from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import {
+  authorizeList,
+  authorizeSpace,
+  authorizeStatus,
+  deniedError,
+  isDenied,
+  resolveListContext,
+} from "@/lib/services/resource-context";
 import { normalizeHexColor } from "@/lib/status-color";
 import { notDeleted } from "@/lib/task-visibility";
 import { deleteStorageForTasks } from "@/lib/trash";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
-
-// ── Permission helpers ─────────────────────────────────────────────────────
-
-async function getEffectiveSpacePermission(
-  userId: string,
-  workspaceId: string,
-  spaceId: string
-): Promise<"FULL_ACCESS" | "EDIT" | "VIEW" | null> {
-  const membership = await getWorkspaceMembership(userId, workspaceId);
-  if (!membership) {
-    return null;
-  }
-  if (membership.role === "OWNER" || membership.role === "ADMIN") {
-    return "FULL_ACCESS";
-  }
-
-  const [sm] = await db
-    .select({ permission: spaceMember.permission })
-    .from(spaceMember)
-    .where(
-      and(eq(spaceMember.spaceId, spaceId), eq(spaceMember.userId, userId))
-    )
-    .limit(1);
-
-  return sm?.permission ?? null;
-}
-
-async function requireFullAccess(
-  userId: string,
-  workspaceId: string,
-  spaceId: string
-): Promise<boolean> {
-  const perm = await getEffectiveSpacePermission(userId, workspaceId, spaceId);
-  return perm === "FULL_ACCESS";
-}
 
 // ── Order index helpers ────────────────────────────────────────────────────
 
@@ -113,7 +88,7 @@ const DEFAULT_STATUSES = [
 // ── List CRUD ──────────────────────────────────────────────────────────────
 
 export async function createList(
-  workspaceId: string,
+  _workspaceId: string,
   spaceId: string,
   data: { name: string; color?: string; description?: string }
 ): Promise<{ listId: string } | { error: string }> {
@@ -122,27 +97,26 @@ export async function createList(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to create lists in this space" };
+  const access = await authorizeSpace(session.user.id, spaceId, "full_access");
+  if (isDenied(access)) {
+    return {
+      error: "You need Full Access to create lists in this space",
+    };
   }
+  const { ctx } = access;
 
   const name = data.name.trim();
   if (!name) {
     return { error: "List name is required" };
   }
 
-  const orderIndex = await getNextListOrderIndex(spaceId);
+  const orderIndex = await getNextListOrderIndex(ctx.spaceId);
   const listId = createId();
 
   await db.transaction(async (tx) => {
     await tx.insert(list).values({
       id: listId,
-      spaceId,
+      spaceId: ctx.spaceId,
       name,
       color: data.color ?? null,
       description: data.description ?? null,
@@ -155,13 +129,13 @@ export async function createList(
       .values(DEFAULT_STATUSES.map((s) => ({ id: createId(), listId, ...s })));
   });
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { listId };
 }
 
 export async function updateList(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   data: { name: string; color?: string | null; description?: string | null }
 ): Promise<{ ok: true } | { error: string }> {
@@ -170,14 +144,14 @@ export async function updateList(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to edit lists" };
+  const access = await authorizeList(session.user.id, listId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "List not found",
+      forbidden: "You need Full Access to edit lists",
+    });
   }
+  const { ctx } = access;
 
   const name = data.name.trim();
   if (!name) {
@@ -192,15 +166,15 @@ export async function updateList(
       description: data.description ?? null,
       updatedAt: new Date(),
     })
-    .where(and(eq(list.id, listId), eq(list.spaceId, spaceId)));
+    .where(eq(list.id, ctx.listId));
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
 export async function archiveList(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -208,27 +182,27 @@ export async function archiveList(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to archive lists" };
+  const access = await authorizeList(session.user.id, listId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "List not found",
+      forbidden: "You need Full Access to archive lists",
+    });
   }
+  const { ctx } = access;
 
   await db
     .update(list)
     .set({ isArchived: true, archivedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(list.id, listId), eq(list.spaceId, spaceId)));
+    .where(eq(list.id, ctx.listId));
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
 export async function unarchiveList(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -236,27 +210,27 @@ export async function unarchiveList(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to unarchive lists" };
+  const access = await authorizeList(session.user.id, listId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "List not found",
+      forbidden: "You need Full Access to unarchive lists",
+    });
   }
+  const { ctx } = access;
 
   await db
     .update(list)
     .set({ isArchived: false, archivedAt: null, updatedAt: new Date() })
-    .where(and(eq(list.id, listId), eq(list.spaceId, spaceId)));
+    .where(eq(list.id, ctx.listId));
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
 export async function deleteList(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -264,7 +238,16 @@ export async function deleteList(
     return { error: "Unauthorized" };
   }
 
-  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+  // Authorize against the list's own workspace before anything is deleted:
+  // the storage delete below is irreversible.
+  const ctx = await resolveListContext(listId);
+  if (!ctx) {
+    return { error: "List not found" };
+  }
+  const membership = await getWorkspaceMembership(
+    session.user.id,
+    ctx.workspaceId
+  );
   if (
     !membership ||
     (membership.role !== "OWNER" && membership.role !== "ADMIN")
@@ -277,14 +260,12 @@ export async function deleteList(
   const tasks = await db
     .select({ id: task.id })
     .from(task)
-    .where(eq(task.listId, listId));
+    .where(eq(task.listId, ctx.listId));
   await deleteStorageForTasks(tasks.map((t) => t.id));
 
-  await db
-    .delete(list)
-    .where(and(eq(list.id, listId), eq(list.spaceId, spaceId)));
+  await db.delete(list).where(eq(list.id, ctx.listId));
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
@@ -321,8 +302,8 @@ const FULL_DUPLICATE_OPTIONS: Omit<DuplicateListOptions, "name"> = {
 };
 
 export async function duplicateList(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   options?: Partial<DuplicateListOptions>
 ): Promise<{ listId: string } | { error: string }> {
@@ -331,18 +312,20 @@ export async function duplicateList(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to duplicate lists" };
+  const access = await authorizeList(session.user.id, listId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "List not found",
+      forbidden: "You need Full Access to duplicate lists",
+    });
   }
+  const { ctx } = access;
 
-  const [source] = await db.select().from(list).where(eq(list.id, listId));
-  // The list must live in the space the caller was authorised against.
-  if (!source || source.spaceId !== spaceId) {
+  const [source] = await db
+    .select()
+    .from(list)
+    .where(eq(list.id, ctx.listId));
+  if (!source) {
     return { error: "List not found" };
   }
 
@@ -395,7 +378,7 @@ export async function duplicateList(
   const copiedTasks = [...includedTopLevel, ...includedSubtasks];
   const oldTaskIds = copiedTasks.map((t) => t.id);
 
-  const orderIndex = await getNextListOrderIndex(spaceId);
+  const orderIndex = await getNextListOrderIndex(ctx.spaceId);
   const newListId = createId();
 
   const duplicated = await db.transaction(async (tx) => {
@@ -406,7 +389,7 @@ export async function duplicateList(
     if (copiedTasks.length > 0) {
       const capacity = await requireTaskCapacity(
         tx,
-        workspaceId,
+        ctx.workspaceId,
         copiedTasks.length
       );
       if ("error" in capacity) {
@@ -417,7 +400,7 @@ export async function duplicateList(
 
     await tx.insert(list).values({
       id: newListId,
-      spaceId,
+      spaceId: ctx.spaceId,
       name: opts.name.trim() || `${source.name} (Copy)`,
       color: source.color,
       description: source.description,
@@ -457,8 +440,8 @@ export async function duplicateList(
       copiedTasks.map((t, i) => ({
         id: taskMap.get(t.id)!,
         seqNumber: seqBase + i + 1,
-        workspaceId,
-        spaceId,
+        workspaceId: ctx.workspaceId,
+        spaceId: ctx.spaceId,
         listId: newListId,
         parentTaskId: t.parentTaskId
           ? (taskMap.get(t.parentTaskId) ?? null)
@@ -576,7 +559,7 @@ export async function duplicateList(
     return duplicated;
   }
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { listId: newListId };
 }
 
@@ -584,8 +567,8 @@ export async function duplicateList(
 // list (including subtasks) bucketed by state; the dialog combines these with
 // the current toggles to show "N tasks will be copied".
 export async function getListTaskCounts(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string
 ): Promise<
   | { activeOpen: number; activeCompleted: number; archived: number }
@@ -596,12 +579,8 @@ export async function getListTaskCounts(
     return { error: "Unauthorized" };
   }
 
-  const perm = await getEffectiveSpacePermission(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!perm) {
+  const access = await authorizeList(session.user.id, listId, "view");
+  if (isDenied(access)) {
     return { error: "Unauthorized" };
   }
 
@@ -668,8 +647,8 @@ function duplicateStatusError(name: string) {
 }
 
 export async function createListStatus(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   data: {
     name: string;
@@ -683,14 +662,14 @@ export async function createListStatus(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to manage statuses" };
+  const access = await authorizeList(session.user.id, listId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "List not found",
+      forbidden: "You need Full Access to manage statuses",
+    });
   }
+  const { ctx } = access;
 
   const name = data.name.trim();
   if (!name) {
@@ -700,16 +679,16 @@ export async function createListStatus(
   if (!color) {
     return { error: "Color must be a hex value like #3B82F6" };
   }
-  if (await statusNameTaken(listId, name)) {
+  if (await statusNameTaken(ctx.listId, name)) {
     return duplicateStatusError(name);
   }
 
-  const orderIndex = await getNextStatusOrderIndex(listId);
+  const orderIndex = await getNextStatusOrderIndex(ctx.listId);
   const statusId = createId();
 
   await db.insert(listStatus).values({
     id: statusId,
-    listId,
+    listId: ctx.listId,
     name,
     color,
     type: data.type,
@@ -717,14 +696,14 @@ export async function createListStatus(
     orderIndex,
   });
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { statusId };
 }
 
 export async function updateListStatus(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   statusId: string,
   data: {
     name?: string;
@@ -738,14 +717,18 @@ export async function updateListStatus(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
+  const access = await authorizeStatus(
     session.user.id,
-    workspaceId,
-    spaceId
+    statusId,
+    "full_access"
   );
-  if (!canManage) {
-    return { error: "You need Full Access to manage statuses" };
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "Status not found",
+      forbidden: "You need Full Access to manage statuses",
+    });
   }
+  const { ctx } = access;
 
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   if (data.name !== undefined) {
@@ -753,7 +736,7 @@ export async function updateListStatus(
     if (!name) {
       return { error: "Status name is required" };
     }
-    if (await statusNameTaken(listId, name, statusId)) {
+    if (await statusNameTaken(ctx.listId, name, ctx.statusId)) {
       return duplicateStatusError(name);
     }
     updates.name = name;
@@ -775,16 +758,18 @@ export async function updateListStatus(
   await db
     .update(listStatus)
     .set(updates)
-    .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)));
+    .where(
+      and(eq(listStatus.id, ctx.statusId), eq(listStatus.listId, ctx.listId))
+    );
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
 export async function deleteListStatus(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   statusId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -792,14 +777,18 @@ export async function deleteListStatus(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
+  const access = await authorizeStatus(
     session.user.id,
-    workspaceId,
-    spaceId
+    statusId,
+    "full_access"
   );
-  if (!canManage) {
-    return { error: "You need Full Access to manage statuses" };
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "Status not found",
+      forbidden: "You need Full Access to manage statuses",
+    });
   }
+  const { ctx } = access;
 
   try {
     await db.transaction(async (tx) => {
@@ -823,7 +812,7 @@ export async function deleteListStatus(
           .from(listStatus)
           .where(
             and(
-              eq(listStatus.listId, listId),
+              eq(listStatus.listId, ctx.listId),
               eq(listStatus.type, "CLOSED"),
               ne(listStatus.id, statusId)
             )
@@ -849,13 +838,13 @@ export async function deleteListStatus(
     throw err;
   }
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
 export async function reorderListStatuses(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   orderedIds: string[]
 ): Promise<{ ok: true } | { error: string }> {
@@ -864,14 +853,14 @@ export async function reorderListStatuses(
     return { error: "Unauthorized" };
   }
 
-  const canManage = await requireFullAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!canManage) {
-    return { error: "You need Full Access to reorder statuses" };
+  const access = await authorizeList(session.user.id, listId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "List not found",
+      forbidden: "You need Full Access to reorder statuses",
+    });
   }
+  const { ctx } = access;
 
   await db.transaction(async (tx) => {
     await Promise.all(
@@ -879,12 +868,12 @@ export async function reorderListStatuses(
         tx
           .update(listStatus)
           .set({ orderIndex: (i + 1) * 1000, updatedAt: new Date() })
-          .where(and(eq(listStatus.id, id), eq(listStatus.listId, listId)))
+          .where(and(eq(listStatus.id, id), eq(listStatus.listId, ctx.listId)))
       )
     );
   });
 
-  void refreshWorkspace(workspaceId);
+  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
@@ -915,6 +904,16 @@ export async function getWorkspaceLists(
     return { error: "Unauthorized" };
   }
 
+  // Only spaces the caller can open: a private space they are not in must not
+  // leak its lists into the move/duplicate pickers.
+  const accessibleSpaceIds = await getAccessibleSpaceIds(
+    session.user.id,
+    workspaceId
+  );
+  if (accessibleSpaceIds.length === 0) {
+    return { spaces: [] };
+  }
+
   const rows = await db
     .select({
       spaceId: space.id,
@@ -930,7 +929,13 @@ export async function getWorkspaceLists(
       list,
       and(eq(list.spaceId, space.id), eq(list.isArchived, false))
     )
-    .where(and(eq(space.workspaceId, workspaceId), eq(space.isArchived, false)))
+    .where(
+      and(
+        eq(space.workspaceId, workspaceId),
+        eq(space.isArchived, false),
+        inArray(space.id, accessibleSpaceIds)
+      )
+    )
     .orderBy(space.name, list.name);
 
   const spaceMap = new Map<
@@ -965,7 +970,7 @@ export async function getWorkspaceLists(
 }
 
 export async function getListStatuses(
-  workspaceId: string,
+  _workspaceId: string,
   _spaceId: string,
   listId: string
 ): Promise<
@@ -984,10 +989,11 @@ export async function getListStatuses(
     return { error: "Unauthorized" };
   }
 
-  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
-  if (!membership) {
+  const access = await authorizeList(session.user.id, listId, "view");
+  if (isDenied(access)) {
     return { error: "Unauthorized" };
   }
+  const { ctx } = access;
 
   const statuses = await db
     .select({
@@ -999,7 +1005,7 @@ export async function getListStatuses(
       orderIndex: listStatus.orderIndex,
     })
     .from(listStatus)
-    .where(eq(listStatus.listId, listId))
+    .where(eq(listStatus.listId, ctx.listId))
     .orderBy(listStatus.orderIndex);
 
   return statuses;

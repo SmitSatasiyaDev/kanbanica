@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { requireAdmin } from "@/lib/authz";
 
 export const metadata = {
   title: "Settings",
@@ -39,7 +40,8 @@ const SETTINGS_SECTIONS = [
   },
 ];
 
-export default function OrbitSettingsPage() {
+export default async function OrbitSettingsPage() {
+  await requireAdmin();
   return (
     <div>
       <OrbitPageHeader

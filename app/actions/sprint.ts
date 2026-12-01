@@ -34,6 +34,16 @@ import {
   hasPermissionLevel,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import {
+  authorizeSprint,
+  authorizeTask,
+  deniedError,
+  isDenied,
+  resolveListContext,
+  resolveSprintContext,
+  taskIdsInSpace,
+} from "@/lib/services/resource-context";
+import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import { closeSprintAndRollover } from "@/lib/sprint/rollover";
 import { notDeleted } from "@/lib/task-visibility";
 import { getUserToday } from "@/lib/user-timezone";
@@ -52,20 +62,10 @@ async function requireAccess(
   return null;
 }
 
-async function requireEditAccess(
-  userId: string,
-  workspaceId: string,
-  spaceId: string
-) {
-  const permission = await getSpacePermission(userId, workspaceId, spaceId);
-  if (permission === null) {
-    return { error: "Forbidden" } as const;
-  }
-  if (!hasPermissionLevel(permission, "edit")) {
-    return { error: "Forbidden" } as const;
-  }
-  return null;
-}
+const SPRINT_DENIED = {
+  notFound: "Sprint not found",
+  forbidden: "You need Full Access to manage sprints",
+};
 
 async function requireFullAccess(
   userId: string,
@@ -433,6 +433,15 @@ export async function getDefaultListForSprint(
     return err;
   }
 
+  const sprintCtx = await resolveSprintContext(sprintId);
+  if (
+    !sprintCtx ||
+    sprintCtx.spaceId !== spaceId ||
+    sprintCtx.workspaceId !== workspaceId
+  ) {
+    return { error: "Sprint not found" };
+  }
+
   const listId = await resolveDefaultListForSprint(spaceId, sprintId);
   return { listId };
 }
@@ -440,8 +449,8 @@ export async function getDefaultListForSprint(
 // ─── addTaskToSprint ──────────────────────────────────────────────────────────
 
 export async function addTaskToSprint(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   sprintId: string,
   taskId: string,
   storyPoints?: number
@@ -451,18 +460,21 @@ export async function addTaskToSprint(
     return { error: "Unauthorized" };
   }
 
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
+  const access = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "Task not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = access;
 
   const [targetTask] = await db
     .select({ id: task.id })
     .from(task)
     .where(
       and(
-        eq(task.id, taskId),
-        eq(task.workspaceId, workspaceId),
+        eq(task.id, ctx.taskId),
         notDeleted(),
         eq(task.isArchived, false)
       )
@@ -470,6 +482,12 @@ export async function addTaskToSprint(
     .limit(1);
   if (!targetTask) {
     return { error: "Task not found" };
+  }
+
+  // The sprint must live in the task's own project.
+  const sprintCtx = await resolveSprintContext(sprintId);
+  if (!sprintCtx || sprintCtx.spaceId !== ctx.spaceId) {
+    return { error: "Sprint not found" };
   }
 
   const existingRows = await db
@@ -494,7 +512,7 @@ export async function addTaskToSprint(
     addedAt: new Date(),
   });
 
-  revalidateSpace(workspaceId, spaceId);
+  revalidateSpace(ctx.workspaceId, ctx.spaceId);
 
   return { ok: true };
 }
@@ -502,8 +520,8 @@ export async function addTaskToSprint(
 // ─── removeTaskFromSprint ─────────────────────────────────────────────────────
 
 export async function removeTaskFromSprint(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   sprintId: string,
   taskId: string
 ): Promise<{ ok: true } | { error: string }> {
@@ -512,10 +530,11 @@ export async function removeTaskFromSprint(
     return { error: "Unauthorized" };
   }
 
-  const err = await requireFullAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
+  const access = await authorizeSprint(session.user.id, sprintId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, SPRINT_DENIED);
   }
+  const { ctx } = access;
 
   await db
     .delete(taskSprint)
@@ -523,7 +542,7 @@ export async function removeTaskFromSprint(
       and(eq(taskSprint.taskId, taskId), eq(taskSprint.sprintId, sprintId))
     );
 
-  revalidateSpace(workspaceId, spaceId);
+  revalidateSpace(ctx.workspaceId, ctx.spaceId);
 
   return { ok: true };
 }
@@ -531,8 +550,8 @@ export async function removeTaskFromSprint(
 // ─── updateStoryPoints ────────────────────────────────────────────────────────
 
 export async function updateStoryPoints(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   sprintId: string,
   taskId: string,
   storyPoints: number | null
@@ -542,9 +561,9 @@ export async function updateStoryPoints(
     return { error: "Unauthorized" };
   }
 
-  const err = await requireFullAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
+  const access = await authorizeSprint(session.user.id, sprintId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, SPRINT_DENIED);
   }
 
   const [row] = await db
@@ -572,8 +591,8 @@ export async function updateStoryPoints(
 // ─── markAllSprintTasksDone ───────────────────────────────────────────────────
 
 export async function markAllSprintTasksDone(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   sprintId: string
 ): Promise<{ affected: number } | { error: string }> {
@@ -582,9 +601,16 @@ export async function markAllSprintTasksDone(
     return { error: "Unauthorized" };
   }
 
-  const err = await requireFullAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
+  const access = await authorizeSprint(session.user.id, sprintId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, SPRINT_DENIED);
+  }
+  const { ctx } = access;
+
+  // The list supplying the "done" status must be in the sprint's own project.
+  const listCtx = await resolveListContext(listId);
+  if (!listCtx || listCtx.spaceId !== ctx.spaceId) {
+    return { error: "List not found" };
   }
 
   const [closedStatus] = await db
@@ -603,9 +629,11 @@ export async function markAllSprintTasksDone(
     .from(taskSprint)
     .innerJoin(task, eq(taskSprint.taskId, task.id))
     .innerJoin(listStatus, eq(task.statusId, listStatus.id))
+    .leftJoin(list, eq(task.listId, list.id))
     .where(
       and(
         eq(taskSprint.sprintId, sprintId),
+        eq(effectiveTaskSpaceId, ctx.spaceId),
         notDeleted(),
         eq(task.isArchived, false)
       )
@@ -635,7 +663,7 @@ export async function markAllSprintTasksDone(
     )
   );
 
-  revalidateList(workspaceId, spaceId, listId);
+  revalidateList(ctx.workspaceId, ctx.spaceId, listCtx.listId);
 
   return { affected: incompleteTasks.length };
 }
@@ -1225,8 +1253,11 @@ export async function bulkMoveTasksToSprint(
     return { error: "Cannot move tasks into a closed sprint" };
   }
 
+  // Only tasks that live in this project may join its sprint.
+  const allowed = new Set(await taskIdsInSpace(taskIds, spaceId));
+
   let moved = 0;
-  for (const taskId of taskIds) {
+  for (const taskId of taskIds.filter((id) => allowed.has(id))) {
     const existing = await db
       .select({ taskId: taskSprint.taskId, sprintId: taskSprint.sprintId })
       .from(taskSprint)
@@ -1273,8 +1304,8 @@ export async function bulkMoveTasksToSprint(
 // ─── bulkRemoveTasksFromSprint ────────────────────────────────────────────────
 
 export async function bulkRemoveTasksFromSprint(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   sprintId: string,
   taskIds: string[]
 ): Promise<{ ok: true; removed: number } | { error: string }> {
@@ -1283,10 +1314,11 @@ export async function bulkRemoveTasksFromSprint(
     return { error: "Unauthorized" };
   }
 
-  const err = await requireFullAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
+  const access = await authorizeSprint(session.user.id, sprintId, "full_access");
+  if (isDenied(access)) {
+    return deniedError(access, SPRINT_DENIED);
   }
+  const { ctx } = access;
 
   if (taskIds.length === 0) {
     return { ok: true, removed: 0 };
@@ -1301,7 +1333,7 @@ export async function bulkRemoveTasksFromSprint(
       )
     );
 
-  revalidateSpace(workspaceId, spaceId);
+  revalidateSpace(ctx.workspaceId, ctx.spaceId);
   return { ok: true, removed: taskIds.length };
 }
 

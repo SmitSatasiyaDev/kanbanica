@@ -38,13 +38,20 @@ import {
 } from "@/lib/notifications/create-bulk-notifications";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
+  checkSpaceAccess,
   getSpacePermission,
+  getWorkspaceMembership,
   hasPermissionLevel,
   requireEditAccess,
   requireViewAccess,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import {
+  authorizeList,
+  isDenied,
+  taskIdsInSpace,
+} from "@/lib/services/resource-context";
 import {
   effectiveTaskSpaceId,
   resolveTaskContext,
@@ -170,6 +177,15 @@ export async function getTaskDetail(
 export async function getWorkspaceMembers(workspaceId: string) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
+    return { error: "Unauthorized" };
+  }
+
+  // Only an ACTIVE member may list a workspace's members (names, emails, roles).
+  const membership = await getWorkspaceMembership(
+    session.user.id,
+    workspaceId
+  );
+  if (!membership) {
     return { error: "Unauthorized" };
   }
 
@@ -1589,27 +1605,22 @@ export async function getTaskLocation(
     return { error: "Unauthorized" };
   }
 
-  const [row] = await db
-    .select({
-      listId: task.listId,
-      taskSpaceId: task.spaceId,
-      listSpaceId: list.spaceId,
-    })
-    .from(task)
-    .leftJoin(list, eq(task.listId, list.id))
-    .where(
-      and(eq(task.id, taskId), eq(task.workspaceId, workspaceId), notDeleted())
-    )
-    .limit(1);
-
-  if (!row) {
+  // A missing task, a task of another workspace and a task the caller may not
+  // view all answer the same, so ids cannot be probed.
+  const ctx = await resolveTaskContext(taskId);
+  if (
+    !ctx ||
+    ctx.workspaceId !== workspaceId ||
+    (await checkSpaceAccess(
+      session.user.id,
+      ctx.workspaceId,
+      ctx.spaceId,
+      "view"
+    )) !== "ok"
+  ) {
     return { error: "Task not found" };
   }
-  const spaceId = row.listSpaceId ?? row.taskSpaceId;
-  if (!spaceId) {
-    return { error: "Task has no space association" };
-  }
-  return { spaceId, listId: row.listId };
+  return { spaceId: ctx.spaceId, listId: ctx.listId };
 }
 
 // ─── Get archived tasks for list ──────────────────────────────────────────────
@@ -1633,8 +1644,15 @@ export async function reorderTasksById(
     return permErr;
   }
 
+  // Ids outside this space are skipped; the rest keep the position they have in
+  // the caller's array.
+  const allowed = new Set(await taskIdsInSpace(taskIds, spaceId));
+
   await db.transaction(async (tx) => {
     for (let i = 0; i < taskIds.length; i++) {
+      if (!allowed.has(taskIds[i])) {
+        continue;
+      }
       await tx
         .update(task)
         .set({ orderIndex: (i + 1) * 1000, updatedAt: new Date() })
@@ -1646,8 +1664,8 @@ export async function reorderTasksById(
 }
 
 export async function reorderTasksInStatus(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   taskIds: string[] // full ordered list of task IDs in the group
 ): Promise<{ ok: true } | { error: string }> {
@@ -1656,21 +1674,20 @@ export async function reorderTasksInStatus(
     return { error: "Unauthorized" };
   }
 
-  const permErr = await requireEditAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permErr) {
-    return permErr;
+  // The list decides where this happens; the caller's workspace / space are
+  // ignored.
+  const access = await authorizeList(session.user.id, listId, "edit");
+  if (isDenied(access)) {
+    return { error: "Forbidden" };
   }
+  const { ctx } = access;
 
   await db.transaction(async (tx) => {
     for (let i = 0; i < taskIds.length; i++) {
       await tx
         .update(task)
         .set({ orderIndex: (i + 1) * 1000, updatedAt: new Date() })
-        .where(and(eq(task.id, taskIds[i]), eq(task.listId, listId)));
+        .where(and(eq(task.id, taskIds[i]), eq(task.listId, ctx.listId)));
     }
   });
 
@@ -1678,8 +1695,8 @@ export async function reorderTasksInStatus(
 }
 
 export async function getArchivedTasksForList(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string
 ): Promise<
   | { tasks: { id: string; title: string; seqNumber: number }[] }
@@ -1690,13 +1707,11 @@ export async function getArchivedTasksForList(
     return { error: "Unauthorized" };
   }
 
-  const permErr = await requireViewAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permErr) {
-    return permErr;
+  // The list decides where this happens; the caller's workspace / space are
+  // ignored.
+  const access = await authorizeList(session.user.id, listId, "view");
+  if (isDenied(access)) {
+    return { error: "Forbidden" };
   }
 
   const tasks = await db
@@ -1704,7 +1719,7 @@ export async function getArchivedTasksForList(
     .from(task)
     .where(
       and(
-        eq(task.listId, listId),
+        eq(task.listId, access.ctx.listId),
         eq(task.isArchived, true),
         isNull(task.parentTaskId),
         notDeleted()

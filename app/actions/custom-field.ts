@@ -14,10 +14,17 @@ import { db } from "@/lib/db";
 import {
   getSpacePermission,
   getWorkspaceMembership,
-  requireEditAccess,
   requireViewAccess,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import {
+  authorizeTask,
+  deniedError,
+  isDenied,
+  resolveListContext,
+  taskIdsInSpace,
+} from "@/lib/services/resource-context";
+import type { TaskContext } from "@/lib/services/task-context";
 
 export type CustomFieldRow = typeof customFieldDefinition.$inferSelect;
 
@@ -59,6 +66,21 @@ async function requireFieldAdmin(
     };
   }
   return null;
+}
+
+// A list id the caller sends is only usable when the list really lives in the
+// project and workspace the caller names; otherwise it could scope definitions
+// or reads to another tenant's list.
+async function listInSpace(
+  workspaceId: string,
+  spaceId: string | null | undefined,
+  listId: string
+): Promise<boolean> {
+  if (!spaceId) {
+    return false;
+  }
+  const ctx = await resolveListContext(listId);
+  return ctx?.spaceId === spaceId && ctx.workspaceId === workspaceId;
 }
 
 function slugify(name: string): string {
@@ -182,6 +204,10 @@ export async function getCustomFieldDefinitions(
     }
   }
 
+  if (listId && !(await listInSpace(workspaceId, spaceId, listId))) {
+    return { error: "List not found" };
+  }
+
   const fields = await queryFieldDefinitions(
     workspaceId,
     spaceId ?? null,
@@ -223,6 +249,9 @@ export async function createCustomFieldDefinition(
 
   if (listId && !spaceId) {
     return { error: "A list-scoped field must specify its space" };
+  }
+  if (listId && !(await listInSpace(workspaceId, spaceId, listId))) {
+    return { error: "List not found" };
   }
 
   const name = data.name.trim();
@@ -582,7 +611,10 @@ export async function reorderCustomFieldDefinitions(
           .where(
             and(
               eq(customFieldDefinition.id, id),
-              eq(customFieldDefinition.workspaceId, workspaceId)
+              eq(customFieldDefinition.workspaceId, workspaceId),
+              spaceId
+                ? eq(customFieldDefinition.spaceId, spaceId)
+                : isNull(customFieldDefinition.spaceId)
             )
           )
       )
@@ -625,16 +657,24 @@ export async function getCustomFieldsForTasks(
     return permErr;
   }
 
+  if (listId && !(await listInSpace(workspaceId, spaceId, listId))) {
+    return { error: "Forbidden" };
+  }
+
   const fields = await queryFieldDefinitions(workspaceId, spaceId, listId);
 
+  // Only tasks that really live in this project get values; ids from other
+  // projects or workspaces are dropped.
+  const allowed = await taskIdsInSpace(taskIds, spaceId);
+
   const valuesByTask: Record<string, Record<string, unknown>> = {};
-  for (const taskId of taskIds) {
+  for (const taskId of allowed) {
     valuesByTask[taskId] = Object.fromEntries(
       fields.map((f) => [f.id, f.defaultValue ?? null])
     );
   }
 
-  if (taskIds.length > 0 && fields.length > 0) {
+  if (allowed.length > 0 && fields.length > 0) {
     const rows = await db
       .select({
         taskId: customFieldValue.taskId,
@@ -642,7 +682,15 @@ export async function getCustomFieldsForTasks(
         value: customFieldValue.value,
       })
       .from(customFieldValue)
-      .where(inArray(customFieldValue.taskId, taskIds));
+      .where(
+        and(
+          inArray(customFieldValue.taskId, allowed),
+          inArray(
+            customFieldValue.fieldId,
+            fields.map((f) => f.id)
+          )
+        )
+      );
     for (const row of rows) {
       valuesByTask[row.taskId] ??= {};
       valuesByTask[row.taskId][row.fieldId] = row.value;
@@ -652,9 +700,35 @@ export async function getCustomFieldsForTasks(
   return { fields, valuesByTask };
 }
 
+// The field must live in the task's workspace and apply to the task's real
+// project and list (same scope union as queryFieldDefinitions).
+async function findApplicableField(
+  ctx: TaskContext,
+  fieldId: string
+): Promise<CustomFieldRow | null> {
+  const [field] = await db
+    .select()
+    .from(customFieldDefinition)
+    .where(
+      and(
+        eq(customFieldDefinition.id, fieldId),
+        eq(customFieldDefinition.workspaceId, ctx.workspaceId)
+      )
+    )
+    .limit(1);
+  if (!field) {
+    return null;
+  }
+  const spaceApplies = field.spaceId === null || field.spaceId === ctx.spaceId;
+  const listApplies = field.listId === null || field.listId === ctx.listId;
+  return spaceApplies && listApplies ? field : null;
+}
+
+// The workspace / space ids are kept for API compatibility but ignored: the
+// task row decides where the value lives.
 export async function setCustomFieldValue(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   taskId: string,
   fieldId: string,
   value: unknown
@@ -664,25 +738,16 @@ export async function setCustomFieldValue(
     return { error: "Unauthorized" };
   }
 
-  const permErr = await requireEditAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permErr) {
-    return permErr;
+  const authz = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Task not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
-  const [field] = await db
-    .select()
-    .from(customFieldDefinition)
-    .where(
-      and(
-        eq(customFieldDefinition.id, fieldId),
-        eq(customFieldDefinition.workspaceId, workspaceId)
-      )
-    )
-    .limit(1);
+  const field = await findApplicableField(ctx, fieldId);
   if (!field) {
     return { error: "Field not found" };
   }
@@ -693,31 +758,40 @@ export async function setCustomFieldValue(
     return { error: `${field.name} is required` };
   }
 
-  const result = await validateCustomFieldValue(field, workspaceId, value);
+  const result = await validateCustomFieldValue(
+    field,
+    ctx.workspaceId,
+    value
+  );
   if ("error" in result) {
     return result;
   }
 
   await db
     .insert(customFieldValue)
-    .values({ taskId, fieldId, value: result.value })
+    .values({ taskId: ctx.taskId, fieldId, value: result.value })
     .onConflictDoUpdate({
       target: [customFieldValue.taskId, customFieldValue.fieldId],
       set: { value: result.value, updatedAt: new Date() },
     });
 
-  await writeActivityLog(taskId, session.user.id, "custom_field_value_set", {
-    fieldId,
-    fieldName: field.name,
-  });
+  await writeActivityLog(
+    ctx.taskId,
+    session.user.id,
+    "custom_field_value_set",
+    {
+      fieldId,
+      fieldName: field.name,
+    }
+  );
 
-  revalidate(workspaceId, spaceId, taskId);
+  revalidate(ctx.workspaceId, ctx.spaceId, ctx.taskId);
   return { ok: true };
 }
 
 export async function deleteCustomFieldValue(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   taskId: string,
   fieldId: string
 ): Promise<{ ok: true } | { error: string }> {
@@ -726,29 +800,20 @@ export async function deleteCustomFieldValue(
     return { error: "Unauthorized" };
   }
 
-  const permErr = await requireEditAccess(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permErr) {
-    return permErr;
+  const authz = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(authz)) {
+    return deniedError(authz, {
+      notFound: "Task not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = authz;
 
-  const [field] = await db
-    .select({
-      name: customFieldDefinition.name,
-      required: customFieldDefinition.required,
-    })
-    .from(customFieldDefinition)
-    .where(
-      and(
-        eq(customFieldDefinition.id, fieldId),
-        eq(customFieldDefinition.workspaceId, workspaceId)
-      )
-    )
-    .limit(1);
-  if (field?.required) {
+  const field = await findApplicableField(ctx, fieldId);
+  if (!field) {
+    return { error: "Field not found" };
+  }
+  if (field.required) {
     return { error: `${field.name} is required and cannot be cleared` };
   }
 
@@ -756,21 +821,21 @@ export async function deleteCustomFieldValue(
     .delete(customFieldValue)
     .where(
       and(
-        eq(customFieldValue.taskId, taskId),
+        eq(customFieldValue.taskId, ctx.taskId),
         eq(customFieldValue.fieldId, fieldId)
       )
     );
 
   await writeActivityLog(
-    taskId,
+    ctx.taskId,
     session.user.id,
     "custom_field_value_cleared",
     {
       fieldId,
-      fieldName: field?.name,
+      fieldName: field.name,
     }
   );
 
-  revalidate(workspaceId, spaceId, taskId);
+  revalidate(ctx.workspaceId, ctx.spaceId, ctx.taskId);
   return { ok: true };
 }

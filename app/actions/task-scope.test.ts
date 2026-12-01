@@ -34,7 +34,7 @@ vi.mock("@/lib/storage", () => ({
   storage: { url: vi.fn(), delete: vi.fn() },
 }));
 vi.mock("@/lib/workspace-limits", () => ({ requireTaskCapacity: vi.fn() }));
-vi.mock("@/app/actions/space", () => ({
+vi.mock("@/lib/space-recipients", () => ({
   spaceRecipientUserIds: vi.fn(async () => []),
 }));
 vi.mock("@/lib/notifications/create-notification", () => ({

@@ -3,19 +3,13 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, count, eq, ne } from "drizzle-orm";
 import { headers } from "next/headers";
-import {
-  list,
-  listStatus,
-  space,
-  spaceMember,
-  task,
-  workspaceMember,
-} from "@/db/schema";
+import { list, listStatus, space, spaceMember, task } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
-import { getWorkspaceMembership } from "@/lib/permissions";
+import { getWorkspaceMembership, spaceInWorkspace } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { deleteStorageForTasks } from "@/lib/trash";
 
 type SpacePermission = "FULL_ACCESS" | "EDIT" | "VIEW";
@@ -40,59 +34,6 @@ function actorNameFrom(session: {
   user: { name?: string | null; email?: string | null };
 }): string {
   return session.user.name ?? session.user.email ?? "Someone";
-}
-
-/**
- * Everyone who can ACCESS a Space — recipients for project-wide events (archive /
- * restore). Mirrors `getAccessibleSpaceIds`: owners/admins always, workspace members
- * for public spaces, and explicit `space_member` rows (guests + private-space members).
- * NOTE: public spaces usually have no explicit `space_member` rows, so we must derive
- * recipients from workspace membership, not just the `space_member` table.
- */
-export async function spaceRecipientUserIds(
-  workspaceId: string,
-  spaceId: string
-): Promise<string[]> {
-  const [sp] = await db
-    .select({ isPrivate: space.isPrivate })
-    .from(space)
-    .where(eq(space.id, spaceId))
-    .limit(1);
-  const isPrivate = sp?.isPrivate ?? false;
-
-  const [members, explicit] = await Promise.all([
-    db
-      .select({ userId: workspaceMember.userId, role: workspaceMember.role })
-      .from(workspaceMember)
-      .where(
-        and(
-          eq(workspaceMember.workspaceId, workspaceId),
-          eq(workspaceMember.status, "ACTIVE")
-        )
-      ),
-    db
-      .select({ userId: spaceMember.userId })
-      .from(spaceMember)
-      .where(eq(spaceMember.spaceId, spaceId)),
-  ]);
-
-  const explicitIds = new Set(
-    explicit.map((r) => r.userId).filter((id): id is string => id !== null)
-  );
-  const ids = new Set<string>();
-  for (const m of members) {
-    if (!m.userId) {
-      continue;
-    }
-    if (m.role === "OWNER" || m.role === "ADMIN") {
-      ids.add(m.userId);
-    } else if (m.role === "MEMBER" && !isPrivate) {
-      ids.add(m.userId);
-    } else if (explicitIds.has(m.userId)) {
-      ids.add(m.userId); // guest / private-space member
-    }
-  }
-  return [...ids];
 }
 
 async function requireWorkspaceAdmin(userId: string, workspaceId: string) {
@@ -285,6 +226,9 @@ export async function archiveSpace(
   if (!admin) {
     return { error: "Only Admin and Owner can archive Spaces" };
   }
+  if (!(await spaceInWorkspace(spaceId, workspaceId))) {
+    return { error: "Project not found" };
+  }
 
   await db
     .update(space)
@@ -321,6 +265,9 @@ export async function unarchiveSpace(
   const admin = await requireWorkspaceAdmin(session.user.id, workspaceId);
   if (!admin) {
     return { error: "Only Admin and Owner can unarchive Spaces" };
+  }
+  if (!(await spaceInWorkspace(spaceId, workspaceId))) {
+    return { error: "Project not found" };
   }
 
   await db
@@ -399,6 +346,9 @@ export async function addSpaceMember(
   if (!admin) {
     return { error: "Only Admin and Owner can manage space members" };
   }
+  if (!(await spaceInWorkspace(spaceId, workspaceId))) {
+    return { error: "Project not found" };
+  }
 
   // Validate that the target user is a workspace member
   const targetMembership = await getWorkspaceMembership(userId, workspaceId);
@@ -449,10 +399,19 @@ export async function changeSpaceMemberPermission(
   if (!admin) {
     return { error: "Only Admin and Owner can manage space members" };
   }
+  if (!(await spaceInWorkspace(spaceId, workspaceId))) {
+    return { error: "Project not found" };
+  }
+
+  // The target must be an ACTIVE workspace member: a removed or pending
+  // user's leftover space_member row must not be changed.
+  const targetMembership = await getWorkspaceMembership(userId, workspaceId);
+  if (!targetMembership) {
+    return { error: "User is not a workspace member" };
+  }
 
   // Guests cannot be assigned full_access
-  const targetMembership = await getWorkspaceMembership(userId, workspaceId);
-  if (targetMembership?.role === "GUEST" && permission === "FULL_ACCESS") {
+  if (targetMembership.role === "GUEST" && permission === "FULL_ACCESS") {
     return { error: "Guests cannot be granted Full Access" };
   }
 
@@ -490,6 +449,9 @@ export async function removeSpaceMember(
   const admin = await requireWorkspaceAdmin(session.user.id, workspaceId);
   if (!admin) {
     return { error: "Only Admin and Owner can manage space members" };
+  }
+  if (!(await spaceInWorkspace(spaceId, workspaceId))) {
+    return { error: "Project not found" };
   }
 
   await db

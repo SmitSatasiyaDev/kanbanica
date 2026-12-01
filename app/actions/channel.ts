@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, desc, eq, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
   channel,
@@ -16,6 +16,7 @@ import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { resolveChannelContext } from "@/lib/services/resource-context";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -33,6 +34,13 @@ async function requireWorkspaceMember(userId: string, workspaceId: string) {
     return null;
   }
   return membership;
+}
+
+// The channel id comes from the client: it must belong to the workspace the
+// caller was just checked against.
+async function channelInWorkspace(channelId: string, workspaceId: string) {
+  const ch = await resolveChannelContext(channelId);
+  return !!ch && ch.workspaceId === workspaceId;
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -257,6 +265,10 @@ export async function getChannelMembers(
     return { error: "Unauthorized" };
   }
 
+  if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
+  }
+
   const rows = await db
     .select({
       userId: channelMember.userId,
@@ -358,6 +370,10 @@ export async function removeChannelMember(
     return { error: "Unauthorized" };
   }
 
+  if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
+  }
+
   await db
     .delete(channelMember)
     .where(
@@ -387,6 +403,10 @@ export async function getChannelMessages(
   const membership = await requireWorkspaceMember(sessionUser.id, workspaceId);
   if (!membership) {
     return { error: "Unauthorized" };
+  }
+
+  if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
   }
 
   const PAGE_SIZE = 50;
@@ -421,7 +441,6 @@ export async function getChannelMessages(
   const attachmentMap = new Map<string, ChannelMessageInfo["attachments"]>();
 
   if (messageIds.length > 0) {
-    const { inArray } = await import("drizzle-orm");
     const attachments = await db
       .select({
         id: channelMessageAttachment.id,
@@ -484,6 +503,10 @@ export async function sendChannelMessage(
     return { error: "Unauthorized" };
   }
 
+  if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
+  }
+
   const trimmed = content.trim();
   if (!trimmed && (!attachmentIds || attachmentIds.length === 0)) {
     return { error: "Message cannot be empty" };
@@ -502,17 +525,37 @@ export async function sendChannelMessage(
     updatedAt: now,
   });
 
-  // Link pre-uploaded attachments to this message
+  // Link pre-uploaded attachments to this message: only the caller's own,
+  // still-unsent uploads.
   if (attachmentIds && attachmentIds.length > 0) {
-    const { inArray } = await import("drizzle-orm");
     await db
       .update(channelMessageAttachment)
       .set({ messageId })
-      .where(inArray(channelMessageAttachment.id, attachmentIds));
+      .where(
+        and(
+          inArray(channelMessageAttachment.id, attachmentIds),
+          eq(channelMessageAttachment.uploadedBy, sessionUser.id),
+          eq(channelMessageAttachment.messageId, "pending")
+        )
+      );
   }
 
-  // Send mention notifications
-  if (mentionedUserIds && mentionedUserIds.length > 0) {
+  // Send mention notifications, only to ACTIVE members of this workspace
+  const mentionedMembers =
+    mentionedUserIds && mentionedUserIds.length > 0
+      ? await db
+          .select({ userId: workspaceMember.userId })
+          .from(workspaceMember)
+          .where(
+            and(
+              eq(workspaceMember.workspaceId, workspaceId),
+              eq(workspaceMember.status, "ACTIVE"),
+              inArray(workspaceMember.userId, mentionedUserIds)
+            )
+          )
+      : [];
+
+  if (mentionedMembers.length > 0) {
     const [ch] = await db
       .select({ name: channel.name })
       .from(channel)
@@ -524,7 +567,9 @@ export async function sendChannelMessage(
     void createNotifications({
       workspaceId,
       actorId: sessionUser.id,
-      recipientIds: mentionedUserIds,
+      recipientIds: mentionedMembers.flatMap((m) =>
+        m.userId ? [m.userId] : []
+      ),
       triggerType: "mention_comment",
       entityType: "COMMENT",
       entityId: messageId,
@@ -551,6 +596,10 @@ export async function deleteChannelMessage(
   const membership = await requireWorkspaceMember(sessionUser.id, workspaceId);
   if (!membership) {
     return { error: "Unauthorized" };
+  }
+
+  if (!(await channelInWorkspace(channelId, workspaceId))) {
+    return { error: "Channel not found" };
   }
 
   const [msg] = await db

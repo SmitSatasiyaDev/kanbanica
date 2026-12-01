@@ -36,7 +36,7 @@ vi.mock("@/lib/storage", () => ({
 vi.mock("@/lib/workspace-limits", () => ({
   requireTaskCapacity: h.requireTaskCapacity,
 }));
-vi.mock("@/app/actions/space", () => ({
+vi.mock("@/lib/space-recipients", () => ({
   spaceRecipientUserIds: h.spaceRecipients,
 }));
 vi.mock("@/lib/permissions", () => ({

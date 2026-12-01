@@ -1,32 +1,39 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
-import { task, taskDependency } from "@/db/schema";
+import { list, task, taskDependency } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import {
   canAccessSpace,
-  getSpacePermission,
-  hasPermissionLevel,
+  checkSpaceAccess,
+  getAccessibleSpaceIds,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import {
+  authorizeDependency,
+  authorizeTask,
+  deniedError,
+  isDenied,
+} from "@/lib/services/resource-context";
+import {
+  effectiveTaskSpaceId,
+  resolveTaskContext,
+  type TaskContext,
+  taskRevalidatePaths,
+} from "@/lib/services/task-context";
 import { notDeleted } from "@/lib/task-visibility";
 
-// `taskId` lets an open task detail view skip refetching for other tasks.
-function revalidateList(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
-  taskId?: string
-) {
-  void refreshWorkspace(
-    workspaceId,
-    [`/${workspaceId}/${spaceId}/list/${listId}`],
-    { taskId }
-  );
+// `taskId` lets an open task detail view skip refetching for other tasks. The
+// location comes from the task's own context, and the refresh also runs for
+// tasks that have no list.
+function revalidateTask(ctx: TaskContext) {
+  void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+    taskId: ctx.taskId,
+  });
 }
 
 // DFS cycle detection: returns true if adding taskId -> dependsOnTaskId would create a cycle
@@ -58,9 +65,9 @@ async function wouldCreateCycle(
 }
 
 export async function addDependency(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   taskId: string,
   dependsOnTaskId: string
 ): Promise<{ dependencyId: string } | { error: string }> {
@@ -69,29 +76,38 @@ export async function addDependency(
     return { error: "Unauthorized" };
   }
 
-  const permission = await getSpacePermission(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permission === null || !hasPermissionLevel(permission, "edit")) {
-    return { error: "Forbidden" };
+  // The task decides where this happens; the caller's workspace / space / list
+  // are ignored.
+  const access = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "Task not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = access;
 
   if (taskId === dependsOnTaskId) {
     return { error: "A task cannot depend on itself" };
   }
 
-  // Verify the dependency target exists and is in the same workspace
-  const [target] = await db
-    .select({ id: task.id, workspaceId: task.workspaceId, title: task.title })
-    .from(task)
-    .where(and(eq(task.id, dependsOnTaskId), notDeleted()))
-    .limit(1);
-  if (!target) {
+  // The target must exist and be visible to the caller (its title goes into
+  // the activity log). Visibility is checked before the workspace match, so a
+  // task the caller cannot see reads as "not found" whichever workspace it is
+  // in and the error does not reveal that it exists.
+  const target = await resolveTaskContext(dependsOnTaskId);
+  if (
+    !target ||
+    (await checkSpaceAccess(
+      session.user.id,
+      target.workspaceId,
+      target.spaceId,
+      "view"
+    )) !== "ok"
+  ) {
     return { error: "Target task not found" };
   }
-  if (target.workspaceId !== workspaceId) {
+  if (target.workspaceId !== ctx.workspaceId) {
     return { error: "Cross-workspace dependencies are not allowed" };
   }
 
@@ -126,34 +142,40 @@ export async function addDependency(
   });
 
   // `depends_on_task_title` is what describeEvent() renders; keep the id too.
-  await writeActivityLog(taskId, session.user.id, "dependency_added", {
+  await writeActivityLog(ctx.taskId, session.user.id, "dependency_added", {
     dependsOnTaskId,
     depends_on_task_title: target.title,
   });
-  revalidateList(workspaceId, spaceId, listId, taskId);
+  revalidateTask(ctx);
   return { dependencyId: depId };
 }
 
 export async function removeDependency(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   dependencyId: string,
-  taskId: string
+  _taskId: string
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     return { error: "Unauthorized" };
   }
 
-  const permission = await getSpacePermission(
+  // The dependency's own task decides where this happens; the caller's
+  // workspace / space / list / task ids are ignored.
+  const access = await authorizeDependency(
     session.user.id,
-    workspaceId,
-    spaceId
+    dependencyId,
+    "edit"
   );
-  if (permission === null || !hasPermissionLevel(permission, "edit")) {
-    return { error: "Forbidden" };
+  if (isDenied(access)) {
+    return deniedError(access, {
+      notFound: "Dependency not found",
+      forbidden: "Forbidden",
+    });
   }
+  const { ctx } = access;
 
   const [dep] = await db
     .select({
@@ -162,16 +184,18 @@ export async function removeDependency(
     })
     .from(taskDependency)
     .leftJoin(task, eq(task.id, taskDependency.dependsOnTaskId))
-    .where(eq(taskDependency.id, dependencyId))
+    .where(eq(taskDependency.id, ctx.dependencyId))
     .limit(1);
 
-  await db.delete(taskDependency).where(eq(taskDependency.id, dependencyId));
+  await db
+    .delete(taskDependency)
+    .where(eq(taskDependency.id, ctx.dependencyId));
 
-  await writeActivityLog(taskId, session.user.id, "dependency_removed", {
+  await writeActivityLog(ctx.taskId, session.user.id, "dependency_removed", {
     dependsOnTaskId: dep?.dependsOnTaskId,
     depends_on_task_title: dep?.title ?? undefined,
   });
-  revalidateList(workspaceId, spaceId, listId, taskId);
+  revalidateTask(ctx);
   return { ok: true };
 }
 
@@ -205,16 +229,25 @@ export async function searchTasksForDependency(
     listId: task.listId,
   };
 
+  // Only tasks in projects the caller can reach (a guest or member sees no
+  // private project they were not added to).
+  const accessibleSpaceIds = await getAccessibleSpaceIds(
+    session.user.id,
+    workspaceId
+  );
+
   // Empty query → offer the most recently updated tasks as a quick-pick list,
   // so a dependency can be added without typing.
   if (query.trim().length < 2) {
     const recent = await db
       .select(select)
       .from(task)
+      .leftJoin(list, eq(task.listId, list.id))
       .where(
         and(
           eq(task.workspaceId, workspaceId),
           eq(task.isArchived, false),
+          inArray(effectiveTaskSpaceId, accessibleSpaceIds),
           notDeleted()
         )
       )
@@ -226,10 +259,12 @@ export async function searchTasksForDependency(
   const results = await db
     .select(select)
     .from(task)
+    .leftJoin(list, eq(task.listId, list.id))
     .where(
       and(
         eq(task.workspaceId, workspaceId),
         eq(task.isArchived, false),
+        inArray(effectiveTaskSpaceId, accessibleSpaceIds),
         notDeleted()
       )
     )
