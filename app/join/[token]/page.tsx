@@ -37,8 +37,9 @@ export default async function JoinPage({
   if (!session) {
     // Cookies can't be set during a Server Component render, so hand off to a
     // route handler that stashes the token and redirects to /login. After the
-    // visitor signs in (any method) `/post-auth` reads the cookie and joins
-    // them — no need to click the invite link a second time.
+    // visitor signs in (any method) `/post-auth` reads the cookie and sends
+    // them back here via `/api/join/consume`, which only clears the cookie and
+    // redirects: they still confirm with an explicit Join or Cancel.
     redirect(`/api/join/${encodeURIComponent(token)}`);
   }
 

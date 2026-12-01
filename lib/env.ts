@@ -47,17 +47,21 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: optionalString,
   // Self-hosted bootstrap: when set to "true", the very first user to sign up
   // becomes the platform (Orbit) admin, so no manual CLI step is needed.
+  // This still works on an invite-only instance, because an empty instance may
+  // create its first user.
   // EXPLICIT OPT-IN — default false. Self-hosters set AUTO_PROMOTE_FIRST_ADMIN=true;
   // hosted SaaS leaves it unset and provisions admins with `pnpm create:admin`.
   AUTO_PROMOTE_FIRST_ADMIN: z.preprocess(
     (v) => v === "true" || v === "1",
     z.boolean()
   ),
-  // Self-serve email+password registration. EXPLICIT OPT-IN — default false.
-  // Kanbanica is invite-based, so leaving this unset keeps a deployment closed:
-  // password sign-IN still works for anyone who has a password, but nobody can
-  // create an account from the login page. Self-hosters set
-  // ALLOW_PASSWORD_SIGNUP=true to allow open registration.
+  // Open registration. EXPLICIT OPT-IN — default false.
+  // Kanbanica is invite-based: leaving this unset (and the Orbit switch unset
+  // or off) makes the instance invite-only for every method. A new account,
+  // by password, magic link, sign-in code or Google, then needs a workspace
+  // invitation or an invite link. Existing users can always sign in.
+  // Self-hosters set ALLOW_PASSWORD_SIGNUP=true to turn registration on for
+  // every method, not just password.
   ALLOW_PASSWORD_SIGNUP: z.preprocess(
     (v) => v === "true" || v === "1",
     z.boolean()

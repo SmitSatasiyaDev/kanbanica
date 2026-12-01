@@ -204,6 +204,18 @@ export function DeleteAccountForm({ email }: { email: string }) {
             />
           </label>
           <ActionMessage state={state} />
+          {state.reauthRequired && (
+            <Button
+              onClick={async () => {
+                await authClient.signOut();
+                window.location.assign("/login");
+              }}
+              type="button"
+              variant="outline"
+            >
+              Sign in again
+            </Button>
+          )}
           <Button disabled={pending} type="submit" variant="destructive">
             {pending ? "Deleting..." : "Delete my account"}
           </Button>

@@ -26,22 +26,24 @@ export default async function PostAuthPage() {
   }
 
   // First-time users (no display name) set one before any invite is
-  // auto-accepted / link join is consumed; the form returns here afterwards.
+  // activated or a join link is continued; the form returns here afterwards.
   if (!(await userHasDisplayName(session.user.id))) {
     redirect(completeProfileUrl("/post-auth"));
   }
 
-  // Auto-accept any invitations addressed to this user's email so invited users
-  // (e.g. signing in with Google, no SMTP configured) are joined without needing
-  // the invite email/link. Must run before the membership lookup below so a
+  // Activate pending email invitations for this user, but only when the email
+  // on the user row (read from the DB) is verified: a verified address proves
+  // the invite is theirs. Unverified accounts must accept through the invite
+  // link instead. Must run before the membership lookup below so a
   // freshly-activated workspace is picked up for the redirect.
   await activatePendingInvites();
 
   // Continue a shared-invite-link join that started while logged out: the token
   // was stashed in a cookie at `/join/[token]` and survives the auth round-trip
-  // (incl. Google OAuth). The actual join + cookie-clear happens in a route
-  // handler (cookies can't be mutated during a page render); it redirects to the
-  // workspace on success, or back here (cookie cleared) to fall through on error.
+  // (incl. Google OAuth). This never joins automatically: the route handler
+  // (cookies can't be mutated during a page render) clears the cookie and
+  // redirects to `/join/<token>`, where the user clicks Join or Cancel
+  // explicitly. With no valid token it redirects back here to fall through.
   if (await readPendingJoin()) {
     redirect("/api/join/consume");
   }

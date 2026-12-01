@@ -133,7 +133,7 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | `NODE_ENV` | — | `development` | Set to `production` in prod (compose/images already do). |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. Unset in dev → emails logged to console. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | — | Optional Google OAuth login. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority but needs a restart to activate. |
-| `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Allow visitors to register at `/signup` with email + password. Off = invite-only. |
+| `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Allow visitors to register at `/signup` with email + password. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. |
 | `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Auto-promote the first user to sign in to platform admin instead of using the `/setup` wizard — see [§5 Create your first admin](#5-create-your-first-admin). |
 | `EMAIL_WEBHOOK_SECRET` | optional | — | Auth for the SMTP provider delivery webhook. |
 | `CLIENT_IP_HEADER` | optional | — | Header your reverse proxy overwrites with the client IP (e.g. `x-real-ip`); the auth rate limiter reads the IP from it. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
@@ -222,6 +222,10 @@ Kanbanica ships three login methods. They all create the same session and the sa
 | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | both are set |
 | **Email + password** | nothing | sign-**in** always; sign-**up** needs `ALLOW_PASSWORD_SIGNUP=true` |
 
+"Who can create an account" follows the same switch. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. On = open registration by every method.
+
+Magic links and sign-in codes expire after 10 minutes.
+
 > **Production auth rule:** if `NODE_ENV=production` and **none** of SMTP, Google OAuth,
 > or `ALLOW_PASSWORD_SIGNUP=true` is configured, the app refuses to start — otherwise
 > nobody could obtain an account. Each screen only renders the methods you configured,
@@ -230,7 +234,8 @@ Kanbanica ships three login methods. They all create the same session and the sa
 #### Signup behaviour depends on SMTP
 
 This surprises people, so it's worth stating plainly. **Configuring SMTP turns on email
-verification for password signups.**
+verification for password signups.** The switch-over happens without a restart: the next
+signup after you save SMTP settings gets the verification email.
 
 | SMTP | What happens at `/signup` |
 |------|---------------------------|
@@ -245,6 +250,10 @@ Two consequences of the SMTP-configured path worth knowing:
   flips that bit.
 - Duplicate signups return a generic response instead of "user already exists", so the
   signup form doesn't leak which emails are registered.
+
+Invitations are auto-accepted at sign-in only for a verified email. An unverified password
+account (for example, one created while SMTP is off) joins through the workspace invite link
+instead.
 
 Password rules: **8–128 characters**, enforced server-side. `/forgot-password` only exists
 when SMTP is configured — without a mail path the reset link could never be delivered.
@@ -567,6 +576,8 @@ If you deploy a Compose stack, check that your platform keeps volume names stabl
 | New password signups can't log in ("Email not verified") | Expected once SMTP is set — they must click the verification link. See [Authentication](#authentication). |
 | Password user gets "account not linked" on Google sign-in | Their email isn't verified yet. Verification is what allows linking Google to an existing account. |
 | `/signup` returns 404 | `ALLOW_PASSWORD_SIGNUP` is not `true`. The instance is invite-only by design. |
+| New user sees "You need an invitation to create an account here" | Expected while password sign-up is off (invite-only). Invite their email from Workspace Settings → Members, or share the workspace invite link, then have them sign in again. |
+| "Sign in again" when deleting an account | Account deletion needs a sign-in within the last 10 minutes. |
 | `/api/health` returns 503 | App can't reach Postgres — check `DATABASE_URL` host is `postgres` and the DB is healthy (`docker compose ps`). |
 | Real-time updates lag or don't appear | Reverse proxy is buffering `/api/me/notifications/stream` (see step 6), or you're running multiple app instances (step 9). |
 | Uploaded files disappear after redeploy (new uploads work, old ones 404) | No persistent volume at `/app/uploads` (image-URL deploys on Dokploy/Coolify/etc. get none), or the platform created a new empty one. Add the mount — see [Persistent storage](#persistent-storage-uploads) — or switch to S3/R2. Check the boot log for `[entrypoint] WARNING: /app/uploads is not a mounted volume`. |

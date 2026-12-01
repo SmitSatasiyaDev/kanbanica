@@ -30,13 +30,69 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+### Upgrade notes
+- **Check admin emails before upgrading.** Run
+  `select email from "user" where email <> lower(email);`. Under invite-only, an
+  account stored with a mixed-case email can no longer sign in by magic link or
+  Google, because it is treated as a new user. Lowercase those emails first.
+- **Invite-only sign-up.** With the Orbit password sign-up switch off (the default),
+  a new account by any method (password, magic link, sign-in code or Google) needs
+  an invitation: a workspace invite for that email, or an active invite link.
+  Existing users always sign in. On instances with
+  `NEXT_PUBLIC_SHOW_LANDING_PAGE=true`, new visitors who click "Get Started Free"
+  now see the "You need an invitation" message. To keep open registration, turn the
+  switch on in **Orbit → Settings → Authentication**. Setting `ALLOW_PASSWORD_SIGNUP=true`
+  also works, but only while the switch has never been saved; a saved switch wins.
+- **Magic links expire after 10 minutes and are stored hashed.** Links issued
+  before the upgrade stop working, together with their fallback code, so users
+  request a new one.
+- **Invite activation needs a verified email.** Pending workspace invites are
+  accepted on sign-in only when the user's email is verified. An unverified
+  password account joins through the invite link instead.
+- **Deleting an account needs a sign-in within the last 10 minutes.** Older
+  sessions are asked to sign in again.
+- **Email verification follows SMTP settings without a restart.** Unverified
+  password users are asked to verify as soon as SMTP is configured.
+- **Joining through an invite link asks for confirmation.** Signing in from an
+  invite link no longer joins automatically; the user lands on `/join/<token>` and
+  clicks Join or Cancel.
+- **Client IP for rate limiting.** New optional variables `CLIENT_IP_HEADER` and
+  `TRUSTED_PROXY_IPS` tell the sign-in rate limiter which header carries the client
+  address. Behind a reverse proxy, set one of them; see "Client IP and rate
+  limiting" in `DEPLOYMENT.md`. An invalid value stops the app at startup.
+- **Unused sign-in code routes are switched off.** The `/email-otp/*` password
+  reset, email verification and email change routes now answer 404. Only
+  `/sign-in/email-otp` stays reachable. No action is needed unless something
+  called them directly.
+
 ### Security
+- New accounts are admitted only by one gate (`validateUserInfoGate`) for every
+  sign-in method, so turning password sign-up off now makes the instance
+  invite-only for magic link, sign-in code and Google as well, not only password.
+- Magic-link tokens are stored as a SHA-256 hash and live 10 minutes, the same as
+  the sign-in code.
+- Pending workspace invites are accepted on sign-in only for a verified email.
+- Deleting an account needs a sign-in within the last 10 minutes and is refused
+  while an admin is impersonating the user.
+- The auth rate limiter can read the client IP from `CLIENT_IP_HEADER` or
+  `TRUSTED_PROXY_IPS`, so a spoofed `X-Forwarded-For` no longer evades it.
+- Switched off the unused `emailOTP` password-reset, email-verification and
+  email-change routes (they now return 404).
 - Upgraded Next.js to 16.4.6, which fixes seven moderate advisories present in
   16.4.4 (including an image-optimizer SVG bypass).
 - Refreshed transitive packages with known advisories inside their existing
   ranges: `hono`, `@hono/node-server`, `qs`, `cross-spawn` (via the MCP SDK) and
   `engine.io` (via `react-email`). `react-email` is now 6.11.17 and
   `@react-email/render` 2.3.1.
+
+### Changed
+- Opening a shared invite link no longer joins the workspace on its own. After
+  sign-in the user lands on `/join/<token>` and chooses Join or Cancel.
+- Email verification for password sign-up and sign-in is re-resolved from the
+  SMTP settings on each request, so adding or removing SMTP applies without a
+  restart.
+- The Orbit password sign-up switch now describes what it controls: open
+  registration by every method when on, invite-only when off.
 
 ## [0.7.0] - 2026-10-27
 

@@ -15,8 +15,10 @@ export async function getFallbackCode(token: string): Promise<FallbackCode> {
     return { ok: false, reason: "invalid" };
   }
   const { internalAdapter } = await auth.$context;
+  // With `storeToken: "hashed"` Better Auth stores the token as SHA-256,
+  // base64url without padding: the same as `hashOtp`.
   const row = await internalAdapter.findVerificationValue(
-    `magic-link:${token}`
+    `magic-link:${hashOtp(token)}`
   );
   if (!row || row.expiresAt.getTime() <= Date.now()) {
     return { ok: false, reason: "invalid" };

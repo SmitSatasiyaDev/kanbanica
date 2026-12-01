@@ -8,11 +8,13 @@ import { audit } from "@/lib/audit";
 import { requireSession } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { isValidTimeZone } from "@/lib/due-date";
+import { isRecentSignIn } from "@/lib/reauth";
 import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
 
 export interface ActionState {
   error?: string;
   success?: string;
+  reauthRequired?: boolean;
 }
 
 export async function updateNameAction(
@@ -154,6 +156,12 @@ export async function deleteAccountAction(
   formData: FormData
 ): Promise<ActionState> {
   const current = await requireSession();
+
+  // An admin impersonating a user must not be able to delete that user.
+  if (current.session.impersonatedBy) {
+    return { error: "You can't delete an account while impersonating it." };
+  }
+
   const confirmEmail = String(formData.get("confirmEmail") ?? "")
     .trim()
     .toLowerCase();
@@ -178,6 +186,17 @@ export async function deleteAccountAction(
     return {
       error:
         "You are the sole owner of one or more workspaces. Transfer ownership to another member before deleting your account.",
+    };
+  }
+
+  // A stolen session must not be enough to delete the account: require a
+  // sign-in within the last 10 minutes. Checked after the cheaper validation
+  // errors so the user only sees this once the rest would have succeeded.
+  if (!isRecentSignIn(current.session.createdAt)) {
+    return {
+      error:
+        "For your security, sign in again before deleting your account. Your last sign-in was more than 10 minutes ago.",
+      reauthRequired: true,
     };
   }
 

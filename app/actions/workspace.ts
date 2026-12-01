@@ -888,6 +888,7 @@ export async function acceptInvite(
     }
     return fail("used");
   }
+  void refreshWorkspace(invite.workspaceId);
 
   // Notify the inviter that their invitation was accepted — only on the
   // winning transition, never on an idempotent short-circuit above.
@@ -944,8 +945,10 @@ export async function declineInvite(
 /**
  * Auto-accepts pending (INVITED) memberships for the signed-in user's email,
  * called from `/post-auth` so email invites work with Google-only auth and
- * no SMTP configured. Matching by email is safe since it's proven by the
- * auth provider and scoped to the caller's own session.
+ * no SMTP configured. Matching by email is safe only for a verified address
+ * (magic link, code, Google with a verified email, or a clicked verification
+ * link). Unverified password accounts must use the invite link
+ * (`acceptInvite`, which requires the token).
  */
 export async function activatePendingInvites(): Promise<{ activated: number }> {
   const session = await requireSession();
@@ -953,7 +956,18 @@ export async function activatePendingInvites(): Promise<{ activated: number }> {
     return { activated: 0 };
   }
 
-  const email = session.user.email?.toLowerCase();
+  // Read from the DB, not the cookie-cached session, so a stale email or
+  // verification flag can't be used.
+  const [userRow] = await db
+    .select({ email: user.email, emailVerified: user.emailVerified })
+    .from(user)
+    .where(eq(user.id, session.user.id))
+    .limit(1);
+  if (!userRow || userRow.emailVerified !== true) {
+    return { activated: 0 };
+  }
+
+  const email = userRow.email?.toLowerCase();
   if (!email) {
     return { activated: 0 };
   }
@@ -1017,6 +1031,8 @@ export async function activatePendingInvites(): Promise<{ activated: number }> {
       continue;
     }
     activated++;
+    // No refreshWorkspace() here: this runs during the /post-auth render,
+    // where revalidatePath is illegal, and the user is redirected straight after.
 
     // Notify the inviter that their invitation was accepted (mirrors acceptInvite).
     if (invite.invitedBy) {

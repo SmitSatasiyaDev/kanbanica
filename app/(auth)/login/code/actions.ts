@@ -39,6 +39,6 @@ export async function continueInThisBrowser(formData: FormData) {
   });
 
   redirect(
-    `/api/auth/magic-link/verify?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent("/post-auth")}`
+    `/api/auth/magic-link/verify?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent("/post-auth")}&errorCallbackURL=${encodeURIComponent("/login")}`
   );
 }

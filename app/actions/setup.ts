@@ -7,6 +7,7 @@ import { ADMIN_ROLE } from "@/config/platform";
 import { account, user } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
+import { lockFirstAdminBootstrap } from "@/lib/first-admin";
 
 const MIN_PASSWORD_LENGTH = 8;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -14,7 +15,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /**
  * Creates the first platform admin from the unauthenticated `/setup`
  * wizard. Only succeeds when the `user` table is empty (re-checked inside
- * the transaction against double-submit races). Mirrors
+ * the transaction under the first-admin advisory lock, so double submits and
+ * `AUTO_PROMOTE_FIRST_ADMIN` cannot race). Mirrors
  * `scripts/create-admin.ts`'s direct insert rather than `auth.api.signUpEmail`,
  * which is blocked when `ALLOW_PASSWORD_SIGNUP` is off.
  */
@@ -43,6 +45,8 @@ export async function createFirstAdmin(input: {
 
   try {
     const result = await db.transaction(async (tx) => {
+      await lockFirstAdminBootstrap(tx);
+
       const [{ c }] = await tx.select({ c: count() }).from(user);
       if (c > 0) {
         return { error: "This instance is already set up." as const };
