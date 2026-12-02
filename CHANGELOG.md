@@ -95,10 +95,25 @@ dated section, e.g.:
   `TRUSTED_PROXY_IPS` tell the sign-in rate limiter which header carries the client
   address. Behind a reverse proxy, set one of them; see "Client IP and rate
   limiting" in `DEPLOYMENT.md`. An invalid value stops the app at startup.
-- **Unused sign-in code routes are switched off.** The `/email-otp/*` password
-  reset, email verification and email change routes now answer 404. Only
-  `/sign-in/email-otp` stays reachable. No action is needed unless something
+- **Unused sign-in code routes are switched off.** The extra `/email-otp/*`
+  password reset, email verification and email change routes now answer 404. Only
+  `/sign-in/email-otp` stays reachable. Changing your email in account settings
+  still works; it does not use these routes. No action is needed unless something
   called them directly.
+- **pg-boss schema upgrade.** On the first worker start, pg-boss migrates its
+  schema from version 46 to 48. This adds two nullable columns, and the previous
+  release still starts against the new schema. A new schedule first fires at its
+  next slot, not the current one.
+- **Email change (Better Auth 1.7.29).**
+  - Changing your email in account settings still works. Email-change links sent
+    before the upgrade no longer work, so request the change again.
+  - Opening an email-change link while signed out no longer signs you in.
+  - Confirming a new email no longer marks an unverified account as verified.
+- **Manual checks after upgrading.**
+  - Send a test push notification (web-push 4).
+  - Check the tabs and alerts (daisyUI 5.8).
+  - Try the editor's mentions and `/` menu (Tiptap 3.35).
+- **Development tooling.** `ultracite` 8.3.2 needs Node `^22.22.2` or `>=24.15`.
 
 ### Security
 - New accounts are admitted only by one gate (`validateUserInfoGate`) for every
@@ -136,6 +151,8 @@ dated section, e.g.:
   ranges: `hono`, `@hono/node-server`, `qs`, `cross-spawn` (via the MCP SDK) and
   `engine.io` (via `react-email`). `react-email` is now 6.11.17 and
   `@react-email/render` 2.3.1.
+- Upgraded `ws` to 8.23.1 (GHSA-37g9-w4hg-h9qr, high), pulled in through
+  `react-email` and `socket.io`. Only the email-preview dev server uses it.
 
 ### Changed
 - Opening a shared invite link no longer joins the workspace on its own. After
@@ -150,6 +167,30 @@ dated section, e.g.:
   with an explanation, so it can still be typed in the browser that holds the
   invitation. The sign-in screens now say the code is shown after opening the
   emailed link, not sent by email.
+- **Dependency upgrades:** better-auth 1.7.15 to 1.7.29, pg-boss 12.38 to 12.40.0,
+  nodemailer 10.3 to 10.6.2, files-sdk 3.1 to 3.2.1, daisyUI 5.7 to 5.8.3,
+  `@hookform/resolvers` 6 to 7, tailwind-merge 3.7.0 to 3.7.2 and web-push 3 to 4
+  (ESM-only, named imports; app behavior is unchanged).
+- **Patch and minor refresh:** `@aws-sdk/*` 3.1181, `@tiptap/*` 3.35.1,
+  framer-motion, papaparse, postgres 3.4.10, react-hook-form, sharp,
+  tailwindcss and `@tailwindcss/postcss`, postcss, vitest 5.1.2 and
+  embedded-postgres 18.7.0-beta.19.
+- The AWS SDK's new default retry timing is in effect. It still makes 3 attempts,
+  and no configuration change is needed.
+- Development tooling: biome 2.6.9 and ultracite 8.3.2. In `biome.jsonc`,
+  `useSortedClasses` is renamed `useTailwindSortedClasses` and stays off.
+  `pnpm lint` loads again but reports about 2.7k existing findings; the CI lint
+  step stays advisory.
+- `@types/node` goes from ^26 to ^22 to match the Node 22 runtime.
+- `pnpm-workspace.yaml` now sets `minimumReleaseAge: 1440` and
+  `minimumReleaseAgeStrict: false` explicitly. These match pnpm 12's built-in
+  default, so nothing changes in practice, except that the project value now takes
+  precedence over a stricter global setting a developer may have. The stale
+  release-age excludes are removed.
+- CI uses `pnpm/action-setup` v6, for pnpm 12 support.
+- When the verification email can't be queued at sign-up, the account is still
+  created and the error is logged. A later sign-in sends a fresh verification
+  email.
 
 ## [0.7.0] - 2026-10-27
 

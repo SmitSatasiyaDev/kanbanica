@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import webpush from "web-push";
+import { sendNotification, setVapidDetails } from "web-push";
 import { pushSubscription } from "@/db/schema";
 import { db } from "@/lib/db";
 import { getWebPushSettings } from "@/lib/integration-settings";
@@ -25,11 +25,7 @@ async function ensureVapidDetails(): Promise<boolean> {
     return false;
   }
   try {
-    webpush.setVapidDetails(
-      config.subject,
-      config.publicKey,
-      config.privateKey
-    );
+    setVapidDetails(config.subject, config.publicKey, config.privateKey);
     return true;
   } catch (err) {
     console.warn(
@@ -63,7 +59,7 @@ export async function sendPushToUser(
   await Promise.all(
     subs.map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
