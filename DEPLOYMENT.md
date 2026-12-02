@@ -33,7 +33,7 @@ Three compose files, and you use exactly one as the base:
 
 - A Linux server with **Docker** and the **Docker Compose plugin** (`docker compose version`).
 - A **domain** pointed at the server (e.g. `tasks.yourcompany.com`).
-- **An authentication provider** — SMTP, Google OAuth, or `ALLOW_PASSWORD_SIGNUP=true`, configured either in `.env` (see step 3) **or from inside the app** after first boot (Settings → Integrations, or the `/setup` wizard's "Configure services" step — see [docs/integrations.md](./docs/integrations.md)). At least one is needed for anyone besides the first admin to sign in, but the app boots and `/setup` is always reachable even with none configured — it warns instead of refusing to start.
+- **An authentication provider** — SMTP, Google OAuth, or `ALLOW_PASSWORD_SIGNUP=true`, configured either in `.env` (see step 3) **or from inside the app** after first boot (Settings → Integrations, or the `/setup` wizard's "Configure services" step — see [docs/integrations.md](./docs/integrations.md)). At least one is needed for anyone besides the first admin to sign in. Nothing checks for a provider at startup, so the app boots with no authentication provider configured, and `/setup` is always reachable.
 
 ---
 
@@ -83,6 +83,8 @@ POSTGRES_DB=kanbanica
 
 ### At least one authentication provider (recommended — `.env` or in-app)
 
+> **Registration is invite-only unless you open it.** Setting `ALLOW_PASSWORD_SIGNUP=true` (or turning on the sign-up switch in Orbit → Settings → Authentication) lets **anyone** create an account, by every method (password, magic link and Google), not only at `/signup`. Leave it off to keep the instance invite-only. Existing password accounts need nothing in order to sign in.
+
 > SMTP, Google OAuth, and object storage no longer need to live in `.env` at
 > all — set them once here to bring the instance up, or skip them and
 > configure everything from the browser after your first boot (`/setup`'s
@@ -110,16 +112,16 @@ GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 ```
 
-Full walkthrough (Google Cloud Console, exact redirect URI, common mistakes): [docs/credentials/google-oauth.md](./docs/credentials/google-oauth.md).
+Full walkthrough (Google Cloud Console, exact redirect URI, common mistakes): [docs/integrations.md](./docs/integrations.md#google-oauth).
 
-**Option C — Email + password** (no external service at all): set `ALLOW_PASSWORD_SIGNUP=true`.
+**Option C — Email + password** (no external service at all): set `ALLOW_PASSWORD_SIGNUP=true`. This opens account creation to anyone, by every method, not just password (see the note above). Existing password accounts need nothing in order to sign in.
 
-> If you configure **none of the three** anywhere (`.env` or in-app) once real users exist, the app logs a warning instead of refusing to start — your admin account still works, but nobody new can join until you configure one.
+> If you configure **none of the three** anywhere (`.env` or in-app), nothing warns and nothing stops the app from starting. Your admin account still works, but nobody new can join except by invitation or invite link.
 
 ### Optional
 
-- **File storage** — defaults to `STORAGE_DRIVER=local` (persisted in the `uploads` Docker volume). For object storage set `STORAGE_DRIVER=s3` (or `r2`) and the `S3_*` variables, or configure it in-app via Settings → Integrations. Full walkthroughs: [docs/credentials/storage-s3.md](./docs/credentials/storage-s3.md) / [docs/credentials/cloudflare-r2.md](./docs/credentials/cloudflare-r2.md).
-- **Web Push (browser/desktop notifications)** — set the runtime `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (`npx web-push generate-vapid-keys`) on the **app and worker**. That's all — the client fetches the public key at runtime from `/api/push/vapid-public-key`, so it works on **any** deployment (bare `pnpm build && pnpm start`, PM2, Vercel/Railway/Render/Coolify, Docker) with **no build-time key and no rebuild when keys rotate**. `NEXT_PUBLIC_VAPID_PUBLIC_KEY` is optional/legacy (a build-time fallback). Requires HTTPS (behind Cloudflare, use SSL mode **Full (strict)**); `/sw.js` is served `no-cache` so CDNs/browsers never keep a stale service worker. Full walkthrough: [docs/credentials/web-push-vapid.md](./docs/credentials/web-push-vapid.md).
+- **File storage** — defaults to `STORAGE_DRIVER=local` (persisted in the `uploads` Docker volume). For object storage set `STORAGE_DRIVER=s3` (or `r2`) and the `S3_*` variables, or configure it in-app via Settings → Integrations. Details: [docs/integrations.md](./docs/integrations.md#file-storage-local-s3-r2).
+- **Web Push (browser/desktop notifications)** — set the runtime `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (`npx web-push generate-vapid-keys`) on the **app and worker**. That's all — the client fetches the public key at runtime from `/api/push/vapid-public-key`, so it works on **any** deployment (bare `pnpm build && pnpm start`, PM2, Vercel/Railway/Render/Coolify, Docker) with **no build-time key and no rebuild when keys rotate**. `NEXT_PUBLIC_VAPID_PUBLIC_KEY` is optional/legacy (a build-time fallback). Requires HTTPS (behind Cloudflare, use SSL mode **Full (strict)**); `/sw.js` is served `no-cache` so CDNs/browsers never keep a stale service worker. Details: [docs/integrations.md](./docs/integrations.md#web-push-vapid).
 
 ### Environment variable reference
 
@@ -128,13 +130,13 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | Variable | Required? | Default | Purpose |
 |----------|-----------|---------|---------|
 | `DATABASE_URL` | ✅ always | — | PostgreSQL connection string (Docker: host `postgres`, port `5432`). |
-| `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). Also keys the encryption of secrets saved in Settings → Integrations; rotating it signs everyone out and makes those unreadable (re-enter them). A production server warns when it is shorter than 32 characters. |
+| `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). Also keys the encryption of secrets saved in Settings → Integrations; rotating it signs everyone out and makes those unreadable. Decryption then throws, and the Orbit Integrations page and `/login` fail, so you can't just re-enter them in the UI. Restore the old `APP_SECRET`, or clear the encrypted columns with SQL and then re-enter the values in Orbit (SQL in [docs/integrations.md](./docs/integrations.md#5-secrets-and-app_secret)). A production server warns when it is shorter than 32 characters. |
 | `APP_URL` | ✅ always | — | Public URL; used for auth, invite links, email content, file URLs. **Runtime** — change it and restart, no rebuild. (`NEXT_PUBLIC_APP_URL` is the deprecated old name and still works.) |
 | `NODE_ENV` | — | `development` | Set to `production` in prod (compose/images already do). |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. Unset in dev → emails logged to console. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. When SMTP is unconfigured, emails are logged to the server console instead of sent, in production too, and the logged text contains working sign-in, reset and invite links. Treat worker logs as sensitive. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | — | Optional Google OAuth login. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority but needs a restart to activate. |
-| `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Allow visitors to register at `/signup` with email + password. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. |
-| `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Auto-promote the first user to sign in to platform admin instead of using the `/setup` wizard — see [§5 Create your first admin](#5-create-your-first-admin). |
+| `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Opens account creation to anyone, by every method (password, magic link and Google), not only `/signup`. Off = invite-only: a new account needs a workspace invitation or invite link. Existing users always sign in. A value saved in Orbit → Settings → Authentication wins over this variable; this one only applies while that switch has never been saved. |
+| `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Promotes the first user created through Better Auth's create hook to platform admin. On an empty instance there is no UI path to that, because every sign-in page redirects to `/setup` — see [§5 Create your first admin](#5-create-your-first-admin). |
 | `EMAIL_WEBHOOK_SECRET` | optional | — | Auth for the SMTP provider delivery webhook. |
 | `CLIENT_IP_HEADER` | optional | — | Header your reverse proxy overwrites with the client IP (e.g. `x-real-ip`); the auth rate limiter reads the IP from it. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
 | `TRUSTED_PROXY_IPS` | optional | — | Comma-separated proxy IPs/CIDRs to skip when reading a chained `X-Forwarded-For`. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
@@ -220,16 +222,11 @@ Kanbanica ships three login methods. They all create the same session and the sa
 |--------|---------------|--------------|
 | **Magic link** | SMTP (in production) | always on |
 | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | both are set |
-| **Email + password** | nothing | sign-**in** always; sign-**up** needs `ALLOW_PASSWORD_SIGNUP=true` |
+| **Email + password** | nothing | sign-**in** is always accepted; sign-**up** needs the sign-up switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). With the switch off, password users sign in at `/admin/login`. |
 
 "Who can create an account" follows the same switch. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. On = open registration by every method.
 
 Magic links and sign-in codes expire after 10 minutes.
-
-> **Production auth rule:** if `NODE_ENV=production` and **none** of SMTP, Google OAuth,
-> or `ALLOW_PASSWORD_SIGNUP=true` is configured, the app refuses to start — otherwise
-> nobody could obtain an account. Each screen only renders the methods you configured,
-> so a deployment without Google never shows a Google button.
 
 #### Signup behaviour depends on SMTP
 
@@ -256,7 +253,7 @@ account (for example, one created while SMTP is off) joins through the workspace
 instead.
 
 Password rules: **8–128 characters**, enforced server-side. `/forgot-password` only exists
-when SMTP is configured — without a mail path the reset link could never be delivered.
+when SMTP is configured and password sign-up is on — without a mail path the reset link could never be delivered, and without password sign-up nobody has a password to reset.
 
 Full reference: [`docs/authentication.md`](./docs/authentication.md).
 
@@ -300,7 +297,7 @@ are never committed — the repo ships only an empty `.env.example`.
 Local development needs **no SMTP**: magic links print to the terminal (see
 [SETUP.md](./SETUP.md)).
 
-Full walkthrough (account creation, DNS records, verification, troubleshooting): [docs/credentials/smtp.md](./docs/credentials/smtp.md).
+Full details: [docs/integrations.md](./docs/integrations.md#smtp).
 
 ---
 
@@ -337,7 +334,7 @@ curl -f http://localhost:3000/api/health     # → {"ok":true,"db":"connected"}
 
 Not needed for a normal first launch — use these only if you prefer a different bootstrap or an instance ends up with zero admins.
 
-- **`AUTO_PROMOTE_FIRST_ADMIN=true`** (set before first launch): the **first** user to sign in — via magic link, Google, or password — is auto-promoted to admin instead of going through `/setup`. Only fires while the user table is empty. Handy if you'd rather bootstrap through an SSO/magic-link sign-in than the setup form.
+- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup`, `/post-auth` and `/admin/login` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
 - **CLI scripts** — the recovery path if the sole admin was removed:
 
 ```bash
@@ -614,7 +611,6 @@ If you deploy a Compose stack, check that your platform keeps volume names stabl
 
 | Symptom | Cause / fix |
 |---------|-------------|
-| App exits on start: "No authentication provider configured" | Set **one** of: SMTP, Google OAuth, or `ALLOW_PASSWORD_SIGNUP=true` in `.env` (step 3). |
 | `unrecognized configuration parameter "channel_binding"` (or `"pgbouncer"`) | You're on a build predating connection-string normalisation. Pull latest; Kanbanica now strips client-only URL params. |
 | `self-signed certificate in certificate chain` connecting to a managed DB | Your provider uses a private CA. Use `?sslmode=require` rather than `?sslmode=verify-full`, or install the provider's CA in the image. |
 | `migrate` exits 1: database unreachable after 10 attempts | The external DB isn't reachable from the container. Check firewall/VPC rules, and use `host.docker.internal` (not `localhost`) if it runs on the Docker host. |
@@ -628,7 +624,7 @@ If you deploy a Compose stack, check that your platform keeps volume names stabl
 | Users never receive the magic-link email | SMTP misconfigured or DNS (SPF/DKIM) failing. Check `docker compose logs worker`. |
 | New password signups can't log in ("Email not verified") | Expected once SMTP is set — they must click the verification link. See [Authentication](#authentication). |
 | Password user gets "account not linked" on Google sign-in | Their email isn't verified yet. Verification is what allows linking Google to an existing account. |
-| `/signup` returns 404 | `ALLOW_PASSWORD_SIGNUP` is not `true`. The instance is invite-only by design. |
+| `/signup` returns 404 | The sign-up switch is off: either in Orbit → Settings → Authentication, or in `.env` (`ALLOW_PASSWORD_SIGNUP` is not `true`) when the switch was never saved. The instance is invite-only by design. |
 | New user sees "You need an invitation to create an account here" | Expected while password sign-up is off (invite-only). Invite their email from Workspace Settings → Members, or share the workspace invite link, then have them sign in again. |
 | "Sign in again" when deleting an account | Account deletion needs a sign-in within the last 10 minutes. |
 | `/api/health` returns 503 | App can't reach Postgres — check `DATABASE_URL` host is `postgres` and the DB is healthy (`docker compose ps`). |
