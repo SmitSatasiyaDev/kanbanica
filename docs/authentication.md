@@ -308,14 +308,11 @@ Run it inside any of the app containers, as shown in [`DEPLOYMENT.md`](../DEPLOY
 
 On top of this, `lib/auth-code.ts` adds per-email limits that do not depend on the source IP (section 1), using the in-memory `lib/rate-limit.ts`. A throttled request returns `TOO_MANY_REQUESTS`.
 
-**Client IP.** The limiter and session records need the real client address, and which header is trustworthy depends on your proxy. Two optional variables, parsed in `lib/env.ts` and turned into Better Auth's `advanced.ipAddress` by `buildIpAddressConfig` (`lib/client-ip.ts`):
+**Client IP.** The limiter and session records need the real client address. The app finds it automatically; there are no settings. `server.mjs` (what `pnpm start` runs) takes the TCP peer address and, while that address is a trusted hop (loopback, private ranges, link-local, `fc00::/7` or Cloudflare's published ranges), steps one entry left in `X-Forwarded-For`. The first untrusted address is the visitor. `CF-Connecting-IP` is read only when the walk stands on a Cloudflare address. `X-Real-IP`, `Forwarded` and `True-Client-IP` are never read.
 
-| Variable | Meaning |
-|---|---|
-| `CLIENT_IP_HEADER` | Read the IP from this one header only, for example `x-real-ip`. Use it when the proxy overwrites that header on every request. Lowercased; one header name only. |
-| `TRUSTED_PROXY_IPS` | Comma-separated IPs or CIDR ranges. The `X-Forwarded-For` chain is read right to left, listed proxies are skipped, and the first unlisted address is the client. |
+The server hands the result to Better Auth in an internal header whose name is random for each process. It deletes any client copy of that header first, and Better Auth reads only that header (`advanced.ipAddress.ipAddressHeaders` in `lib/auth.ts`). A malformed or over-long chain falls back to the last trusted proxy address, so users behind it share one bucket. If the app starts without `server.mjs`, all auth rate limits share one bucket and a warning is logged when the auth module first loads.
 
-An invalid value is a startup error, so a typo cannot silently leave you unprotected. With neither set, Better Auth's default applies: `X-Forwarded-For` is accepted only when it holds a single address. Proxy snippets and the failure modes are in [`DEPLOYMENT.md`](../DEPLOYMENT.md) § 6, "Client IP and rate limiting". Bind the app to loopback behind the proxy before trusting a header.
+The old `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` variables are gone; if still set, the app logs a one-time "no longer used" warning and ignores them. Supported proxies, the nginx requirement, Cloudflare and Docker notes, and the remaining risks are in [`DEPLOYMENT.md`](../DEPLOYMENT.md) § 6, "Client IP and rate limiting".
 
 **Auth table indexes (migration 0042).** `session.user_id`, `account.user_id` and `verification.identifier` are indexed (`session_user_id_idx`, `account_user_id_idx`, `verification_identifier_idx` in `db/schema/auth.ts`). Session revocation, account deletion and the per-email verification lookups use them. Writes to those tables wait while the migration builds the indexes; see [`DEPLOYMENT.md`](../DEPLOYMENT.md) § 8.
 
@@ -361,6 +358,5 @@ Settings marked "also in Orbit" can be saved in the database and win over `.env`
 | `AUTO_PROMOTE_FIRST_ADMIN` | `true` or `1`: promote the first user created through the auth create hook to admin. No UI path on an empty instance (section 3). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` | Mail delivery; their presence turns email verification on. Also in Orbit. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth. Also in Orbit; restart required. |
-| `CLIENT_IP_HEADER`, `TRUSTED_PROXY_IPS` | Client IP for rate limiting (section 9). |
 
 A deployment with no sign-in provider configured still starts: `lib/env.ts` runs no "at least one provider" check, because providers can live in the database. With the sign-up switch off, the first admin's password works only at `/admin/login` (the login form hides the password field), and Settings > Integrations can configure the rest from the browser.

@@ -58,10 +58,13 @@ services:
     command: pnpm start
     restart: unless-stopped
     env_file: .env
-    # Behind a reverse proxy on the same Docker network? Replace with
-    # `expose: ["3000"]`. APP_PORT, not PORT — see docker-compose.yml.
+    # Loopback by default: reachable from this host only (your reverse proxy).
+    # No proxy? Set APP_BIND=0.0.0.0 (IPv4 only; an IPv6 address must be
+    # bracketed). Proxy container on a Docker network? Replace `ports:` with
+    # `expose: ["3000"]` and prefer a per-app network over a shared one.
+    # APP_PORT, not PORT. See docker-compose.yml for the reasons.
     ports:
-      - "${APP_PORT:-3000}:3000"
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
       PORT: 3000
     volumes:

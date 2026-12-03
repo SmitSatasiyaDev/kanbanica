@@ -4,7 +4,7 @@
 # The same image runs the web app, the background worker, and the one-shot
 # migration job; compose picks the role with `command:`
 #
-#   pnpm start            → the Next.js server
+#   pnpm start            → the web server (`node server.mjs`, Next.js behind it)
 #   pnpm worker:start     → the pg-boss worker
 #   pnpm db:migrate:prod  → apply migrations, then exit
 #

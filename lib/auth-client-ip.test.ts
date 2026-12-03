@@ -15,6 +15,14 @@ vi.mock("@/lib/integration-settings", () => ({
 // the 6th from the same client is throttled with 429.
 const LIMIT = 5;
 
+// What server.mjs does before Next.js loads any app code: publish the random
+// internal header name it will set on every request.
+const HEADER = "x-kanbanica-client-ip-00112233445566778899aabbccddeeff";
+const shared = globalThis as {
+  __kanbanicaClientIpHeader?: string;
+  __kanbanicaLegacyClientIpEnvWarned?: boolean;
+};
+
 // The rate-limit store outlives vi.resetModules(), so every test uses its own
 // client addresses.
 
@@ -23,6 +31,7 @@ async function loadAuth(vars: Record<string, string> = {}) {
   for (const key of ["CLIENT_IP_HEADER", "TRUSTED_PROXY_IPS"]) {
     vi.stubEnv(key, vars[key] ?? "");
   }
+  shared.__kanbanicaClientIpHeader = HEADER;
   return (await import("@/lib/auth")).auth;
 }
 
@@ -57,83 +66,78 @@ async function statuses(
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  shared.__kanbanicaClientIpHeader = undefined;
+  shared.__kanbanicaLegacyClientIpEnvWarned = undefined;
 });
 
 describe("auth rate limiting client IP", () => {
-  it("keeps Better Auth's default when nothing is configured", async () => {
+  it("reads the client IP only from the internal header server.mjs sets", async () => {
     const auth = await loadAuth();
-    expect(auth.options.advanced?.ipAddress).toBeUndefined();
+    expect(auth.options.advanced?.ipAddress).toEqual({
+      ipAddressHeaders: [HEADER],
+    });
     expect(auth.options.rateLimit?.enabled).toBe(true);
+    expect(auth.options.rateLimit?.customRules?.["/sign-up/email"]).toEqual({
+      window: 60,
+      max: 5,
+    });
   }, 60_000);
 
-  it("default: same X-Forwarded-For is throttled after the limit", async () => {
+  it("throttles the same client after the limit", async () => {
     const auth = await loadAuth();
-    const codes = await statuses(auth, () => ({
-      "x-forwarded-for": "203.0.113.7",
-    }));
+    const codes = await statuses(auth, () => ({ [HEADER]: "203.0.113.7" }));
     expect(codes.slice(0, LIMIT)).not.toContain(429);
     expect(codes.slice(LIMIT)).toEqual([429, 429]);
   }, 60_000);
 
-  // Documents the trade-off of the unset default: the header is client
-  // controlled, so a deployment reachable without a proxy that overwrites it
-  // is only as strong as this. Configure CLIENT_IP_HEADER / TRUSTED_PROXY_IPS.
-  it("default: a rotating single-value X-Forwarded-For is taken at face value", async () => {
+  it("gives distinct clients separate buckets", async () => {
     const auth = await loadAuth();
     const codes = await statuses(auth, (i) => ({
-      "x-forwarded-for": `192.0.2.${100 + i}`,
+      [HEADER]: `192.0.2.${i + 1}`,
     }));
     expect(codes).not.toContain(429);
   }, 60_000);
 
-  it("CLIENT_IP_HEADER: a rotating spoofed X-Forwarded-For no longer evades the limit", async () => {
-    const auth = await loadAuth({ CLIENT_IP_HEADER: "X-Real-IP" });
-    expect(auth.options.advanced?.ipAddress).toEqual({
-      ipAddressHeaders: ["x-real-ip"],
-    });
+  it("ignores a rotating client-sent X-Forwarded-For", async () => {
+    const auth = await loadAuth();
     const codes = await statuses(auth, (i) => ({
       "x-forwarded-for": `198.51.100.${i + 1}`,
-      "x-real-ip": "203.0.113.8",
+      [HEADER]: "203.0.113.8",
     }));
     expect(codes.slice(0, LIMIT)).not.toContain(429);
     expect(codes.slice(LIMIT)).toEqual([429, 429]);
   }, 60_000);
 
-  it("CLIENT_IP_HEADER: distinct clients behind the proxy get separate buckets", async () => {
-    const auth = await loadAuth({ CLIENT_IP_HEADER: "x-real-ip" });
+  it("ignores X-Real-IP and CF-Connecting-IP sent straight to the app", async () => {
+    const auth = await loadAuth();
     const codes = await statuses(auth, (i) => ({
-      "x-real-ip": `192.0.2.${i + 1}`,
+      "x-real-ip": `198.51.100.${100 + i}`,
+      "cf-connecting-ip": `198.51.100.${200 + i}`,
+      [HEADER]: "203.0.113.11",
     }));
-    expect(codes).not.toContain(429);
+    expect(codes.slice(LIMIT)).toEqual([429, 429]);
   }, 60_000);
 
-  it("refuses to start with an invalid TRUSTED_PROXY_IPS entry", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(loadAuth({ TRUSTED_PROXY_IPS: "not-an-ip" })).rejects.toThrow(
-      "Invalid environment variables"
-    );
-    errorSpy.mockRestore();
-  }, 60_000);
-
-  it("refuses to start with an invalid CLIENT_IP_HEADER", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(loadAuth({ CLIENT_IP_HEADER: "x real ip" })).rejects.toThrow(
-      "Invalid environment variables"
-    );
-    errorSpy.mockRestore();
-  }, 60_000);
-
-  it("TRUSTED_PROXY_IPS: a spoofed leftmost X-Forwarded-For entry is ignored", async () => {
-    const auth = await loadAuth({ TRUSTED_PROXY_IPS: "10.0.0.1" });
-    expect(auth.options.advanced?.ipAddress).toEqual({
-      trustedProxies: ["10.0.0.1"],
+  it("starts and warns when the removed CLIENT_IP_HEADER / TRUSTED_PROXY_IPS are still set", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const auth = await loadAuth({
+      CLIENT_IP_HEADER: "x real ip",
+      TRUSTED_PROXY_IPS: "not-an-ip",
     });
+    expect(auth.options.advanced?.ipAddress).toEqual({
+      ipAddressHeaders: [HEADER],
+    });
+    const messages = warn.mock.calls.map((call) => String(call[0]));
+    const legacy = messages.filter((m) => m.includes("no longer used"));
+    expect(legacy).toHaveLength(1);
+    expect(legacy[0]).toContain("CLIENT_IP_HEADER, TRUSTED_PROXY_IPS");
+
+    // The old header is not read either.
     const codes = await statuses(auth, (i) => ({
-      // Attacker prepends a fresh fake address; the proxy appends the real
-      // client (203.0.113.9), then its own address is the last hop.
-      "x-forwarded-for": `198.51.100.${i + 1}, 203.0.113.9, 10.0.0.1`,
+      "x-real-ip": `198.51.100.${50 + i}`,
+      [HEADER]: "203.0.113.12",
     }));
-    expect(codes.slice(0, LIMIT)).not.toContain(429);
     expect(codes.slice(LIMIT)).toEqual([429, 429]);
   }, 60_000);
 });

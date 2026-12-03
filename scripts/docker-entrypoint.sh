@@ -28,11 +28,11 @@
 
 set -euo pipefail
 
-# Call the .bin shims instead of `pnpm start` / `pnpm worker:start`: a pnpm
-# wrapper per child costs another Node process and puts another hop between
-# Docker's SIGTERM and the process that has to act on it. Both `next` and `tsx`
-# are production dependencies, so these exist in the image's --prod node_modules.
-NEXT_BIN="node_modules/.bin/next"
+# Run `node server.mjs` and the tsx shim directly instead of `pnpm start` /
+# `pnpm worker:start`: a pnpm wrapper per child costs another Node process and
+# puts another hop between Docker's SIGTERM and the process that has to act on
+# it. `tsx` is a production dependency, so it exists in the image's --prod
+# node_modules.
 TSX_BIN="node_modules/.bin/tsx"
 
 role="${KANBANICA_ROLE:-all}"
@@ -93,7 +93,7 @@ case "$role" in
     ;;
   app)
     echo "[entrypoint] role=app — starting web server"
-    exec "$NEXT_BIN" start
+    exec node server.mjs
     ;;
   worker)
     echo "[entrypoint] role=worker — starting background worker"
@@ -104,7 +104,7 @@ esac
 # ── role=all: supervise the web server and the worker in one container ────────
 echo "[entrypoint] role=all — starting web server and background worker"
 
-"$NEXT_BIN" start &
+node server.mjs &
 web_pid=$!
 
 "$TSX_BIN" scripts/worker.ts &

@@ -91,10 +91,33 @@ dated section, e.g.:
 - **Joining through an invite link asks for confirmation.** Signing in from an
   invite link no longer joins automatically; the user lands on `/join/<token>` and
   clicks Join or Cancel.
-- **Client IP for rate limiting.** New optional variables `CLIENT_IP_HEADER` and
-  `TRUSTED_PROXY_IPS` tell the sign-in rate limiter which header carries the client
-  address. Behind a reverse proxy, set one of them; see "Client IP and rate
-  limiting" in `DEPLOYMENT.md`. An invalid value stops the app at startup.
+- **Client IP for rate limiting is automatic.** The sign-in rate limiter and
+  session records find the visitor's IP by themselves, with no settings. A new
+  server, `node server.mjs`, takes the real connection address and, while it is a
+  trusted hop (loopback, private ranges, link-local, Cloudflare's published ranges),
+  steps left through `X-Forwarded-For` to the first untrusted address. Behind
+  Cloudflare it uses `CF-Connecting-IP`. The `X-Real-IP`, `Forwarded` and
+  `True-Client-IP` headers are never read. Cloudflare's ranges are bundled and
+  refreshed once a day from `api.cloudflare.com`; an offline server keeps the
+  bundled list. Trusting Cloudflare's ranges does not prove traffic comes from your
+  own Cloudflare account; see "Client IP and rate limiting" in `DEPLOYMENT.md` for
+  how to close that gap (Cloudflare Tunnel, or Authenticated Origin Pulls with your
+  own certificate plus a firewall). The old `CLIENT_IP_HEADER` and
+  `TRUSTED_PROXY_IPS` variables are removed. If either is still set, the app logs
+  a one-time "no longer used" warning and ignores it. Nothing else is needed.
+- **Breaking: production start command.** `pnpm start` now runs `node server.mjs`
+  instead of `next start`. The Docker image already does this. If you start the app
+  yourself (PM2, systemd), change the command. Without `server.mjs`, all auth rate
+  limits share one bucket and a warning is logged when the auth module first loads.
+- **Breaking: Docker Compose binds to `127.0.0.1` by default.** The app port is
+  published as `${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000`. To keep reaching
+  the app directly on port 3000 from another machine, set `APP_BIND=0.0.0.0` in
+  `.env`. Dokploy, Coolify and Traefik setups that route to the container are
+  unaffected. Use Docker 28.0.0 or later.
+- **Breaking for nginx users: add an `X-Forwarded-For` line.** Your location block
+  needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or
+  `$remote_addr`). Without it, visitors can fake their IP address. Caddy and Traefik
+  need nothing.
 - **Unused sign-in code routes are switched off.** The extra `/email-otp/*`
   password reset, email verification and email change routes now answer 404. Only
   `/sign-in/email-otp` stays reachable. Changing your email in account settings
@@ -124,8 +147,8 @@ dated section, e.g.:
 - Pending workspace invites are accepted on sign-in only for a verified email.
 - Deleting an account needs a sign-in within the last 10 minutes and is refused
   while an admin is impersonating the user.
-- The auth rate limiter can read the client IP from `CLIENT_IP_HEADER` or
-  `TRUSTED_PROXY_IPS`, so a spoofed `X-Forwarded-For` no longer evades it.
+- The auth rate limiter takes the client IP from the real connection and trusted
+  proxy hops, so a spoofed `X-Forwarded-For` no longer evades it.
 - Switched off the unused `emailOTP` password-reset, email-verification and
   email-change routes (they now return 404).
 - Page titles no longer reveal the names of projects, lists, sprints or tasks the

@@ -27,7 +27,7 @@ Kanbanica runs as **two processes** sharing one PostgreSQL database:
                          └────────────────────────────────┘
 ```
 
-- **Web** (`pnpm start` → `next start`) serves the UI and API and **enqueues** jobs.
+- **Web** (`pnpm start` → `node server.mjs`, which wraps Next.js) serves the UI and API and **enqueues** jobs.
 - **Worker** (`pnpm worker:start`) **consumes** jobs. It must run as **exactly one** process.
 - Both read configuration through the Zod-validated `lib/env.ts`.
 

@@ -435,7 +435,7 @@ Each phase ships on its own and is additive. Every phase ends with `pnpm test`, 
 | Integration settings apply at once | `getRow` uses React `cache` only | OK |
 | Account deletion is manual per table | `lib/user-deletion.ts:70-120` | Add explicit delete |
 | Tests mock the DB | `vitest.config.ts`, `trash.test.ts` | Service-level mocks + manual acceptance |
-| Single-instance deployment | `DEPLOYMENT.md`, Dockerfile `next start` | In-memory rate limit OK |
+| Single-instance deployment | `DEPLOYMENT.md`, Docker image runs `node server.mjs` | In-memory rate limit OK |
 
 ---
 

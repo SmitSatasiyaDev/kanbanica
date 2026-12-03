@@ -15,7 +15,7 @@ import {
   signInOtpIdentifier,
 } from "@/lib/auth-code";
 import { DISABLED_AUTH_PATHS } from "@/lib/auth-disabled-paths";
-import { buildIpAddressConfig } from "@/lib/client-ip";
+import { clientIpHeaderName } from "@/lib/client-ip/header";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
 import { magicLinkTemplate } from "@/lib/email/templates/magic-link";
@@ -107,11 +107,6 @@ let authRef:
       };
     }
   | undefined;
-
-const ipAddress = buildIpAddressConfig({
-  clientIpHeader: env.CLIENT_IP_HEADER,
-  trustedProxyIps: env.TRUSTED_PROXY_IPS,
-});
 
 export const auth = betterAuth({
   database: drizzleAdapter(db, {
@@ -333,12 +328,12 @@ export const auth = betterAuth({
     // cookie anyway (no nextCookies plugin).
     cookieCache: { enabled: false },
   },
-  // Which request header(s) carry the client IP the rate limiter keys on.
-  // Unset (the default) leaves Better Auth's own behaviour: read
-  // X-Forwarded-For, trust it only when it holds a single address. Set
-  // CLIENT_IP_HEADER / TRUSTED_PROXY_IPS to match your proxy; see
-  // lib/client-ip.ts and DEPLOYMENT.md § HTTPS / reverse proxy.
-  advanced: ipAddress ? { ipAddress } : undefined,
+  // The client IP the rate limiter keys on (and the session records) comes
+  // only from the internal header server.mjs sets on every request after
+  // working it out from the TCP peer and trusted proxy hops. Client-sent
+  // X-Forwarded-For is never read here. See lib/client-ip/header.ts and
+  // DEPLOYMENT.md § HTTPS / reverse proxy.
+  advanced: { ipAddress: { ipAddressHeaders: [clientIpHeaderName()] } },
   // Throttle auth endpoints (in-memory store; fine for a single instance).
   // Stricter limits on the credential/magic-link entry points to curb abuse
   // (magic-link email spam, password guessing).

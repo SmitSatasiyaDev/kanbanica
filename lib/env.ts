@@ -4,7 +4,7 @@ import {
   isAppSecretTooShort,
 } from "@/lib/app-secret";
 import { DEV_DATABASE_URL } from "@/config/dev-database";
-import { clientIpHeaderSchema, trustedProxyIpsSchema } from "@/lib/client-ip";
+import { warnLegacyClientIpEnv } from "@/lib/client-ip/legacy-env.mjs";
 
 const optionalString = z.preprocess(
   (value) => (value === "" ? undefined : value),
@@ -70,11 +70,6 @@ const envSchema = z.object({
     (v) => v === "true" || v === "1",
     z.boolean()
   ),
-  // How the auth rate limiter finds the real client IP behind a reverse proxy.
-  // Both optional; unset keeps Better Auth's default. See lib/client-ip.ts and
-  // DEPLOYMENT.md § HTTPS / reverse proxy.
-  TRUSTED_PROXY_IPS: trustedProxyIpsSchema,
-  CLIENT_IP_HEADER: clientIpHeaderSchema,
   STORAGE_DRIVER: z.enum(["local", "s3", "r2"]).default("local"),
   S3_ENDPOINT: z.string().min(1).default("http://localhost:9000"),
   S3_REGION: z.string().min(1).default("auto"),
@@ -135,6 +130,13 @@ export const env = { ...parsedEnv, APP_URL: resolveAppUrl() };
 // by an upgrade. Skipped during `next build`, which uses a placeholder secret.
 if (isProduction && !isBuildPhase && isAppSecretTooShort(env.APP_SECRET)) {
   console.warn(APP_SECRET_SHORT_WARNING);
+}
+
+// CLIENT_IP_HEADER and TRUSTED_PROXY_IPS were removed when client IP detection
+// became automatic (server.mjs). A leftover value is ignored with one warning
+// per process, never a startup error. Skipped during `next build`.
+if (!isBuildPhase) {
+  warnLegacyClientIpEnv(process.env);
 }
 
 // No "at least one auth provider" check here (SMTP/Google/ALLOW_PASSWORD_SIGNUP

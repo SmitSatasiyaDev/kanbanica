@@ -42,6 +42,7 @@ vi.mock("@/lib/signup-policy", () => ({
 }));
 
 import { auth } from "@/lib/auth";
+import { clientIpHeaders } from "@/lib/client-ip/test-helpers";
 import { getFallbackCode } from "@/lib/login-fallback";
 import {
   deriveSignInCode,
@@ -57,8 +58,12 @@ const PASSWORD = "correct-horse-battery";
 let n = 0;
 const nextEmail = () => `gate${++n}@example.com`;
 let ip = 0;
-/** A fresh client address per request keeps the per-IP limiter out of the way. */
-const nextIp = () => `10.0.${Math.floor(++ip / 250)}.${ip % 250}`;
+/**
+ * A fresh client address per request keeps the per-IP limiter out of the way.
+ * Sent on the internal header server.mjs would set (lib/client-ip/header.ts).
+ */
+const nextIp = () =>
+  clientIpHeaders(`10.0.${Math.floor(++ip / 250)}.${ip % 250}`);
 
 const rows = (k: string) => h.memDb[k] as Record<string, unknown>[];
 const usersWith = (email: string) => rows("user").filter((u) => u.email === email);
@@ -75,7 +80,7 @@ const proofs = new Map<string, string>();
 async function requestLink(email: string) {
   const res = await auth.api.signInMagicLink({
     body: { email, callbackURL: "/post-auth", errorCallbackURL: "/login" },
-    headers: new Headers({ "x-forwarded-for": nextIp() }),
+    headers: new Headers(nextIp()),
     asResponse: true,
   });
   expect(res.status).toBe(200);
@@ -91,7 +96,7 @@ const openLink = (email: string, extraCookie = "") =>
     new Request(lastLink(email), {
       headers: {
         cookie: `${LOGIN_PROOF_COOKIE}=${proofs.get(email)}${extraCookie}`,
-        "x-forwarded-for": nextIp(),
+        ...nextIp(),
       },
       redirect: "manual",
     })
@@ -99,7 +104,7 @@ const openLink = (email: string, extraCookie = "") =>
 const signInCode = (email: string) =>
   auth.api.signInEmailOTP({
     body: { email, otp: deriveSignInCode(tokenOf(email)) },
-    headers: new Headers({ "x-forwarded-for": nextIp() }),
+    headers: new Headers(nextIp()),
     asResponse: true,
   });
 const post = (path: string, body: Record<string, unknown>) =>
@@ -108,7 +113,7 @@ const post = (path: string, body: Record<string, unknown>) =>
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-forwarded-for": nextIp(),
+        ...nextIp(),
       },
       body: JSON.stringify(body),
     })

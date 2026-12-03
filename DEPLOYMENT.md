@@ -12,7 +12,7 @@ The stack runs as three long-lived services plus a one-shot migration step:
 |---------|---------|--------------|
 | **postgres** | — | The database (with a persistent volume). |
 | **migrate** | `pnpm db:migrate:prod` | Applies pending DB migrations, then exits. Runs automatically on `up`. |
-| **app** | `pnpm start` | The Next.js web server on port 3000. |
+| **app** | `pnpm start` | The web server on port 3000. `pnpm start` runs `node server.mjs`, which wraps Next.js and works out each visitor's IP address (see [Client IP and rate limiting](#client-ip-and-rate-limiting)). |
 | **worker** | `pnpm worker:start` | Background jobs: email, notification digests, due-date reminders, sprint auto-close. **Run exactly one.** |
 
 `migrate`, `app` and `worker` are **the same image** with a different `command:` — see [Why one image](#why-one-image). You never build or pull a second one.
@@ -125,7 +125,7 @@ Full walkthrough (Google Cloud Console, exact redirect URI, common mistakes): [d
 
 ### Environment variable reference
 
-Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHOW_LANDING_PAGE` and the Docker-only `POSTGRES_*`/`APP_PORT` vars are read directly (`config/platform.ts`, `docker-compose.yml`) and aren't part of that schema. "Client" means it's inlined into the browser bundle at build time (`NEXT_PUBLIC_*`).
+Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHOW_LANDING_PAGE` and the Docker-only `POSTGRES_*`/`APP_PORT`/`APP_BIND` vars are read directly (`config/platform.ts`, `docker-compose.yml`) and aren't part of that schema. "Client" means it's inlined into the browser bundle at build time (`NEXT_PUBLIC_*`).
 
 | Variable | Required? | Default | Purpose |
 |----------|-----------|---------|---------|
@@ -138,8 +138,6 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Opens account creation to anyone, by every method (password, magic link and Google), not only `/signup`. Off = invite-only: a new account needs a workspace invitation or invite link. Existing users always sign in. A value saved in Orbit → Settings → Authentication wins over this variable; this one only applies while that switch has never been saved. |
 | `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Promotes the first user created through Better Auth's create hook to platform admin. On an empty instance there is no UI path to that, because every sign-in page redirects to `/setup` — see [§5 Create your first admin](#5-create-your-first-admin). |
 | `EMAIL_WEBHOOK_SECRET` | optional | — | Auth for the SMTP provider delivery webhook. |
-| `CLIENT_IP_HEADER` | optional | — | Header your reverse proxy overwrites with the client IP (e.g. `x-real-ip`); the auth rate limiter reads the IP from it. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
-| `TRUSTED_PROXY_IPS` | optional | — | Comma-separated proxy IPs/CIDRs to skip when reading a chained `X-Forwarded-For`. See [Client IP and rate limiting](#client-ip-and-rate-limiting). |
 | `STORAGE_DRIVER` | optional | `local` | `local` (./uploads volume) or `s3` / `r2`. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | needed if `STORAGE_DRIVER=s3\|r2` and not configured in-app | MinIO-style defaults | Object-storage credentials. `S3_ENDPOINT` for R2/MinIO; omit for AWS S3. |
 | `S3_PUBLIC_URL` | optional | — | CDN/public origin for serving stored files. |
@@ -149,6 +147,7 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | `NEXT_PUBLIC_SHOW_LANDING_PAGE` | optional | `false` | Serve the marketing landing page at `/` for logged-out visitors. Unset (default) redirects `/` → `/login` — the usual choice for a self-hosted instance. **Client.** |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker only | `kanbanica` | Provision the bundled Postgres; must match `DATABASE_URL`. |
 | `APP_PORT` | Docker only | `3000` | Host port mapped to the app container. |
+| `APP_BIND` | Docker only | `127.0.0.1` | Host address the app port is published on. The default makes the app reachable from the host only (your reverse proxy). Set `0.0.0.0` to reach it directly from the network. IPv4 only; an IPv6 address must be in brackets (`[::1]`). See [Docker](#docker). |
 
 ### Using an external PostgreSQL
 
@@ -362,17 +361,17 @@ The old form, `create-admin.ts <email> <password> [name]`, still works but is de
 
 Run a reverse proxy in front of the app on port 3000 to terminate TLS on your domain.
 
-If the proxy runs on the same host, bind the app to loopback so nobody can skip the proxy (and forge client-IP headers) by connecting to port 3000 directly. In `docker-compose.yml` that is `"127.0.0.1:3000:3000"` instead of `"${APP_PORT:-3000}:3000"`; for a bare `pnpm start`, pass `-H 127.0.0.1`. The default compose file still publishes the port on all interfaces so existing setups keep working, so this is a change you make yourself.
+The proxy should be the only way in. `docker-compose.yml` publishes the app port on `127.0.0.1` by default, so only a proxy on the same host can reach it. A bare `pnpm start` (no Docker) listens on all interfaces and has no bind-address setting, so firewall port 3000 so that only the proxy can reach it. Why this matters for rate limiting: see [Client IP and rate limiting](#client-ip-and-rate-limiting).
 
 **Caddy** (automatic HTTPS) — `Caddyfile`:
 
 ```
 tasks.yourcompany.com {
-    reverse_proxy localhost:3000 {
-        header_up X-Real-IP {remote_host}
-    }
+    reverse_proxy localhost:3000
 }
 ```
+
+Caddy needs no extra header settings.
 
 **Nginx** — key points:
 
@@ -387,16 +386,15 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
-        # Client IP for auth rate limiting. OVERWRITE the headers with
-        # $remote_addr; never use $proxy_add_x_forwarded_for, which appends to
-        # whatever the client sent.
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Real-IP $remote_addr;
+        # Required: the app finds the visitor's IP from this header.
+        # Without this line, visitors can fake their IP address.
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
     # Real-time (SSE): do not buffer this endpoint, or live updates lag/stall.
     location /api/me/notifications/stream {
         proxy_pass http://localhost:3000;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header Connection '';
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -406,28 +404,98 @@ server {
 }
 ```
 
-### Client IP and rate limiting
-
-Sign-in, sign-up, password-reset and magic-link requests are throttled per client IP. The app has to learn that IP from a request header, and a header is only trustworthy when your proxy sets it. Two optional variables tell the app which one to trust:
-
-| Variable | Use when | Effect |
-|---|---|---|
-| `CLIENT_IP_HEADER` | Your proxy **overwrites** one header with the client address on every request (the nginx and Caddy snippets above set `X-Real-IP`). | The IP is read from that header only. A client-supplied `X-Forwarded-For` is ignored. Example: `CLIENT_IP_HEADER=x-real-ip`. |
-| `TRUSTED_PROXY_IPS` | Your proxy (or a chain of proxies) **appends** to `X-Forwarded-For`. Comma-separated IPs or CIDR ranges, e.g. `127.0.0.1,172.18.0.0/16`. | The `X-Forwarded-For` chain is read right to left, listed proxies are skipped, and the first address that is not listed is the client. Fake addresses a client puts at the left are ignored. |
-
-An invalid value in either variable stops the app at startup, so a typo cannot silently leave you unprotected. The two can be combined.
-
-**When neither is set** the app uses Better Auth's default: it reads `X-Forwarded-For` and accepts it only if it holds exactly one address. Rate limiting stays on, and nobody is locked out, but:
-
-- If clients can reach the app without a proxy that overwrites the header, a client can send a fresh fake `X-Forwarded-For` on each request and never hit the limit, which allows unlimited password guessing. Bind the app to `127.0.0.1` behind a proxy (above) and set one of the variables.
-- If your proxy **appends** to `X-Forwarded-For` (nginx `$proxy_add_x_forwarded_for`, many load balancers), the header has several addresses, no client IP can be resolved, and all users share one bucket per endpoint. That fails safe but a burst from one user can throttle everyone. Set `TRUSTED_PROXY_IPS`.
-- If your proxy sends no client header at all, Next.js fills in the proxy's own address, so everyone shares the proxy's bucket. Add the `proxy_set_header` lines above.
-
-Only set these variables when the app is reachable **only** through the proxy. If it is also reachable directly, a client can send the trusted header itself. Using Cloudflare or another CDN in front needs extra setup that is not covered here.
-
 **Upload size limits.** The MCP endpoint (`/api/mcp`) accepts up to 40 MB per request (images and files travel as base64), so the proxy must allow it: `client_max_body_size 45m;` for nginx as above. Caddy has no request body limit by default. If the site is behind Cloudflare, note that its request body limit is 100 MB, so 40 MB fits.
 
 Make sure `APP_URL` matches the public HTTPS URL. Auth uses it for secure cookies and callback/magic-link URLs.
+
+### Client IP and rate limiting
+
+Sign-in, sign-up, password-reset and magic-link requests are throttled per client IP, and each session records the IP it was created from. The app works out that IP by itself. There is nothing to configure.
+
+#### How the app finds the visitor
+
+`pnpm start` runs `node server.mjs`, a small server in front of Next.js. For every request it does this:
+
+1. It takes the address of the TCP connection (the "peer"). A client cannot fake this one.
+2. If the peer is a **trusted hop**, it moves one entry to the left in the `X-Forwarded-For` header and checks that address next. It repeats this while the current address is a trusted hop.
+3. The first address that is not a trusted hop is the visitor.
+
+Trusted hops are loopback (`127.0.0.0/8`, `::1`), private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`, `fe80::/10`), `fc00::/7`, and [Cloudflare's published ranges](#cloudflare). Everything else is not trusted, including `100.64.0.0/10` (Tailscale, carrier-grade NAT).
+
+A visitor who connects straight to the app has a public peer address, so every header they send is ignored.
+
+Some details:
+
+- The `CF-Connecting-IP` header is used only when the walk stands on a Cloudflare address.
+- `X-Real-IP`, `Forwarded` and `True-Client-IP` are never read.
+- If an entry in the chain is malformed, or after 20 trusted hops have been walked, the app falls back to the last address that passed the trusted check. That is a proxy address (possibly taken from `X-Forwarded-For`), never an unchecked header value. Everyone behind that address then shares one rate-limit bucket. That is safe, but one user's burst can throttle the others.
+- Better Auth reads the result from an internal header only. The server gives that header a random name for each process and deletes any copy a client sends. A client's own `X-Forwarded-For` never reaches the rate limiter directly.
+- If the app is started without `server.mjs` (for example plain `next start`), it cannot see the connection. All auth rate limits then share one bucket, and a warning is logged when the auth module first loads. Start it with `pnpm start`.
+
+#### Supported setups
+
+| Setup | Works with no extra settings? | What to do |
+|---|---|---|
+| App reached directly (`APP_BIND=0.0.0.0`) | Yes | Nothing. The peer is the visitor. |
+| Caddy | Yes | Nothing. Caddy replaces `X-Forwarded-For` when a client is not one of its trusted proxies, which is the default. |
+| Traefik | Yes | Nothing. Traefik drops client-sent `X-Forwarded-*` headers and sets its own, which is the default. |
+| nginx | Only with one line | Add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or `$remote_addr`). nginx forwards client headers untouched unless you set this. |
+| Load balancer or ingress that passes the client's `X-Forwarded-For` through unchanged (L4 balancer, Docker Swarm ingress, Kubernetes Service with SNAT) | **No** | These reach the app from a private address, so the app trusts the header and visitors can fake their IP. Not safe unless it overwrites `X-Forwarded-For`, or sits behind a proxy that does (Caddy, Traefik, or nginx with the line above). |
+| Cloudflare, straight to the app | Partly | Visitor IPs are found correctly, but the Worker gap stays open (see [Cloudflare](#cloudflare)). The app speaks plain HTTP and cannot check an Authenticated Origin Pulls certificate. To close the gap, put Caddy or nginx in front to terminate TLS and verify the certificate (your own certificate, zone-level or per-hostname), or use [Cloudflare Tunnel](#cloudflare-tunnel) instead. Firewall the app to Cloudflare as well. |
+| Cloudflare, then nginx / Caddy / Traefik | Yes | Same proxy rule as above, plus [Cloudflare](#cloudflare). |
+| Cloudflare Tunnel | Yes | See [Cloudflare Tunnel](#cloudflare-tunnel). |
+
+**nginx without the line is the one setup that fails.** The app then reads whatever `X-Forwarded-For` the visitor sent, so visitors can invent their own IP address and avoid the rate limit. If no header arrives at all, everyone shares the proxy's address instead. Both are fixed by the line above.
+
+#### Cloudflare
+
+The app trusts Cloudflare's published address ranges, so it can see through the Cloudflare edge to the visitor. Cloudflare's edge sets `CF-Connecting-IP` to the visitor's IP, and the app reads it only when the walk stands on a Cloudflare address.
+
+What to know:
+
+- **Visitor-sent copies.** If a visitor sends their own `CF-Connecting-IP`, Cloudflare rejected the request with error 1000 in our tests. Cloudflare lists this as one cause of that error but does not promise it, so the app does not rely on it.
+- **"Remove visitor IP headers".** This Cloudflare managed transform deletes `CF-Connecting-IP`. The app then falls back to the Cloudflare edge address, and all your users share one rate-limit bucket. Leave it off.
+- **Pseudo IPv4.** When this Cloudflare feature is on, `CF-Connecting-IP` can hold an address in `240.0.0.0/4`. The app treats it as the visitor address.
+- **`True-Client-IP`.** Enterprise plans only, and not read by the app.
+- **Workers.** A Worker in the same zone sends `CF-Connecting-IP` with the value of the `x-real-ip` header the Worker set. A Worker in another zone sends `2a06:98c0:3600::103`, so those requests share one bucket. A Worker that calls an origin outside Cloudflare controls the client IP headers. A foreign Worker gets in by calling your origin directly (by IP address or a non-proxied hostname). Requests through your proxied hostname carry Cloudflare's own value (see Workers above).
+- **The range list.** The app ships with a bundled copy and refreshes it every 24 hours from `api.cloudflare.com`. That is one outbound HTTPS request a day. A server with no internet access keeps the bundled list. A downloaded list is rejected unless every entry is a public range no wider than /12 (IPv4) or /24 (IPv6), outside private, reserved, documentation and IPv6 transition ranges (6to4, Teredo). It also needs at most 500 entries and a response of at most 64 KiB. On any failure the app keeps the last valid list.
+
+> **Trusting Cloudflare's address ranges does not prove that traffic comes from your Cloudflare account.** Another Cloudflare customer can run a Worker that calls your origin. That request arrives from a Cloudflare address with a `CF-Connecting-IP` value the other customer chose. This affects IP-based rate limiting and the IP address shown in a user's session list. To close the gap, use [Cloudflare Tunnel](#cloudflare-tunnel), or use Authenticated Origin Pulls with your own certificate (zone-level or per-hostname) **together with** a firewall that admits only Cloudflare (or only the tunnel). The shared Cloudflare certificate for Authenticated Origin Pulls is not enough, because all accounts use it. The app itself cannot check the certificate, so a TLS-terminating proxy in front of it has to: nginx with `ssl_verify_client on`, or Caddy with `tls { client_auth { ... } }`. Turning Authenticated Origin Pulls on in the Cloudflare dashboard and firewalling to Cloudflare, with no such proxy, does not close the gap. The test file `lib/client-ip/resolve.test.ts` proves the limitation (see "accepted limitation: Cloudflare Worker forgery").
+
+A firewall rule is easy to get wrong with Docker. When Docker publishes the app port (`APP_BIND=0.0.0.0`), host firewall rules such as UFW are bypassed. A "Cloudflare only" rule must go in the `DOCKER-USER` iptables chain, or be enforced at the proxy or on a cloud firewall.
+
+#### Cloudflare Tunnel
+
+`cloudflared` adds no `X-Forwarded-For`, `CF-Connecting-IP`, `X-Real-IP` or `Forwarded` header. It passes on the headers from the Cloudflare edge unchanged. The edge adds the visitor's address to `X-Forwarded-For`. The app's peer is `cloudflared`, on loopback or the Docker network, which is a trusted hop. So the app steps one entry left and finds the visitor. `CF-Connecting-IP` is normally not needed here.
+
+This is the safest Cloudflare setup, because the origin accepts connections only from the tunnel, as long as the app port is not published to the network (the compose default binds it to `127.0.0.1`). Keep untrusted programs off the network that `cloudflared` shares with the app.
+
+#### Docker
+
+- **Loopback by default.** `docker-compose.yml` publishes the app as `"${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"`. Only the host itself can reach the app, so your reverse proxy is the only way in. Docker also publishes ports past UFW, so a plain `3000:3000` would be open to the whole internet whatever your firewall says.
+- **Direct access.** To reach the app on port 3000 from the network without a proxy, set `APP_BIND=0.0.0.0` in `.env`. This is IPv4 only. An explicit IPv4 bind opens no IPv6 listener, and that is intended. Without an explicit bind, Docker serves IPv6 visitors through its userland proxy and the app sees them as the private Docker gateway address, which counts as a trusted hop, so those visitors can fake their IP. If you want IPv6, enable IPv6 on the Docker network (`enable_ipv6: true`), add an IPv6 publish line (for example `"[::]:3000:3000"`), and run `docker compose down` and `up` to recreate the network. An IPv6 bind address must be in brackets, for example `APP_BIND=[::1]`.
+- **Dokploy, Coolify, Traefik.** These route to the container over a Docker network, not through the published port. Routing is unaffected by the loopback default.
+- **Docker version.** Use Docker 28.0.0 or later. Before 28, machines on the same network segment could reach ports published on `127.0.0.1`.
+- **Rootless Docker.** With the defaults, every visitor appears as the Docker gateway address. All users then share one rate limit, and visitors can fake their IP. Rootless Docker is safe only with RootlessKit 3.0 or later (Docker 29.5 or later) and `userland-proxy` set to `false`.
+- **Docker Desktop.** Every visitor appears as `192.168.65.1`. Use it for development only.
+
+#### Remaining risks
+
+- **The local network.** Private addresses are trusted hops. Anyone who reaches the app, or your proxy, from a private address (a LAN, a VPC, a VPN, office users through NAT loopback, VPN users who open the public hostname) can send their own `X-Forwarded-For` and choose the IP the app records. The proxy appends their private address, which counts as a trusted hop. Never publish the app port on a network-facing interface without a proxy in front.
+- **Shared container networks.** Anything on a Docker network shared with the app (Dokploy's `dokploy-network`, Coolify's predefined network) can reach port 3000 directly and fake its IP. Put the app and its proxy on a network of their own.
+- **A proxy at a non-trusted address.** A proxy that reaches the app from `100.64.0.0/10` (Tailscale, carrier-grade NAT) or a public address is treated as the visitor. All users then share one bucket.
+- **nginx without the `X-Forwarded-For` line**, as above.
+- **Load balancers and ingresses that pass the client's `X-Forwarded-For` through unchanged** (an L4 balancer, Docker Swarm ingress, a Kubernetes Service with SNAT). They reach the app from a private address, so visitors can fake their IP. Not safe unless it overwrites `X-Forwarded-For`, or sits behind a proxy that does (Caddy, Traefik, or nginx with the line above).
+- **Proxies that write `ip:port` into `X-Forwarded-For`** (for example Azure Application Gateway). Every visitor then shares the gateway's rate-limit bucket. That is safe but strict. Load balancers that connect from public addresses (for example GCP external load balancers) are treated as the visitor. Use a proxy that writes plain addresses, or put Caddy, nginx or Traefik in front.
+- **Cloudflare Workers**, as above.
+
+#### Upgrading from `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS`
+
+Both variables are gone. If either is still set, the app logs a one-time warning that it is no longer used and ignores it. Nothing else is required, and the app starts as usual. You can remove them from `.env`. Then check three things:
+
+1. **Start command.** Production now runs `node server.mjs` (`pnpm start`) instead of `next start`. The Docker image does this for you. If you start the app yourself (PM2, systemd), change the command.
+2. **nginx.** Make sure the location block has `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or `$remote_addr`).
+3. **Docker Compose.** The app port is now published on `127.0.0.1`. If you reach the app directly on `:3000` from another machine, or your proxy runs elsewhere and connects to this host's IP, set `APP_BIND=0.0.0.0` in `.env`.
 
 ---
 

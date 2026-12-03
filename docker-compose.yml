@@ -68,23 +68,31 @@ services:
     command: pnpm start
     restart: unless-stopped
     env_file: .env
-    # Behind a reverse proxy on the same Docker network (Traefik, Caddy, Dokploy,
-    # Coolify)? Replace this block with `expose: ["3000"]` so nothing binds a
-    # host port.
-    #
     # APP_PORT, not PORT: `env_file: .env` passes every variable into the
-    # container and `next start` itself consumes PORT — so naming this PORT
+    # container and the web server itself consumes PORT — so naming this PORT
     # would make one variable silently move the container's internal bind port
     # too, breaking both this mapping and the image's HEALTHCHECK (which probes
     # :3000).
+    #
+    # The app finds the visitor's IP from the connection and the proxy headers
+    # automatically, so it must only be reachable through your proxy. The
+    # default binds to loopback: reachable from this host only (your reverse
+    # proxy), not from the network. Docker publishes ports past UFW, so a bare
+    # "3000:3000" would be open to everyone.
+    #   - No reverse proxy, app exposed directly? Set APP_BIND=0.0.0.0 in .env.
+    #     IPv4 only: an explicit IPv4 bind never opens an IPv6 listener.
+    #     Without it, Docker serves IPv6 visitors through its userland proxy and
+    #     the app would see them as the private Docker gateway address.
+    #   - An IPv6 address must be bracketed, for example APP_BIND=[::1].
     ports:
-      - "${APP_PORT:-3000}:3000"
-    # Reverse proxy on THIS host (nginx, Caddy)? Publish on loopback only, so
-    # the proxy is the sole way in and clients cannot forge the client-IP
-    # header the auth rate limiter reads. Replace the line above with:
-    #   - "127.0.0.1:3000:3000"
-    # Then set CLIENT_IP_HEADER or TRUSTED_PROXY_IPS in .env. See DEPLOYMENT.md
-    # § "Client IP and rate limiting".
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    # Proxy runs as a container on the same or an external Docker network
+    # (Traefik, Caddy, Dokploy, Coolify)? Replace the `ports:` block above with
+    # the lines below so nothing binds a host port. Prefer a network used only
+    # by this app and its proxy over one shared by many apps: anything on a
+    # shared network can reach port 3000 directly and pose as another visitor.
+    #   expose:
+    #     - "3000"
     # Belt and braces: pin the internal port so a stray PORT in .env can never
     # move it. `environment:` wins over `env_file:`.
     environment:
