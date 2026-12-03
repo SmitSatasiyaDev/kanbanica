@@ -30,6 +30,8 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
 ### Upgrade notes
 - **Node 26.** The Docker image is now based on `node:26-bookworm-slim` (was Node
   22). Node 25 and later no longer ship Corepack, so the image installs pnpm
