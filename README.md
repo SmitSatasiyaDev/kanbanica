@@ -132,7 +132,7 @@ It's built for teams who want a complete, production-grade project tool without 
 
 ## Quick Start
 
-Requires **Node.js 22** and **pnpm**. No separate database install needed — a local Postgres is bundled for development.
+Requires **Node.js 26** and **pnpm 12**. No separate database install needed — a local Postgres is bundled for development.
 
 ```bash
 git clone https://github.com/stack256org/kanbanica.git kanbanica

@@ -31,6 +31,14 @@ dated section, e.g.:
 ## [Unreleased]
 
 ### Upgrade notes
+- **Node 26.** The Docker image is now based on `node:26-bookworm-slim` (was Node
+  22). Node 25 and later no longer ship Corepack, so the image installs pnpm
+  (version from `packageManager` in `package.json`) with `npm install -g` instead.
+  Nothing changes for `docker compose` users: the same `pnpm start`,
+  `pnpm worker:start` and `pnpm db:migrate:prod` commands work. For local
+  development and for running from source (PM2, systemd), install Node 26 (see
+  `.node-version`) and pnpm 12 (`npm install -g pnpm@12`); `corepack enable` no
+  longer works there.
 - **Check admin emails before upgrading.** Run
   `select email from "user" where email <> lower(email);`. Under invite-only, an
   account stored with a mixed-case email can no longer sign in by magic link or
@@ -204,7 +212,7 @@ dated section, e.g.:
   `useSortedClasses` is renamed `useTailwindSortedClasses` and stays off.
   `pnpm lint` loads again but reports about 2.7k existing findings; the CI lint
   step stays advisory.
-- `@types/node` goes from ^26 to ^22 to match the Node 22 runtime.
+- `@types/node` is ^26 to match the Node 26 runtime.
 - `pnpm-workspace.yaml` now sets `minimumReleaseAge: 1440` and
   `minimumReleaseAgeStrict: false` explicitly. These match pnpm 12's built-in
   default, so nothing changes in practice, except that the project value now takes

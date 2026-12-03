@@ -29,26 +29,23 @@
 # Migrations therefore run via scripts/migrate.ts (drizzle-orm's migrator),
 # never `drizzle-kit migrate` — see `db:migrate:prod` in package.json.
 
-FROM node:22-bookworm-slim AS base
+FROM node:26-bookworm-slim AS base
 
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-# Corepack's shims resolve the pnpm version lazily and cache it under
-# COREPACK_HOME, which defaults to the *calling user's* ~/.cache. Left alone,
-# the first `pnpm` call in the runner would try to download pnpm as the
-# unprivileged runtime user — a network dependency at container start, and an
-# EACCES on a read-only home. Pinning COREPACK_HOME to a shared path and
-# running `corepack install` here bakes the exact version from package.json's
-# `packageManager` field into the image instead.
-ENV COREPACK_HOME=/opt/corepack
+# Node 25 and later no longer bundle Corepack, so pnpm is installed explicitly.
+# The version is read from package.json's `packageManager` field, so the two
+# cannot drift apart. Installing it globally here bakes pnpm into the image, so a
+# `pnpm` call at container start never has to download it.
 WORKDIR /app
 COPY package.json ./
-RUN corepack enable && corepack install
+RUN PNPM_VERSION="$(node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]")" \
+  && npm install -g "pnpm@${PNPM_VERSION}" \
+  && pnpm --version
 
 
 # ── Full dependency tree (devDependencies included) — build only ──────────────
 FROM base AS deps
 
-# pnpm-workspace.yaml is required here, not optional: pnpm 11 reads its
+# pnpm-workspace.yaml is required here, not optional: pnpm reads its
 # `allowBuilds` allowlist from that file. Without it in the build context no
 # package may run a postinstall script — including sharp, which needs one to
 # place its libvips binary.
@@ -108,9 +105,6 @@ COPY --chown=kanbanica:kanbanica . .
 COPY --from=prod-deps --chown=kanbanica:kanbanica /app/node_modules ./node_modules
 COPY --from=build --chown=kanbanica:kanbanica /app/.next ./.next
 
-# Corepack writes its "last known good" metadata back into COREPACK_HOME on use.
-RUN chown -R kanbanica:kanbanica /opt/corepack
-
 # The repo tracks shell scripts as mode 644 (no exec bit to inherit), so set it
 # here rather than relying on the checkout.
 RUN chmod +x /app/scripts/docker-entrypoint.sh
@@ -125,7 +119,7 @@ EXPOSE 3000
 
 # /api/health is unauthenticated on purpose and checks DB reachability, so
 # orchestrators can rely on this instead of declaring their own probe.
-# node:22-bookworm-slim ships neither wget nor curl, so the probe uses Node's
+# node:26-bookworm-slim ships neither wget nor curl, so the probe uses Node's
 # built-in fetch rather than pulling in an extra apt package.
 #
 # start-period covers the slowest legitimate boot: in the default "all" role the

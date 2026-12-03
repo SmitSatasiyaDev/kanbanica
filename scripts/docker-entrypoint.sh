@@ -24,7 +24,7 @@
 #                                   true for `all`/`migrate`, false otherwise.
 #
 # bash, not sh: `wait -n PID` (used to notice either child dying) needs bash 5.1+
-# and the base image is node:22-bookworm-slim, which ships bash 5.2.
+# and the base image is node:26-bookworm-slim, which ships bash 5.2.
 
 set -euo pipefail
 
