@@ -64,3 +64,6 @@ krova-db-*
 
 # Local implementation plans (kept out of the repo)
 /docs/plans/
+
+# Claude Code local state (worktrees, agent notes)
+.claude/

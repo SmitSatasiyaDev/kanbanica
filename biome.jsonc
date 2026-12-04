@@ -52,7 +52,7 @@
         "useAtIndex": "off"
       },
       "nursery": {
-        "useSortedClasses": "off"
+        "useTailwindSortedClasses": "off"
       },
       "complexity": {
         "noExcessiveCognitiveComplexity": "off",

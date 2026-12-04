@@ -1,8 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, eq } from "drizzle-orm";
 import { getCustomFieldDefinitions } from "@/app/actions/custom-field";
-import { spaceRecipientUserIds } from "@/app/actions/space";
-import { findOrCreateTagsByNames } from "@/app/actions/task-tag";
 import {
   customFieldValue,
   listStatus,
@@ -19,6 +17,8 @@ import { db } from "@/lib/db";
 import { createBulkNotifications } from "@/lib/notifications/create-bulk-notifications";
 import { requireEditAccess } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { spaceRecipientUserIds } from "@/lib/space-recipients";
+import { findOrCreateTagsByNames } from "@/lib/tags";
 import { notDeleted } from "@/lib/task-visibility";
 import {
   getWorkspaceCapacity,

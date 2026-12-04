@@ -4,6 +4,7 @@ import { GeneralSettingsForm } from "@/components/workspace/general-settings-for
 import { PRODUCT_NAME } from "@/config/platform";
 import { workspace } from "@/db/schema";
 import { db } from "@/lib/db";
+import { requireWorkspaceAdminPage } from "@/lib/page-guards";
 
 interface GeneralSettingsPageProps {
   params: Promise<{ workspaceId: string }>;
@@ -15,6 +16,7 @@ export default async function GeneralSettingsPage({
   params,
 }: GeneralSettingsPageProps) {
   const { workspaceId } = await params;
+  await requireWorkspaceAdminPage(workspaceId);
 
   const [ws] = await db
     .select({

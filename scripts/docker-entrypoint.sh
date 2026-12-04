@@ -24,15 +24,15 @@
 #                                   true for `all`/`migrate`, false otherwise.
 #
 # bash, not sh: `wait -n PID` (used to notice either child dying) needs bash 5.1+
-# and the base image is node:22-bookworm-slim, which ships bash 5.2.
+# and the base image is node:26-bookworm-slim, which ships bash 5.2.
 
 set -euo pipefail
 
-# Call the .bin shims instead of `pnpm start` / `pnpm worker:start`: a pnpm
-# wrapper per child costs another Node process and puts another hop between
-# Docker's SIGTERM and the process that has to act on it. Both `next` and `tsx`
-# are production dependencies, so these exist in the image's --prod node_modules.
-NEXT_BIN="node_modules/.bin/next"
+# Run `node server.mjs` and the tsx shim directly instead of `pnpm start` /
+# `pnpm worker:start`: a pnpm wrapper per child costs another Node process and
+# puts another hop between Docker's SIGTERM and the process that has to act on
+# it. `tsx` is a production dependency, so it exists in the image's --prod
+# node_modules.
 TSX_BIN="node_modules/.bin/tsx"
 
 role="${KANBANICA_ROLE:-all}"
@@ -93,7 +93,7 @@ case "$role" in
     ;;
   app)
     echo "[entrypoint] role=app — starting web server"
-    exec "$NEXT_BIN" start
+    exec node server.mjs
     ;;
   worker)
     echo "[entrypoint] role=worker — starting background worker"
@@ -104,7 +104,7 @@ esac
 # ── role=all: supervise the web server and the worker in one container ────────
 echo "[entrypoint] role=all — starting web server and background worker"
 
-"$NEXT_BIN" start &
+node server.mjs &
 web_pid=$!
 
 "$TSX_BIN" scripts/worker.ts &

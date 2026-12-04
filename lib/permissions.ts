@@ -4,6 +4,12 @@ import { db } from "@/lib/db";
 
 // ─── Permission level helpers ─────────────────────────────────────────────────
 
+export type SpaceLevel = "view" | "edit" | "full_access";
+
+// Result of `checkSpaceAccess`: "not_found" hides the space's existence,
+// "forbidden" means the user can see the space but lacks the level.
+export type SpaceAccess = "ok" | "not_found" | "forbidden";
+
 const LEVEL_ORDER: Record<"view" | "edit" | "full_access", number> = {
   view: 0,
   edit: 1,
@@ -19,8 +25,23 @@ export function hasPermissionLevel(
   return LEVEL_ORDER[permission] >= LEVEL_ORDER[minLevel];
 }
 
+// True when the space exists and belongs to the given workspace.
+export async function spaceInWorkspace(
+  spaceId: string,
+  workspaceId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: space.id })
+    .from(space)
+    .where(and(eq(space.id, spaceId), eq(space.workspaceId, workspaceId)))
+    .limit(1);
+  return !!row;
+}
+
 // Returns the user's effective space permission level, or null if they have no access.
 // Owner/Admin always return "full_access" even without a SpaceMember record.
+// Null as well when the space does not belong to `workspaceId`: membership in
+// one workspace never grants access to another workspace's space.
 export async function getSpacePermission(
   userId: string,
   workspaceId: string,
@@ -28,6 +49,10 @@ export async function getSpacePermission(
 ): Promise<"full_access" | "edit" | "view" | null> {
   const membership = await getWorkspaceMembership(userId, workspaceId);
   if (!membership) {
+    return null;
+  }
+
+  if (!(await spaceInWorkspace(spaceId, workspaceId))) {
     return null;
   }
 
@@ -205,6 +230,43 @@ export async function requireEditAccess(
     return { error: "Forbidden" };
   }
   return null;
+}
+
+// Requires "full_access" permission on the space.
+export async function requireFullAccess(
+  userId: string,
+  workspaceId: string,
+  spaceId: string
+): Promise<{ error: string } | null> {
+  const permission = await getSpacePermission(userId, workspaceId, spaceId);
+  if (permission === null) {
+    return { error: "Forbidden" };
+  }
+  if (!hasPermissionLevel(permission, "full_access")) {
+    return { error: "Forbidden" };
+  }
+  return null;
+}
+
+// Three-way access check. "ok" when the user holds at least `minLevel`
+// (a public-space member without a space_member row may still view);
+// "forbidden" when the user can see the space but holds a lower level;
+// "not_found" when the space is invisible to them, so its existence is not leaked.
+export async function checkSpaceAccess(
+  userId: string,
+  workspaceId: string,
+  spaceId: string,
+  minLevel: SpaceLevel
+): Promise<SpaceAccess> {
+  const permission = await getSpacePermission(userId, workspaceId, spaceId);
+  if (permission !== null) {
+    return hasPermissionLevel(permission, minLevel) ? "ok" : "forbidden";
+  }
+  const visible = await canAccessSpace(userId, workspaceId, spaceId);
+  if (visible && minLevel === "view") {
+    return "ok";
+  }
+  return visible ? "forbidden" : "not_found";
 }
 
 // Requires at least "view" permission — reads, activity, comments.

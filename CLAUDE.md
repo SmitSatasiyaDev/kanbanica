@@ -4,7 +4,7 @@
 
 Kanbanica is a project management SaaS (ClickUp-style). Teams use it to organize work in Workspaces, Projects, Lists, Sprints, and Tasks.
 
-Full product specs live in `docs/`. Read the relevant doc before implementing any feature.
+Product specs live in `docs/` where they exist; this file is the main reference. Read the relevant doc, if there is one, before implementing a feature.
 
 ---
 
@@ -22,7 +22,7 @@ Full product specs live in `docs/`. Read the relevant doc before implementing an
 | Rich Text | Tiptap |
 | Emoji Picker | emoji-mart (`@emoji-mart/react` + `@emoji-mart/data`) |
 | State | SWR (server) + React state/context (client) |
-| Real-time | SSE via `lib/sse-clients.ts` — notifications + live `data_changed` broadcasts (`refreshWorkspace`); see `docs/realtime.md` |
+| Real-time | SSE via `lib/sse-clients.ts` — notifications + live `data_changed` broadcasts (`refreshWorkspace`) |
 | File Storage | files-sdk (local `fs` adapter in dev → S3/R2/GCS in prod) |
 | Background Jobs | pg-boss |
 | Email | Nodemailer (SMTP) |
@@ -39,7 +39,7 @@ app/                       ← Next.js App Router
 ├── (orbit)/               ← platform admin panel (canonical — session-based)
 ├── actions/               ← server actions (primary location — most mutations live here)
 ├── api/                   ← API route handlers
-└── admin/                 ← platform admin panel (legacy — password-based login; see docs/admin-panel.md)
+└── admin/                 ← platform admin panel (legacy — password-based login)
 components/
 ├── ui/                    ← UI primitives (DaisyUI + hand-rolled, see "UI Components" below)
 └── common/                ← shared app components
@@ -66,7 +66,7 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 
 ### UI Components
 - **Always use the primitives in `components/ui/`** — never hand-roll a one-off dialog, dropdown, select, or input for a feature.
-- **Tokens are daisyUI-native.** Style against `bg-base-100/200/300`, `text-base-content` (+ `/60` opacity for muted text), `bg-elevated` (custom — cards/popovers/modals), `bg-primary`/`text-primary-content`, `bg-error`/`text-error-content`, `bg-success`/`bg-warning`/`bg-info` (+ `-content`), `border-base-300`, `ring-ring`. The pre-migration shadcn-style names (`bg-background`, `text-foreground`, `bg-muted`, `border-border`, `bg-card`, `bg-popover`, `text-muted-foreground`, `bg-destructive`, `text-accent-foreground`, plain `bg-accent` as a neutral highlight, etc.) are retired — most no longer resolve to a real color. `pnpm lint:tokens` (`scripts/lint-tokens.sh`) fails the build if one reappears outside `components/ui/`. `bg-secondary`/`text-secondary-foreground` are the one deliberate exception, still on the old pale-neutral token — check current status before adding new usages. See `docs/design-system.md` § Color Palette for the full table and `.claude/plans/i-need-complete-migration-refactored-kite.md` for the migration's reasoning.
+- **Tokens are daisyUI-native.** Style against `bg-base-100/200/300`, `text-base-content` (+ `/60` opacity for muted text), `bg-elevated` (custom — cards/popovers/modals), `bg-primary`/`text-primary-content`, `bg-error`/`text-error-content`, `bg-success`/`bg-warning`/`bg-info` (+ `-content`), `border-base-300`, `ring-ring`. The pre-migration shadcn-style names (`bg-background`, `text-foreground`, `bg-muted`, `border-border`, `bg-card`, `bg-popover`, `text-muted-foreground`, `bg-destructive`, `text-accent-foreground`, plain `bg-accent` as a neutral highlight, etc.) are retired — most no longer resolve to a real color. `pnpm lint:tokens` (`scripts/lint-tokens.sh`) fails the build if one reappears outside `components/ui/`. `bg-secondary`/`text-secondary-foreground` are the one deliberate exception, still on the old pale-neutral token — check current status before adding new usages.
 - Primitives use DaisyUI classes **only where they're a genuine structural fit** for the primitive's markup/behavior (`btn`, `card`, `input`, `select`, `badge`, `alert`, `tabs`, `table`, `progress`, `avatar`, `textarea`, `checkbox`/`radio`/`toggle` where backed by a real `<input>`). Where daisyUI's component class assumes different markup or an interaction model this app's primitive can't use — the floating-ui-based overlays (Dialog, Popover, DropdownMenu, Select, Tooltip, Sheet, AlertDialog) and the button-driven Switch/Checkbox — the primitive stays on its existing custom markup/behavior and only the **tokens** move to daisyUI's vocabulary, not the component class. Don't "finish the job" by swapping these to daisyUI's native `<dialog>`/checkbox-hack/`:checked`-driven mechanisms — that was a deliberate call, not an oversight.
 - Every floating/overlay primitive shares one system: `components/ui/floating.tsx` (Floating UI-based portal, positioning, presence/exit-animation, dismiss-on-outside-click/Escape via the `overlayLayers` registry in `components/ui/overlay-stack.ts`) and `components/ui/overlay.tsx` (focus trap, scroll lock, return-focus). Reuse these hooks (`useFloatingPosition`, `useDismiss`, `usePresence`) for any new overlay — don't reimplement positioning or dismissal. These files have zero daisyUI/styling coupling and were untouched by the token migration.
 - There is no CLI to generate a new primitive — add one by hand to `components/ui/`, following the pattern of the closest existing one.
@@ -110,17 +110,23 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 ### Routing
 - All workspace routes use `[workspaceId]` (uuid) — NOT slug. Slug is a vanity alias only.
 - Route shape: `/[workspaceId]/[spaceId]/list/[listId]` or `/[workspaceId]/[spaceId]/sprint/[sprintId]`
+- **Page metadata:** `generateMetadata` runs outside page and layout guards, so it must not read project, list, sprint or task names directly. Use the helpers in `lib/page-metadata.ts` (`spacePageTitle`, `listPageTitle`, `sprintPageTitle`, `taskPageTitle`, `spaceSettingsTitle`), which check the session and access and return `null` (the page then uses its generic title).
+- **Project settings pages** (`[spaceId]/settings/*`) call `requireSpaceSettingsPage()` (`lib/page-guards.ts`) first; the layout check alone doesn't protect a direct page request.
 
 ### Auth
 - Magic link is always available. Email + Password (sign-in always; sign-up is an opt-in switch in Orbit → Settings → Authentication, `/orbit/settings/authentication`, stored in `integration_settings.password_signup_enabled`, resolved per request with `.env` `ALLOW_PASSWORD_SIGNUP=true` as the fallback when the column is `null` — see `isPasswordSignupEnabled()`; enforced by a `before` hook on `/sign-up/email` in `lib/auth.ts`, so no restart is needed) and Google OAuth (when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set) are additional, independently-configurable methods — all three converge on the same `session`/`user` rows. See `docs/authentication.md`.
+- **Invite-only gate:** with the password sign-up switch off, no method (password, magic link, sign-in code, Google) can create an account unless the person is invited. `validateUserInfoGate` (`lib/signup-gate.ts`, wired as `user.validateUserInfo` in `lib/auth.ts`) applies the policy `evaluateSignup` (`lib/signup-policy.ts`). Allowed: admin-created users, switch on (open by every method), an empty instance (first user), a verified email with an unexpired `INVITED` row, a valid `pending_invite_token`, or a valid `pending_join_token` invite link. It checks only new users, so existing users always sign in. Email verification (`requireEmailVerification`) is resolved per request from `isSmtpConfigured()`, so SMTP changes need no restart. `activatePendingInvites` auto-accepts only verified emails. Magic links and sign-in codes last 10 minutes.
 - Better Auth handles sessions. Use `auth.api.getSession()` server-side.
+- **No session cookie cache** (`session.cookieCache.enabled: false` in `lib/auth.ts`): every session read goes to the `session` table, so revocation (sign out elsewhere, ban, account deletion, password reset) is immediate. The notification SSE stream (`app/api/me/notifications/stream/route.ts`) re-checks its session every 60 s and closes when it is gone. Don't turn the cache back on.
+- `emailVerification.sendOnSignIn` is on: an unverified password user who signs in with the right password while SMTP is configured gets a fresh verification email. With SMTP unconfigured, verification isn't required and nothing is sent.
+- **Legacy admin impersonation** (`app/api/admin/users/[id]/impersonate/route.ts`): the route forwards Better Auth's `Set-Cookie` headers and returns `{ url: "/" }`, never the session token. Because it calls `auth.api.impersonateUser` server-side, Better Auth's own origin check doesn't run, so the route returns 403 `{ error: "Forbidden" }` itself when an `Origin` header is present and differs from the `APP_URL` origin (requests without an `Origin` header are unchanged). The workspace layout (`app/(app)/[workspaceId]/layout.tsx`) shows `ImpersonationBanner` (exit button) while `session.impersonatedBy` is set. **Known limitation:** the banner only shows inside `[workspaceId]` pages, not on other routes such as `/orbit`, `/admin`, `/onboarding` or the auth pages.
 - All API routes check session first, return 401 if missing.
 
 ### Integrations (Service Configuration)
 - **What moved out of `.env`:** SMTP, Google OAuth, S3/R2 storage, and Web Push (VAPID) are now optional, DB-backed settings, configurable from Settings → Integrations (`/orbit/integrations`) or the `/setup` wizard's "Configure services" step — not just `.env`. Only `DATABASE_URL`, `APP_SECRET`, and `APP_URL` remain required.
 - **Structure:** a single-row table (`integration_settings`, `db/schema/integration-settings.ts`), one column per field (`smtpHost`, `googleClientId`, `storageDriver`, `vapidPublicKey`, …, `*Encrypted` alongside each secret) — not a generic provider registry. `lib/integration-settings.ts` is the one file with a getter per concern (`getSmtpSettings()`, `getGoogleOAuthSettings()`, `getStorageSettings()`, `getWebPushSettings()`, `getIntegrationSettingsSummary()`). One form component per concern under `components/orbit/integrations/`, all sharing `IntegrationCard`. One server action, `saveIntegrationSettingsAction()` (`app/actions/integrations.ts`), taking a partial section-keyed body.
 - **Resolution order, per field (everywhere, no exceptions):** DB column (if non-empty) → `.env` var → unconfigured. An existing `.env`-only deployment (the single row never written) behaves identically to before this system existed. No `enabled` flag — a section is "configured" simply by having its required fields present.
-- **Encryption:** secret fields (SMTP password, OAuth client secret, storage access/secret keys, VAPID private key) are AES-256-GCM encrypted at rest (`lib/crypto.ts`'s generic `encryptSecret()`/`decryptSecret()`), keyed off `APP_SECRET` — never a second required env var. Secrets are never sent back to the client after saving — only a `has<Field>: boolean`.
+- **Encryption:** secret fields (SMTP password, OAuth client secret, storage secret access key, VAPID private key) are AES-256-GCM encrypted at rest (`lib/crypto.ts`'s generic `encryptSecret()`/`decryptSecret()`), keyed off `APP_SECRET` — never a second required env var. The AES key is SHA-256 of `APP_SECRET`, and `APP_SECRET` is also Better Auth's signing secret, so rotating it signs everyone out and makes saved secrets unreadable. Decryption then throws and the Orbit Integrations page and `/login` fail, so the secrets can't simply be re-entered in the UI: restore the old `APP_SECRET`, or clear the four `*_encrypted` columns with SQL and then re-enter the values (SQL in `docs/integrations.md` § 5). The GCM tag length is pinned to 16 bytes on both sides. A production server logs a warning when `APP_SECRET` is shorter than 32 characters (logged by `lib/env.ts`, outside the build phase; the threshold and message live in `lib/app-secret.ts`). Secrets are never sent back to the client after saving — only a `has<Field>: boolean`.
 - **Password sign-up switch:** `password_signup_enabled` is a **nullable** boolean (not a plain secret/text field) — `null` = never set, so `.env` `ALLOW_PASSWORD_SIGNUP` decides; `true`/`false` overrides it. Saved via `saveIntegrationSettingsAction({ auth: { passwordSignupEnabled } })`. Unlike the DB-only fields above, `getIntegrationSettingsSummary().auth` returns the **effective** value (DB → `.env`) so the admin sees what is in force.
 - **Restart-required exception:** only Google OAuth — `lib/auth.ts` resolves it via a top-level `await getGoogleOAuthSettings()`, baked into the `betterAuth({...})` singleton once per process. SMTP, storage, and Web Push all resolve fresh per call/request — a saved change applies immediately, no restart.
 - Full spec: `docs/integrations.md`.
@@ -136,6 +142,8 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - Two-level model: Workspace Role + Project Permission.
 - Check workspace role first, then project permission for anything inside a project.
 - Guests can only see Projects they are explicitly invited to.
+- Guests see only channels they are a `channel_member` of. Granting channel ADMIN, changing a member's channel role and removing others needs a workspace OWNER/ADMIN or a channel ADMIN; anyone can leave. Other members may add people to a channel as MEMBER only, and guests can't add anyone. The add-member dialog (`components/channel/add-channel-member-modal.tsx`) shows `addChannelMember`'s error in a toast and stays open. A mention in a channel message notifies a guest only if they are a member of that channel. The workspace layout doesn't load channels at all, so channel names are never sent to a guest's browser through the sidebar.
+- Pinned tasks (`getPinnedTasks`, `server/pinned-task.ts`) are filtered by the user's current project access; pins in projects they can no longer open are hidden, not deleted.
 - See `docs/permission-model.md` for the full matrix.
 
 ### API
@@ -153,11 +161,12 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - File size limit: 10 MB per file.
 
 ### Account Deletion
+- **Re-auth**: requires a sign-in within the last 10 minutes (`isRecentSignIn`, `lib/reauth.ts`) and is refused while impersonating.
 - **Block if sole owner**: before deleting, check `workspaceMember` for any workspace where this user is the only ACTIVE OWNER. If found, return an error telling them to transfer ownership first.
 - **Storage cleanup**: delete the avatar file from storage (`storage.delete(user.image)`) before the DB transaction. Non-fatal — proceed even if it fails.
 - **Full transaction order**: `notification` → `userNotificationPreference` / `userEmailPreference` / `mutedEntity` / `pushSubscription` / `apiToken` → `userSearchHistory` / `savedFilter` / `userOnboardingProgress` → `taskAssignee` / `taskWatcher` / `timeEntry` / `commentReaction` / `checklistTask` → `spaceMember` / `workspaceMember` / `channelMember` → `session` / `account` / `user`.
 - **Comments & activity logs are NOT deleted** — `comment.authorId` and `activityLog.userId` are plain `text` columns with no FK constraint, so orphaned values are safe. Queries use `.leftJoin(user, ...)` which returns `null` for deleted users. Fallback: `authorName ?? "Deleted User"` and `name ?? "Deleted User"` in the mapping layer.
-- See full spec in `docs/settings.md` § 1.1a.
+- **Removing a member** (`removeMember`, `app/actions/workspace.ts`) also deletes that user's `space_member` rows for the workspace's projects and `channel_member` rows for its channels, in the same transaction as the `workspace_member` delete. Otherwise the old project access would return if they rejoin. Migration `0043` cleaned up rows left by earlier removals and copied them to `space_member_orphans_backup_0043` / `channel_member_orphans_backup_0043`; those two tables are not in the Drizzle schema, keep user ids, and are not cleared by account deletion. See `DEPLOYMENT.md` § 8, "Upgrading to the hardening release".
 
 ### Task Descriptions
 - Stored as Tiptap JSON in a `jsonb` column (`description`).
@@ -165,22 +174,23 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 
 ### Real-time Sync
 - Live collaboration is broadcast over SSE. **Every mutation (server action AND route handler) must call `refreshWorkspace(workspaceId, paths?)`** (`lib/realtime/refresh.ts`) after writing — it does the `revalidatePath` + the `data_changed` broadcast. Never call `broadcastDataChanged()` directly.
+- **Exception (chat):** `sendChannelMessage` and `deleteChannelMessage` (`app/actions/channel.ts`) do **not** call `refreshWorkspace`. The channel page polls with SWR, and a workspace-wide refresh on every chat message would be too noisy. The channel actions that change membership (`addChannelMember`, `removeChannelMember`) do call it. Don't add it to message send/delete without revisiting this.
 - **Gotcha:** the SSE `clients` registry in `lib/sse-clients.ts` is pinned to `globalThis`. Turbopack bundles route handlers and server actions separately, so a plain module-level `Map` gets duplicated and `pushToUser` reads an empty copy. Any in-memory singleton shared across route handlers + actions needs the same treatment.
-- Client: `RealtimeProvider` (`components/realtime/`) — one EventSource, debounced refresh, **pause-while-busy** (editing / open overlay / dragging). List/Board/sidebar refresh via `router.refresh()`; Sprint via `useRealtimeRefetch`. Registry is in-memory per process (prod → Redis). Full detail in `docs/realtime.md`.
+- Client: `RealtimeProvider` (`components/realtime/`) — one EventSource, debounced refresh, **pause-while-busy** (editing / open overlay / dragging). List/Board/sidebar refresh via `router.refresh()`; Sprint via `useRealtimeRefetch`. Registry is in-memory per process (prod → Redis).
 
 ### Notifications
 - `createNotifications()` (`lib/notifications/create-notification.ts`) is the single, **fire-and-forget** entry (errors are swallowed silently). Trigger types are a plain **text** column — add to `NOTIFICATION_TRIGGERS` (`lib/notifications/types.ts`) + a settings label, **no migration**.
 - **Platform email master switch:** `integration_settings.notificationEmailsEnabled` (default `true`, DB-only, no `.env` fallback), toggled in Orbit → Settings → Notifications (`/orbit/settings/notifications`), read via `areNotificationEmailsEnabled()` (`lib/integration-settings.ts`). When off it blocks **notification** email only — the instant-email gate in `create-notification.ts` and the digest scan/send handlers. **Never gate `enqueueEmail()` itself**: it's shared with magic link, invites, password reset and support mail, which must keep working. In-app/push are unaffected; users' own email prefs are kept (the settings page just disables the email controls via `notificationEmailsEnabled` from `/api/me/notification-preferences`).
 - **Per-trigger defaults** (when a user has no saved `user_notification_preference` row for the trigger; a saved row always wins): in-app/push default **on** except the opt-in triggers (`OPT_IN_TRIGGERS` — currently `task_created`, which fans out to every project member), email/sound default per `EMAIL_DEFAULT_ENABLED_TRIGGERS` / `SOUND_DEFAULT_ENABLED_TRIGGERS`. Always go through `inAppDefaultFor()` / `pushDefaultFor()` / `emailDefaultFor()` / `soundDefaultFor()` (`lib/notifications/types.ts`) — the fan-out, the preferences API and the digest must not hardcode defaults. Assignees get `task_assigned` (never also `task_created`), unaffected by this.
 - User-facing titles say **"Project"**, never "Space" (`entityType` stays `"SPACE"`).
-- For project-wide notifications (archive/restore) use **`spaceRecipientUserIds()`** (`app/actions/space.ts`) — public projects have no explicit `space_member` rows, so querying that table notifies nobody.
-- Inbox click behavior lives in `getNotificationTarget()` (`notifications/page.tsx`): navigate or show an info-toast — never route to a broken page. See `docs/notifications.md` § Implementation Notes.
+- For project-wide notifications (archive/restore) use **`spaceRecipientUserIds()`** (`lib/space-recipients.ts`; not a server action) — public projects have no explicit `space_member` rows, so querying that table notifies nobody.
+- Inbox click behavior lives in `getNotificationTarget()` (`notifications/page.tsx`): navigate or show an info-toast — never route to a broken page.
 
 ### My Tasks (global)
 - `getMyTasks()` (`app/actions/my-tasks.ts`) is **cross-workspace** — it aggregates tasks assigned to the user across ALL their workspaces (union of `getAccessibleSpaceIds` per workspace), not just the current one. Navigate to a task via `task.workspace.id` (each task carries its workspace).
 
 ### Daily Checklist
-- Personal, per-user recurring checklist on **one** page (`/[workspaceId]/daily-checklist`) — calendar/history/recurrence live inside it; do not add separate History/Calendar/Recurring pages. Items are `checklist_task` (not `task` rows); per-date completion lives only in `checklist_task_occurrence`, recurrence is evaluated on read (`lib/daily-checklist.ts`). Its mutations intentionally skip `refreshWorkspace()` (personal data). **Checklist history is never hard-deleted by task actions** — stop end-dates the series; delete is soft (`deleted_at` on the task, `removed_at` on occurrences). There is no archive feature. Full spec: `docs/daily-checklist.md`.
+- Personal, per-user recurring checklist on **one** page (`/[workspaceId]/daily-checklist`) — calendar/history/recurrence live inside it; do not add separate History/Calendar/Recurring pages. Items are `checklist_task` (not `task` rows); per-date completion lives only in `checklist_task_occurrence`, recurrence is evaluated on read (`lib/daily-checklist.ts`). Its mutations intentionally skip `refreshWorkspace()` (personal data). **Checklist history is never hard-deleted by task actions** — stop end-dates the series; delete is soft (`deleted_at` on the task, `removed_at` on occurrences). There is no archive feature.
 
 ### Undo Toast
 - For reversible actions (task/list archive & unarchive) use **`toastWithUndo(message, onUndo)`** (`lib/undo-toast.tsx`) — shows an "Undo" toast and wires **Ctrl/Cmd+Z** to the same undo. The `<Toaster>` is **bottom-right** (`app/layout.tsx`); the default ("normal") toast is inverted/elevated (`components/ui/sonner.tsx`). Do not add a second toast library.
@@ -206,7 +216,6 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - Permission is `requireFieldAdmin()`: **Full Access** on the Space for a space-scoped field, or **Workspace Owner/Admin** for a workspace-wide one (no space to check). The List/Board "Manage Custom Fields" toolbar shortcut reuses the same page-level `canManage` (`spacePermission === "full_access"`) flag, not `isAdmin`.
 - **Filters and Columns are hidden entirely when a project has zero active custom fields** (`filterFields.length > 0` / `columnOptions.length > 0`) — a control with nothing to act on is confusing, not helpful. Because of that, the **Manage Custom Fields** icon shortcut (`components/common/manage-fields-icon.tsx`, placed right after Columns) is the one control shown regardless of field count — it's how a permitted user reaches the settings page to create the first field.
 - `FacetOptionList` (`components/filters/facet-filter.tsx`) took on optional `searchPlaceholder` / `clearLabel` / `showClearDivider` / `maxListHeight` props for the Columns/Filters pickers — all default to the original behavior, so don't assume every caller needs them.
-- Full spec: `docs/custom-fields.md`.
 
 ### Task Import/Export (CSV, MVP)
 - **Export** (`app/api/lists/[listId]/export`, `app/api/spaces/[spaceId]/export`, both `GET` route handlers): generates CSV for the current list, a selection of tasks (`?taskIds=`), or a whole project. Gated by `requireViewAccess` only — never exposes data outside the caller's permissions. Core query logic lives in `lib/import-export/export-tasks.ts`; CSV generation is `lib/import-export/csv.ts` (`papaparse`-backed, RFC4180-correct escaping).
@@ -229,15 +238,15 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - **Settings:** `workspace.maxMembers` and `workspace.maxGuests` (`db/schema/workspace.ts`, nullable `integer`; **`null` = unlimited**, the default for every existing workspace — migration is two nullable columns, no backfill). Members = OWNER + ADMIN + MEMBER; guests = GUEST. Valid values: members 1…100,000, guests 0…100,000 (0 = no guests). Edited by Owner/Admin via `updateWorkspaceMemberLimits` (`app/actions/workspace.ts`, reuses the local `requireAdmin`) from the same Settings → **Limits** page (`settings/limits`; the old `settings/member-limits` route redirects there; `components/workspace/member-limits-settings-form.tsx`). No quota table or counter column — usage is computed.
 - **What counts:** `getWorkspaceMemberUsage()` (`lib/workspace-limits.ts`) — `ACTIVE` rows plus **unexpired** `INVITED` rows, split by bucket. A pending invite reserves a seat, so **accepting an invite (`acceptInvite`, `activatePendingInvites`) is intentionally not gated**; removing a member or cancelling/declining an invite frees a seat. Lowering a limit below usage is allowed (nobody is removed; new invites/joins stay blocked).
 - **Single gate:** `requireMemberCapacity(tx, workspaceId, bucket, n)` — call it as the **first statement of the transaction** that adds a seat. It locks the workspace row (`FOR UPDATE`, the same row the task gate locks), counts only if that bucket has a limit, rejects when `used + n > limit`, writes nothing. Errors carry `code: "MEMBER_LIMIT_REACHED" | "GUEST_LIMIT_REACHED"` (`lib/member-limit.ts` — pure/client-safe constants, `memberBucket(role)`, messages).
-- **Gated paths:** `inviteMember` (gate + duplicate check + insert in one transaction; email after commit), `joinViaLink` (after the already-a-member short-circuit), `resendInvite` (only when the invite had **expired** — it re-takes a seat), `changeMemberRole` (only when moving between members and guests; gates the destination bucket). `transferOwnership` and MEMBER↔ADMIN changes stay in the member bucket and are not gated. The onboarding owner row is exempt (new workspace). Any new path that adds or revives a seat must use the gate.
-- **UX:** the Members page shows usage and disables the invite button / shows a hint on the invite-link card when a bucket is full (display only). `/api/join/consume` redirects to `/join/[token]?error=member_limit|guest_limit` so a full workspace explains itself instead of failing silently.
+- **Gated paths:** `inviteMember` (gate + duplicate check + insert in one transaction; email after commit), `joinViaLink` (after the already-a-member short-circuit), `resendInvite` (only when the invite had **expired** — it re-takes a seat), `changeMemberRole` (only when moving between members and guests; gates the destination bucket). `transferOwnership` to a GUEST takes a member seat (gated: the first statement of its transaction is `requireMemberCapacity(tx, workspaceId, "members", 1)`); MEMBER↔ADMIN changes and transfers to a non-guest stay in the member bucket and are not gated. The onboarding owner row is exempt (new workspace). Any new path that adds or revives a seat must use the gate.
+- **UX:** the Members page shows usage and disables the invite button / shows a hint on the invite-link card when a bucket is full (display only). `/api/join/consume` never joins; it sends the user to the `/join/[token]` confirmation card, and `joinViaLink` errors show there, so a full workspace explains itself instead of failing silently.
 
 ### Invite Link Controls
 - **Settings:** three columns on `workspace` — `inviteLinkExpiresAt` (nullable timestamptz), `inviteLinkMaxUses` (nullable int), `inviteLinkUses` (int, default 0). **Defaults (`null`/`null`/`0`) = never expires, unlimited uses**, so existing links behave exactly as before. One shared link per workspace; role stays `inviteLinkRole`.
 - **State function:** `getInviteLinkState()` (`lib/invite-link.ts`, pure/client-safe) → `disabled | active | expired | exhausted` (expired wins). It is the single source of truth for the server gate, the join page and the invite-link card; presets (`INVITE_LINK_EXPIRY_PRESETS` 1/7/30/90 days, `INVITE_LINK_MAX_USES_PRESETS`) and fixed messages/codes (`INVITE_LINK_EXPIRED` / `INVITE_LINK_EXHAUSTED`) live there too.
 - **Enforcement (only consumer is `joinViaLink`):** in the join transaction the order is **`requireMemberCapacity` → `consumeInviteLinkUse` (`lib/invite-link-server.ts`) → member insert**. `consumeInviteLinkUse` re-reads the link under the workspace row lock, checks the token still matches (a regenerate/disable racing a join is refused), rejects expired/exhausted, and only then increments `inviteLinkUses`. Capacity runs first and writes nothing, so a full workspace never burns a use. An existing member re-opening the link is an idempotent success that consumes nothing. Uses are a counter (not derivable from member rows — removed members free their seat but the use stays consumed).
 - **Admin actions (`app/actions/workspace.ts`, Owner/Admin via `requireAdmin`):** `updateInviteLinkSettings({ workspaceId, expiresInDays: preset | null | "keep", maxUses: null | 1…10,000 })` (needs an active link; never touches the use count; lowering max uses below current uses just exhausts the link). **`regenerateInviteLink` (also "Enable") is a clean slate:** new token, uses 0, no expiry, no max uses; role is kept. Disable only clears the token.
-- **UX:** the invite-link card shows "Expires in N days · X of Y uses" plus Expires / Max uses selects (saved immediately). Dead links show a warning on the card and a specific message on `/join/[token]`; `/api/join/consume` redirects with `?error=link_expired|link_exhausted` (fixed messages keyed by short code).
+- **UX:** the invite-link card shows "Expires in N days · X of Y uses" plus Expires / Max uses selects (saved immediately). Dead links show a warning on the card and a specific message on `/join/[token]`; `/api/join/consume` never joins; it sends the user to the `/join/[token]` confirmation card, and `joinViaLink` errors show there.
 
 ### MCP Server & API Tokens
 - **Endpoint:** `app/api/mcp/route.ts` is a stateless Streamable HTTP MCP server (`@modelcontextprotocol/sdk` 1.x). It creates a new `McpServer` and transport per request; never reuse them. The tools live in `lib/mcp/server.ts`. Keep it on the Node runtime (SSE/notifications are in-process).
@@ -261,37 +270,14 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 | Feature | Doc |
 |---------|-----|
 | Auth | `docs/authentication.md` |
-| Workspace | `docs/workspace.md` |
-| Project (Space) | `docs/space.md` |
-| List | `docs/list.md` |
-| Task | `docs/task.md` |
-| Subtask | `docs/subtask.md` |
-| Sprint | `docs/sprint.md` |
-| Workspace Overview | `docs/workspace-overview.md` |
-| Pinned Tasks | `docs/pinned-tasks.md` |
-| Views | `docs/views.md` |
-| Calendar View | `docs/calendar-view.md` |
-| Time Tracking | `docs/time-tracking.md` |
-| Daily Checklist | `docs/daily-checklist.md` |
-| Collaboration | `docs/collaboration.md` |
-| Real-time Sync | `docs/realtime.md` |
-| Notifications | `docs/notifications.md` |
-| Search & Filters | `docs/search-and-filters.md` |
-| Custom Fields | `docs/custom-fields.md` |
 | Task Import/Export | `docs/import-export.md` |
 | MCP Server & API Tokens | `docs/mcp.md`, `docs/mcp-user-guide.md` |
 | Trash (Deleted Tasks) | `docs/trash.md` |
 | Permissions | `docs/permission-model.md` |
-| Settings | `docs/settings.md` |
 | Integrations | `docs/integrations.md` |
-| Admin Panel | `docs/admin-panel.md` |
-| Empty States | `docs/empty-states.md` |
-| Design System | `docs/design-system.md` |
-| UI Redesign Guide | `docs/ui-redesign.md` |
-| Database Schema | `docs/database-schema.md` |
 
 ---
 
 ## Development Plan
 
-Feature-by-feature specs live in the `docs/` files listed above — read the relevant doc before implementing a feature. Historical build phases and retroactive-change notes live in `docs/internal/` for reference; they describe how the project was originally built and are not required reading for contributing a change.
+Feature-by-feature specs live in the `docs/` files listed above, where they exist; this file is the main reference. Read the relevant doc, if there is one, before implementing a feature.

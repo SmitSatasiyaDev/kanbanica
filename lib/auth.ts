@@ -4,8 +4,7 @@ import { APIError, createAuthMiddleware } from "better-auth/api";
 import { admin } from "better-auth/plugins/admin";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { magicLink } from "better-auth/plugins/magic-link";
-import { and, eq, sql } from "drizzle-orm";
-import { ADMIN_ROLE, PRODUCT_NAME } from "@/config/platform";
+import { PRODUCT_NAME } from "@/config/platform";
 import * as schema from "@/db/schema";
 import { audit } from "@/lib/audit";
 import {
@@ -15,12 +14,15 @@ import {
   SIGN_IN_CODE_TTL_SECONDS,
   signInOtpIdentifier,
 } from "@/lib/auth-code";
+import { DISABLED_AUTH_PATHS } from "@/lib/auth-disabled-paths";
+import { clientIpHeaderName } from "@/lib/client-ip/header";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
 import { magicLinkTemplate } from "@/lib/email/templates/magic-link";
 import { passwordResetTemplate } from "@/lib/email/templates/password-reset";
 import { verifyEmailTemplate } from "@/lib/email/templates/verify-email";
 import { env } from "@/lib/env";
+import { promoteFirstUserIfAlone } from "@/lib/first-admin";
 import {
   getGoogleOAuthSettings,
   isPasswordSignupEnabled,
@@ -34,6 +36,7 @@ import {
   loginProof,
   proofMatches,
 } from "@/lib/login-proof";
+import { validateUserInfoGate } from "@/lib/signup-gate";
 
 // Top-level await: resolved once, the first time this module is imported in
 // a given server process, then baked into the betterAuth() singleton below
@@ -64,7 +67,7 @@ try {
   smtpConfiguredAtBoot = await isSmtpConfigured();
 } catch (error) {
   console.warn(
-    "[auth] Could not resolve SMTP settings at startup — treating as unconfigured until next restart.",
+    "[auth] Could not resolve SMTP settings at startup — assuming SMTP is not configured; the requirement is re-checked on each sign-up and sign-in request.",
     error
   );
 }
@@ -117,6 +120,9 @@ export const auth = betterAuth({
   }),
   secret: env.APP_SECRET,
   baseURL: env.APP_URL,
+  // Unused emailOTP routes (password reset, email verify/change, ...) answer
+  // 404. See lib/auth-disabled-paths.ts for why.
+  disabledPaths: [...DISABLED_AUTH_PATHS],
   socialProviders: {
     ...(googleOAuth ? { google: googleOAuth } : {}),
   },
@@ -130,10 +136,14 @@ export const auth = betterAuth({
     disableSignUp: false,
     minPasswordLength: 8,
     maxPasswordLength: 128,
-    // Only enforce verification when we can actually deliver the email —
-    // otherwise an SMTP-less self-host could never sign in. A verified user is
-    // also what lets Better Auth implicitly link a Google account onto the same
-    // row later (it requires `emailVerified` on the local user).
+    // Verification is required exactly while SMTP is configured: without a
+    // way to deliver the email an SMTP-less self-host could never sign in. The
+    // `before` hook below resolves it per request for `/sign-up/email` and
+    // `/sign-in/email`, so adding or removing SMTP in Settings → Integrations
+    // applies without a restart; this boot value is only the starting point.
+    // A verified user is also what lets Better Auth implicitly link a Google
+    // account onto the same row later (it requires `emailVerified` on the
+    // local user).
     requireEmailVerification: smtpConfiguredAtBoot,
     // A reset means the old password may be compromised — kill every existing
     // session for that user. (Password *changes* pass `revokeOtherSessions`
@@ -181,6 +191,11 @@ export const auth = betterAuth({
     // proven ownership of the email, so send them into the app (via the
     // signup callbackURL → /post-auth) instead of dropping them on /login.
     autoSignInAfterVerification: true,
+    // An unverified password user who signs in with the right password while
+    // SMTP is configured gets a fresh verification email, so the "check your
+    // inbox" message is true. Without SMTP verification is not required (see
+    // the before hook), so nothing is sent.
+    sendOnSignIn: true,
     // Serves BOTH new sign-ups and email changes — Better Auth passes an
     // identical payload for each, so the copy is deliberately neutral.
     sendVerificationEmail: async ({ user, url }) => {
@@ -203,6 +218,10 @@ export const auth = betterAuth({
     changeEmail: {
       enabled: true,
     },
+    // Invite-only gate: Better Auth calls this inside `createUser` for every
+    // sign-in method (magic link, code, Google, password), so it is the one
+    // place a brand-new account is admitted or refused. See lib/signup-gate.ts.
+    validateUserInfo: validateUserInfoGate,
   },
   plugins: [
     admin({
@@ -210,8 +229,16 @@ export const auth = betterAuth({
       allowImpersonatingAdmins: false,
     }),
     // Verification-code sign-in. The code is minted inside `sendMagicLink`
-    // below and emailed together with the link, so this plugin's own send
-    // route is never used (its sender is a no-op and the route is blocked).
+    // below (never emailed; only the cross-browser fallback page shows it), so
+    // this plugin's own send
+    // route is never used (its sender is a no-op). Only `/sign-in/email-otp`
+    // is meant to be reachable: every other route the plugin registers is
+    // switched off by `disabledPaths` further down (DISABLED_AUTH_PATHS).
+    // `disableSignUp` stays off on purpose: a brand-new email's first sign-in
+    // can be this code (the magic-link verify step is what normally creates
+    // the user), so the code route has to be able to create the account. New
+    // accounts on every path, this one included, are admitted only by
+    // `validateUserInfoGate` (lib/signup-gate.ts).
     // Stored hashed in the `verification` table; 5 wrong tries lock the code.
     emailOTP({
       otpLength: 6,
@@ -226,7 +253,15 @@ export const auth = betterAuth({
       },
       sendVerificationOTP: async () => {},
     }),
+    // The link now lives as long as the code and the proof cookie (600 s), and
+    // only a SHA-256 of the token is stored (`magic-link:<hash>`; see
+    // lib/login-fallback.ts). Links issued before this switched from plain to
+    // hashed storage stop working; they expired after 300 s anyway. Their
+    // fallback code stops working with them: the code is never emailed, only
+    // shown on the fallback page, which needs a live link.
     magicLink({
+      expiresIn: SIGN_IN_CODE_TTL_SECONDS,
+      storeToken: "hashed",
       sendMagicLink: async ({ email, url, token }, ctx) => {
         // Per-email throttle (known and unknown emails alike).
         if (!canSendLoginEmail(email)) {
@@ -287,11 +322,18 @@ export const auth = betterAuth({
     errorURL: "/login",
   },
   session: {
-    cookieCache: {
-      enabled: true,
-      maxAge: 60,
-    },
+    // No cookie cache: every session read goes to the session table, so a
+    // revoked session (sign-out elsewhere, ban, account deletion, password
+    // reset) stops working at once. Server Components cannot refresh the cache
+    // cookie anyway (no nextCookies plugin).
+    cookieCache: { enabled: false },
   },
+  // The client IP the rate limiter keys on (and the session records) comes
+  // only from the internal header server.mjs sets on every request after
+  // working it out from the TCP peer and trusted proxy hops. Client-sent
+  // X-Forwarded-For is never read here. See lib/client-ip/header.ts and
+  // DEPLOYMENT.md § HTTPS / reverse proxy.
+  advanced: { ipAddress: { ipAddressHeaders: [clientIpHeaderName()] } },
   // Throttle auth endpoints (in-memory store; fine for a single instance).
   // Stricter limits on the credential/magic-link entry points to curb abuse
   // (magic-link email spam, password guessing).
@@ -306,8 +348,6 @@ export const auth = betterAuth({
       "/request-password-reset": { window: 60, max: 3 },
       "/reset-password": { window: 60, max: 5 },
       "/sign-in/email-otp": { window: 60, max: 10 },
-      // Unused (the code ships in the magic-link email); keep it near-closed.
-      "/email-otp/send-verification-otp": { window: 3600, max: 1 },
     },
   },
   hooks: {
@@ -331,6 +371,26 @@ export const auth = betterAuth({
           message: "Email and password sign up is not enabled",
           code: "EMAIL_PASSWORD_SIGN_UP_DISABLED",
         });
+      }
+      // Require email verification exactly while SMTP is configured, resolved
+      // per request so an Integrations change needs no restart. Better Auth
+      // reads it from `ctx.context.options` inside these two endpoints. On a
+      // lookup error keep the current value.
+      if (ctx.path === "/sign-up/email" || ctx.path === "/sign-in/email") {
+        try {
+          const required = await isSmtpConfigured();
+          const emailAndPassword = ctx.context.options.emailAndPassword;
+          if (emailAndPassword) {
+            // Writes Better Auth's process-global options object; benign,
+            // because every request derives the value from the same SMTP state.
+            emailAndPassword.requireEmailVerification = required;
+          }
+        } catch (error) {
+          console.warn(
+            "[auth] Could not resolve SMTP settings; keeping the current email verification requirement.",
+            error
+          );
+        }
       }
       if (ctx.path === "/sign-in/email-otp") {
         const email = (ctx.body as { email?: unknown } | undefined)?.email;
@@ -363,30 +423,10 @@ export const auth = betterAuth({
           // signup on a running multi-user instance that lost its admin).
           // Owner is assigned separately via onboarding, so the first user ends
           // up Owner + Admin. A pre-seeded admin (create:admin) makes count > 1,
-          // so this correctly no-ops and the CLI takes precedence.
+          // so this correctly no-ops and the CLI takes precedence. Serialized
+          // with /setup by the first-admin advisory lock (lib/first-admin.ts).
           if (env.AUTO_PROMOTE_FIRST_ADMIN) {
-            const [promoted] = await db
-              .update(schema.user)
-              .set({ role: ADMIN_ROLE, updatedAt: new Date() })
-              .where(
-                and(
-                  eq(schema.user.id, user.id),
-                  sql`(select count(*) from ${schema.user}) = 1`
-                )
-              )
-              .returning({ id: schema.user.id });
-
-            if (promoted) {
-              await audit({
-                action: "user.first_admin_promoted",
-                actorEmail: user.email,
-                actorId: user.id,
-                description:
-                  "First user auto-promoted to platform admin (self-hosted bootstrap)",
-                entityId: user.id,
-                entityType: "user",
-              });
-            }
+            await promoteFirstUserIfAlone({ id: user.id, email: user.email });
           }
         },
       },

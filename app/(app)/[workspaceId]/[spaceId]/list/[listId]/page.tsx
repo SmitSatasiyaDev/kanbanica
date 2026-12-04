@@ -28,6 +28,7 @@ import {
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { listPageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
   getSpacePermission,
@@ -44,25 +45,9 @@ interface ListPageProps {
 export async function generateMetadata({
   params,
 }: ListPageProps): Promise<Metadata> {
-  const { spaceId, listId } = await params;
-  const [listRow, spaceRow] = await Promise.all([
-    db
-      .select({ name: list.name })
-      .from(list)
-      .where(eq(list.id, listId))
-      .limit(1)
-      .then((r) => r[0]),
-    db
-      .select({ name: space.name })
-      .from(space)
-      .where(eq(space.id, spaceId))
-      .limit(1)
-      .then((r) => r[0]),
-  ]);
-  if (!listRow || !spaceRow) {
-    return { title: "List" };
-  }
-  return { title: `${listRow.name} · ${spaceRow.name}` };
+  const { workspaceId, spaceId, listId } = await params;
+  const title = await listPageTitle(workspaceId, spaceId, listId);
+  return { title: title ?? "List" };
 }
 
 export default async function ListPage({ params }: ListPageProps) {

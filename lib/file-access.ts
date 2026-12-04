@@ -1,5 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
+  channel,
+  channelMember,
+  channelMessage,
   channelMessageAttachment,
   list,
   task,
@@ -81,19 +84,39 @@ async function canReadChannelFile(
   userId: string,
   key: string
 ): Promise<boolean> {
-  const workspaceId = key.split("/")[1];
-  if (!workspaceId) {
+  const keyWorkspace = key.split("/")[1];
+  if (!keyWorkspace) {
     return false;
   }
 
+  // A sent file resolves to its channel; a pending upload ("pending"
+  // messageId) has no message row, so both joins come back null.
   const [attachment] = await db
-    .select({ id: channelMessageAttachment.id })
+    .select({
+      uploadedBy: channelMessageAttachment.uploadedBy,
+      channelId: channel.id,
+      channelWorkspaceId: channel.workspaceId,
+    })
     .from(channelMessageAttachment)
+    .leftJoin(
+      channelMessage,
+      eq(channelMessage.id, channelMessageAttachment.messageId)
+    )
+    .leftJoin(channel, eq(channel.id, channelMessage.channelId))
     .where(eq(channelMessageAttachment.fileUrl, key))
     .limit(1);
   if (!attachment) {
     return false;
   }
+
+  // The channel row is the authority; the key prefix must agree with it.
+  if (
+    attachment.channelWorkspaceId &&
+    attachment.channelWorkspaceId !== keyWorkspace
+  ) {
+    return false;
+  }
+  const workspaceId = attachment.channelWorkspaceId ?? keyWorkspace;
 
   const [ws] = await db
     .select({ status: workspace.status })
@@ -105,7 +128,31 @@ async function canReadChannelFile(
   }
 
   const membership = await getWorkspaceMembership(userId, workspaceId);
-  return membership !== null;
+  if (!membership) {
+    return false;
+  }
+
+  // Not sent yet: only the person who uploaded it may preview it.
+  if (!attachment.channelId) {
+    return attachment.uploadedBy === userId;
+  }
+
+  // Guests only reach channels they were added to.
+  if (membership.role === "GUEST") {
+    const [row] = await db
+      .select({ role: channelMember.role })
+      .from(channelMember)
+      .where(
+        and(
+          eq(channelMember.channelId, attachment.channelId),
+          eq(channelMember.userId, userId)
+        )
+      )
+      .limit(1);
+    return !!row;
+  }
+
+  return true;
 }
 
 export async function canReadStoredFile(

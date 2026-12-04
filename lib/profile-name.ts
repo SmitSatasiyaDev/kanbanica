@@ -17,8 +17,10 @@ export function completeProfileUrl(next: string): string {
 }
 
 /**
- * Reads the name from the DB, not the session: Better Auth's cookie cache can
- * serve a stale (blank) name for up to its maxAge after the user saves one.
+ * Reads the name from the user row, not the session object, so a name the user
+ * just saved counts at once. The session cookie cache is off today
+ * (lib/auth.ts); this stays correct if a cache that could serve a stale, blank
+ * name comes back.
  */
 export async function userHasDisplayName(userId: string): Promise<boolean> {
   const [row] = await db

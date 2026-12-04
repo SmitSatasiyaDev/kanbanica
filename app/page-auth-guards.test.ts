@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// A page segment can render without its layout re-running, so each page must
+// call its own guard instead of relying on the layout.
+const LIST_SETTINGS = "app/(app)/[workspaceId]/[spaceId]/list/[listId]/settings";
+const WORKSPACE_SETTINGS = "app/(app)/[workspaceId]/settings";
+const SPACE_SETTINGS = "app/(app)/[workspaceId]/[spaceId]/settings";
+
+const CASES: [string, string][] = [
+  ["app/(orbit)/orbit/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/email/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/queues/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/queues/[name]/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/integrations/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/settings/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/settings/authentication/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/settings/mcp/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/settings/notifications/page.tsx", "requireAdmin("],
+  [`${WORKSPACE_SETTINGS}/general/page.tsx`, "requireWorkspaceAdminPage("],
+  [`${WORKSPACE_SETTINGS}/limits/page.tsx`, "requireWorkspaceAdminPage("],
+  [`${WORKSPACE_SETTINGS}/members/page.tsx`, "requireWorkspaceAdminPage("],
+  [`${SPACE_SETTINGS}/general/page.tsx`, "requireSpaceSettingsPage("],
+  [`${SPACE_SETTINGS}/sprints/page.tsx`, "requireSpaceSettingsPage("],
+  [`${SPACE_SETTINGS}/custom-fields/page.tsx`, "requireSpaceSettingsPage("],
+  [`${SPACE_SETTINGS}/members/page.tsx`, "requireSpaceSettingsPage("],
+  [`${LIST_SETTINGS}/general/page.tsx`, "requireListSettingsPage("],
+  [`${LIST_SETTINGS}/statuses/page.tsx`, "requireListSettingsPage("],
+];
+
+describe("pages call their own auth guard", () => {
+  it.each(CASES)("%s calls %s", (file, guard) => {
+    const source = readFileSync(join(process.cwd(), file), "utf8");
+    expect(source).toContain(guard);
+  });
+});
+
+// generateMetadata runs outside the layouts' guards, so it must go through a
+// guarded helper in lib/page-metadata.ts rather than read a name itself.
+const SPACE_ROUTE = "app/(app)/[workspaceId]/[spaceId]";
+
+const METADATA_CASES: [string, string][] = [
+  [`${SPACE_ROUTE}/page.tsx`, "spacePageTitle("],
+  [`${SPACE_ROUTE}/list/[listId]/page.tsx`, "listPageTitle("],
+  [`${SPACE_ROUTE}/sprint/[sprintId]/page.tsx`, "sprintPageTitle("],
+  ["app/(app)/[workspaceId]/task/[taskId]/page.tsx", "taskPageTitle("],
+  [`${SPACE_SETTINGS}/general/page.tsx`, "spaceSettingsTitle("],
+];
+
+describe("pages' metadata uses a guarded helper", () => {
+  it.each(METADATA_CASES)("%s generateMetadata uses its guarded helper %s", (file, helper) => {
+    const source = readFileSync(join(process.cwd(), file), "utf8");
+    const metadata = source.slice(
+      source.indexOf("export async function generateMetadata"),
+      source.indexOf("export default async function")
+    );
+    expect(metadata).toContain(helper);
+    expect(metadata).not.toContain("db.");
+  });
+});
+
+// The workspace layout renders for guests too; it must not read every channel
+// name and serialize it into the client shell.
+describe("workspace layout does not load channels", () => {
+  it("never selects from channel or passes channels to the shell", () => {
+    const source = readFileSync(
+      join(process.cwd(), "app/(app)/[workspaceId]/layout.tsx"),
+      "utf8"
+    );
+    expect(source).not.toMatch(/\.from\(\s*channel\s*\)/);
+    expect(source).not.toMatch(/channels=\{/);
+  });
+});
+
+describe("space settings pages guard before any data read", () => {
+  it.each([
+    ["general", "await db"],
+    ["sprints", "await db"],
+    ["custom-fields", "getCustomFieldDefinitions("],
+  ])("%s calls the guard before reading data", (page, firstRead) => {
+    const source = readFileSync(
+      join(process.cwd(), `${SPACE_SETTINGS}/${page}/page.tsx`),
+      "utf8"
+    );
+    const body = source.slice(source.indexOf("export default async function"));
+    const guard = body.indexOf("requireSpaceSettingsPage(");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(body.indexOf(firstRead));
+  });
+});

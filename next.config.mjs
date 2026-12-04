@@ -9,7 +9,8 @@ const nextConfig = {
   // serves three roles from one build — web server, pg-boss worker, and the
   // migration job — so it needs the real source tree, db/migrations, and a real
   // node_modules, none of which a standalone bundle contains. It runs
-  // `next start` against .next instead.
+  // `node server.mjs` (a thin custom server around Next.js that detects the
+  // client IP) against .next instead.
   experimental: {
     // Next 15+ defaults the client Router Cache's staleTime for dynamic routes
     // to 0s, so navigating between any two dynamic routes re-fetches (and

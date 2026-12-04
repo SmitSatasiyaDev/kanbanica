@@ -29,7 +29,13 @@ vi.mock("@/lib/integration-settings", () => ({
   isPasswordSignupEnabled: async () => signup.enabled,
   isSmtpConfigured: async () => false,
 }));
+// These tests create brand-new users freely; the invite-only gate has its own
+// suite (lib/auth-signup-gate.test.ts).
+vi.mock("@/lib/signup-policy", () => ({
+  evaluateSignup: async () => ({ allowed: true, reason: "open" }),
+}));
 
+import { createHash } from "node:crypto";
 import { auth } from "@/lib/auth";
 import { getFallbackCode } from "@/lib/login-fallback";
 import { deriveSignInCode, LOGIN_PROOF_COOKIE } from "@/lib/login-proof";
@@ -227,6 +233,41 @@ describe("emailed code + magic link", () => {
       reason: "superseded",
     });
     expect((await getFallbackCode(tokenOf(email))).ok).toBe(true);
+  });
+
+  it("magic-link token is stored hashed, not plain", async () => {
+    const email = nextEmail();
+    await request(email);
+    const token = tokenOf(email);
+    const hashed = createHash("sha256").update(token).digest("base64url");
+    const ids = rows("verification").map((r) => r.identifier);
+    expect(ids).toContain(`magic-link:${hashed}`);
+    expect(ids).not.toContain(`magic-link:${token}`);
+  });
+
+  it("link and fallback still work 9 minutes after the request", async () => {
+    const email = nextEmail();
+    await request(email);
+    const token = tokenOf(email);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 9 * 60_000);
+    expect((await getFallbackCode(token)).ok).toBe(true);
+    const res = await openLink(email, true);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toContain("/post-auth");
+    expect(res.headers.get("set-cookie")).toContain("session_token");
+  });
+
+  it("link is invalid after 10 minutes", async () => {
+    const email = nextEmail();
+    await request(email);
+    const token = tokenOf(email);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10 * 60_000 + 1000);
+    expect(await getFallbackCode(token)).toEqual({
+      ok: false,
+      reason: "invalid",
+    });
   });
 
   it("fallback rejects garbage and unknown tokens", async () => {

@@ -132,15 +132,8 @@ interface SpaceSummary {
   sprints: SprintSummary[];
 }
 
-interface ChannelSummary {
-  createdAt: Date;
-  id: string;
-  name: string;
-}
-
 interface WorkspaceShellProps {
   archivedSpaces: SpaceSummary[];
-  channels: ChannelSummary[];
   children: React.ReactNode;
   /** Platform admin (user.role === "admin") — unlocks the Admin Console link. */
   isPlatformAdmin?: boolean;
@@ -173,7 +166,6 @@ function WorkspaceShellInner({
   workspaces,
   spaces,
   archivedSpaces,
-  channels: _channels,
   role,
   isPlatformAdmin = false,
   mcpEnabled = false,

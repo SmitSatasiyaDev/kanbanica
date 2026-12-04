@@ -74,6 +74,7 @@ import {
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
+import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { storage } from "@/lib/storage";
 import { notDeleted } from "@/lib/task-visibility";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
@@ -1603,6 +1604,16 @@ export async function createTask(
   if (bad) {
     return bad;
   }
+  // Every tag must belong to this workspace.
+  if (tagIds.length > 0) {
+    const knownTags = await db
+      .select({ id: tag.id })
+      .from(tag)
+      .where(and(inArray(tag.id, tagIds), eq(tag.workspaceId, workspaceId)));
+    if (knownTags.length !== tagIds.length) {
+      return { error: "Tag not found" };
+    }
+  }
 
   const taskId = createId();
 
@@ -1682,8 +1693,7 @@ export async function createTask(
   // Task created: notify the project members so the team sees new work.
   // Assignees already got task_assigned and the actor is excluded by
   // createNotifications. The shared helper respects public/private/guest
-  // visibility. Loaded on demand: the action module pulls in the auth stack.
-  const { spaceRecipientUserIds } = await import("@/app/actions/space");
+  // visibility.
   const projectMemberIds = await spaceRecipientUserIds(workspaceId, spaceId);
   const createdRecipients = projectMemberIds.filter(
     (id) => !assigneeIds.includes(id)

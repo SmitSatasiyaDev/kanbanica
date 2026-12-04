@@ -3,7 +3,7 @@
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
-import { user } from "@/db/schema";
+import { session, user } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireAdmin } from "@/lib/authz";
 import { db } from "@/lib/db";
@@ -48,14 +48,23 @@ export async function toggleUserBanAction(formData: FormData): Promise<void> {
     return;
   }
 
-  await db
-    .update(user)
-    .set({
-      banReason: banned ? "Disabled by Orbit admin" : null,
-      banned,
-      updatedAt: new Date(),
-    })
-    .where(eq(user.id, userId));
+  // Better Auth only blocks session *creation* for banned users, so a ban must
+  // also delete the target's existing sessions or they keep working until they
+  // expire. Same transaction: never a banned user with live sessions.
+  await db.transaction(async (tx) => {
+    await tx
+      .update(user)
+      .set({
+        banReason: banned ? "Disabled by Orbit admin" : null,
+        banned,
+        updatedAt: new Date(),
+      })
+      .where(eq(user.id, userId));
+
+    if (banned) {
+      await tx.delete(session).where(eq(session.userId, userId));
+    }
+  });
 
   await audit({
     action: banned ? "orbit.user_banned" : "orbit.user_unbanned",

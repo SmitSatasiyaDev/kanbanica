@@ -10,6 +10,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["**/*.test.ts"],
-    exclude: ["node_modules/**", ".next/**"],
+    // .claude/ holds local agent worktrees with their own node_modules and
+    // copies of the test suite; never collect tests from there.
+    exclude: ["node_modules/**", ".next/**", ".claude/**"],
   },
 });

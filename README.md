@@ -132,7 +132,7 @@ It's built for teams who want a complete, production-grade project tool without 
 
 ## Quick Start
 
-Requires **Node.js 22** and **pnpm**. No separate database install needed — a local Postgres is bundled for development.
+Requires **Node.js 26** and **pnpm 12**. No separate database install needed — a local Postgres is bundled for development.
 
 ```bash
 git clone https://github.com/stack256org/kanbanica.git kanbanica
@@ -199,10 +199,10 @@ Point your platform at the published image directly rather than building from so
 Pin a version in production, because `latest` moves with every release:
 
 ```bash
-docker pull ghcr.io/stack256org/kanbanica:0.7.0
+docker pull ghcr.io/stack256org/kanbanica:0.8.0
 ```
 
-Also tagged `0`, `0.7`, and `latest` — every tag covers both Intel and ARM.
+Also tagged `0`, `0.8`, and `latest` — every tag covers both Intel and ARM.
 <!-- END GENERATED: image-tag -->
 
 **Railway, Render, Fly.io, or anything else building from source.**

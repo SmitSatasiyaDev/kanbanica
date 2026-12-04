@@ -17,6 +17,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { requireAdmin } from "@/lib/authz";
 import { jobStateClass } from "@/lib/worker/job-descriptions";
 import { getQueueSummary } from "@/lib/worker/queue-inspection";
 
@@ -25,6 +26,7 @@ export const metadata = {
 };
 
 export default async function OrbitQueuesPage() {
+  await requireAdmin();
   const queues = await getQueueSummary();
 
   return (

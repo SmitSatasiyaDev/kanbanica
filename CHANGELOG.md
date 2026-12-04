@@ -30,6 +30,201 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
+### Upgrade notes
+- **Node 26.** The Docker image is now based on `node:26-bookworm-slim` (was Node
+  22). Node 25 and later no longer ship Corepack, so the image installs pnpm
+  (version from `packageManager` in `package.json`) with `npm install -g` instead.
+  Nothing changes for `docker compose` users: the same `pnpm start`,
+  `pnpm worker:start` and `pnpm db:migrate:prod` commands work. For local
+  development and for running from source (PM2, systemd), install Node 26 (see
+  `.node-version`) and pnpm 12 (`npm install -g pnpm@12`); `corepack enable` no
+  longer works there.
+- **Check admin emails before upgrading.** Run
+  `select email from "user" where email <> lower(email);`. Under invite-only, an
+  account stored with a mixed-case email can no longer sign in by magic link or
+  Google, because it is treated as a new user. Lowercase those emails first. For an
+  admin created with `pnpm create:admin`, re-running
+  `pnpm create:admin <email> --password-stdin` now finds the mixed-case row and
+  lowercases it (it also sets the password you pipe in and signs that user out
+  everywhere).
+- **Two migrations.** `0042` adds indexes on `session.user_id`, `account.user_id`
+  and `verification.identifier`; writes to those tables wait while they build
+  (seconds). `0043` removes project and channel memberships of people who are no
+  longer workspace members, after copying them to
+  `space_member_orphans_backup_0043` and `channel_member_orphans_backup_0043`.
+  People who rejoin later start without their old project access. The backup
+  tables are outside the Drizzle schema (`pnpm db:push` offers to drop them) and
+  keep user ids; restore and drop instructions are in `DEPLOYMENT.md` § 8 (the SQL
+  file's header points there). Back up the database before upgrading.
+- **Sessions end immediately** when revoked, banned, deleted or reset (no 60 s
+  cache). An open notification stream closes within 60 s.
+- **`pnpm create:admin`** takes `--password-stdin`; the password as an argument
+  still works, with a warning. It lowercases emails, fixes the case of an existing
+  row, and signs the user out everywhere when it resets their password. With
+  `--password-stdin` and nothing piped in (a terminal on stdin), it exits with a
+  usage hint instead of waiting. A failed run no longer prints the password hash.
+- **A short `APP_SECRET`** (under 32 characters) now logs a warning in production.
+  It is a warning only; nothing refuses to start.
+- **Impersonate** in the legacy admin panel now works: it signs you in as the user
+  for up to an hour, with a red banner and an exit button. The banner shows only
+  on workspace pages (`/<workspaceId>/...`), not in Orbit, the legacy admin panel
+  or onboarding. The request is refused when the browser's origin differs from
+  `APP_URL`, so open the admin panel at the `APP_URL` address.
+- **Channels:** guests see only the channels they were added to, and a mention
+  notifies a guest only if they are in that channel. Only workspace owners and
+  admins and channel admins can grant channel admin or remove other members. Other
+  members can still add people, as members only; the add-member dialog now shows
+  the error when an add is refused.
+- **Unverified password users** get a new verification email when they sign in
+  while SMTP is configured.
+- **Transferring ownership to a guest** now needs a free member seat.
+- **Invite-only sign-up.** With the Orbit password sign-up switch off (the default),
+  a new account by any method (password, magic link, sign-in code or Google) needs
+  an invitation: a workspace invite for that email, or an active invite link.
+  Existing users always sign in. On instances with
+  `NEXT_PUBLIC_SHOW_LANDING_PAGE=true`, new visitors who click "Get Started Free"
+  now see the "You need an invitation" message. To keep open registration, turn the
+  switch on in **Orbit → Settings → Authentication**. Setting `ALLOW_PASSWORD_SIGNUP=true`
+  also works, but only while the switch has never been saved; a saved switch wins.
+- **Magic links expire after 10 minutes and are stored hashed.** Links issued
+  before the upgrade stop working, together with their fallback code, so users
+  request a new one.
+- **Invite activation needs a verified email.** Pending workspace invites are
+  accepted on sign-in only when the user's email is verified. An unverified
+  password account joins through the invite link instead.
+- **Deleting an account needs a sign-in within the last 10 minutes.** Older
+  sessions are asked to sign in again.
+- **Email verification follows SMTP settings without a restart.** Unverified
+  password users are asked to verify as soon as SMTP is configured.
+- **Joining through an invite link asks for confirmation.** Signing in from an
+  invite link no longer joins automatically; the user lands on `/join/<token>` and
+  clicks Join or Cancel.
+- **Client IP for rate limiting is automatic.** The sign-in rate limiter and
+  session records find the visitor's IP by themselves, with no settings. A new
+  server, `node server.mjs`, takes the real connection address and, while it is a
+  trusted hop (loopback, private ranges, link-local, Cloudflare's published ranges),
+  steps left through `X-Forwarded-For` to the first untrusted address. Behind
+  Cloudflare it uses `CF-Connecting-IP`. The `X-Real-IP`, `Forwarded` and
+  `True-Client-IP` headers are never read. Cloudflare's ranges are bundled and
+  refreshed once a day from `api.cloudflare.com`; an offline server keeps the
+  bundled list. Trusting Cloudflare's ranges does not prove traffic comes from your
+  own Cloudflare account; see "Client IP and rate limiting" in `DEPLOYMENT.md` for
+  how to close that gap (Cloudflare Tunnel, or Authenticated Origin Pulls with your
+  own certificate plus a firewall). The old `CLIENT_IP_HEADER` and
+  `TRUSTED_PROXY_IPS` variables are removed. If either is still set, the app logs
+  a one-time "no longer used" warning and ignores it. Nothing else is needed.
+- **Breaking: production start command.** `pnpm start` now runs `node server.mjs`
+  instead of `next start`. The Docker image already does this. If you start the app
+  yourself (PM2, systemd), change the command. Without `server.mjs`, all auth rate
+  limits share one bucket and a warning is logged when the auth module first loads.
+- **Breaking: Docker Compose binds to `127.0.0.1` by default.** The app port is
+  published as `${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000`. To keep reaching
+  the app directly on port 3000 from another machine, set `APP_BIND=0.0.0.0` in
+  `.env`. Dokploy, Coolify and Traefik setups that route to the container are
+  unaffected. Use Docker 28.0.0 or later.
+- **Breaking for nginx users: add an `X-Forwarded-For` line.** Your location block
+  needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or
+  `$remote_addr`). Without it, visitors can fake their IP address. Caddy and Traefik
+  need nothing.
+- **Unused sign-in code routes are switched off.** The extra `/email-otp/*`
+  password reset, email verification and email change routes now answer 404. Only
+  `/sign-in/email-otp` stays reachable. Changing your email in account settings
+  still works; it does not use these routes. No action is needed unless something
+  called them directly.
+- **pg-boss schema upgrade.** On the first worker start, pg-boss migrates its
+  schema from version 46 to 48. This adds two nullable columns, and the previous
+  release still starts against the new schema. A new schedule first fires at its
+  next slot, not the current one.
+- **Email change (Better Auth 1.7.29).**
+  - Changing your email in account settings still works. Email-change links sent
+    before the upgrade no longer work, so request the change again.
+  - Opening an email-change link while signed out no longer signs you in.
+  - Confirming a new email no longer marks an unverified account as verified.
+- **Manual checks after upgrading.**
+  - Send a test push notification (web-push 4).
+  - Check the tabs and alerts (daisyUI 5.8).
+  - Try the editor's mentions and `/` menu (Tiptap 3.35).
+- **Development tooling.** `ultracite` 8.3.2 needs Node `^22.22.2` or `>=24.15`.
+
+### Security
+- New accounts are admitted only by one gate (`validateUserInfoGate`) for every
+  sign-in method, so turning password sign-up off now makes the instance
+  invite-only for magic link, sign-in code and Google as well, not only password.
+- Magic-link tokens are stored as a SHA-256 hash and live 10 minutes, the same as
+  the sign-in code.
+- Pending workspace invites are accepted on sign-in only for a verified email.
+- Deleting an account needs a sign-in within the last 10 minutes and is refused
+  while an admin is impersonating the user.
+- The auth rate limiter takes the client IP from the real connection and trusted
+  proxy hops, so a spoofed `X-Forwarded-For` no longer evades it.
+- Switched off the unused `emailOTP` password-reset, email-verification and
+  email-change routes (they now return 404).
+- Page titles no longer reveal the names of projects, lists, sprints or tasks the
+  visitor cannot open, and the project settings pages check access themselves.
+- Pinned tasks hide pins in projects the user has lost access to.
+- Revoked, banned or deleted sessions stop working at once: the session cookie
+  cache is off, and the notification stream re-checks its session every 60 s.
+- Removing a workspace member also removes their project and channel memberships,
+  so old access no longer returns when they rejoin.
+- Any workspace member, guests included, could add themselves to a channel as
+  channel admin and then delete channels; granting channel admin now needs a
+  workspace admin or channel admin.
+- Guests no longer receive every channel's name: the workspace layout stopped
+  loading the channel list (the sidebar never showed it).
+- The legacy admin impersonation route no longer returns the session token, and
+  it refuses a request whose `Origin` differs from `APP_URL` (the server-side
+  Better Auth call skips Better Auth's own origin check).
+- Saved integration secrets are decrypted only with a full-length (16-byte)
+  authentication tag.
+- Upgraded Next.js to 16.4.6, which fixes seven moderate advisories present in
+  16.4.4 (including an image-optimizer SVG bypass).
+- Refreshed transitive packages with known advisories inside their existing
+  ranges: `hono`, `@hono/node-server`, `qs`, `cross-spawn` (via the MCP SDK) and
+  `engine.io` (via `react-email`). `react-email` is now 6.11.17 and
+  `@react-email/render` 2.3.1.
+- Upgraded `ws` to 8.23.1 (GHSA-37g9-w4hg-h9qr, high), pulled in through
+  `react-email` and `socket.io`. Only the email-preview dev server uses it.
+
+### Changed
+- Opening a shared invite link no longer joins the workspace on its own. After
+  sign-in the user lands on `/join/<token>` and chooses Join or Cancel.
+- Email verification for password sign-up and sign-in is re-resolved from the
+  SMTP settings on each request, so adding or removing SMTP applies without a
+  restart.
+- The Orbit password sign-up switch now describes what it controls: open
+  registration by every method when on, invite-only when off.
+- "Sign in here instead" on `/login/code` no longer burns the code and link of a
+  new user this browser can't admit (no invitation here). It shows the code again
+  with an explanation, so it can still be typed in the browser that holds the
+  invitation. The sign-in screens now say the code is shown after opening the
+  emailed link, not sent by email.
+- **Dependency upgrades:** better-auth 1.7.15 to 1.7.29, pg-boss 12.38 to 12.40.0,
+  nodemailer 10.3 to 10.6.2, files-sdk 3.1 to 3.2.1, daisyUI 5.7 to 5.8.3,
+  `@hookform/resolvers` 6 to 7, tailwind-merge 3.7.0 to 3.7.2 and web-push 3 to 4
+  (ESM-only, named imports; app behavior is unchanged).
+- **Patch and minor refresh:** `@aws-sdk/*` 3.1181, `@tiptap/*` 3.35.1,
+  framer-motion, papaparse, postgres 3.4.10, react-hook-form, sharp,
+  tailwindcss and `@tailwindcss/postcss`, postcss, vitest 5.1.2 and
+  embedded-postgres 18.7.0-beta.19.
+- The AWS SDK's new default retry timing is in effect. It still makes 3 attempts,
+  and no configuration change is needed.
+- Development tooling: biome 2.6.9 and ultracite 8.3.2. In `biome.jsonc`,
+  `useSortedClasses` is renamed `useTailwindSortedClasses` and stays off.
+  `pnpm lint` loads again but reports about 2.7k existing findings; the CI lint
+  step stays advisory.
+- `@types/node` is ^26 to match the Node 26 runtime.
+- `pnpm-workspace.yaml` now sets `minimumReleaseAge: 1440` and
+  `minimumReleaseAgeStrict: false` explicitly. These match pnpm 12's built-in
+  default, so nothing changes in practice, except that the project value now takes
+  precedence over a stricter global setting a developer may have. The stale
+  release-age excludes are removed.
+- CI uses `pnpm/action-setup` v6, for pnpm 12 support.
+- When the verification email can't be queued at sign-up, the account is still
+  created and the error is logged. A later sign-in sends a fresh verification
+  email.
+
 ## [0.7.0] - 2026-10-27
 
 **Connect AI agents to Kanbanica over MCP, plus a round of security and permission fixes.**

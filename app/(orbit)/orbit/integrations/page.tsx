@@ -1,6 +1,7 @@
 import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
 import { IntegrationsConsole } from "@/components/orbit/integrations/integrations-console";
 import { isGoogleOAuthLive } from "@/lib/auth";
+import { requireAdmin } from "@/lib/authz";
 import {
   getIntegrationSettingsSummary,
   isGoogleOAuthConfigured,
@@ -17,6 +18,7 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function OrbitIntegrationsPage() {
+  await requireAdmin();
   const [
     settings,
     googleOAuthLive,

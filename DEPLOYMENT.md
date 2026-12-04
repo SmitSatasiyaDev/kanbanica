@@ -12,7 +12,7 @@ The stack runs as three long-lived services plus a one-shot migration step:
 |---------|---------|--------------|
 | **postgres** | — | The database (with a persistent volume). |
 | **migrate** | `pnpm db:migrate:prod` | Applies pending DB migrations, then exits. Runs automatically on `up`. |
-| **app** | `pnpm start` | The Next.js web server on port 3000. |
+| **app** | `pnpm start` | The web server on port 3000. `pnpm start` runs `node server.mjs`, which wraps Next.js and works out each visitor's IP address (see [Client IP and rate limiting](#client-ip-and-rate-limiting)). |
 | **worker** | `pnpm worker:start` | Background jobs: email, notification digests, due-date reminders, sprint auto-close. **Run exactly one.** |
 
 `migrate`, `app` and `worker` are **the same image** with a different `command:` — see [Why one image](#why-one-image). You never build or pull a second one.
@@ -33,7 +33,7 @@ Three compose files, and you use exactly one as the base:
 
 - A Linux server with **Docker** and the **Docker Compose plugin** (`docker compose version`).
 - A **domain** pointed at the server (e.g. `tasks.yourcompany.com`).
-- **An authentication provider** — SMTP, Google OAuth, or `ALLOW_PASSWORD_SIGNUP=true`, configured either in `.env` (see step 3) **or from inside the app** after first boot (Settings → Integrations, or the `/setup` wizard's "Configure services" step — see [docs/integrations.md](./docs/integrations.md)). At least one is needed for anyone besides the first admin to sign in, but the app boots and `/setup` is always reachable even with none configured — it warns instead of refusing to start.
+- **An authentication provider** — SMTP, Google OAuth, or `ALLOW_PASSWORD_SIGNUP=true`, configured either in `.env` (see step 3) **or from inside the app** after first boot (Settings → Integrations, or the `/setup` wizard's "Configure services" step — see [docs/integrations.md](./docs/integrations.md)). At least one is needed for anyone besides the first admin to sign in. Nothing checks for a provider at startup, so the app boots with no authentication provider configured, and `/setup` is always reachable.
 
 ---
 
@@ -83,6 +83,8 @@ POSTGRES_DB=kanbanica
 
 ### At least one authentication provider (recommended — `.env` or in-app)
 
+> **Registration is invite-only unless you open it.** Setting `ALLOW_PASSWORD_SIGNUP=true` (or turning on the sign-up switch in Orbit → Settings → Authentication) lets **anyone** create an account, by every method (password, magic link and Google), not only at `/signup`. Leave it off to keep the instance invite-only. Existing password accounts need nothing in order to sign in.
+
 > SMTP, Google OAuth, and object storage no longer need to live in `.env` at
 > all — set them once here to bring the instance up, or skip them and
 > configure everything from the browser after your first boot (`/setup`'s
@@ -110,31 +112,31 @@ GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 ```
 
-Full walkthrough (Google Cloud Console, exact redirect URI, common mistakes): [docs/credentials/google-oauth.md](./docs/credentials/google-oauth.md).
+Full walkthrough (Google Cloud Console, exact redirect URI, common mistakes): [docs/integrations.md](./docs/integrations.md#google-oauth).
 
-**Option C — Email + password** (no external service at all): set `ALLOW_PASSWORD_SIGNUP=true`.
+**Option C — Email + password** (no external service at all): set `ALLOW_PASSWORD_SIGNUP=true`. This opens account creation to anyone, by every method, not just password (see the note above). Existing password accounts need nothing in order to sign in.
 
-> If you configure **none of the three** anywhere (`.env` or in-app) once real users exist, the app logs a warning instead of refusing to start — your admin account still works, but nobody new can join until you configure one.
+> If you configure **none of the three** anywhere (`.env` or in-app), nothing warns and nothing stops the app from starting. Your admin account still works, but nobody new can join except by invitation or invite link.
 
 ### Optional
 
-- **File storage** — defaults to `STORAGE_DRIVER=local` (persisted in the `uploads` Docker volume). For object storage set `STORAGE_DRIVER=s3` (or `r2`) and the `S3_*` variables, or configure it in-app via Settings → Integrations. Full walkthroughs: [docs/credentials/storage-s3.md](./docs/credentials/storage-s3.md) / [docs/credentials/cloudflare-r2.md](./docs/credentials/cloudflare-r2.md).
-- **Web Push (browser/desktop notifications)** — set the runtime `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (`npx web-push generate-vapid-keys`) on the **app and worker**. That's all — the client fetches the public key at runtime from `/api/push/vapid-public-key`, so it works on **any** deployment (bare `pnpm build && pnpm start`, PM2, Vercel/Railway/Render/Coolify, Docker) with **no build-time key and no rebuild when keys rotate**. `NEXT_PUBLIC_VAPID_PUBLIC_KEY` is optional/legacy (a build-time fallback). Requires HTTPS (behind Cloudflare, use SSL mode **Full (strict)**); `/sw.js` is served `no-cache` so CDNs/browsers never keep a stale service worker. Full walkthrough: [docs/credentials/web-push-vapid.md](./docs/credentials/web-push-vapid.md).
+- **File storage** — defaults to `STORAGE_DRIVER=local` (persisted in the `uploads` Docker volume). For object storage set `STORAGE_DRIVER=s3` (or `r2`) and the `S3_*` variables, or configure it in-app via Settings → Integrations. Details: [docs/integrations.md](./docs/integrations.md#file-storage-local-s3-r2).
+- **Web Push (browser/desktop notifications)** — set the runtime `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (`npx web-push generate-vapid-keys`) on the **app and worker**. That's all — the client fetches the public key at runtime from `/api/push/vapid-public-key`, so it works on **any** deployment (bare `pnpm build && pnpm start`, PM2, Vercel/Railway/Render/Coolify, Docker) with **no build-time key and no rebuild when keys rotate**. `NEXT_PUBLIC_VAPID_PUBLIC_KEY` is optional/legacy (a build-time fallback). Requires HTTPS (behind Cloudflare, use SSL mode **Full (strict)**); `/sw.js` is served `no-cache` so CDNs/browsers never keep a stale service worker. Details: [docs/integrations.md](./docs/integrations.md#web-push-vapid).
 
 ### Environment variable reference
 
-Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHOW_LANDING_PAGE` and the Docker-only `POSTGRES_*`/`APP_PORT` vars are read directly (`config/platform.ts`, `docker-compose.yml`) and aren't part of that schema. "Client" means it's inlined into the browser bundle at build time (`NEXT_PUBLIC_*`).
+Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHOW_LANDING_PAGE` and the Docker-only `POSTGRES_*`/`APP_PORT`/`APP_BIND` vars are read directly (`config/platform.ts`, `docker-compose.yml`) and aren't part of that schema. "Client" means it's inlined into the browser bundle at build time (`NEXT_PUBLIC_*`).
 
 | Variable | Required? | Default | Purpose |
 |----------|-----------|---------|---------|
 | `DATABASE_URL` | ✅ always | — | PostgreSQL connection string (Docker: host `postgres`, port `5432`). |
-| `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). |
+| `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). Also keys the encryption of secrets saved in Settings → Integrations; rotating it signs everyone out and makes those unreadable. Decryption then throws, and the Orbit Integrations page and `/login` fail, so you can't just re-enter them in the UI. Restore the old `APP_SECRET`, or clear the encrypted columns with SQL and then re-enter the values in Orbit (SQL in [docs/integrations.md](./docs/integrations.md#5-secrets-and-app_secret)). A production server warns when it is shorter than 32 characters. |
 | `APP_URL` | ✅ always | — | Public URL; used for auth, invite links, email content, file URLs. **Runtime** — change it and restart, no rebuild. (`NEXT_PUBLIC_APP_URL` is the deprecated old name and still works.) |
 | `NODE_ENV` | — | `development` | Set to `production` in prod (compose/images already do). |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. Unset in dev → emails logged to console. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. When SMTP is unconfigured, emails are logged to the server console instead of sent, in production too, and the logged text contains working sign-in, reset and invite links. Treat worker logs as sensitive. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | — | Optional Google OAuth login. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority but needs a restart to activate. |
-| `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Allow visitors to register at `/signup` with email + password. Off = invite-only. |
-| `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Auto-promote the first user to sign in to platform admin instead of using the `/setup` wizard — see [§5 Create your first admin](#5-create-your-first-admin). |
+| `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Opens account creation to anyone, by every method (password, magic link and Google), not only `/signup`. Off = invite-only: a new account needs a workspace invitation or invite link. Existing users always sign in. A value saved in Orbit → Settings → Authentication wins over this variable; this one only applies while that switch has never been saved. |
+| `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Promotes the first user created through Better Auth's create hook to platform admin. On an empty instance there is no UI path to that, because every sign-in page redirects to `/setup` — see [§5 Create your first admin](#5-create-your-first-admin). |
 | `EMAIL_WEBHOOK_SECRET` | optional | — | Auth for the SMTP provider delivery webhook. |
 | `STORAGE_DRIVER` | optional | `local` | `local` (./uploads volume) or `s3` / `r2`. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | needed if `STORAGE_DRIVER=s3\|r2` and not configured in-app | MinIO-style defaults | Object-storage credentials. `S3_ENDPOINT` for R2/MinIO; omit for AWS S3. |
@@ -145,6 +147,7 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
 | `NEXT_PUBLIC_SHOW_LANDING_PAGE` | optional | `false` | Serve the marketing landing page at `/` for logged-out visitors. Unset (default) redirects `/` → `/login` — the usual choice for a self-hosted instance. **Client.** |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker only | `kanbanica` | Provision the bundled Postgres; must match `DATABASE_URL`. |
 | `APP_PORT` | Docker only | `3000` | Host port mapped to the app container. |
+| `APP_BIND` | Docker only | `127.0.0.1` | Host address the app port is published on. The default makes the app reachable from the host only (your reverse proxy). Set `0.0.0.0` to reach it directly from the network. IPv4 only; an IPv6 address must be in brackets (`[::1]`). See [Docker](#docker). |
 
 ### Using an external PostgreSQL
 
@@ -218,17 +221,17 @@ Kanbanica ships three login methods. They all create the same session and the sa
 |--------|---------------|--------------|
 | **Magic link** | SMTP (in production) | always on |
 | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | both are set |
-| **Email + password** | nothing | sign-**in** always; sign-**up** needs `ALLOW_PASSWORD_SIGNUP=true` |
+| **Email + password** | nothing | sign-**in** is always accepted; sign-**up** needs the sign-up switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). With the switch off, password users sign in at `/admin/login`. |
 
-> **Production auth rule:** if `NODE_ENV=production` and **none** of SMTP, Google OAuth,
-> or `ALLOW_PASSWORD_SIGNUP=true` is configured, the app refuses to start — otherwise
-> nobody could obtain an account. Each screen only renders the methods you configured,
-> so a deployment without Google never shows a Google button.
+"Who can create an account" follows the same switch. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. On = open registration by every method.
+
+Magic links and sign-in codes expire after 10 minutes.
 
 #### Signup behaviour depends on SMTP
 
 This surprises people, so it's worth stating plainly. **Configuring SMTP turns on email
-verification for password signups.**
+verification for password signups.** The switch-over happens without a restart: the next
+signup after you save SMTP settings gets the verification email.
 
 | SMTP | What happens at `/signup` |
 |------|---------------------------|
@@ -244,8 +247,12 @@ Two consequences of the SMTP-configured path worth knowing:
 - Duplicate signups return a generic response instead of "user already exists", so the
   signup form doesn't leak which emails are registered.
 
+Invitations are auto-accepted at sign-in only for a verified email. An unverified password
+account (for example, one created while SMTP is off) joins through the workspace invite link
+instead.
+
 Password rules: **8–128 characters**, enforced server-side. `/forgot-password` only exists
-when SMTP is configured — without a mail path the reset link could never be delivered.
+when SMTP is configured and password sign-up is on — without a mail path the reset link could never be delivered, and without password sign-up nobody has a password to reset.
 
 Full reference: [`docs/authentication.md`](./docs/authentication.md).
 
@@ -289,7 +296,7 @@ are never committed — the repo ships only an empty `.env.example`.
 Local development needs **no SMTP**: magic links print to the terminal (see
 [SETUP.md](./SETUP.md)).
 
-Full walkthrough (account creation, DNS records, verification, troubleshooting): [docs/credentials/smtp.md](./docs/credentials/smtp.md).
+Full details: [docs/integrations.md](./docs/integrations.md#smtp).
 
 ---
 
@@ -326,7 +333,7 @@ curl -f http://localhost:3000/api/health     # → {"ok":true,"db":"connected"}
 
 Not needed for a normal first launch — use these only if you prefer a different bootstrap or an instance ends up with zero admins.
 
-- **`AUTO_PROMOTE_FIRST_ADMIN=true`** (set before first launch): the **first** user to sign in — via magic link, Google, or password — is auto-promoted to admin instead of going through `/setup`. Only fires while the user table is empty. Handy if you'd rather bootstrap through an SSO/magic-link sign-in than the setup form.
+- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup`, `/post-auth` and `/admin/login` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
 - **CLI scripts** — the recovery path if the sole admin was removed:
 
 ```bash
@@ -338,13 +345,23 @@ docker compose exec app pnpm make:admin you@yourcompany.com
 | Script | Use when |
 |---|---|
 | `scripts/make-admin.ts <email>` | The user **already signed in** — promotes that existing account. |
-| `scripts/create-admin.ts <email> <password> [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. |
+| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
+
+Pipe the password in so it never lands in your shell history or the process list:
+
+```bash
+IFS= read -rs PW && printf '%s' "$PW" | docker compose exec -T app pnpm create:admin you@yourcompany.com --password-stdin "Your Name"
+```
+
+The old form, `create-admin.ts <email> <password> [name]`, still works but is deprecated: it prints a warning because the password is visible in `ps` and shell history. The script lowercases the email, and it finds an existing account whatever its capitalization (fixing the stored case). If two accounts differ only by case, it stops and changes nothing.
 
 ---
 
 ## 6. HTTPS / reverse proxy
 
 Run a reverse proxy in front of the app on port 3000 to terminate TLS on your domain.
+
+The proxy should be the only way in. `docker-compose.yml` publishes the app port on `127.0.0.1` by default, so only a proxy on the same host can reach it. A bare `pnpm start` (no Docker) listens on all interfaces and has no bind-address setting, so firewall port 3000 so that only the proxy can reach it. Why this matters for rate limiting: see [Client IP and rate limiting](#client-ip-and-rate-limiting).
 
 **Caddy** (automatic HTTPS) — `Caddyfile`:
 
@@ -353,6 +370,8 @@ tasks.yourcompany.com {
     reverse_proxy localhost:3000
 }
 ```
+
+Caddy needs no extra header settings.
 
 **Nginx** — key points:
 
@@ -367,11 +386,15 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
+        # Required: the app finds the visitor's IP from this header.
+        # Without this line, visitors can fake their IP address.
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
     # Real-time (SSE): do not buffer this endpoint, or live updates lag/stall.
     location /api/me/notifications/stream {
         proxy_pass http://localhost:3000;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header Connection '';
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -384,6 +407,95 @@ server {
 **Upload size limits.** The MCP endpoint (`/api/mcp`) accepts up to 40 MB per request (images and files travel as base64), so the proxy must allow it: `client_max_body_size 45m;` for nginx as above. Caddy has no request body limit by default. If the site is behind Cloudflare, note that its request body limit is 100 MB, so 40 MB fits.
 
 Make sure `APP_URL` matches the public HTTPS URL. Auth uses it for secure cookies and callback/magic-link URLs.
+
+### Client IP and rate limiting
+
+Sign-in, sign-up, password-reset and magic-link requests are throttled per client IP, and each session records the IP it was created from. The app works out that IP by itself. There is nothing to configure.
+
+#### How the app finds the visitor
+
+`pnpm start` runs `node server.mjs`, a small server in front of Next.js. For every request it does this:
+
+1. It takes the address of the TCP connection (the "peer"). A client cannot fake this one.
+2. If the peer is a **trusted hop**, it moves one entry to the left in the `X-Forwarded-For` header and checks that address next. It repeats this while the current address is a trusted hop.
+3. The first address that is not a trusted hop is the visitor.
+
+Trusted hops are loopback (`127.0.0.0/8`, `::1`), private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`, `fe80::/10`), `fc00::/7`, and [Cloudflare's published ranges](#cloudflare). Everything else is not trusted, including `100.64.0.0/10` (Tailscale, carrier-grade NAT).
+
+A visitor who connects straight to the app has a public peer address, so every header they send is ignored.
+
+Some details:
+
+- The `CF-Connecting-IP` header is used only when the walk stands on a Cloudflare address.
+- `X-Real-IP`, `Forwarded` and `True-Client-IP` are never read.
+- If an entry in the chain is malformed, or after 20 trusted hops have been walked, the app falls back to the last address that passed the trusted check. That is a proxy address (possibly taken from `X-Forwarded-For`), never an unchecked header value. Everyone behind that address then shares one rate-limit bucket. That is safe, but one user's burst can throttle the others.
+- Better Auth reads the result from an internal header only. The server gives that header a random name for each process and deletes any copy a client sends. A client's own `X-Forwarded-For` never reaches the rate limiter directly.
+- If the app is started without `server.mjs` (for example plain `next start`), it cannot see the connection. All auth rate limits then share one bucket, and a warning is logged when the auth module first loads. Start it with `pnpm start`.
+
+#### Supported setups
+
+| Setup | Works with no extra settings? | What to do |
+|---|---|---|
+| App reached directly (`APP_BIND=0.0.0.0`) | Yes | Nothing. The peer is the visitor. |
+| Caddy | Yes | Nothing. Caddy replaces `X-Forwarded-For` when a client is not one of its trusted proxies, which is the default. |
+| Traefik | Yes | Nothing. Traefik drops client-sent `X-Forwarded-*` headers and sets its own, which is the default. |
+| nginx | Only with one line | Add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or `$remote_addr`). nginx forwards client headers untouched unless you set this. |
+| Load balancer or ingress that passes the client's `X-Forwarded-For` through unchanged (L4 balancer, Docker Swarm ingress, Kubernetes Service with SNAT) | **No** | These reach the app from a private address, so the app trusts the header and visitors can fake their IP. Not safe unless it overwrites `X-Forwarded-For`, or sits behind a proxy that does (Caddy, Traefik, or nginx with the line above). |
+| Cloudflare, straight to the app | Partly | Visitor IPs are found correctly, but the Worker gap stays open (see [Cloudflare](#cloudflare)). The app speaks plain HTTP and cannot check an Authenticated Origin Pulls certificate. To close the gap, put Caddy or nginx in front to terminate TLS and verify the certificate (your own certificate, zone-level or per-hostname), or use [Cloudflare Tunnel](#cloudflare-tunnel) instead. Firewall the app to Cloudflare as well. |
+| Cloudflare, then nginx / Caddy / Traefik | Yes | Same proxy rule as above, plus [Cloudflare](#cloudflare). |
+| Cloudflare Tunnel | Yes | See [Cloudflare Tunnel](#cloudflare-tunnel). |
+
+**nginx without the line is the one setup that fails.** The app then reads whatever `X-Forwarded-For` the visitor sent, so visitors can invent their own IP address and avoid the rate limit. If no header arrives at all, everyone shares the proxy's address instead. Both are fixed by the line above.
+
+#### Cloudflare
+
+The app trusts Cloudflare's published address ranges, so it can see through the Cloudflare edge to the visitor. Cloudflare's edge sets `CF-Connecting-IP` to the visitor's IP, and the app reads it only when the walk stands on a Cloudflare address.
+
+What to know:
+
+- **Visitor-sent copies.** If a visitor sends their own `CF-Connecting-IP`, Cloudflare rejected the request with error 1000 in our tests. Cloudflare lists this as one cause of that error but does not promise it, so the app does not rely on it.
+- **"Remove visitor IP headers".** This Cloudflare managed transform deletes `CF-Connecting-IP`. The app then falls back to the Cloudflare edge address, and all your users share one rate-limit bucket. Leave it off.
+- **Pseudo IPv4.** When this Cloudflare feature is on, `CF-Connecting-IP` can hold an address in `240.0.0.0/4`. The app treats it as the visitor address.
+- **`True-Client-IP`.** Enterprise plans only, and not read by the app.
+- **Workers.** A Worker in the same zone sends `CF-Connecting-IP` with the value of the `x-real-ip` header the Worker set. A Worker in another zone sends `2a06:98c0:3600::103`, so those requests share one bucket. A Worker that calls an origin outside Cloudflare controls the client IP headers. A foreign Worker gets in by calling your origin directly (by IP address or a non-proxied hostname). Requests through your proxied hostname carry Cloudflare's own value (see Workers above).
+- **The range list.** The app ships with a bundled copy and refreshes it every 24 hours from `api.cloudflare.com`. That is one outbound HTTPS request a day. A server with no internet access keeps the bundled list. A downloaded list is rejected unless every entry is a public range no wider than /12 (IPv4) or /24 (IPv6), outside private, reserved, documentation and IPv6 transition ranges (6to4, Teredo). It also needs at most 500 entries and a response of at most 64 KiB. On any failure the app keeps the last valid list.
+
+> **Trusting Cloudflare's address ranges does not prove that traffic comes from your Cloudflare account.** Another Cloudflare customer can run a Worker that calls your origin. That request arrives from a Cloudflare address with a `CF-Connecting-IP` value the other customer chose. This affects IP-based rate limiting and the IP address shown in a user's session list. To close the gap, use [Cloudflare Tunnel](#cloudflare-tunnel), or use Authenticated Origin Pulls with your own certificate (zone-level or per-hostname) **together with** a firewall that admits only Cloudflare (or only the tunnel). The shared Cloudflare certificate for Authenticated Origin Pulls is not enough, because all accounts use it. The app itself cannot check the certificate, so a TLS-terminating proxy in front of it has to: nginx with `ssl_verify_client on`, or Caddy with `tls { client_auth { ... } }`. Turning Authenticated Origin Pulls on in the Cloudflare dashboard and firewalling to Cloudflare, with no such proxy, does not close the gap. The test file `lib/client-ip/resolve.test.ts` proves the limitation (see "accepted limitation: Cloudflare Worker forgery").
+
+A firewall rule is easy to get wrong with Docker. When Docker publishes the app port (`APP_BIND=0.0.0.0`), host firewall rules such as UFW are bypassed. A "Cloudflare only" rule must go in the `DOCKER-USER` iptables chain, or be enforced at the proxy or on a cloud firewall.
+
+#### Cloudflare Tunnel
+
+`cloudflared` adds no `X-Forwarded-For`, `CF-Connecting-IP`, `X-Real-IP` or `Forwarded` header. It passes on the headers from the Cloudflare edge unchanged. The edge adds the visitor's address to `X-Forwarded-For`. The app's peer is `cloudflared`, on loopback or the Docker network, which is a trusted hop. So the app steps one entry left and finds the visitor. `CF-Connecting-IP` is normally not needed here.
+
+This is the safest Cloudflare setup, because the origin accepts connections only from the tunnel, as long as the app port is not published to the network (the compose default binds it to `127.0.0.1`). Keep untrusted programs off the network that `cloudflared` shares with the app.
+
+#### Docker
+
+- **Loopback by default.** `docker-compose.yml` publishes the app as `"${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"`. Only the host itself can reach the app, so your reverse proxy is the only way in. Docker also publishes ports past UFW, so a plain `3000:3000` would be open to the whole internet whatever your firewall says.
+- **Direct access.** To reach the app on port 3000 from the network without a proxy, set `APP_BIND=0.0.0.0` in `.env`. This is IPv4 only. An explicit IPv4 bind opens no IPv6 listener, and that is intended. Without an explicit bind, Docker serves IPv6 visitors through its userland proxy and the app sees them as the private Docker gateway address, which counts as a trusted hop, so those visitors can fake their IP. If you want IPv6, enable IPv6 on the Docker network (`enable_ipv6: true`), add an IPv6 publish line (for example `"[::]:3000:3000"`), and run `docker compose down` and `up` to recreate the network. An IPv6 bind address must be in brackets, for example `APP_BIND=[::1]`.
+- **Dokploy, Coolify, Traefik.** These route to the container over a Docker network, not through the published port. Routing is unaffected by the loopback default.
+- **Docker version.** Use Docker 28.0.0 or later. Before 28, machines on the same network segment could reach ports published on `127.0.0.1`.
+- **Rootless Docker.** With the defaults, every visitor appears as the Docker gateway address. All users then share one rate limit, and visitors can fake their IP. Rootless Docker is safe only with RootlessKit 3.0 or later (Docker 29.5 or later) and `userland-proxy` set to `false`.
+- **Docker Desktop.** Every visitor appears as `192.168.65.1`. Use it for development only.
+
+#### Remaining risks
+
+- **The local network.** Private addresses are trusted hops. Anyone who reaches the app, or your proxy, from a private address (a LAN, a VPC, a VPN, office users through NAT loopback, VPN users who open the public hostname) can send their own `X-Forwarded-For` and choose the IP the app records. The proxy appends their private address, which counts as a trusted hop. Never publish the app port on a network-facing interface without a proxy in front.
+- **Shared container networks.** Anything on a Docker network shared with the app (Dokploy's `dokploy-network`, Coolify's predefined network) can reach port 3000 directly and fake its IP. Put the app and its proxy on a network of their own.
+- **A proxy at a non-trusted address.** A proxy that reaches the app from `100.64.0.0/10` (Tailscale, carrier-grade NAT) or a public address is treated as the visitor. All users then share one bucket.
+- **nginx without the `X-Forwarded-For` line**, as above.
+- **Load balancers and ingresses that pass the client's `X-Forwarded-For` through unchanged** (an L4 balancer, Docker Swarm ingress, a Kubernetes Service with SNAT). They reach the app from a private address, so visitors can fake their IP. Not safe unless it overwrites `X-Forwarded-For`, or sits behind a proxy that does (Caddy, Traefik, or nginx with the line above).
+- **Proxies that write `ip:port` into `X-Forwarded-For`** (for example Azure Application Gateway). Every visitor then shares the gateway's rate-limit bucket. That is safe but strict. Load balancers that connect from public addresses (for example GCP external load balancers) are treated as the visitor. Use a proxy that writes plain addresses, or put Caddy, nginx or Traefik in front.
+- **Cloudflare Workers**, as above.
+
+#### Upgrading from `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS`
+
+Both variables are gone. If either is still set, the app logs a one-time warning that it is no longer used and ignores it. Nothing else is required, and the app starts as usual. You can remove them from `.env`. Then check three things:
+
+1. **Start command.** Production now runs `node server.mjs` (`pnpm start`) instead of `next start`. The Docker image does this for you. If you start the app yourself (PM2, systemd), change the command.
+2. **nginx.** Make sure the location block has `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or `$remote_addr`).
+3. **Docker Compose.** The app port is now published on `127.0.0.1`. If you reach the app directly on `:3000` from another machine, or your proxy runs elsewhere and connects to this host's IP, set `APP_BIND=0.0.0.0` in `.env`.
 
 ---
 
@@ -452,6 +564,51 @@ docker compose up -d
 The `migrate` service applies any new migrations automatically before the app starts. Building from source: `git pull && docker compose -f docker-compose.build.yml up -d --build`.
 
 Pinning a version? Bump `IMAGE_TAG` and re-run those two commands. Because `app`, `worker` and `migrate` all resolve to the same `${IMAGE_TAG}`, there is no way to end up running an app against a schema its worker never migrated to.
+
+### Upgrading to the hardening release (migrations 0042 and 0043)
+
+Run migrations before starting the new app. The compose `migrate` service already does this; on other platforms follow [Platforms that aren't Docker Compose](#platforms-that-arent-docker-compose). Take a database backup first ([Backups & Restore](#7-backups--restore)): `0043` deletes rows.
+
+- **`0042` adds three indexes** (`session.user_id`, `account.user_id`, `verification.identifier`). The migration runs in one transaction, so it can't use `CREATE INDEX CONCURRENTLY`. Writes to those tables wait while the indexes build, which takes seconds on a normal instance. Sign-ins block briefly; reads are unaffected.
+- **`0043` removes orphaned project and channel memberships.** These are `space_member` and `channel_member` rows of people who are no longer active members of the workspace that owns the project or channel. They grant nothing today, so little visible changes: removed people stop appearing in a project's **Members** settings page, and someone removed and later re-invited now starts without their old project and channel access. Before deleting, the migration copies the rows into two backup tables.
+- **Sessions end immediately when revoked.** The session cookie cache is gone, so a revoked, banned or deleted session stops working at once, and an open notification stream closes within 60 seconds. People who are signed in at upgrade time stay signed in.
+
+#### The 0043 backup tables
+
+| Table | Holds |
+|---|---|
+| `space_member_orphans_backup_0043` | The deleted `space_member` rows (`id`, `space_id`, `user_id`, `permission`, `created_at`, `updated_at`). |
+| `channel_member_orphans_backup_0043` | The deleted `channel_member` rows (`channel_id`, `user_id`, `role`, `joined_at`). |
+
+Three things to know:
+
+- They are **not in the Drizzle schema**. `pnpm db:push` (a development command) offers to drop them. Don't use `db:push` against a database that still has them.
+- They **keep user ids**, and account deletion does not clear them. Don't keep them longer than you need.
+- Migrations never touch them again, so nothing drops them for you.
+
+**Restore (only if someone needs the old access back).** Don't use a positional `INSERT ... SELECT *`: it fails on conflicts and breaks if a column is added later. Name the columns, skip rows that already exist, and skip rows whose project or channel is gone:
+
+```sql
+INSERT INTO space_member (id, space_id, user_id, permission, created_at, updated_at)
+SELECT b.id, b.space_id, b.user_id, b.permission, b.created_at, b.updated_at
+FROM space_member_orphans_backup_0043 b
+WHERE EXISTS (SELECT 1 FROM space s WHERE s.id = b.space_id)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO channel_member (channel_id, user_id, role, joined_at)
+SELECT b.channel_id, b.user_id, b.role, b.joined_at
+FROM channel_member_orphans_backup_0043 b
+WHERE EXISTS (SELECT 1 FROM channel c WHERE c.id = b.channel_id)
+ON CONFLICT DO NOTHING;
+```
+
+Restored rows grant access only to people who are active workspace members again. To restore one person only, add `AND b.user_id = '<user id>'` to each query.
+
+**Drop** the tables once you've confirmed the release works and nobody needs old access restored. A few weeks is a sensible wait, and the sooner the better because they hold user ids. Dropping loses the backup for good; take a `pg_dump` first if you want to keep one:
+
+```bash
+docker compose exec -T postgres psql -U ${POSTGRES_USER:-kanbanica} -d ${POSTGRES_DB:-kanbanica} -c 'DROP TABLE IF EXISTS space_member_orphans_backup_0043, channel_member_orphans_backup_0043;'
+```
 
 ---
 
@@ -522,7 +679,6 @@ If you deploy a Compose stack, check that your platform keeps volume names stabl
 
 | Symptom | Cause / fix |
 |---------|-------------|
-| App exits on start: "No authentication provider configured" | Set **one** of: SMTP, Google OAuth, or `ALLOW_PASSWORD_SIGNUP=true` in `.env` (step 3). |
 | `unrecognized configuration parameter "channel_binding"` (or `"pgbouncer"`) | You're on a build predating connection-string normalisation. Pull latest; Kanbanica now strips client-only URL params. |
 | `self-signed certificate in certificate chain` connecting to a managed DB | Your provider uses a private CA. Use `?sslmode=require` rather than `?sslmode=verify-full`, or install the provider's CA in the image. |
 | `migrate` exits 1: database unreachable after 10 attempts | The external DB isn't reachable from the container. Check firewall/VPC rules, and use `host.docker.internal` (not `localhost`) if it runs on the Docker host. |
@@ -536,7 +692,9 @@ If you deploy a Compose stack, check that your platform keeps volume names stabl
 | Users never receive the magic-link email | SMTP misconfigured or DNS (SPF/DKIM) failing. Check `docker compose logs worker`. |
 | New password signups can't log in ("Email not verified") | Expected once SMTP is set — they must click the verification link. See [Authentication](#authentication). |
 | Password user gets "account not linked" on Google sign-in | Their email isn't verified yet. Verification is what allows linking Google to an existing account. |
-| `/signup` returns 404 | `ALLOW_PASSWORD_SIGNUP` is not `true`. The instance is invite-only by design. |
+| `/signup` returns 404 | The sign-up switch is off: either in Orbit → Settings → Authentication, or in `.env` (`ALLOW_PASSWORD_SIGNUP` is not `true`) when the switch was never saved. The instance is invite-only by design. |
+| New user sees "You need an invitation to create an account here" | Expected while password sign-up is off (invite-only). Invite their email from Workspace Settings → Members, or share the workspace invite link, then have them sign in again. |
+| "Sign in again" when deleting an account | Account deletion needs a sign-in within the last 10 minutes. |
 | `/api/health` returns 503 | App can't reach Postgres — check `DATABASE_URL` host is `postgres` and the DB is healthy (`docker compose ps`). |
 | Real-time updates lag or don't appear | Reverse proxy is buffering `/api/me/notifications/stream` (see step 6), or you're running multiple app instances (step 9). |
 | Uploaded files disappear after redeploy (new uploads work, old ones 404) | No persistent volume at `/app/uploads` (image-URL deploys on Dokploy/Coolify/etc. get none), or the platform created a new empty one. Add the mount — see [Persistent storage](#persistent-storage-uploads) — or switch to S3/R2. Check the boot log for `[entrypoint] WARNING: /app/uploads is not a mounted volume`. |

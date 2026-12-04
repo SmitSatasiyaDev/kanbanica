@@ -110,7 +110,9 @@ export function JoinWorkspaceCard({
         <p className="text-sm text-base-content/60">Role</p>
         <p className="text-base font-medium">{roleLabel(role)}</p>
       </div>
-      <p className="text-xs text-base-content/60">Invited via link</p>
+      <p className="text-xs text-base-content/60">
+        Only join workspaces from people you trust.
+      </p>
       <Button
         className="w-full"
         disabled={status === "loading"}
@@ -124,6 +126,14 @@ export function JoinWorkspaceCard({
         ) : (
           "Join workspace"
         )}
+      </Button>
+      <Button
+        className="w-full"
+        disabled={status === "loading"}
+        onClick={() => router.push("/post-auth")}
+        variant="outline"
+      >
+        Cancel
       </Button>
     </Shell>
   );

@@ -1,0 +1,84 @@
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { auth } from "@/lib/auth";
+import {
+  getSpacePermission,
+  getWorkspaceMembership,
+  spaceInWorkspace,
+} from "@/lib/permissions";
+
+// Page-level auth guards. A page segment can render without its layout
+// re-running, so pages whose layout is the only auth check call these
+// themselves. The redirects match the layouts' own checks.
+
+export async function requireWorkspaceAdminPage(
+  workspaceId: string
+): Promise<{ userId: string; role: "OWNER" | "ADMIN" }> {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) {
+    redirect("/login");
+  }
+
+  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+  if (!membership || (membership.role !== "OWNER" && membership.role !== "ADMIN")) {
+    redirect(`/${workspaceId}`);
+  }
+
+  return { userId: session.user.id, role: membership.role };
+}
+
+// Mirrors `[workspaceId]/[spaceId]/settings/layout.tsx`: not signed in goes to
+// /login; no workspace membership, or a space that is not in this workspace,
+// is not found; anything below Full Access goes back to the workspace home.
+export async function requireSpaceSettingsPage(
+  workspaceId: string,
+  spaceId: string
+): Promise<{ userId: string }> {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) {
+    redirect("/login");
+  }
+
+  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+  if (!membership || !(await spaceInWorkspace(spaceId, workspaceId))) {
+    notFound();
+  }
+
+  const permission = await getSpacePermission(
+    session.user.id,
+    workspaceId,
+    spaceId
+  );
+  if (permission !== "full_access") {
+    redirect(`/${workspaceId}`);
+  }
+
+  return { userId: session.user.id };
+}
+
+export async function canManageListSettings(
+  userId: string,
+  workspaceId: string,
+  spaceId: string
+): Promise<boolean> {
+  return (
+    (await getSpacePermission(userId, workspaceId, spaceId)) === "full_access"
+  );
+}
+
+export async function requireListSettingsPage(
+  workspaceId: string,
+  spaceId: string,
+  listId: string
+): Promise<{ userId: string }> {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) {
+    redirect("/login");
+  }
+
+  if (!(await canManageListSettings(session.user.id, workspaceId, spaceId))) {
+    redirect(`/${workspaceId}/${spaceId}/list/${listId}`);
+  }
+
+  return { userId: session.user.id };
+}

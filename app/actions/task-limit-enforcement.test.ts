@@ -23,7 +23,7 @@ vi.mock("@/lib/workspace-limits", () => ({
 vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 vi.mock("@/lib/storage", () => ({ storage: {} }));
-vi.mock("@/app/actions/space", () => ({
+vi.mock("@/lib/space-recipients", () => ({
   spaceRecipientUserIds: vi.fn(async () => []),
 }));
 vi.mock("@/lib/notifications/create-notification", () => ({

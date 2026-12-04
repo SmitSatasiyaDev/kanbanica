@@ -93,6 +93,7 @@ function useLoginForm(methods: AuthMethods) {
     const { error } = await authClient.signIn.magicLink({
       email,
       callbackURL: "/post-auth",
+      errorCallbackURL: "/login",
     });
     setMagicLoading(false);
 
@@ -112,6 +113,7 @@ function useLoginForm(methods: AuthMethods) {
     const { error } = await authClient.signIn.magicLink({
       email: form.getValues("email"),
       callbackURL: "/post-auth",
+      errorCallbackURL: "/login",
     });
     if (error) {
       return authClientErrorMessage(error);

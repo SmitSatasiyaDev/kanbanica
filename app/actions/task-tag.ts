@@ -7,47 +7,27 @@ import { tag, taskTag } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import {
-  getSpacePermission,
-  getWorkspaceMembership,
-  hasPermissionLevel,
-} from "@/lib/permissions";
+import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import {
+  authorizeTask,
+  deniedError,
+  isDenied,
+  resolveTagContext,
+} from "@/lib/services/resource-context";
+import { taskRevalidatePaths } from "@/lib/services/task-context";
+import { randomTagColor } from "@/lib/tags";
 
-const TAG_COLORS = [
-  "#6B7280",
-  "#EF4444",
-  "#F97316",
-  "#EAB308",
-  "#22C55E",
-  "#14B8A6",
-  "#3B82F6",
-  "#8B5CF6",
-  "#EC4899",
-  "#F43F5E",
-];
-
-function randomTagColor() {
-  return TAG_COLORS[Math.floor(Math.random() * TAG_COLORS.length)];
-}
-
-// `taskId` lets an open task detail view skip refetching for other tasks.
-function revalidateList(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
-  taskId?: string
-) {
-  void refreshWorkspace(
-    workspaceId,
-    [`/${workspaceId}/${spaceId}/list/${listId}`],
-    { taskId }
-  );
-}
+const TASK_DENIED = { notFound: "Task not found", forbidden: "Forbidden" };
 
 export async function getWorkspaceTags(workspaceId: string) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
+    return { error: "Unauthorized" };
+  }
+
+  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+  if (!membership) {
     return { error: "Unauthorized" };
   }
 
@@ -105,10 +85,13 @@ export async function createTag(
   return { tag: { id: tagId, name: trimmed, color: tagColor } };
 }
 
+// The task's location comes from the task row; the workspace / project / list
+// ids the client sends are ignored. The tag must belong to the task's own
+// workspace.
 export async function addTaskTag(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   taskId: string,
   tagId: string
 ): Promise<{ ok: true } | { error: string }> {
@@ -117,27 +100,29 @@ export async function addTaskTag(
     return { error: "Unauthorized" };
   }
 
-  const permission = await getSpacePermission(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permission === null || !hasPermissionLevel(permission, "edit")) {
-    return { error: "Forbidden" };
+  const access = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(access)) {
+    return deniedError(access, TASK_DENIED);
+  }
+  const { ctx } = access;
+
+  const tagCtx = await resolveTagContext(tagId);
+  if (!tagCtx || tagCtx.workspaceId !== ctx.workspaceId) {
+    return { error: "Tag not found" };
   }
 
-  await db.insert(taskTag).values({ taskId, tagId }).onConflictDoNothing();
+  await db
+    .insert(taskTag)
+    .values({ taskId: ctx.taskId, tagId: tagCtx.tagId })
+    .onConflictDoNothing();
 
-  const [t] = await db
-    .select({ name: tag.name })
-    .from(tag)
-    .where(eq(tag.id, tagId))
-    .limit(1);
-  await writeActivityLog(taskId, session.user.id, "tag_added", {
-    tagName: t?.name,
+  await writeActivityLog(ctx.taskId, session.user.id, "tag_added", {
+    tagName: tagCtx.name,
   });
 
-  revalidateList(workspaceId, spaceId, listId, taskId);
+  void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+    taskId: ctx.taskId,
+  });
   return { ok: true };
 }
 
@@ -162,63 +147,11 @@ export async function deleteTag(
   return { ok: true };
 }
 
-// Resolves a batch of tag names to ids in one pass — case-insensitive match
-// against existing workspace tags, creating any that don't exist yet. Used by
-// the CSV importer (lib/import-export/bulk-import-tasks.ts) to resolve every
-// unique tag name across an entire import in one go, rather than looping
-// createTag/getWorkspaceTags per row. Mirrors createTag's own dedup/creation
-// rules so a workspace member can always freely add tags this way.
-export async function findOrCreateTagsByNames(
-  workspaceId: string,
-  names: string[]
-): Promise<Map<string, string>> {
-  const uniqueNames = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
-  const result = new Map<string, string>();
-  if (uniqueNames.length === 0) {
-    return result;
-  }
-
-  const existing = await db
-    .select({ id: tag.id, name: tag.name })
-    .from(tag)
-    .where(eq(tag.workspaceId, workspaceId));
-  const existingByLower = new Map(
-    existing.map((t) => [t.name.toLowerCase(), t.id])
-  );
-
-  const toCreate: { id: string; name: string }[] = [];
-  for (const name of uniqueNames) {
-    const found = existingByLower.get(name.toLowerCase());
-    if (found) {
-      result.set(name.toLowerCase(), found);
-    } else if (
-      !toCreate.some((c) => c.name.toLowerCase() === name.toLowerCase())
-    ) {
-      toCreate.push({ id: createId(), name });
-    }
-  }
-
-  if (toCreate.length > 0) {
-    await db.insert(tag).values(
-      toCreate.map((t) => ({
-        id: t.id,
-        workspaceId,
-        name: t.name,
-        color: randomTagColor(),
-      }))
-    );
-    for (const t of toCreate) {
-      result.set(t.name.toLowerCase(), t.id);
-    }
-  }
-
-  return result;
-}
-
+// Same rules as addTaskTag.
 export async function removeTaskTag(
-  workspaceId: string,
-  spaceId: string,
-  listId: string,
+  _workspaceId: string,
+  _spaceId: string,
+  _listId: string,
   taskId: string,
   tagId: string
 ): Promise<{ ok: true } | { error: string }> {
@@ -227,28 +160,29 @@ export async function removeTaskTag(
     return { error: "Unauthorized" };
   }
 
-  const permission = await getSpacePermission(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (permission === null || !hasPermissionLevel(permission, "edit")) {
-    return { error: "Forbidden" };
+  const access = await authorizeTask(session.user.id, taskId, "edit");
+  if (isDenied(access)) {
+    return deniedError(access, TASK_DENIED);
+  }
+  const { ctx } = access;
+
+  const tagCtx = await resolveTagContext(tagId);
+  if (!tagCtx || tagCtx.workspaceId !== ctx.workspaceId) {
+    return { error: "Tag not found" };
   }
 
   await db
     .delete(taskTag)
-    .where(and(eq(taskTag.taskId, taskId), eq(taskTag.tagId, tagId)));
+    .where(
+      and(eq(taskTag.taskId, ctx.taskId), eq(taskTag.tagId, tagCtx.tagId))
+    );
 
-  const [t] = await db
-    .select({ name: tag.name })
-    .from(tag)
-    .where(eq(tag.id, tagId))
-    .limit(1);
-  await writeActivityLog(taskId, session.user.id, "tag_removed", {
-    tagName: t?.name,
+  await writeActivityLog(ctx.taskId, session.user.id, "tag_removed", {
+    tagName: tagCtx.name,
   });
 
-  revalidateList(workspaceId, spaceId, listId, taskId);
+  void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+    taskId: ctx.taskId,
+  });
   return { ok: true };
 }

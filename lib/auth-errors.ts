@@ -5,6 +5,14 @@
  * form and the server-rendered `?error=` banner on /login.
  */
 
+/**
+ * Returned by the `user.validateUserInfo` gate (`lib/signup-gate.ts`) when a
+ * new account is refused because the instance is invite-only.
+ */
+export const SIGNUP_INVITE_ONLY_CODE = "SIGNUP_INVITE_ONLY";
+export const SIGNUP_INVITE_ONLY_MESSAGE =
+  "You need an invitation to create an account here. Ask a workspace admin to invite this email address, or open your invite link in this browser and sign in again.";
+
 const MESSAGES: Record<string, string> = {
   // Raised when an OAuth provider returns an email that already belongs to a
   // local account which is not yet verified. Better Auth refuses to link them.
@@ -20,13 +28,17 @@ const MESSAGES: Record<string, string> = {
   TOKEN_EXPIRED: "This link has expired. Request a new one.",
   PASSWORD_TOO_SHORT: "Password must be at least 8 characters.",
   PASSWORD_TOO_LONG: "Password must be at most 128 characters.",
-  // Sign-in verification code (emailed with the magic link).
+  // Sign-in verification code (shown on /login/code, never emailed).
   INVALID_OTP: "Incorrect verification code. Please try again.",
   OTP_EXPIRED: "Verification code expired. Please request a new code.",
   TOO_MANY_ATTEMPTS: "Too many attempts. Please request a new code.",
   TOO_MANY_REQUESTS: "Too many attempts. Please wait a moment and try again.",
   EMAIL_PASSWORD_SIGN_UP_DISABLED: "Registration is disabled on this instance.",
   signup_disabled: "Registration is disabled on this instance.",
+  [SIGNUP_INVITE_ONLY_CODE]: SIGNUP_INVITE_ONLY_MESSAGE,
+  // Better Auth's fail-closed code when the sign-up gate itself throws.
+  validation_failed:
+    "We couldn't create your account right now. Please try again in a moment.",
 };
 
 export function authErrorMessage(

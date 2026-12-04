@@ -3,7 +3,15 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { headers } from "next/headers";
-import { user, workspace, workspaceMember } from "@/db/schema";
+import {
+  channel,
+  channelMember,
+  space,
+  spaceMember,
+  user,
+  workspace,
+  workspaceMember,
+} from "@/db/schema";
 import { INVITE_LINK_ROLES, type InviteLinkRole } from "@/db/schema/workspace";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -888,6 +896,7 @@ export async function acceptInvite(
     }
     return fail("used");
   }
+  void refreshWorkspace(invite.workspaceId);
 
   // Notify the inviter that their invitation was accepted — only on the
   // winning transition, never on an idempotent short-circuit above.
@@ -944,8 +953,10 @@ export async function declineInvite(
 /**
  * Auto-accepts pending (INVITED) memberships for the signed-in user's email,
  * called from `/post-auth` so email invites work with Google-only auth and
- * no SMTP configured. Matching by email is safe since it's proven by the
- * auth provider and scoped to the caller's own session.
+ * no SMTP configured. Matching by email is safe only for a verified address
+ * (magic link, code, Google with a verified email, or a clicked verification
+ * link). Unverified password accounts must use the invite link
+ * (`acceptInvite`, which requires the token).
  */
 export async function activatePendingInvites(): Promise<{ activated: number }> {
   const session = await requireSession();
@@ -953,7 +964,19 @@ export async function activatePendingInvites(): Promise<{ activated: number }> {
     return { activated: 0 };
   }
 
-  const email = session.user.email?.toLowerCase();
+  // Read from the user row, not the session object, so the current email and
+  // verification flag decide. The session cookie cache is off today; this
+  // stays correct if a session cache ever comes back.
+  const [userRow] = await db
+    .select({ email: user.email, emailVerified: user.emailVerified })
+    .from(user)
+    .where(eq(user.id, session.user.id))
+    .limit(1);
+  if (!userRow || userRow.emailVerified !== true) {
+    return { activated: 0 };
+  }
+
+  const email = userRow.email?.toLowerCase();
   if (!email) {
     return { activated: 0 };
   }
@@ -1017,6 +1040,8 @@ export async function activatePendingInvites(): Promise<{ activated: number }> {
       continue;
     }
     activated++;
+    // No refreshWorkspace() here: this runs during the /post-auth render,
+    // where revalidatePath is illegal, and the user is redirected straight after.
 
     // Notify the inviter that their invitation was accepted (mirrors acceptInvite).
     if (invite.invitedBy) {
@@ -1177,7 +1202,47 @@ export async function removeMember(data: {
     return { error: "Cannot remove yourself" };
   }
 
-  await db.delete(workspaceMember).where(eq(workspaceMember.id, data.memberId));
+  const removedUserId = target[0].userId;
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(workspaceMember)
+      .where(eq(workspaceMember.id, data.memberId));
+    if (!removedUserId) {
+      return;
+    }
+    // Drop the user's project and channel memberships in this workspace so
+    // they don't linger after the workspace row is gone.
+    const spaceIds = await tx
+      .select({ id: space.id })
+      .from(space)
+      .where(eq(space.workspaceId, data.workspaceId));
+    if (spaceIds.length > 0) {
+      await tx.delete(spaceMember).where(
+        and(
+          eq(spaceMember.userId, removedUserId),
+          inArray(
+            spaceMember.spaceId,
+            spaceIds.map((s) => s.id)
+          )
+        )
+      );
+    }
+    const channelIds = await tx
+      .select({ id: channel.id })
+      .from(channel)
+      .where(eq(channel.workspaceId, data.workspaceId));
+    if (channelIds.length > 0) {
+      await tx.delete(channelMember).where(
+        and(
+          eq(channelMember.userId, removedUserId),
+          inArray(
+            channelMember.channelId,
+            channelIds.map((c) => c.id)
+          )
+        )
+      );
+    }
+  });
 
   // Notify the removed member so they understand why they lost access.
   if (target[0].userId) {
@@ -1199,6 +1264,7 @@ export async function removeMember(data: {
     });
   }
 
+  void refreshWorkspace(data.workspaceId);
   return { ok: true };
 }
 
@@ -1227,6 +1293,22 @@ export async function transferOwnership(data: {
     return { error: "Workspace name does not match" };
   }
 
+  // The target id comes from the client: it must be an active member row of
+  // this workspace, not a row of another workspace or a pending invite.
+  const [target] = await db
+    .select({ id: workspaceMember.id, role: workspaceMember.role })
+    .from(workspaceMember)
+    .where(
+      and(
+        eq(workspaceMember.id, data.targetMemberId),
+        eq(workspaceMember.workspaceId, data.workspaceId),
+        eq(workspaceMember.status, "ACTIVE")
+      )
+    );
+  if (!target) {
+    return { error: "Member not found" };
+  }
+
   const [ownerMember] = await db
     .select({ id: workspaceMember.id })
     .from(workspaceMember)
@@ -1238,19 +1320,48 @@ export async function transferOwnership(data: {
       )
     );
 
-  await db.transaction(async (tx) => {
+  // Promoting the caller's own row and then demoting it would leave the
+  // workspace without an owner.
+  if (ownerMember && target.id === ownerMember.id) {
+    return { error: "You are already the owner" };
+  }
+
+  const transferBlocked = await db.transaction(async (tx) => {
+    // A guest who becomes the owner moves from the guest bucket into a member
+    // seat, so gate it. The previous owner stays in the member bucket as ADMIN.
+    if (target.role === "GUEST") {
+      const capacity = await requireMemberCapacity(
+        tx,
+        data.workspaceId,
+        "members",
+        1
+      );
+      if (capacity) {
+        return capacity;
+      }
+    }
     await tx
       .update(workspaceMember)
       .set({ role: "OWNER", updatedAt: new Date() })
-      .where(eq(workspaceMember.id, data.targetMemberId));
+      .where(
+        and(
+          eq(workspaceMember.id, data.targetMemberId),
+          eq(workspaceMember.workspaceId, data.workspaceId)
+        )
+      );
     if (ownerMember) {
       await tx
         .update(workspaceMember)
         .set({ role: "ADMIN", updatedAt: new Date() })
         .where(eq(workspaceMember.id, ownerMember.id));
     }
+    return null;
   });
+  if (transferBlocked) {
+    return transferBlocked;
+  }
 
+  void refreshWorkspace(data.workspaceId);
   return { ok: true };
 }
 

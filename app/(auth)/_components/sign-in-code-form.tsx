@@ -14,9 +14,10 @@ import {
 } from "@/lib/otp-input";
 
 /**
- * Code-entry half of the "Check your inbox" state. The same email carries a
- * magic link and this 6-digit code; a verified code creates the same Better
- * Auth session and continues through /post-auth like the link does.
+ * Code-entry half of the "Check your inbox" state. The code comes from
+ * /login/code, shown when the emailed link is opened in another browser. A
+ * verified code creates the same Better Auth session and continues through
+ * /post-auth like the link does.
  */
 export function SignInCodeForm({ email }: { email: string }) {
   const router = useRouter();
@@ -52,7 +53,7 @@ export function SignInCodeForm({ email }: { email: string }) {
       }}
     >
       <label className="text-sm text-base-content/70" htmlFor="sign-in-code">
-        Enter the 6-digit code from the email
+        Enter the 6-digit code shown where you opened the link
       </label>
       <Input
         aria-invalid={error ? true : undefined}

@@ -66,9 +66,11 @@ export function PasswordSignupSettingsForm({ initial }: Props) {
             </span>
           </div>
           <p className="mt-0.5 text-xs font-normal text-base-content/60">
-            Lets people register and sign in with an email and password. People
-            who already have a password can always sign in, and magic link and
-            Google are unaffected.
+            Lets people register with an email and password. While on, anyone
+            can also register with a magic link or Google. While off, every
+            method is invite-only: a new account, by password, magic link or
+            Google, needs a workspace invitation or an invite link. Existing
+            users can always sign in with any method.
           </p>
         </div>
         <Switch
@@ -81,6 +83,7 @@ export function PasswordSignupSettingsForm({ initial }: Props) {
       {!enabled && (
         <p className="border-t border-base-300 bg-warning/10 px-5 py-3 text-xs text-base-content/80 sm:px-6">
           Registration is <strong>closed</strong>: the instance is invite-only.
+          New people need an invitation or an invite link.
         </p>
       )}
     </div>

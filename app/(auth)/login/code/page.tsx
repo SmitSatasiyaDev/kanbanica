@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PRODUCT_NAME } from "@/config/platform";
+import { SIGNUP_INVITE_ONLY_CODE } from "@/lib/auth-errors";
 import { getCurrentSession } from "@/lib/authz";
 import { getFallbackCode } from "@/lib/login-fallback";
 import { AuthShell } from "../../_components/auth-shell";
@@ -17,12 +19,12 @@ export const metadata = {
 export default async function LoginCodeFallbackPage({
   searchParams,
 }: {
-  searchParams: Promise<{ token?: string }>;
+  searchParams: Promise<{ token?: string; error?: string }>;
 }) {
   if (await getCurrentSession()) {
     redirect("/post-auth");
   }
-  const { token = "" } = await searchParams;
+  const { token = "", error } = await searchParams;
   const result = await getFallbackCode(token);
 
   if (!result.ok) {
@@ -50,6 +52,16 @@ export default async function LoginCodeFallbackPage({
       description="Enter this verification code where you first tried to sign in."
       title="Use verification code to continue"
     >
+      {error === SIGNUP_INVITE_ONLY_CODE && (
+        <Alert className="mb-4" variant="destructive">
+          <AlertDescription>
+            This browser has no invitation for this email, so a new account
+            can&apos;t be created here. Type the code below in the browser where
+            you opened your invitation, or open your invite link in this
+            browser first.
+          </AlertDescription>
+        </Alert>
+      )}
       <FallbackCode code={result.code} token={token} />
     </AuthShell>
   );

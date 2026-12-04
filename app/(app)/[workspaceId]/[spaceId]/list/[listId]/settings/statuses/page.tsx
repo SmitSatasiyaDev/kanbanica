@@ -1,22 +1,17 @@
 import { and, eq } from "drizzle-orm";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { ListStatusesSettings } from "@/components/list/list-statuses-settings";
 import { list, listStatus } from "@/db/schema";
-import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { requireListSettingsPage } from "@/lib/page-guards";
 
 interface PageProps {
   params: Promise<{ workspaceId: string; spaceId: string; listId: string }>;
 }
 
 export default async function ListStatusesSettingsPage({ params }: PageProps) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
-
   const { workspaceId, spaceId, listId } = await params;
+  await requireListSettingsPage(workspaceId, spaceId, listId);
 
   const [l] = await db
     .select({ id: list.id })

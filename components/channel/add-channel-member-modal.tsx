@@ -2,6 +2,7 @@
 
 import { MagnifyingGlassIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import * as React from "react";
+import { toast } from "sonner";
 import {
   addChannelMember,
   getChannelMentionableMembers,
@@ -98,8 +99,24 @@ export function AddChannelMemberModal({
 
   async function handleSubmit() {
     setSubmitting(true);
+    const added: string[] = [];
     for (const [userId, { role }] of selected) {
-      await addChannelMember(workspaceId, channelId, userId, role);
+      const res = await addChannelMember(workspaceId, channelId, userId, role);
+      if ("error" in res) {
+        // Keep the dialog open with the people not yet added, so the user
+        // sees why and can change the role or retry.
+        toast.error(res.error);
+        setSelected((prev) => {
+          const next = new Map(prev);
+          for (const id of added) {
+            next.delete(id);
+          }
+          return next;
+        });
+        setSubmitting(false);
+        return;
+      }
+      added.push(userId);
     }
     setSelected(new Map());
     setSearch("");

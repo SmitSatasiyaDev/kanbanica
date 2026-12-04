@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { requireAdmin } from "@/lib/authz";
 import { cn } from "@/lib/utils";
 import { describeJob, jobStateClass } from "@/lib/worker/job-descriptions";
 import {
@@ -134,6 +135,7 @@ export default async function OrbitQueueDetailPage({
   params,
   searchParams,
 }: Props) {
+  await requireAdmin();
   const { name: rawName } = await params;
   const { state: rawState } = await searchParams;
   const name = safeDecode(rawName);

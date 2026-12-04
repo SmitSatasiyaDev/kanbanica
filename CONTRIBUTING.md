@@ -9,7 +9,7 @@ By participating in this project you agree to abide by our [Code of Conduct](./C
 ## Getting set up
 
 1. **Fork** the repository and clone your fork.
-2. Follow **[SETUP.md](./SETUP.md)** to get a local instance running (Node.js 22 + pnpm; a Postgres is bundled for dev).
+2. Follow **[SETUP.md](./SETUP.md)** to get a local instance running (Node.js 26 + pnpm 12; a Postgres is bundled for dev).
 
    ```bash
    pnpm install

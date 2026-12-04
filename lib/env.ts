@@ -1,5 +1,10 @@
 import { z } from "zod";
+import {
+  APP_SECRET_SHORT_WARNING,
+  isAppSecretTooShort,
+} from "@/lib/app-secret";
 import { DEV_DATABASE_URL } from "@/config/dev-database";
+import { warnLegacyClientIpEnv } from "@/lib/client-ip/legacy-env.mjs";
 
 const optionalString = z.preprocess(
   (value) => (value === "" ? undefined : value),
@@ -46,17 +51,21 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: optionalString,
   // Self-hosted bootstrap: when set to "true", the very first user to sign up
   // becomes the platform (Orbit) admin, so no manual CLI step is needed.
+  // This still works on an invite-only instance, because an empty instance may
+  // create its first user.
   // EXPLICIT OPT-IN — default false. Self-hosters set AUTO_PROMOTE_FIRST_ADMIN=true;
   // hosted SaaS leaves it unset and provisions admins with `pnpm create:admin`.
   AUTO_PROMOTE_FIRST_ADMIN: z.preprocess(
     (v) => v === "true" || v === "1",
     z.boolean()
   ),
-  // Self-serve email+password registration. EXPLICIT OPT-IN — default false.
-  // Kanbanica is invite-based, so leaving this unset keeps a deployment closed:
-  // password sign-IN still works for anyone who has a password, but nobody can
-  // create an account from the login page. Self-hosters set
-  // ALLOW_PASSWORD_SIGNUP=true to allow open registration.
+  // Open registration. EXPLICIT OPT-IN — default false.
+  // Kanbanica is invite-based: leaving this unset (and the Orbit switch unset
+  // or off) makes the instance invite-only for every method. A new account,
+  // by password, magic link, sign-in code or Google, then needs a workspace
+  // invitation or an invite link. Existing users can always sign in.
+  // Self-hosters set ALLOW_PASSWORD_SIGNUP=true to turn registration on for
+  // every method, not just password.
   ALLOW_PASSWORD_SIGNUP: z.preprocess(
     (v) => v === "true" || v === "1",
     z.boolean()
@@ -116,6 +125,19 @@ function resolveAppUrl(): string {
 }
 
 export const env = { ...parsedEnv, APP_URL: resolveAppUrl() };
+
+// Warn only; a short secret still boots so existing deployments are not broken
+// by an upgrade. Skipped during `next build`, which uses a placeholder secret.
+if (isProduction && !isBuildPhase && isAppSecretTooShort(env.APP_SECRET)) {
+  console.warn(APP_SECRET_SHORT_WARNING);
+}
+
+// CLIENT_IP_HEADER and TRUSTED_PROXY_IPS were removed when client IP detection
+// became automatic (server.mjs). A leftover value is ignored with one warning
+// per process, never a startup error. Skipped during `next build`.
+if (!isBuildPhase) {
+  warnLegacyClientIpEnv(process.env);
+}
 
 // No "at least one auth provider" check here (SMTP/Google/ALLOW_PASSWORD_SIGNUP
 // can now also come from the DB, which this eager, env-only parse can't see —

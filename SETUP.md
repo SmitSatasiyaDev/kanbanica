@@ -11,8 +11,8 @@ Kanbanica is a project-management app (workspaces → projects → lists/sprints
 You need three things. Check what you already have:
 
 ```bash
-node --version   # must be 22.x  (see .node-version)
-pnpm --version   # must be 9+    (project uses pnpm 11)
+node --version   # must be 26.x  (see .node-version)
+pnpm --version   # must be 12+   (see "packageManager" in package.json)
 git --version    # any recent version
 ```
 
@@ -20,8 +20,8 @@ If any are missing:
 
 | Tool | How to get it |
 |------|---------------|
-| **Node.js 22** | Install from <https://nodejs.org> (choose the "22 LTS" build), or with a version manager: `nvm install 22 && nvm use 22`. |
-| **pnpm** | `npm install -g pnpm` (or `corepack enable` if you have Corepack). |
+| **Node.js 26** | Install from <https://nodejs.org> (choose the "26 LTS" build), or with a version manager: `nvm install 26 && nvm use 26`. |
+| **pnpm** | `npm install -g pnpm@12` (Node 25 and later no longer include Corepack, so `corepack enable` is not available). |
 | **git** | <https://git-scm.com/downloads> |
 
 > 💡 You do **not** need to install PostgreSQL or Docker. Kanbanica starts a private database for you in step 4.

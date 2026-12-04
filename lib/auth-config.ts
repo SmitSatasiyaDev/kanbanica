@@ -22,7 +22,8 @@ export type AuthMethods = {
   /** Password reset needs a working mail path — SMTP. */
   passwordReset: boolean;
   /**
-   * Mirrors `emailAndPassword.requireEmailVerification` in `lib/auth.ts`. When
+   * Matches `emailAndPassword.requireEmailVerification`, which the `before`
+   * hook in `lib/auth.ts` sets per request from the same SMTP check. When
    * true a new sign-up is NOT auto-signed-in; it must confirm its email first.
    */
   requiresEmailVerification: boolean;

@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/card";
 import { ADMIN_ROLE } from "@/config/platform";
 import { emailOutbox, user } from "@/db/schema";
+import { requireAdmin } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { getQueueSummary } from "@/lib/worker/queue-inspection";
 
@@ -18,6 +19,7 @@ export const metadata = {
 };
 
 export default async function OrbitPage() {
+  await requireAdmin();
   const [[userCount], [emailCount], queues, recentUsers] = await Promise.all([
     db.select({ count: count() }).from(user),
     db.select({ count: count() }).from(emailOutbox),

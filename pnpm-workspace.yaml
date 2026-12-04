@@ -11,22 +11,11 @@ allowBuilds:
   "@embedded-postgres/linux-ia32": true
   "@embedded-postgres/linux-ppc64": true
   "@embedded-postgres/windows-x64": true
-minimumReleaseAgeExclude:
-  - '@types/node@25.9.3'
-  - '@types/react@19.2.17'
-  - '@types/react-dom@19.2.3'
-  - react@19.2.7
-  - react-dom@19.2.7
-  - next@16.2.9
-  - react-email@6.6.0
-  - ultracite@7.8.3
-  - '@better-auth/core@1.6.18 || 1.7.14'
-  - '@better-auth/drizzle-adapter@1.6.18 || 1.7.14'
-  - '@better-auth/kysely-adapter@1.6.18 || 1.7.14'
-  - '@better-auth/memory-adapter@1.6.18 || 1.7.14'
-  - '@better-auth/mongo-adapter@1.6.18 || 1.7.14'
-  - '@better-auth/prisma-adapter@1.6.18 || 1.7.14'
-  - '@better-auth/telemetry@1.6.18 || 1.7.14'
-  - better-auth@1.6.18 || 1.7.14
-  - tsx@4.22.4
-  - concurrently@10.0.3
+# Supply-chain delay: only install versions published at least 1 day ago.
+# This is pnpm 12's built-in default, set explicitly so a future change to the
+# default can't loosen it.
+minimumReleaseAge: 1440
+# Setting minimumReleaseAge explicitly would make pnpm strict by default
+# (resolution fails when no version in a range is old enough). Keep the
+# non-strict fallback the built-in default already had.
+minimumReleaseAgeStrict: false

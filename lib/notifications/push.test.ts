@@ -21,11 +21,10 @@ vi.mock("@/lib/integration-settings", () => ({
   getWebPushSettings: getWebPushSettingsMock,
 }));
 vi.mock("@/lib/db", () => ({ db: { select: selectMock, delete: deleteMock } }));
+// web-push 4 is ESM-only and has no default export: named exports only.
 vi.mock("web-push", () => ({
-  default: {
-    setVapidDetails: setVapidDetailsMock,
-    sendNotification: sendNotificationMock,
-  },
+  setVapidDetails: setVapidDetailsMock,
+  sendNotification: sendNotificationMock,
 }));
 
 interface QueryChain extends PromiseLike<unknown[]> {

@@ -31,7 +31,8 @@ import {
   hasActiveFilters,
 } from "@/lib/filters/options";
 import { buildTaskFilterConditions } from "@/lib/filters/task-conditions";
-import { canAccessSpace, getAccessibleSpaceIds } from "@/lib/permissions";
+import { getAccessibleSpaceIds } from "@/lib/permissions";
+import { authorizeList, isDenied } from "@/lib/services/resource-context";
 import {
   queryTaskSearch,
   type SearchTaskResult,
@@ -448,8 +449,8 @@ export type FilterState = {
 };
 
 export async function getFilteredTasks(
-  workspaceId: string,
-  spaceId: string,
+  _workspaceId: string,
+  _spaceId: string,
   listId: string,
   filters: FilterState
 ): Promise<
@@ -475,21 +476,19 @@ export async function getFilteredTasks(
     return { error: "Unauthorized" };
   }
 
-  const today = await getUserToday(session.user.id);
-
-  const accessible = await canAccessSpace(
-    session.user.id,
-    workspaceId,
-    spaceId
-  );
-  if (!accessible) {
+  // The list's own workspace and space decide access, not the caller's ids.
+  const access = await authorizeList(session.user.id, listId, "view");
+  if (isDenied(access)) {
     return { error: "Forbidden" };
   }
+  const { ctx } = access;
+
+  const today = await getUserToday(session.user.id);
 
   // Base list scope + the shared filter conditions (status/priority/due, plus
   // assignee/tags now applied in SQL via the same builder the omnibox uses).
   const conditions: SQL[] = [
-    eq(task.listId, listId),
+    eq(task.listId, ctx.listId),
     notDeleted(),
     eq(task.isArchived, false),
     isNull(task.parentTaskId),

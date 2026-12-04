@@ -2,6 +2,7 @@ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
 import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
 import { McpSettingsForm } from "@/components/orbit/settings/mcp-settings-form";
+import { requireAdmin } from "@/lib/authz";
 import { getIntegrationSettingsSummary } from "@/lib/integration-settings";
 
 export const metadata = {
@@ -12,6 +13,7 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function OrbitMcpSettingsPage() {
+  await requireAdmin();
   const settings = await getIntegrationSettingsSummary();
 
   return (

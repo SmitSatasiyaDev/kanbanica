@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import webpush from "web-push";
+import { generateVAPIDKeys } from "web-push";
 import { pushSubscription } from "@/db/schema";
 import { integrationSettings } from "@/db/schema/integration-settings";
 import { audit } from "@/lib/audit";
@@ -350,7 +350,7 @@ export async function generateVapidKeysAction(input: {
     };
   }
 
-  const keys = webpush.generateVAPIDKeys();
+  const keys = generateVAPIDKeys();
   const now = new Date();
   const values = {
     vapidPublicKey: keys.publicKey,

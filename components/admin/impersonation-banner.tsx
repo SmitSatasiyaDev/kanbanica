@@ -1,38 +1,42 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { authClient, useSession } from "@/lib/auth-client";
+import { useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { authClient } from "@/lib/auth-client";
 
-export function ImpersonationBanner() {
-  const { data: session } = useSession();
-  const router = useRouter();
-
-  const impersonatedBy = (
-    session?.session as { impersonatedBy?: string } | null
-  )?.impersonatedBy;
-  if (!impersonatedBy) {
-    return null;
-  }
+export function ImpersonationBanner({ name }: { name: string }) {
+  const [pending, setPending] = useState(false);
 
   async function handleStop() {
-    await authClient.admin.stopImpersonating();
-    router.push("/admin/users");
+    setPending(true);
+    try {
+      const { error } = await authClient.admin.stopImpersonating();
+      if (error) {
+        throw new Error(error.message);
+      }
+      window.location.assign("/admin/users");
+    } catch {
+      toast.error("Couldn't exit impersonation. Sign out to end it.");
+      setPending(false);
+    }
   }
 
   return (
-    <div className="bg-red-600 text-white text-sm flex items-center justify-center gap-3 px-4 py-2 z-50 shrink-0">
+    <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-error px-4 py-2 text-error-content text-sm shadow-lg">
       <span>
-        You are viewing as{" "}
-        <strong>{session?.user?.name ?? session?.user?.email}</strong>{" "}
-        (impersonation mode)
+        You are viewing as <strong>{name}</strong> (impersonation mode)
       </span>
-      <button
-        className="underline hover:no-underline font-medium"
+      <Button
+        className="rounded-md"
+        disabled={pending}
         onClick={handleStop}
+        size="sm"
         type="button"
+        variant="outline"
       >
         Exit impersonation
-      </button>
+      </Button>
     </div>
   );
 }
