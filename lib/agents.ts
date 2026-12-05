@@ -10,7 +10,14 @@ import {
   ne,
   sql,
 } from "drizzle-orm";
-import { agent, agentSpaceGrant, apiToken, space, user } from "@/db/schema";
+import {
+  agent,
+  agentSpaceGrant,
+  apiToken,
+  space,
+  user,
+  workspace,
+} from "@/db/schema";
 import type { TokenExpiryDays, TokenScope } from "@/lib/api-token";
 import {
   generateToken,
@@ -89,6 +96,35 @@ async function loadAgent(
     throw new AgentError("NOT_FOUND");
   }
   return row;
+}
+
+/** What an audit entry needs to know about an agent. */
+export interface AgentAuditInfo {
+  grantCount: number;
+  name: string;
+  scope: TokenScope;
+}
+
+async function countGrants(agentId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(agentSpaceGrant)
+    .where(eq(agentSpaceGrant.agentId, agentId));
+  return row?.n ?? 0;
+}
+
+// The agent's details (NOT_FOUND when it is not in this workspace), read before
+// the change so a deleted agent's details are not lost.
+async function loadAgentInfo(
+  workspaceId: string,
+  agentId: string
+): Promise<AgentAuditInfo> {
+  const row = await loadAgent(workspaceId, agentId);
+  return {
+    name: row.name,
+    scope: toScope(row.scope),
+    grantCount: await countGrants(agentId),
+  };
 }
 
 async function assertOwnerEligible(workspaceId: string, ownerUserId: string) {
@@ -280,13 +316,6 @@ export async function createAgent(i: {
   await assertOwnerEligible(i.workspaceId, i.ownerUserId);
 
   const name = i.name.trim();
-  const [existing] = await db
-    .select({ n: count() })
-    .from(agent)
-    .where(eq(agent.workspaceId, i.workspaceId));
-  if ((existing?.n ?? 0) >= MAX_AGENTS_PER_WORKSPACE) {
-    throw new AgentError("LIMIT_REACHED");
-  }
   await assertNameFree(i.workspaceId, name);
   await assertGrants(i.workspaceId, i.grants);
 
@@ -311,6 +340,20 @@ export async function createAgent(i: {
 
   try {
     await db.transaction(async (tx) => {
+      // Lock the workspace row (as requireTaskCapacity does) so two creates
+      // serialize and the count below includes the other one's agent.
+      await tx
+        .select({ id: workspace.id })
+        .from(workspace)
+        .where(eq(workspace.id, i.workspaceId))
+        .for("update");
+      const [existing] = await tx
+        .select({ n: count() })
+        .from(agent)
+        .where(eq(agent.workspaceId, i.workspaceId));
+      if ((existing?.n ?? 0) >= MAX_AGENTS_PER_WORKSPACE) {
+        throw new AgentError("LIMIT_REACHED");
+      }
       await tx.insert(agent).values(row);
       if (i.grants.length > 0) {
         await tx
@@ -329,15 +372,19 @@ export async function createAgent(i: {
   return { agentId, token, tokenPrefix: tokenRow.tokenPrefix };
 }
 
-/** Renames, changes scope, or replaces the whole grant set. Never touches tokens. */
+/**
+ * Renames, changes scope, or replaces the whole grant set. Never touches
+ * tokens. Returns the agent as it is after the update, plus the name it had
+ * before, for the audit entry.
+ */
 export async function updateAgent(i: {
   workspaceId: string;
   agentId: string;
   name?: string;
   scope?: TokenScope;
   grants?: AgentGrant[];
-}): Promise<void> {
-  await loadAgent(i.workspaceId, i.agentId);
+}): Promise<AgentAuditInfo & { previousName: string }> {
+  const current = await loadAgent(i.workspaceId, i.agentId);
 
   const name = i.name?.trim();
   if (name !== undefined) {
@@ -346,6 +393,7 @@ export async function updateAgent(i: {
   if (i.grants) {
     await assertGrants(i.workspaceId, i.grants);
   }
+  const grantCount = i.grants ? i.grants.length : await countGrants(i.agentId);
 
   const now = new Date();
   try {
@@ -377,30 +425,48 @@ export async function updateAgent(i: {
     }
     throw error;
   }
+
+  return {
+    previousName: current.name,
+    name: name ?? current.name,
+    scope: i.scope ?? toScope(current.scope),
+    grantCount,
+  };
 }
 
 /**
  * Revokes the agent's active token, issues a new one and makes `ownerUserId`
- * the agent's owner, all in one transaction. Returns the plain token once.
+ * the agent's owner, all in one transaction. Returns the plain token once, and
+ * the agent's details for the audit entry.
  */
 export async function issueAgentToken(i: {
   workspaceId: string;
   agentId: string;
   ownerUserId: string;
   expiresInDays: TokenExpiryDays;
-}): Promise<{ token: string; tokenPrefix: string }> {
-  const current = await loadAgent(i.workspaceId, i.agentId);
+}): Promise<{ token: string; tokenPrefix: string } & AgentAuditInfo> {
+  const info = await loadAgentInfo(i.workspaceId, i.agentId);
   await assertOwnerEligible(i.workspaceId, i.ownerUserId);
 
   const now = new Date();
-  const { token, row } = newTokenRow(
-    current,
-    i.ownerUserId,
-    i.expiresInDays,
-    now
-  );
-
-  await db.transaction(async (tx) => {
+  const issued = await db.transaction(async (tx) => {
+    // Lock the agent row first: two concurrent re-issues then run one after
+    // the other, and the second revokes the first's new token instead of both
+    // leaving a live token behind.
+    const [locked] = await tx
+      .select()
+      .from(agent)
+      .where(and(eq(agent.id, i.agentId), eq(agent.workspaceId, i.workspaceId)))
+      .for("update");
+    if (!locked) {
+      throw new AgentError("NOT_FOUND");
+    }
+    const { token, row } = newTokenRow(
+      locked,
+      i.ownerUserId,
+      i.expiresInDays,
+      now
+    );
     await tx
       .update(apiToken)
       .set({ revokedAt: now, updatedAt: now })
@@ -410,21 +476,23 @@ export async function issueAgentToken(i: {
       .update(agent)
       .set({ ownerUserId: i.ownerUserId, updatedAt: now })
       .where(eq(agent.id, i.agentId));
+    return { token, tokenPrefix: row.tokenPrefix };
   });
 
-  return { token, tokenPrefix: row.tokenPrefix };
+  return { ...issued, ...info };
 }
 
 export async function revokeAgentToken(
   workspaceId: string,
   agentId: string
-): Promise<void> {
-  await loadAgent(workspaceId, agentId);
+): Promise<AgentAuditInfo> {
+  const info = await loadAgentInfo(workspaceId, agentId);
   const now = new Date();
   await db
     .update(apiToken)
     .set({ revokedAt: now, updatedAt: now })
     .where(and(eq(apiToken.agentId, agentId), isNull(apiToken.revokedAt)));
+  return info;
 }
 
 export async function getAgentImage(
@@ -446,13 +514,17 @@ export async function setAgentImage(
     .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)));
 }
 
-/** Hard delete. The FK cascade removes the agent's grants and tokens. */
+/**
+ * Hard delete. The FK cascade removes the agent's grants and tokens. Returns
+ * what the agent was, since the row is gone afterwards.
+ */
 export async function deleteAgent(
   workspaceId: string,
   agentId: string
-): Promise<void> {
-  await loadAgent(workspaceId, agentId);
+): Promise<AgentAuditInfo> {
+  const info = await loadAgentInfo(workspaceId, agentId);
   await db
     .delete(agent)
     .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)));
+  return info;
 }
