@@ -79,11 +79,13 @@ export function CardKeyPrefixForm({
               aria-invalid={error ? true : undefined}
               autoCapitalize="characters"
               autoComplete="off"
-              className="font-mono"
+              className="font-mono uppercase placeholder:normal-case"
               id={inputId}
               maxLength={50}
               onChange={(e) => {
-                setValue(e.target.value.toUpperCase());
+                // Raw text in state, capitals by CSS: uppercasing the value
+                // moves the caret to the end when you type mid-string.
+                setValue(e.target.value);
                 setError(null);
               }}
               placeholder="KAN"

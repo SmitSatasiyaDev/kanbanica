@@ -9,7 +9,7 @@ import {
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   connectRepositoryAction,
@@ -46,6 +46,11 @@ import { MAX_REPOSITORIES_PER_WORKSPACE } from "@/lib/git/binding-types";
 const NETWORK_ERROR = "Network error. Please try again.";
 const AT_LIMIT = `A workspace can connect at most ${MAX_REPOSITORIES_PER_WORKSPACE} repositories.`;
 
+// The pale destructive variant measured 3.8:1 to 4.1:1 for its 12px text. Error
+// text on the surface (4.8:1 or more) with an outline passes.
+const REMOVE_BUTTON =
+  "border-error/50 text-error hover:border-error hover:bg-error/10 hover:text-error";
+
 // The one-time secret. It lives in this component's state only while the
 // dialog is open and is dropped when the dialog is dismissed.
 interface Reveal {
@@ -56,6 +61,8 @@ interface Reveal {
   url: string;
 }
 
+type RowAction = "regenerate" | "revoke";
+
 async function copyText(value: string) {
   try {
     await navigator.clipboard.writeText(value);
@@ -65,26 +72,58 @@ async function copyText(value: string) {
   }
 }
 
+// Text that may break after a slash, so a long repository name or URL splits
+// at a path boundary and not in the middle of a word.
+function Breakable({ text }: { text: string }) {
+  const parts = text.split("/");
+  return (
+    <>
+      {parts.map((part, index) => (
+        // The text is fixed for the life of the row, so the index is a stable key.
+        // biome-ignore lint/suspicious/noArrayIndexKey: see above
+        <Fragment key={index}>
+          {index > 0 && (
+            <>
+              /<wbr />
+            </>
+          )}
+          {part}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 // A value shown in full (it wraps instead of scrolling, so none of it is cut
 // off on a narrow screen) with a copy button. Clicking it selects all of it.
 function RevealField({
   label,
   value,
   copyLabel,
+  autoFocus = false,
+  breakAtSlash = false,
 }: {
   label: string;
   value: string;
   copyLabel: string;
+  /** First focus when the dialog opens (the secret is what must be copied). */
+  autoFocus?: boolean;
+  breakAtSlash?: boolean;
 }) {
   return (
     <div className="space-y-2">
       <p className="font-semibold text-xs uppercase tracking-wide">{label}</p>
       <div className="flex items-start gap-2">
-        <code className="min-w-0 flex-1 select-all whitespace-pre-wrap break-all rounded-md border border-base-300 bg-base-200 px-3 py-2 font-mono text-xs">
-          {value}
+        <code
+          className={`min-w-0 flex-1 select-all whitespace-pre-wrap rounded-md border border-base-300 bg-base-200 px-3 py-2 font-mono text-xs ${
+            breakAtSlash ? "break-words" : "break-all"
+          }`}
+        >
+          {breakAtSlash ? <Breakable text={value} /> : value}
         </code>
         <Button
           aria-label={copyLabel}
+          data-autofocus={autoFocus ? "" : undefined}
           onClick={() => copyText(value)}
           size="icon"
           type="button"
@@ -108,7 +147,8 @@ interface Props {
 
 interface RepoRowProps {
   binding: RepoBindingView;
-  busy: boolean;
+  /** The action in flight on this row, if any. */
+  busy: RowAction | null;
   now: Date;
   onRegenerate: (binding: RepoBindingView) => void;
   onRemove: (binding: RepoBindingView) => void;
@@ -130,6 +170,11 @@ function RepoRow({
   const [auto, setAuto] = useState(binding.autoStatus);
   const [toggling, setToggling] = useState(false);
 
+  // Another admin (or a refresh) can change the saved value.
+  useEffect(() => {
+    setAuto(binding.autoStatus);
+  }, [binding.autoStatus]);
+
   const lastDelivery = binding.lastDeliveryAt
     ? formatAgentTime(binding.lastDeliveryAt, now, timeZone)
     : null;
@@ -137,7 +182,12 @@ function RepoRow({
     ? formatAgentTime(binding.previousSecretActiveUntil, now, timeZone).title
     : null;
 
+  // Buttons are never `disabled` while busy: a disabled button drops keyboard
+  // focus. A click while busy is ignored and the button says so with aria-busy.
   async function handleToggle(next: boolean) {
+    if (toggling) {
+      return;
+    }
     setAuto(next);
     setToggling(true);
     const saved = await onToggleAuto(binding, next);
@@ -151,15 +201,15 @@ function RepoRow({
     <li className="space-y-3 p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <GithubLogoIcon className="size-4 shrink-0 text-base-content/60" />
+          <div className="flex items-start gap-2">
+            <GithubLogoIcon className="mt-1 size-4 shrink-0 text-base-content/60" />
             <a
-              className="min-w-0 break-all rounded-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
+              className="-my-2 min-w-0 break-words rounded-sm py-2 font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
               href={`https://github.com/${binding.repoFullName}`}
               rel="noreferrer"
               target="_blank"
             >
-              {binding.repoFullName}
+              <Breakable text={binding.repoFullName} />
             </a>
           </div>
           <p
@@ -182,12 +232,12 @@ function RepoRow({
           </p>
         </div>
         <Button
-          className="shrink-0"
-          disabled={busy}
+          aria-label={`Remove ${binding.repoFullName}`}
+          className={`shrink-0 ${REMOVE_BUTTON}`}
           onClick={() => onRemove(binding)}
-          size="xs"
+          size="sm"
           type="button"
-          variant="destructive"
+          variant="outline"
         >
           Remove
         </Button>
@@ -204,11 +254,30 @@ function RepoRow({
           </p>
         </div>
         <Switch
+          aria-busy={toggling}
           aria-labelledby={autoLabelId}
           checked={auto}
-          disabled={toggling}
           onCheckedChange={handleToggle}
         />
+      </div>
+
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-base-content/60 text-xs">Payload URL</p>
+          <code className="block break-words font-mono text-xs">
+            <Breakable text={binding.webhookUrl} />
+          </code>
+        </div>
+        <Button
+          aria-label={`Copy payload URL for ${binding.repoFullName}`}
+          className="-my-1"
+          onClick={() => copyText(binding.webhookUrl)}
+          size="icon-sm"
+          type="button"
+          variant="ghost"
+        >
+          <CopyIcon className="size-4" />
+        </Button>
       </div>
 
       {!binding.secretReadable && (
@@ -225,23 +294,27 @@ function RepoRow({
 
       <div className="flex flex-wrap gap-2 pt-1">
         <Button
-          disabled={busy}
-          onClick={() => onRegenerate(binding)}
-          size="xs"
+          aria-busy={busy === "regenerate"}
+          aria-label={`Regenerate secret for ${binding.repoFullName}`}
+          data-regenerate-for={binding.id}
+          onClick={() => !busy && onRegenerate(binding)}
+          size="sm"
           type="button"
           variant="outline"
         >
-          {busy && <Spinner className="size-3" />}
+          {busy === "regenerate" && <Spinner className="size-3" />}
           Regenerate secret
         </Button>
         {binding.previousSecretActiveUntil && (
           <Button
-            disabled={busy}
-            onClick={() => onRevokePrevious(binding)}
-            size="xs"
+            aria-busy={busy === "revoke"}
+            aria-label={`Stop accepting the old secret for ${binding.repoFullName}`}
+            onClick={() => !busy && onRevokePrevious(binding)}
+            size="sm"
             type="button"
             variant="outline"
           >
+            {busy === "revoke" && <Spinner className="size-3" />}
             Stop accepting the old secret
           </Button>
         )}
@@ -260,6 +333,7 @@ export function GithubIntegrationSettings({
   const timeZone = useTimezone();
   const serverNow = new Date(now);
   const atLimit = bindings.length >= MAX_REPOSITORIES_PER_WORKSPACE;
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   // Connect dialog.
   const [connectOpen, setConnectOpen] = useState(false);
@@ -272,8 +346,11 @@ export function GithubIntegrationSettings({
   // One-time secret.
   const [reveal, setReveal] = useState<Reveal | null>(null);
 
-  // Per-row action in flight (regenerate, revoke), by binding id.
-  const [busyId, setBusyId] = useState<string | null>(null);
+  // The action in flight (regenerate or revoke), and the row it belongs to.
+  const [busy, setBusy] = useState<{
+    id: string;
+    action: RowAction;
+  } | null>(null);
 
   // Remove confirmation. `removeTarget` stays set while the dialog fades out so
   // its text doesn't blank.
@@ -282,6 +359,31 @@ export function GithubIntegrationSettings({
   );
   const [removeOpen, setRemoveOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
+
+  // The dialog's focus trap puts first focus on the first control; the secret
+  // is what has to be copied, so its copy button takes focus once the dialog is
+  // up.
+  const revealOpen = reveal !== null;
+  useEffect(() => {
+    if (!revealOpen) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      document.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [revealOpen]);
+
+  // The button that opened an action can unmount with it (Stop accepting, a
+  // removed row), which would drop focus to the page. Focus goes to the row's
+  // Regenerate button, or the heading when the row is gone.
+  function focusRowRegenerate(id: string) {
+    requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>(`[data-regenerate-for="${CSS.escape(id)}"]`)
+        ?.focus();
+    });
+  }
 
   function openConnect() {
     setRepoInput("");
@@ -314,14 +416,17 @@ export function GithubIntegrationSettings({
       });
       router.refresh();
     } catch {
+      // The server may have saved the repository before the answer was lost, so
+      // the row is shown (its secret can be regenerated) and not left unseen.
       setConnectError(NETWORK_ERROR);
+      router.refresh();
     } finally {
       setConnecting(false);
     }
   }
 
   async function handleRegenerate(binding: RepoBindingView) {
-    setBusyId(binding.id);
+    setBusy({ id: binding.id, action: "regenerate" });
     try {
       const result = await regenerateWebhookSecretAction(binding.id);
       if ("error" in result) {
@@ -338,12 +443,12 @@ export function GithubIntegrationSettings({
     } catch {
       toast.error(NETWORK_ERROR);
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
   async function handleRevokePrevious(binding: RepoBindingView) {
-    setBusyId(binding.id);
+    setBusy({ id: binding.id, action: "revoke" });
     try {
       const result = await revokePreviousSecretAction(binding.id);
       if ("error" in result) {
@@ -351,11 +456,12 @@ export function GithubIntegrationSettings({
         return;
       }
       toast.success("The old secret is no longer accepted.");
+      focusRowRegenerate(binding.id);
       router.refresh();
     } catch {
       toast.error(NETWORK_ERROR);
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
@@ -403,6 +509,8 @@ export function GithubIntegrationSettings({
       toast.success("Repository removed.");
       setRemoveOpen(false);
       router.refresh();
+      // After the dialog has closed and returned focus to the row that is gone.
+      setTimeout(() => headingRef.current?.focus(), 250);
     } catch {
       toast.error(NETWORK_ERROR);
     } finally {
@@ -418,10 +526,20 @@ export function GithubIntegrationSettings({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1">
-          <h2 className="font-semibold text-lg">GitHub</h2>
+          <h2
+            className="font-semibold text-lg outline-none"
+            ref={headingRef}
+            tabIndex={-1}
+          >
+            GitHub
+          </h2>
           <p className="max-w-prose text-base-content/60 text-sm">
             Connect repositories to link their pull requests and branches to
             cards.
+          </p>
+          <p className="text-base-content/60 text-xs">
+            {bindings.length} of {MAX_REPOSITORIES_PER_WORKSPACE} repositories
+            connected
           </p>
         </div>
         {atLimit ? (
@@ -472,7 +590,7 @@ export function GithubIntegrationSettings({
               {bindings.map((binding) => (
                 <RepoRow
                   binding={binding}
-                  busy={busyId === binding.id}
+                  busy={busy?.id === binding.id ? busy.action : null}
                   key={binding.id}
                   now={serverNow}
                   onRegenerate={handleRegenerate}
@@ -582,14 +700,18 @@ export function GithubIntegrationSettings({
           </DialogHeader>
           <div className="space-y-4">
             {reveal && (
-              <p className="break-all font-semibold text-sm">{reveal.repo}</p>
+              <p className="break-words font-semibold text-sm">
+                <Breakable text={reveal.repo} />
+              </p>
             )}
             <RevealField
+              breakAtSlash
               copyLabel="Copy payload URL"
               label="Payload URL"
               value={reveal?.url ?? ""}
             />
             <RevealField
+              autoFocus
               copyLabel="Copy secret"
               label="Secret"
               value={reveal?.secret ?? ""}
@@ -626,8 +748,8 @@ export function GithubIntegrationSettings({
               <DialogTitle className="font-bold text-base leading-snug">
                 Remove this repository?
               </DialogTitle>
-              <p className="break-all font-medium text-sm">
-                {removeTarget?.repoFullName}
+              <p className="break-words font-medium text-sm">
+                {removeTarget && <Breakable text={removeTarget.repoFullName} />}
               </p>
               <DialogDescription>
                 Its webhook will stop working. Links already on cards stay.
@@ -645,11 +767,11 @@ export function GithubIntegrationSettings({
               Cancel
             </Button>
             <Button
-              className="flex-1"
+              className={`flex-1 ${REMOVE_BUTTON}`}
               disabled={removing}
               onClick={handleRemove}
               type="button"
-              variant="destructive"
+              variant="outline"
             >
               {removing && <Spinner className="size-4" />}
               Remove

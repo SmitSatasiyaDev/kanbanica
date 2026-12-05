@@ -1,12 +1,15 @@
 import { eq } from "drizzle-orm";
-import { notFound } from "next/navigation";
-import { listRepoBindingsAction } from "@/app/actions/git-integration";
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
 import { GithubIntegrationSettings } from "@/components/workspace/github-integration-settings";
 import { PRODUCT_NAME } from "@/config/platform";
 import { workspace } from "@/db/schema";
+import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { isGithubWebhooksEnabled } from "@/lib/integration-settings";
 import { requireWorkspaceAdminPage } from "@/lib/page-guards";
+import { webActor } from "@/lib/services/actor";
+import { listRepoBindings } from "@/lib/services/git-binding-service";
 
 interface IntegrationsSettingsPageProps {
   params: Promise<{ workspaceId: string }>;
@@ -25,8 +28,14 @@ export default async function IntegrationsSettingsPage({
     notFound();
   }
 
+  // The service, not the server action: an action is for client calls.
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) {
+    redirect("/login");
+  }
+
   const [result, [ws]] = await Promise.all([
-    listRepoBindingsAction(workspaceId),
+    listRepoBindings(webActor(session), workspaceId),
     db
       .select({ cardKeyPrefix: workspace.cardKeyPrefix })
       .from(workspace)

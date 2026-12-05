@@ -104,7 +104,7 @@ describe("workspace Integrations page", () => {
     const guard = body.indexOf("requireWorkspaceAdminPage(");
     const gate = body.indexOf("isGithubWebhooksEnabled(");
     const notFoundCall = body.indexOf("notFound()");
-    const read = body.indexOf("listRepoBindingsAction(");
+    const read = body.indexOf("listRepoBindings(");
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(gate);
     expect(gate).toBeLessThan(notFoundCall);

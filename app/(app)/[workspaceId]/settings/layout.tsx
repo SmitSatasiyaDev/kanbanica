@@ -30,6 +30,11 @@ export default async function SettingsLayout({
     redirect(`/${workspaceId}`);
   }
 
+  const [showAgents, showIntegrations] = await Promise.all([
+    isMcpEnabled(),
+    isGithubWebhooksEnabled(),
+  ]);
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
       {/* Page header lives in the topbar — see components/common/topbar-title. */}
@@ -37,8 +42,8 @@ export default async function SettingsLayout({
       <div className="flex flex-col gap-6 md:flex-row">
         <SettingsNav
           isOwner={membership.role === "OWNER"}
-          showAgents={await isMcpEnabled()}
-          showIntegrations={await isGithubWebhooksEnabled()}
+          showAgents={showAgents}
+          showIntegrations={showIntegrations}
           workspaceId={workspaceId}
         />
         <div className="flex-1 min-w-0">{children}</div>
