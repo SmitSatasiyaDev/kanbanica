@@ -103,6 +103,7 @@ import {
   EPIC_HAS_TASKS_ERROR,
   EPIC_IN_EPIC_ERROR,
   hasLiveEpicMembers,
+  isStaleEpicPointer,
   loadEpicProgress,
   loadTaskEpic,
   writeEpicChange,
@@ -2675,8 +2676,15 @@ export async function updateTask(
   // Epic rules, all checked before anything is written.
   const becomesEpic = data.type === "epic" && existing.type !== "epic";
   const epicIdAfter = data.epicId === undefined ? existing.epicId : data.epicId;
+  // A pointer to a trashed task or a task that is no longer an epic reads as
+  // no epic, so becoming an epic clears it instead of failing.
+  let clearStaleEpicPointer = false;
   if (becomesEpic && epicIdAfter !== null) {
-    return { error: EPIC_IN_EPIC_ERROR };
+    if (data.epicId === undefined && (await isStaleEpicPointer(epicIdAfter))) {
+      clearStaleEpicPointer = true;
+    } else {
+      return { error: EPIC_IN_EPIC_ERROR };
+    }
   }
   const leavesEpicType =
     existing.type === "epic" && data.type !== undefined && data.type !== "epic";
@@ -2707,6 +2715,9 @@ export async function updateTask(
   }
 
   const updates: Partial<typeof task.$inferInsert> = { updatedAt: new Date() };
+  if (clearStaleEpicPointer) {
+    updates.epicId = null;
+  }
   const logs: Array<() => Promise<void>> = [];
   let unreferencedInline: { id: string; fileUrl: string }[] = [];
 

@@ -1,4 +1,5 @@
 import type { SpaceLevel } from "@/lib/permissions";
+import type { TokenScope } from "@/lib/token-scopes";
 
 // An agent acting through its own API token. `userId` on the Actor stays the
 // agent's owner; the agent's reach is the owner's live access capped by
@@ -34,7 +35,7 @@ export type Actor = {
   // The token's own name, the base of a default session name.
   tokenName?: string;
   // Web actors are always "write".
-  scope: "read" | "write";
+  scope: TokenScope;
   // Token restriction to one workspace; null for web actors and for tokens that
   // cover all of the user's workspaces.
   workspaceId: string | null;

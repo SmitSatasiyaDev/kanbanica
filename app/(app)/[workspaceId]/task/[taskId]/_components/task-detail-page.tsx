@@ -90,7 +90,13 @@ import {
 import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+import { TaskExternalRef } from "@/components/task/task-external-ref";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+import {
+  TaskTypeBadge,
+  TaskTypeIcon,
+} from "@/components/task/task-type-badge";
+import { TaskTypeSelect } from "@/components/task/task-type-select";
 import {
   Accordion,
   AccordionContent,
@@ -139,6 +145,7 @@ import { useTaskNavigation } from "@/hooks/use-task-navigation";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
+import { isTaskType, type TaskType } from "@/lib/task-types";
 import { useSetTopbar } from "@/lib/topbar-context";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
@@ -1101,6 +1108,29 @@ export function TaskDetailPage({
     load();
   }
 
+  async function handleTypeChange(next: TaskType) {
+    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+      type: next,
+    });
+    if ("error" in res) {
+      toast.error(res.error);
+    }
+    load();
+  }
+
+  async function handleExternalRefSave(
+    next: string | null
+  ): Promise<{ error?: string }> {
+    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+      externalRef: next,
+    });
+    if ("error" in res) {
+      return { error: res.error };
+    }
+    load();
+    return {};
+  }
+
   async function handleDueDateChange(
     field: "start" | "end",
     date: Date | null
@@ -1760,6 +1790,13 @@ export function TaskDetailPage({
                 </h1>
               )}
 
+              <TaskExternalRef
+                canEdit={canEditNow}
+                className="mb-3"
+                onSave={handleExternalRefSave}
+                value={t.externalRef}
+              />
+
               <div className="flex flex-wrap items-center gap-2 mb-4">
                 <Popover
                   onOpenChange={setMobileStatusPopoverOpen}
@@ -1826,6 +1863,13 @@ export function TaskDetailPage({
                     />
                   </PopoverContent>
                 </Popover>
+                <TaskTypeSelect
+                  className="rounded-full border px-3 text-sm data-[size=default]:h-9 sm:data-[size=default]:h-9"
+                  disabled={!canEditNow}
+                  epicDisabled={!!t.parentTaskId}
+                  onChange={(next) => void handleTypeChange(next)}
+                  value={t.type}
+                />
               </div>
 
               {/* Collapsible compact Properties — assignee/dates/tags/custom
@@ -2111,6 +2155,12 @@ export function TaskDetailPage({
                   </button>
                 </h1>
               )}
+              <TaskExternalRef
+                canEdit={canEditNow}
+                className="-mt-2 mb-5"
+                onSave={handleExternalRefSave}
+                value={t.externalRef}
+              />
             </div>
 
             {/* ── Desktop/tablet fields grid (`md:`+) — unchanged from before. ── */}
@@ -2324,6 +2374,20 @@ export function TaskDetailPage({
                       />
                     </PopoverContent>
                   </Popover>
+                </FieldRow>
+
+                {/* Type */}
+                <FieldRow
+                  icon={<TaskTypeIcon type={isTaskType(t.type) ? t.type : "task"} />}
+                  label="Type"
+                >
+                  <TaskTypeSelect
+                    className="border"
+                    disabled={!canEditNow}
+                    epicDisabled={!!t.parentTaskId}
+                    onChange={(next) => void handleTypeChange(next)}
+                    value={t.type}
+                  />
                 </FieldRow>
 
                 {/* Tags */}
@@ -3029,6 +3093,7 @@ export function TaskDetailPage({
             {/* Task seq footer */}
             <div className="border-t px-3 py-3 shrink-0 sm:px-5">
               <p className="text-xs text-base-content/60">
+                <TaskTypeBadge className="mr-1.5" type={t.type} withLabel />
                 <span className="font-mono">#{t.seqNumber}</span> · Created{" "}
                 {format(new Date(t.createdAt), "MMM d, yyyy")}
               </p>

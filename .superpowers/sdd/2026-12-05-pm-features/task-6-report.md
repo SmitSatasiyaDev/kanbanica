@@ -90,3 +90,51 @@ GREEN: `server.test.ts` 403 passed, `lib/services` plus `lib/mcp` plus `app/api/
 ## Worth remembering (project map)
 
 Suggested line: "MCP tools live in `lib/mcp/server.ts` (40 tools after 0.12.0, counts asserted in `lib/mcp/server.test.ts` and `app/api/mcp/route.test.ts`); card-model tools call `lib/services/task-list-service.ts`, `tag-service.ts` and `task-link-service.ts`; every new service message the model may see must be added to `SAFE_ERRORS`."
+
+## Fix round 1
+
+Base: 60b1771. Edits to `lib/mcp/server.ts` are kept small (0.13.0 Task 6 edits the same file in parallel). Deviations 1, 2 and 4 of the first pass are superseded below.
+
+### Changes
+
+1. `list_tasks` with `agentAssigneeId: "me"` returns `SESSION_ATTACH_ERROR` when `options.sessionAttachFailed` is set, before any service call (fail closed). Tests: refused with the fixed text, the service is not called, no write limit is counted, and other `list_tasks` calls still run.
+2. `set_task_tags` with `createMissing: true` now counts against `mcp:create` in addition to `mcp:write`; without it, it is write-only. `ToolDef.creates` may be a function of the arguments, and `define()` evaluates it before `writeBlocked`. This supersedes deviation 4 of the first pass. The read-only table and `WRITE_CALLS` tests are unchanged. `docs/mcp.md` (rate-limit table, §14.1, §15.6 and the removal note) is updated.
+3. `remove_external_link`: the zod refine wrapper is gone; `run` checks `(args.linkId === undefined) === (args.url === undefined)` and answers `EXTERNAL_LINK_REF_ERROR`. This supersedes deviation 2. The existing test stays and passes.
+4. `updatedSince` is `z.iso.datetime({ offset: true })`. This supersedes deviation 1. A date without a time or offset ("2020-01-01") is now rejected.
+5. `link_tasks` and `unlink_tasks` descriptions, and `docs/mcp.md` §15.5, say `links` is null when the task can't be re-read after the change. A test checks both descriptions.
+6. The `CONTENT_NOTICE` names `externalLinks[]` (title, label, url) as text written by other people.
+
+Also: `lib/mcp/server.test.ts` was run through the Biome formatter (it had formatter diffs from the first pass).
+
+### RED then GREEN
+
+- RED (server.ts reverted, new tests in place): `lib/mcp/server.test.ts` `Tests 4 failed | 407 passed (411)`: the content notice, `list_tasks` "me" refusal, the link descriptions and `set_task_tags` creating a tag counted against `mcp:create`.
+- GREEN: `lib/mcp` plus `app/api/mcp` `Tests 512 passed (512)`.
+- `pnpm test`: `Test Files 196 passed (196)`, `Tests 3632 passed (3632)`.
+- `pnpm typecheck`: clean. `pnpm lint:tokens`: clean.
+- `biome check` on the two files: only the finding kinds already present (`useImportType`, `useImportsFirst`, `useUnicodeRegex`, `noAwaitInLoops`, one `useDestructuring` in an older test). Formatting is clean.
+
+### Real check (brief step 5)
+
+Stack: local Docker, Postgres 17 plus the app (`next dev`) from this worktree, migrations 0000 to 0046 applied by `scripts/migrate.ts`, a seeded workspace, an owner user and a write-scope token (saved under `~/.config/kanbanica/` with mode 600; never printed), then plain JSON-RPC `tools/call` POSTs to `/api/mcp`. The remote host was not used. Everything was torn down afterwards (containers, network, Postgres volume).
+
+| Tool or flow | Result |
+| --- | --- |
+| `create_project` with `statusTemplate: "full_workflow"` | 9 statuses; roles in the `list_status` table: Plans backlog, Todo todo, On Hold on_hold, In Progress in_progress, In Review in_review, Waiting on You waiting_on_owner, Blocked blocked, Done done, Cancelled cancelled; order 1000 to 9000, OPEN then ACTIVE then CLOSED. |
+| `create_task` with `externalRef` | First call `created: true`; second call with the same ref returned the same task id with `created: false`. |
+| Retry path | Five parallel `create_task` calls with the same new ref: one `created: true`, four `created: false`, all the same id. |
+| `complete_task` on the full_workflow list | Moved to Done (the CLOSED status with role done), not Cancelled. |
+| `list_tasks` filters | `assigneeId: "me"` returned exactly the three assigned tasks; `tags: ["ALPHA"]` (case-insensitive) returned the two tagged tasks; both together returned the one task in both sets; `statusRoles: ["done"]` with `updatedSince` `...+05:30` returned the completed task; `agentAssigneeId: "me"` on a connection without a session gives the existing "no agent session" message. |
+| `list_tasks` pages | `orderBy: "position"`, `limit: 4`: four items and a `nextCursor`; the cursor gave the remaining two and `nextCursor: null`. No duplicates, none missing. |
+| `link_tasks` / `unlink_tasks` | `blocks` link created (`changed: true`), repeat gave `changed: false`, the target's `get_task` showed the inverse `blockedBy`, `unlink_tasks` removed it. |
+| `add_external_link` / `remove_external_link` | A pull-request URL got kind `pull_request` and a label; a repeat gave `created: false` with the same id. Neither or both of `linkId` and `url` gave "Give exactly one of linkId or url."; removal by `url` and by `linkId` both returned `{ removed: true }`. |
+| `set_task_tags` with `createMissing` | Created "Alpha" and "beta" and returned both; adding "alpha" to another task reused "Alpha"; an unknown tag without `createMissing` gave the existing "One or more tags don't exist" message. |
+| Rate-limit counters | After 14 create-type calls (1 project, 2 + 5 + 5 tasks, 1 `set_task_tags` with `createMissing`), the table held `mcp:create` 14 and `mcp:write` 27: the tag call that did not create counted only as a write. |
+| `updatedSince` without an offset | Rejected by the schema ("Invalid ISO datetime"). |
+
+No failure came up, so no extra regression test was needed.
+
+### Concerns
+
+- `feat/pm-card-model` has moved on (now at 3f849d2, with Task 10); this round is on top of 60b1771 and was not re-merged, to keep conflicts with the parallel 0.13.0 Task 6 edits to `lib/mcp/server.ts` small.
+- `list_tasks` still takes any 1 to 200 for `limit`; the position cursor was exercised with limit 4 only.

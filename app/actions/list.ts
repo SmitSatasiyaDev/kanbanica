@@ -329,9 +329,16 @@ export async function duplicateList(
     outsideEpicIds.length > 0
       ? await loadEpicSummaries(
           outsideEpicIds,
-          await actorAccessibleSpaceIds(webActor(session), ctx.workspaceId)
+          await actorAccessibleSpaceIds(webActor(session), ctx.workspaceId),
+          { joinableOnly: true }
         )
       : new Map();
+  // A copied epic that stays archived in the copy can't be joined either.
+  const archivedCopies = new Set(
+    copiedTasks
+      .filter((t) => t.isArchived && opts.copyArchived)
+      .map((t) => t.id)
+  );
 
   const orderIndex = await nextListOrderIndex(ctx.spaceId);
   const newListId = createId();
@@ -392,6 +399,15 @@ export async function duplicateList(
     for (const t of copiedTasks) {
       taskMap.set(t.id, createId());
     }
+    // Remapped to the copied epic, or kept for an epic outside the copy.
+    const copiedEpicId = (epicId: string): string | null => {
+      if (copiedIdSet.has(epicId)) {
+        return archivedCopies.has(epicId)
+          ? null
+          : (taskMap.get(epicId) ?? null);
+      }
+      return keptOutsideEpics.has(epicId) ? epicId : null;
+    };
 
     await tx.insert(task).values(
       copiedTasks.map((t, i) => ({
@@ -408,10 +424,7 @@ export async function duplicateList(
         type: t.type,
         // A ref is the original's own key: a copy gets none.
         externalRef: null,
-        epicId: t.epicId
-          ? (taskMap.get(t.epicId) ??
-            (keptOutsideEpics.has(t.epicId) ? t.epicId : null))
-          : null,
+        epicId: t.epicId ? copiedEpicId(t.epicId) : null,
         description: opts.copyDescriptions ? t.description : null,
         priority: opts.copyPriorities ? t.priority : ("NONE" as const),
         reporterId: t.reporterId,

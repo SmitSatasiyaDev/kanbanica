@@ -23,6 +23,12 @@ vi.mock("@/lib/permissions", async () =>
   (await import("@/test/authz-mock")).permissionsMock()
 );
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+// The real lookup, with its calls recorded.
+vi.mock("@/lib/services/epic-service", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/services/epic-service")>();
+  return { ...actual, loadEpicSummaries: vi.fn(actual.loadEpicSummaries) };
+});
 vi.mock("@/lib/workspace-limits", () => ({
   requireTaskCapacity: h.requireTaskCapacity,
 }));
@@ -60,6 +66,7 @@ vi.mock("@/lib/db", () => ({
 import { duplicateList } from "@/app/actions/list";
 import { listStatus, task, taskExternalLink, taskLink } from "@/db/schema";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { loadEpicSummaries } from "@/lib/services/epic-service";
 import { authz, listRow } from "@/test/authz-mock";
 
 // authorizeList reads the list's own location first.
@@ -105,6 +112,7 @@ beforeEach(() => {
   authz.perms = { "ws-1/sp-1": "full_access" };
   authz.spaces = { "sp-1": "ws-1" };
   vi.mocked(refreshWorkspace).mockClear();
+  vi.mocked(loadEpicSummaries).mockClear();
   h.selectQueue.length = 0;
   h.inserts.length = 0;
   h.createIds.length = 0;
@@ -535,5 +543,35 @@ describe("duplicateList — epics", () => {
     expect(rows.a.epicId).toBe("e-open");
     expect(rows.b.epicId).toBe("e-open");
     expect(rows.c.epicId).toBeNull();
+  });
+
+  it("a copied epic that is archived is not joined by its copied members", async () => {
+    seed([
+      mkTask("epic", { type: "epic", isArchived: true }),
+      mkTask("member", { epicId: "epic" }),
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    expect(copies().member.epicId).toBeNull();
+  });
+
+  it("the outside lookup leaves archived epics out", async () => {
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [],
+      [mkTask("a", { epicId: "e-open" })],
+      [],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    expect(loadEpicSummaries).toHaveBeenCalledWith(
+      ["e-open"],
+      expect.any(Array),
+      { joinableOnly: true }
+    );
   });
 });

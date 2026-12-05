@@ -68,6 +68,7 @@ workspace counts — active, completed, **archived** and subtasks.
 | Description | Plain text (Tiptap JSON flattened to one line per paragraph) |
 | Status | The list's status name |
 | Priority | `NONE` / `LOW` / `MEDIUM` / `HIGH` / `URGENT` |
+| Type | `task` / `feature` / `bug` / `chore` / `spike` / `epic` |
 | Assignees | `Name <email>`, multiple separated by `; ` |
 | Start Date | `YYYY-MM-DD` (a calendar day, no time or timezone) |
 | Due Date | `YYYY-MM-DD` (a calendar day, no time or timezone) |
@@ -75,6 +76,7 @@ workspace counts — active, completed, **archived** and subtasks.
 | Project | The space's name |
 | List | |
 | Parent Task | `#<seqNumber>` of the parent, if any |
+| External Ref | The task's external ref (`task.external_ref`), empty when it has none |
 | *(one column per applicable custom field)* | Select/Multi-select export as label(s), Person as name, Checkbox as `true`/`false` |
 | Created At | ISO 8601 |
 | Updated At | ISO 8601 |
@@ -85,9 +87,11 @@ span multiple lists with different field sets.
 
 ## Column mapping
 
-Importable fields: Title (**required**), Description, Status, Priority,
+Importable fields: Title (**required**), Description, Status, Priority, Type,
 Assignee(s), Due Date (Start), Due Date (End), Tags, Parent Task, plus one
-entry per custom field that applies to the target list.
+entry per custom field that applies to the target list. The exported
+"External Ref" column is not importable: an import never sets a ref, so a
+re-imported file can't clash with the refs of the original tasks.
 
 Common header names are auto-detected (case-insensitive, tolerant of `_`/`-`):
 
@@ -97,6 +101,7 @@ Common header names are auto-detected (case-insensitive, tolerant of `_`/`-`):
 | Description, Details, Notes | Description |
 | Status, State | Status |
 | Priority | Priority |
+| Type, Task Type, Issue Type, Card Type | Type |
 | Assignee, Assignees, Assigned To, Owner | Assignee(s) |
 | Due Date, Due, Deadline | Due Date (End) |
 | Start Date, Start | Due Date (Start) |
@@ -121,10 +126,16 @@ members, tags, and custom fields can change between the two steps):
 
 - **Title** is required.
 - **Status**: must match an existing status name in the target list
-  (case-insensitive). Blank defaults to the list's first "Open" status (or
-  its first status if none is marked Open) — this is a warning, not an error.
+  (case-insensitive). Blank defaults to the list's landing status: the first
+  status with the `todo` role, else the first "Open" status, else the first
+  status (`pickLandingStatus`, see `docs/task-model.md`). This is a warning,
+  not an error.
 - **Priority**: must be `NONE`/`LOW`/`MEDIUM`/`HIGH`/`URGENT` (case-insensitive)
   or blank (defaults to `NONE`).
+- **Type**: must be `task`/`feature`/`bug`/`chore`/`spike`/`epic`
+  (case-insensitive) or blank (defaults to `task`, also when the file has no
+  Type column). `epic` on a row that has a parent is an error, because a
+  subtask can't be an epic.
 - **Dates**: must be a real calendar day written `YYYY-MM-DD` (a full ISO
   timestamp from an older export is accepted — its date part is used);
   anything else (`01/31/2030`, `2030-02-30`) is an error. A due date before
@@ -179,6 +190,8 @@ with its reason — never a bare "Import failed".
 | `Title is required` | The mapped Title column is blank for this row |
 | `Status "X" was not found. Valid statuses: ...` | No status named X exists in the target list |
 | `Priority "X" is invalid. Valid values: ...` | X isn't one of the five priority levels |
+| `Type "X" is invalid. Valid values: task, feature, bug, chore, spike, epic` | X isn't one of the six card types |
+| `A subtask can't be an epic.` | The row's Type is `epic` and it has a parent task |
 | `Assignee "X" was not found` | No active workspace member has that email |
 | `Parent task "X" was not found` | No task with that title/`#seq` exists in this list or file |
 | `Cannot nest subtasks more than one level` | The referenced parent is itself a subtask |

@@ -33,6 +33,15 @@ describe("normalizeRepoFullName", () => {
     );
   });
 
+  it("rejects an owner with a dot, so a URL without a scheme is not read as owner/name", () => {
+    // "github.com/acme" would otherwise parse as owner "github.com", repo "acme".
+    expect(normalizeRepoFullName("github.com/acme")).toBeNull();
+    expect(normalizeRepoFullName("www.github.com/acme")).toBeNull();
+    expect(normalizeRepoFullName("a.b/web")).toBeNull();
+    // A dot in the repository name is still fine.
+    expect(normalizeRepoFullName("acme/web.js")).toBe("acme/web.js");
+  });
+
   it("rejects empty, dot-only and foreign-host input", () => {
     expect(normalizeRepoFullName("")).toBeNull();
     expect(normalizeRepoFullName("acme")).toBeNull();

@@ -149,6 +149,8 @@ import {
 } from "@/lib/services/git-binding-service";
 
 const NOW = new Date("2026-12-05T12:00:00.000Z");
+// Not NOW: proves claimDelivery uses the time the caller passes.
+const CLAIMED_AT = new Date("2026-12-05T12:00:05.000Z");
 const KEY_A = "test-app-secret-0123456789abcdef0123";
 const KEY_B = "another-app-secret-0123456789abcdef";
 const WEBHOOK_URL = (id: string) =>
@@ -769,7 +771,7 @@ describe("delivery claims", () => {
   it("claimDelivery is true once per binding and delivery", async () => {
     // A new row: the insert returns it.
     h.returningQueue = [[{ deliveryId: "d1" }]];
-    expect(await claimDelivery("b1", "d1", "hash1")).toBe(true);
+    expect(await claimDelivery("b1", "d1", "hash1", CLAIMED_AT)).toBe(true);
     const [insert] = h.writes;
     expect(insert).toMatchObject({
       op: "insert",
@@ -780,24 +782,26 @@ describe("delivery claims", () => {
       repoLinkId: "b1",
       deliveryId: "d1",
       bodySha256: "hash1",
+      receivedAt: CLAIMED_AT,
       completedAt: null,
     });
 
     // The same delivery again: the insert conflicts and no lease is stale.
     h.writes = [];
     h.returningQueue = [[], []];
-    expect(await claimDelivery("b1", "d1", "hash1")).toBe(false);
+    expect(await claimDelivery("b1", "d1", "hash1", CLAIMED_AT)).toBe(false);
     expect(h.writes.map((w) => w.op)).toEqual(["insert", "update"]);
   });
 
   it("an open claim older than 2 minutes is taken over", async () => {
     h.returningQueue = [[], [{ deliveryId: "d1" }]];
-    expect(await claimDelivery("b1", "d1", "hash1")).toBe(true);
+    expect(await claimDelivery("b1", "d1", "hash1", CLAIMED_AT)).toBe(true);
 
     expect(CLAIM_LEASE_MS).toBe(120_000);
     const [, takeover] = h.writes;
     expect(takeover).toMatchObject({ op: "update", table: gitWebhookDelivery });
-    expect(takeover.set).toEqual({ receivedAt: NOW });
+    // The lease the caller now holds is the time it passed in.
+    expect(takeover.set).toEqual({ receivedAt: CLAIMED_AT });
     const { sql, params } = sqlOf(takeover.where);
     // Only this binding, only an unfinished claim, only a stale one.
     expect(sql).toContain('"git_webhook_delivery"."repo_link_id" = $');
@@ -809,19 +813,24 @@ describe("delivery claims", () => {
     expect(params).toContain("b1");
     expect(params).toContain("d1");
     expect(params).toContain(
-      new Date(NOW.getTime() - CLAIM_LEASE_MS).toISOString()
+      new Date(CLAIMED_AT.getTime() - CLAIM_LEASE_MS).toISOString()
     );
   });
 
-  it("releaseDelivery deletes only an unfinished claim of that binding", async () => {
-    await releaseDelivery("b1", "d1");
+  it("releaseDelivery deletes only the unfinished claim whose lease the caller holds", async () => {
+    await releaseDelivery("b1", "d1", CLAIMED_AT);
     const [del] = h.writes;
     expect(del).toMatchObject({ op: "delete", table: gitWebhookDelivery });
     const { sql, params } = sqlOf(del.where);
     expect(sql).toContain('"git_webhook_delivery"."repo_link_id" = $');
     expect(sql).toContain('"git_webhook_delivery"."delivery_id" = $');
     expect(sql).toContain('"git_webhook_delivery"."completed_at" is null');
-    expect(params).toEqual(expect.arrayContaining(["b1", "d1"]));
+    // A slow failing request must not free a lease another request took over:
+    // the takeover rewrote received_at, so the old holder's time no longer matches.
+    expect(sql).toContain('"git_webhook_delivery"."received_at" = $');
+    expect(params).toEqual(
+      expect.arrayContaining(["b1", "d1", CLAIMED_AT.toISOString()])
+    );
   });
 
   it("touchBindingDelivery records the time, and completes the delivery when given its id", async () => {
@@ -832,7 +841,8 @@ describe("delivery claims", () => {
       op: "update",
       table: gitRepositoryLink,
     });
-    expect(h.writes[0].set).toMatchObject({ lastDeliveryAt: at });
+    // Telemetry only: no updated_at, like api_token.last_used_at.
+    expect(h.writes[0].set).toEqual({ lastDeliveryAt: at });
     // Telemetry, like api_token.last_used_at: no workspace refresh.
     expect(h.refreshWorkspace).not.toHaveBeenCalled();
 

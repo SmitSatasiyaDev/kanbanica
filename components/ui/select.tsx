@@ -309,11 +309,19 @@ function SelectItem({
   children,
   value,
   disabled,
+  description,
   ...props
-}: React.HTMLAttributes<HTMLDivElement> & { value: string; disabled?: boolean }) {
+}: React.HTMLAttributes<HTMLDivElement> & {
+  value: string
+  disabled?: boolean
+  // A muted second line in the list. The trigger shows `children` only.
+  description?: React.ReactNode
+}) {
   const { value: selectedValue, onValueChange, setOpen, registerLabel } =
     useSelectContext("SelectItem")
   const checked = selectedValue === value
+  const labelId = React.useId()
+  const descriptionId = React.useId()
 
   React.useEffect(() => {
     registerLabel(value, children)
@@ -323,6 +331,10 @@ function SelectItem({
     <div
       data-slot="select-item"
       role="option"
+      // Without these the option's name is its whole text, label and help in
+      // one string. With a description, the name stays the label.
+      aria-labelledby={description ? labelId : undefined}
+      aria-describedby={description ? descriptionId : undefined}
       aria-selected={checked}
       aria-disabled={disabled}
       data-disabled={disabled ? "" : undefined}
@@ -341,7 +353,16 @@ function SelectItem({
       <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
         {checked && <CheckIcon className="pointer-events-none" />}
       </span>
-      <span>{children}</span>
+      {description ? (
+        <span className="flex-col items-start! gap-0.5!">
+          <span id={labelId}>{children}</span>
+          <span className="text-xs text-base-content/60" id={descriptionId}>
+            {description}
+          </span>
+        </span>
+      ) : (
+        <span>{children}</span>
+      )}
     </div>
   )
 }

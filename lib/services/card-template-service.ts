@@ -47,6 +47,7 @@ export const TEMPLATE_CUSTOM_FIELD_ERROR =
 export const TEMPLATE_BODY_ERROR = "The template body is not valid.";
 export const TEMPLATE_NOT_FOUND_ERROR = "Template not found";
 const PROJECT_NOT_FOUND_ERROR = "Project not found";
+const WORKSPACE_NOT_FOUND_ERROR = "Workspace not found";
 const FORBIDDEN_ERROR = "Forbidden";
 
 // Custom field requirements a template may hold, besides the built-in keys.
@@ -88,6 +89,35 @@ function customFieldIds(requiredFields: string[]): string[] {
 }
 
 const hasValue = (value: unknown) => value !== null && value !== undefined;
+
+type LoadedFieldDef = FieldDef & {
+  name: string;
+  defaultValue: unknown;
+};
+
+// The definitions among `ids` that belong to the workspace (one select).
+// Whether each one applies is the caller's call (`fieldApplies`).
+function loadFieldDefs(
+  workspaceId: string,
+  ids: string[]
+): Promise<LoadedFieldDef[]> {
+  return db
+    .select({
+      id: customFieldDefinition.id,
+      name: customFieldDefinition.name,
+      defaultValue: customFieldDefinition.defaultValue,
+      spaceId: customFieldDefinition.spaceId,
+      listId: customFieldDefinition.listId,
+      isArchived: customFieldDefinition.isArchived,
+    })
+    .from(customFieldDefinition)
+    .where(
+      and(
+        eq(customFieldDefinition.workspaceId, workspaceId),
+        inArray(customFieldDefinition.id, ids)
+      )
+    );
+}
 
 // ─── applyCardTemplate ────────────────────────────────────────────────────────
 
@@ -150,23 +180,7 @@ export async function applyCardTemplate(input: TemplateCheckInput): Promise<
   const fieldNames = new Map<string, string>();
   const ids = customFieldIds(found.requiredFields);
   if (ids.length > 0) {
-    const defs = await db
-      .select({
-        id: customFieldDefinition.id,
-        name: customFieldDefinition.name,
-        defaultValue: customFieldDefinition.defaultValue,
-        spaceId: customFieldDefinition.spaceId,
-        listId: customFieldDefinition.listId,
-        isArchived: customFieldDefinition.isArchived,
-      })
-      .from(customFieldDefinition)
-      .where(
-        and(
-          eq(customFieldDefinition.workspaceId, input.workspaceId),
-          inArray(customFieldDefinition.id, ids)
-        )
-      );
-    for (const def of defs) {
+    for (const def of await loadFieldDefs(input.workspaceId, ids)) {
       if (!fieldApplies(def, input.spaceId)) {
         continue;
       }
@@ -237,7 +251,7 @@ async function requireWorkspaceAdmin(
   workspaceId: string
 ): Promise<TaskServiceError | null> {
   if (!(await actorCanUseWorkspace(actor, workspaceId))) {
-    return { error: "Workspace not found" };
+    return { error: WORKSPACE_NOT_FOUND_ERROR };
   }
   const role = await actorWorkspaceRole(actor, workspaceId);
   return role === "OWNER" || role === "ADMIN"
@@ -337,21 +351,7 @@ export async function listCardTemplates(
   ];
   const defs = new Map<string, FieldDef>();
   if (ids.length > 0) {
-    const found = await db
-      .select({
-        id: customFieldDefinition.id,
-        spaceId: customFieldDefinition.spaceId,
-        listId: customFieldDefinition.listId,
-        isArchived: customFieldDefinition.isArchived,
-      })
-      .from(customFieldDefinition)
-      .where(
-        and(
-          eq(customFieldDefinition.workspaceId, workspaceId),
-          inArray(customFieldDefinition.id, ids)
-        )
-      );
-    for (const def of found) {
+    for (const def of await loadFieldDefs(workspaceId, ids)) {
       defs.set(def.id, def);
     }
   }
@@ -420,7 +420,10 @@ function isValidBody(body: unknown): boolean {
 
 // Built-in keys first, in their fixed order, then custom fields in the order
 // given; no repeats. Null when a key is none of those.
-function normalizeFields(raw: string[]): string[] | null {
+function normalizeFields(raw: unknown): string[] | null {
+  if (!(Array.isArray(raw) && raw.every((key) => typeof key === "string"))) {
+    return null;
+  }
   const builtIn = REQUIRED_FIELD_KEYS.filter((key) => raw.includes(key));
   const custom: string[] = [];
   for (const key of raw) {
@@ -444,8 +447,14 @@ function normalizeFields(raw: string[]): string[] | null {
 
 // Section names as stored: heading text, trimmed and collapsed, no repeats.
 // Null when the list or a name is out of bounds.
-function normalizeSections(raw: string[]): string[] | null {
-  if (raw.length > MAX_REQUIRED_SECTIONS) {
+function normalizeSections(raw: unknown): string[] | null {
+  if (
+    !(
+      Array.isArray(raw) &&
+      raw.length <= MAX_REQUIRED_SECTIONS &&
+      raw.every((entry) => typeof entry === "string")
+    )
+  ) {
     return null;
   }
   const seen = new Set<string>();
@@ -493,7 +502,9 @@ export async function saveCardTemplate(
   if (!isTaskType(input.type)) {
     return { error: INVALID_TYPE_ERROR };
   }
-  const name = input.name.trim();
+  // A server action is callable with any JSON, so check the shapes the types
+  // promise before using them.
+  const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name || [...name].length > TEMPLATE_NAME_MAX) {
     return { error: TEMPLATE_NAME_ERROR };
   }
@@ -516,20 +527,7 @@ export async function saveCardTemplate(
 
   const ids = customFieldIds(fields);
   if (ids.length > 0) {
-    const found = await db
-      .select({
-        id: customFieldDefinition.id,
-        spaceId: customFieldDefinition.spaceId,
-        listId: customFieldDefinition.listId,
-        isArchived: customFieldDefinition.isArchived,
-      })
-      .from(customFieldDefinition)
-      .where(
-        and(
-          eq(customFieldDefinition.workspaceId, workspaceId),
-          inArray(customFieldDefinition.id, ids)
-        )
-      );
+    const found = await loadFieldDefs(workspaceId, ids);
     const byId = new Map(found.map((def) => [def.id, def]));
     const allApply = ids.every((id) => {
       const def = byId.get(id);
@@ -545,7 +543,7 @@ export async function saveCardTemplate(
     body,
     requiredSections: sections,
     requiredFields: fields,
-    enforce: input.enforce,
+    enforce: input.enforce === true,
   };
   const now = new Date();
   const [row] = await db
@@ -618,7 +616,10 @@ export async function deleteCardTemplate(
       )
     : await requireWorkspaceAdmin(actor, row.workspaceId);
   if (denied && "error" in denied) {
-    return denied.error === PROJECT_NOT_FOUND_ERROR
+    // A caller who can't use the workspace or open the project learns nothing
+    // about whether the template exists.
+    return denied.error === PROJECT_NOT_FOUND_ERROR ||
+      denied.error === WORKSPACE_NOT_FOUND_ERROR
       ? { error: TEMPLATE_NOT_FOUND_ERROR }
       : denied;
   }

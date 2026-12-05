@@ -258,6 +258,20 @@ describe("resolveApiToken", () => {
     expect((await resolveApiToken("kbn_x"))?.scope).toBe("read");
   });
 
+  it("an unknown stored scope resolves to read", async () => {
+    for (const scope of ["admin", "", "WRITE", "owner"]) {
+      queueSelects([row({ scope })]);
+      expect((await resolveApiToken("kbn_x"))?.scope, scope).toBe("read");
+    }
+  });
+
+  it("comment and tasks tokens resolve to their scope", async () => {
+    queueSelects([row({ scope: "comment" })]);
+    expect((await resolveApiToken("kbn_x"))?.scope).toBe("comment");
+    queueSelects([row({ scope: "tasks" })]);
+    expect((await resolveApiToken("kbn_x"))?.scope).toBe("tasks");
+  });
+
   describe("last_used_at throttle", () => {
     it("writes when the token was never used", async () => {
       queueSelects([row({ lastUsedAt: null })]);
@@ -344,6 +358,16 @@ describe("resolveApiToken for agent tokens", () => {
     queueSelects([agentRow({ scope: "write", agentScope: "read" })], []);
     const actor = await resolveApiToken("kbn_agent");
     expect(actor?.scope).toBe("read");
+  });
+
+  it("an agent's scope comes from its row", async () => {
+    for (const agentScope of ["read", "comment", "tasks", "write"]) {
+      queueSelects([agentRow({ scope: "read", agentScope })], []);
+      const actor = await resolveApiToken("kbn_agent");
+      expect(actor?.scope, agentScope).toBe(agentScope);
+    }
+    queueSelects([agentRow({ scope: "write", agentScope: "admin" })], []);
+    expect((await resolveApiToken("kbn_agent"))?.scope).toBe("read");
   });
 
   it("pins an agent actor to the agent's workspace", async () => {

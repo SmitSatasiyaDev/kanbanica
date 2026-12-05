@@ -33,8 +33,6 @@ const COLORS = [
   "#0EA5E9",
 ];
 
-export type { CopyStatusSource };
-
 interface CreateSpaceModalProps {
   /** Projects whose statuses can be copied, next to the two templates. */
   copySources?: CopyStatusSource[];

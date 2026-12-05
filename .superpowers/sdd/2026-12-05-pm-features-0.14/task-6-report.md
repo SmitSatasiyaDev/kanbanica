@@ -82,3 +82,18 @@ Only `lib/services/task-service-write.test.ts` (the grep also lists `lib/mcp/ser
 - `lib/card-templates.ts`: pure card template rules (section text, missing requirements, web message, `webCreateResult`) built on `lib/description-sections.ts` (`findSection`).
 - `lib/services/card-template-service.ts`: template CRUD (web actors only) and `applyCardTemplate`, the create hook that fills an empty description and enforces required sections and fields; `app/actions/card-template.ts` are its web actions.
 - Cleanup duty: a new task-creating path outside `createTask`/`createSubtask` must decide whether card templates apply (duplicate, import and the onboarding sample are exempt).
+
+## Fix round 1
+
+Merged `c33c81c` (Tasks 3 to 6 tip) first; it was a fast-forward. Tests first, then code.
+
+1. Exemption test (`task-service-template.test.ts`): `app/actions/list.ts` and `lib/import-export/bulk-import-tasks.ts` must not contain `services/task-service` (nor `card-template-service`); `app/actions/task.ts` is no longer in the list. The template hook lives only in `createTask` / `createSubtask`, so a path that never imports `task-service` cannot reach it. `duplicateTask` still runs for real and its select log has no `task_template`.
+2. PF-35 proof: `prepareCustomFieldValues` is now a hoisted mock; both web wrappers are asserted to pass `[{ field: "sev", value: "high" }]` as its third argument.
+3. `saveCardTemplate` input guards: a non-string `name` gives the name error; `requiredSections` that is not an array of strings gives the sections error; `requiredFields` likewise gives "Unknown required field."; a body that is not a plain object (string, number, array, boolean) gives "The template body is not valid."; a non-task `type` gives "Unknown task type."; `enforce` is stored as `enforce === true`. No exception reaches the caller.
+4. `deleteCardTemplate` maps "Workspace not found" to "Template not found", as it already did for "Project not found". Forbidden is still returned for a member who can see the template's scope but may not change it.
+5. One `loadFieldDefs(workspaceId, ids)` helper now serves the three custom-field definition selects (apply, list, save). Same selects, same order.
+6. Real check: `lib/services/card-template-service.pg.test.ts`, opt-in (`CARD_TEMPLATE_PG_TEST=1` plus `DATABASE_URL`), skipped otherwise (the suite shows it as skipped). Run on a scratch `postgres:16` container on its own Docker network with all migrations applied through `pnpm db:migrate:prod`. Result: pass. A project template saved twice keeps one row (same id, second name wins, `created_by` kept); a workspace template (same type) saved twice keeps one row; the project and workspace rows are different; `ON CONFLICT` inferred both partial unique indexes; `deleteCardTemplate` removed only the project row. The container, network and per-run volume were removed. The test mocks `refreshWorkspace` (no Next request store in a test run).
+
+Checks after the fix: `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 217 files passed (2 skipped), 3988 tests passed (2 skipped). Biome on the touched files: only `useImportsFirst`.
+
+Note for docs (Task 13): a required section that holds only an image or a file counts as empty, because the section rule compares text only.

@@ -31,6 +31,8 @@ function makeTask(overrides: {
   priority?: string;
   assignees?: { userId: string }[];
   customFieldValues?: Record<string, unknown>;
+  type?: string;
+  externalRef?: string | null;
 }) {
   return {
     title: overrides.title ?? "Untitled",
@@ -38,6 +40,8 @@ function makeTask(overrides: {
     priority: overrides.priority ?? "NONE",
     assignees: overrides.assignees ?? [],
     customFieldValues: overrides.customFieldValues,
+    type: overrides.type,
+    externalRef: overrides.externalRef,
   };
 }
 
@@ -128,6 +132,64 @@ describe("filterTasks — custom field search", () => {
     );
 
     expect(result).toHaveLength(1);
+  });
+});
+
+describe("filterTasks — card type and external ref", () => {
+  const base = {
+    searchQuery: "",
+    statusFilter: [],
+    priorityFilter: [],
+    assigneeFilter: [],
+  };
+
+  it("typeFilter keeps matching types and treats a missing type as task", () => {
+    const tasks = [
+      makeTask({ title: "Crash on save", type: "bug" }),
+      makeTask({ title: "Try a cache", type: "spike" }),
+      makeTask({ title: "New export", type: "feature" }),
+      makeTask({ title: "Plain work", type: "task" }),
+      makeTask({ title: "Legacy row" }),
+    ];
+
+    const bugAndSpike = filterTasks(tasks, {
+      ...base,
+      typeFilter: ["bug", "spike"],
+    });
+    expect(bugAndSpike.map((t) => t.title)).toEqual([
+      "Crash on save",
+      "Try a cache",
+    ]);
+
+    const plainTasks = filterTasks(tasks, { ...base, typeFilter: ["task"] });
+    expect(plainTasks.map((t) => t.title)).toEqual([
+      "Plain work",
+      "Legacy row",
+    ]);
+  });
+
+  it("search matches the external ref", () => {
+    const tasks = [
+      makeTask({ title: "Fix login", externalRef: "GH-1042" }),
+      makeTask({ title: "Update docs", externalRef: "JIRA-7" }),
+      makeTask({ title: "No ref here", externalRef: null }),
+    ];
+
+    const byPart = filterTasks(tasks, { ...base, searchQuery: "gh-10" });
+    expect(byPart.map((t) => t.title)).toEqual(["Fix login"]);
+
+    const byOther = filterTasks(tasks, { ...base, searchQuery: "JIRA" });
+    expect(byOther.map((t) => t.title)).toEqual(["Update docs"]);
+  });
+
+  it("no typeFilter changes nothing", () => {
+    const tasks = [
+      makeTask({ title: "A", type: "bug" }),
+      makeTask({ title: "B" }),
+    ];
+
+    expect(filterTasks(tasks, base)).toHaveLength(2);
+    expect(filterTasks(tasks, { ...base, typeFilter: [] })).toHaveLength(2);
   });
 });
 

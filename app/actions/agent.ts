@@ -21,6 +21,7 @@ import { isMcpEnabled } from "@/lib/integration-settings";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { storage } from "@/lib/storage";
+import { TOKEN_SCOPES } from "@/lib/token-scopes";
 
 // Workspace agents (Workspace Settings -> Agents). Only workspace Owners and
 // Admins may use these. The plain token is returned by create and regenerate
@@ -39,7 +40,7 @@ const grantsSchema = z
   )
   .max(500);
 const nameSchema = z.string().trim().min(1).max(AGENT_NAME_MAX_LENGTH);
-const scopeSchema = z.enum(["read", "write"]);
+const scopeSchema = z.enum(TOKEN_SCOPES);
 
 const createSchema = z.object({
   workspaceId: idSchema,
