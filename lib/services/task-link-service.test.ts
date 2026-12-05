@@ -1938,6 +1938,8 @@ describe("loadTaskLinks", () => {
       // The hidden blocker is in hiddenCount only; the hidden original counts
       // in both.
       hiddenLinkCount: 1,
+      // This task's original is in the private project.
+      hiddenDuplicateOf: true,
     });
     expect(res.externalLinks).toEqual([
       {
@@ -1966,6 +1968,65 @@ describe("loadTaskLinks", () => {
     expect(linkWhere.sql).toContain(`"task"."deleted_at" is null`);
     expect(linkWhere.params).toEqual(["t1", "t1"]);
     expect(render(h.selectWheres[1]).params).toEqual(["t1"]);
+  });
+
+  describe("hiddenDuplicateOf", () => {
+    const load = async (rows: unknown[]) => {
+      h.accessible = { "ws-1": ["sp-1"] };
+      h.selectQueue.push(rows, []);
+      return (await loadTaskLinks(actor(), ctx(), { blockedBy: [], blocks: [] }))
+        .links;
+    };
+
+    it("is true when this task's original is in a project the viewer can't open", async () => {
+      const links = await load([
+        linkRow({
+          kind: "duplicate_of",
+          sourceId: "t1",
+          taskId: "o1",
+          projectId: "sp-private",
+        }),
+      ]);
+      expect(links.hiddenDuplicateOf).toBe(true);
+      expect(links.duplicateOf).toBeNull();
+    });
+
+    it("is false when the original is visible, and then it is named", async () => {
+      const links = await load([
+        linkRow({ kind: "duplicate_of", sourceId: "t1", taskId: "o1" }),
+      ]);
+      expect(links.hiddenDuplicateOf).toBe(false);
+      expect(links.duplicateOf).toMatchObject({ taskId: "o1" });
+    });
+
+    it("is false for a task that is not a duplicate", async () => {
+      expect((await load([])).hiddenDuplicateOf).toBe(false);
+    });
+
+    it("is false when only a copy of this task or a related task is hidden", async () => {
+      const links = await load([
+        linkRow({
+          kind: "duplicate_of",
+          sourceId: "d1",
+          taskId: "d1",
+          projectId: "sp-private",
+        }),
+        linkRow({ taskId: "r1", projectId: "sp-private" }),
+      ]);
+      expect(links.hiddenDuplicateOf).toBe(false);
+      expect(links.hiddenLinkCount).toBe(2);
+    });
+
+    it("is false when the original is in the Trash: it is absent, as in linkCard", async () => {
+      // The read joins the other end with notDeleted(), so a trashed original
+      // produces no row at all.
+      const links = await load([]);
+      expect(render(h.selectWheres[0]).sql).toContain(
+        `"task"."deleted_at" is null`
+      );
+      expect(links.hiddenDuplicateOf).toBe(false);
+      expect(links.hiddenCount).toBe(0);
+    });
   });
 
   it("a hidden blocker counts in hiddenCount but not in hiddenLinkCount", async () => {

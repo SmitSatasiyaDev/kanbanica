@@ -89,6 +89,10 @@ export type TaskLinksView = {
   // The same, for related and duplicate links only: what the Links section
   // of the task views notes, since blockers show in Dependencies.
   hiddenLinkCount: number;
+  // This task is a duplicate whose original is in a project the viewer can't
+  // open (`duplicateOf` is then null). A trashed original is absent, not
+  // hidden. Not part of the MCP output.
+  hiddenDuplicateOf: boolean;
 };
 
 export type ExternalLinkView = {
@@ -1163,6 +1167,14 @@ export async function loadTaskLinks(
     ),
     true
   );
+  // The rows above exclude trashed tasks, so only a live original in a closed
+  // project is hidden.
+  const hiddenDuplicateOf = linkRows.some(
+    (r) =>
+      r.kind === "duplicate_of" &&
+      r.sourceId === ctx.taskId &&
+      !(r.projectId !== null && accessible.has(r.projectId))
+  );
 
   return {
     links: {
@@ -1173,6 +1185,7 @@ export async function loadTaskLinks(
       duplicates,
       hiddenCount,
       hiddenLinkCount,
+      hiddenDuplicateOf,
     },
     externalLinks: externalRows.map(externalView),
   };
