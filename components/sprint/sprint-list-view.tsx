@@ -1804,6 +1804,15 @@ export function SprintListView({
     return derived;
   }, [statuses, fetchedStatuses, tasks]);
 
+  // The Create task dialog makes the task in `createListId`, so it only
+  // offers that list's statuses. Statuses derived from tasks carry no list
+  // id; when none match, every status is offered.
+  const createStatuses = React.useMemo(() => {
+    const targetListId = createListId || listId;
+    const own = effectiveStatuses.filter((s) => s.listId === targetListId);
+    return own.length > 0 ? own : effectiveStatuses;
+  }, [effectiveStatuses, createListId, listId]);
+
   const noStatusListTasks = React.useMemo(() => {
     const knownIds = new Set(effectiveStatuses.map((s) => s.id));
     return filteredTasks.filter(
@@ -1920,7 +1929,7 @@ export function SprintListView({
         onOpenChange={setCreateOpen}
         open={createOpen}
         spaceId={spaceId}
-        statuses={effectiveStatuses}
+        statuses={createStatuses}
         workspaceId={workspaceId}
       />
 

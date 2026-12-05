@@ -1486,7 +1486,9 @@ export function TaskListRow({
             />
             #{task.seqNumber}
           </span>
-          <TaskTypeBadge type={task.type} />
+          {/* The icon's slot is kept on a plain Task, so titles in a group
+              of mixed types start at the same place. */}
+          <TaskTypeBadge reserveSlot type={task.type} />
           {renaming ? (
             <input
               autoFocus
@@ -1558,17 +1560,13 @@ export function TaskListRow({
             className="shrink-0"
             seconds={task.trackedSeconds}
           />
-          {/* Narrow (max-w-24, truncated) until the name cell is 28rem wide;
-              the whole ref is in the tooltip. A row that also has link
-              indicators drops the chip while the cell is narrow, because the
-              title would otherwise shrink to a few letters; the ref stays on
-              the task panel and page. */}
+          {/* Hidden on every row until the name cell is 28rem wide, because
+              the title would otherwise shrink to a few letters; the ref stays
+              on the task panel and page. When shown it gives way before the
+              title and ends in an ellipsis; the whole ref is in the tooltip. */}
           {task.externalRef && (
             <ExternalRefChip
-              className={cn(
-                "max-w-24 @md:max-w-full",
-                task.linkSummary && "hidden @md:inline-block"
-              )}
+              className="hidden @md:inline-block"
               value={task.externalRef}
             />
           )}

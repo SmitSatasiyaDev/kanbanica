@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { STATUS_CHOICE_DEFAULT, statusChoiceInput } from "@/lib/status-choice";
+import { swatchLabel } from "@/lib/swatch-names";
 import { cn } from "@/lib/utils";
 
 const COLORS = [
@@ -124,8 +125,10 @@ export function CreateSpaceModal({
             <div className="flex flex-wrap gap-2">
               {COLORS.map((c) => (
                 <button
+                  aria-label={swatchLabel(c)}
+                  aria-pressed={color === c}
                   className={cn(
-                    "h-7 w-7 rounded-full border-2 transition-transform hover:scale-110",
+                    "h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
                     color === c
                       ? "scale-110 border-base-content"
                       : "border-transparent"

@@ -5,6 +5,7 @@ import {
   GitPullRequestIcon,
   LinkSimpleIcon,
 } from "@phosphor-icons/react";
+import { INDICATOR_FOCUS_RING } from "@/components/task/task-type-badge";
 import { Badge } from "@/components/ui/badge";
 import {
   Tooltip,
@@ -23,9 +24,12 @@ export const PR_STATE_LABELS: Record<PrState, string> = {
   closed: "Closed",
 };
 
-// Text color per pull request state, from the theme tokens so it follows light
-// and dark. A draft stays neutral, like a card with no state.
-export const PR_STATE_TEXT: Record<PrState, string> = {
+// Icon color per pull request state, from the theme tokens so it follows light
+// and dark. A draft stays neutral, like a card with no state. Icons need 3:1
+// against the surface; the success token is under 4.5:1 on a light surface, so
+// a count or a state label next to the icon is set in the text color, never
+// in these.
+export const PR_STATE_ICON: Record<PrState, string> = {
   open: "text-success",
   draft: "text-base-content/60",
   merged: "text-info",
@@ -112,20 +116,28 @@ export function TaskLinkIndicators({
       {summary.pullRequests > 0 && (
         <Tooltip>
           <TooltipTrigger asChild>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the count has no other text for the state, so it takes focus to open its tooltip for keyboard and touch */}
             <span
               aria-label={pullRequestLabel(
                 summary.pullRequests,
                 summary.prState
               )}
               className={cn(
-                "inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums",
-                summary.prState
-                  ? PR_STATE_TEXT[summary.prState]
-                  : "text-base-content/60"
+                "inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums text-base-content",
+                INDICATOR_FOCUS_RING
               )}
               role="img"
+              tabIndex={0}
             >
-              <GitPullRequestIcon aria-hidden="true" className="size-3" />
+              <GitPullRequestIcon
+                aria-hidden="true"
+                className={cn(
+                  "size-3",
+                  summary.prState
+                    ? PR_STATE_ICON[summary.prState]
+                    : "text-base-content/60"
+                )}
+              />
               {summary.pullRequests}
             </span>
           </TooltipTrigger>
@@ -137,10 +149,15 @@ export function TaskLinkIndicators({
       {summary.linkedTasks > 0 && (
         <Tooltip>
           <TooltipTrigger asChild>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: see the pull request count above */}
             <span
               aria-label={`Linked to ${plural(summary.linkedTasks, "task", "tasks")}`}
-              className="inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums text-base-content/60"
+              className={cn(
+                "inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums text-base-content/60",
+                INDICATOR_FOCUS_RING
+              )}
               role="img"
+              tabIndex={0}
             >
               <LinkSimpleIcon aria-hidden="true" className="size-3" />
               {summary.linkedTasks}
@@ -154,10 +171,12 @@ export function TaskLinkIndicators({
       {summary.isDuplicate && (
         <Tooltip>
           <TooltipTrigger asChild>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: see the pull request count above */}
             <span
               aria-label={duplicateLabel(summary.duplicateOfNumber)}
-              className="inline-flex items-center"
+              className={cn("inline-flex items-center", INDICATOR_FOCUS_RING)}
               role="img"
+              tabIndex={0}
             >
               {compactDuplicate && (
                 <CopyIcon
