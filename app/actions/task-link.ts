@@ -42,6 +42,9 @@ const isState = (state: unknown): state is PrState =>
   (PR_STATES as readonly unknown[]).includes(state);
 const isOptionalState = (state: unknown) =>
   state === undefined || state === null || isState(state);
+// A title is text, or absent; anything else would fail on `.trim()`.
+const isOptionalText = (value: unknown) =>
+  value === undefined || value === null || typeof value === "string";
 
 export async function addTaskLinkAction(
   taskId: string,
@@ -89,6 +92,8 @@ export async function addExternalLinkAction(
     return { error: "Unauthorized" };
   }
   if (
+    typeof input?.url !== "string" ||
+    !isOptionalText(input.title) ||
     (input.kind !== undefined && !isExternalKind(input.kind)) ||
     !isOptionalState(input.state)
   ) {
@@ -112,7 +117,12 @@ export async function updateExternalLinkAction(
   if (!actor) {
     return { error: "Unauthorized" };
   }
-  if (!isOptionalState(patch.state)) {
+  if (
+    !patch ||
+    typeof patch !== "object" ||
+    !isOptionalState(patch.state) ||
+    !isOptionalText(patch.title)
+  ) {
     return { error: INVALID_LINK_ERROR };
   }
   const res = await updateExternalLink(actor, linkId, {

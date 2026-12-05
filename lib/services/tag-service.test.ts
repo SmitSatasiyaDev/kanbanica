@@ -267,6 +267,42 @@ describe("resolveTagIds", () => {
     ).toEqual({ ok: true, ids: ["tg1"] });
   });
 
+  it("with Bug and bug both present, the exact-case name wins", async () => {
+    // Oldest first, as the query orders them.
+    h.selectQueue.push(
+      [
+        { id: "t-old", name: "Bug" },
+        { id: "t-new", name: "bug" },
+      ],
+      [
+        { id: "t-old", name: "Bug" },
+        { id: "t-new", name: "bug" },
+      ]
+    );
+
+    expect(
+      await resolveTagIds(actor(), "ws-1", ["bug"], { createMissing: false })
+    ).toEqual({ ok: true, ids: ["t-new"] });
+    expect(
+      await resolveTagIds(actor(), "ws-1", ["Bug"], { createMissing: false })
+    ).toEqual({ ok: true, ids: ["t-old"] });
+  });
+
+  it("with Bug and bug both present, any other spelling takes the oldest", async () => {
+    h.selectQueue.push([
+      { id: "t-old", name: "Bug" },
+      { id: "t-new", name: "bug" },
+    ]);
+
+    expect(
+      await resolveTagIds(actor(), "ws-1", ["BUG"], { createMissing: false })
+    ).toEqual({ ok: true, ids: ["t-old"] });
+    expect(h.orderBys[0].map((o) => render(o).sql)).toEqual([
+      `"tag"."created_at" asc`,
+      `"tag"."id" asc`,
+    ]);
+  });
+
   it("makes no query for an empty list", async () => {
     expect(
       await resolveTagIds(actor(), "ws-1", [], { createMissing: false })
@@ -477,6 +513,40 @@ describe("setTaskTags", () => {
     });
     expect(h.writeActivityLog).not.toHaveBeenCalled();
     expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a bad name to remove is refused before any tag is created", async () => {
+    const session = actor({
+      session: {
+        id: "se1",
+        name: "Session",
+        label: null,
+        parentAgentId: null,
+        hasWritten: false,
+      },
+    });
+
+    const res = await setTaskTags(session, "t1", {
+      add: ["Fresh"],
+      remove: ["x".repeat(51)],
+      createMissing: true,
+    });
+
+    expect(res).toEqual({ error: TAG_NAME_ERROR });
+    expect(h.findOrCreateTagsByNames).not.toHaveBeenCalled();
+    expect(db.select).not.toHaveBeenCalled();
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("returns the task's tags ordered by name, then id", async () => {
+    h.selectQueue.push([]);
+
+    await setTaskTags(actor(), "t1", {});
+
+    expect(h.orderBys[0].map((o) => render(o).sql)).toEqual([
+      `"tag"."name" asc`,
+      `"tag"."id" asc`,
+    ]);
   });
 
   it("a 51-character name is refused before anything is written", async () => {

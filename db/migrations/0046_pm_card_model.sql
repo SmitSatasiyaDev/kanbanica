@@ -47,6 +47,7 @@ ALTER TABLE "task_link" ADD CONSTRAINT "task_link_workspace_id_workspace_id_fk" 
 ALTER TABLE "task_link" ADD CONSTRAINT "task_link_task_id_task_id_fk" FOREIGN KEY ("task_id") REFERENCES "public"."task"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "task_link" ADD CONSTRAINT "task_link_target_task_id_task_id_fk" FOREIGN KEY ("target_task_id") REFERENCES "public"."task"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "task_external_link_external_id_idx" ON "task_external_link" USING btree ("workspace_id","provider","external_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "task_external_link_task_external_id_unique" ON "task_external_link" USING btree ("task_id","external_id") WHERE "task_external_link"."external_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "task_link_one_duplicate_of" ON "task_link" USING btree ("task_id") WHERE "task_link"."kind" = 'duplicate_of';--> statement-breakpoint
 CREATE INDEX "task_link_target_idx" ON "task_link" USING btree ("target_task_id");--> statement-breakpoint
 UPDATE "list_status" SET "role" = 'backlog' WHERE "role" IS NULL AND "name" = 'Plans' AND "type" = 'OPEN';--> statement-breakpoint

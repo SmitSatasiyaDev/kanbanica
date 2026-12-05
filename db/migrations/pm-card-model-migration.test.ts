@@ -144,6 +144,10 @@ describe("pm card model migration", () => {
       /CREATE INDEX "task_external_link_external_id_idx" ON "task_external_link" USING btree \("workspace_id","provider","external_id"\);/
     );
     expect(s).not.toMatch(/CREATE UNIQUE INDEX "task_external_link_external/);
+    // On one task the same provider key is one link.
+    expect(s).toMatch(
+      /CREATE UNIQUE INDEX "task_external_link_task_external_id_unique" ON "task_external_link" USING btree \("task_id","external_id"\) WHERE "task_external_link"\."external_id" is not null;/
+    );
     const cols = getTableColumns(taskExternalLink);
     expect(cols.externalId.notNull).toBe(false);
     expect(cols.provider.notNull).toBe(false);

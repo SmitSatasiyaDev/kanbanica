@@ -203,9 +203,14 @@ export const taskExternalLink = pgTable(
   },
   (t) => [
     unique("task_external_link_task_url_unique").on(t.taskId, t.url),
-    // Not unique: a webhook finds the row by this key, and a task may carry the
-    // same object under more than one url form.
+    // Not unique across tasks: a webhook finds the row by this key, and two
+    // tasks may link the same pull request.
     index("task_external_link_external_id_idx").on(t.workspaceId, t.provider, t.externalId),
+    // On one task the same object is one link, whatever spelling of its url
+    // was typed (the url itself keeps the typed case).
+    uniqueIndex("task_external_link_task_external_id_unique")
+      .on(t.taskId, t.externalId)
+      .where(sql`${t.externalId} is not null`),
     check(
       "task_external_link_kind_check",
       sql`${t.kind} in ('pull_request','branch','commit','url')`,

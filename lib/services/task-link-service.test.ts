@@ -9,6 +9,7 @@ import {
   DUPLICATE_HAS_DUPLICATES_ERROR,
   EXTERNAL_LINK_LIMIT_ERROR,
   EXTERNAL_LINK_NOT_FOUND,
+  EXTERNAL_TITLE_ERROR,
   EXTERNAL_URL_ERROR,
   LINK_CROSS_WORKSPACE_ERROR,
   LINK_CYCLE_ERROR,
@@ -24,6 +25,7 @@ type WriteResult = Rows | Error;
 const h = vi.hoisted(() => ({
   selectQueue: [] as unknown[][],
   selectWheres: [] as unknown[],
+  selectOrders: [] as unknown[][],
   inserts: [] as { table: unknown; values: unknown }[],
   insertQueue: [] as unknown[],
   updates: [] as { table: unknown; set: unknown }[],
@@ -90,16 +92,13 @@ function selectChain() {
   h.order.push("select");
   const rows = h.selectQueue.shift() ?? [];
   const chain: Record<string, unknown> = {};
-  for (const m of [
-    "from",
-    "leftJoin",
-    "innerJoin",
-    "groupBy",
-    "orderBy",
-    "limit",
-  ]) {
+  for (const m of ["from", "leftJoin", "innerJoin", "groupBy", "limit"]) {
     chain[m] = () => chain;
   }
+  chain.orderBy = (...o: unknown[]) => {
+    h.selectOrders.push(o);
+    return chain;
+  };
   chain.where = (w: unknown) => {
     h.selectWheres.push(w);
     return chain;
@@ -248,6 +247,7 @@ beforeEach(() => {
   h.deleteQueue.length = 0;
   h.order.length = 0;
   h.locks.length = 0;
+  h.selectOrders.length = 0;
   h.perms = { "sp-1": "edit", "sp-2": "edit" };
   h.hidden = [];
   h.accessible = { "ws-1": ["sp-1", "sp-2"] };
@@ -1225,6 +1225,68 @@ describe("addExternalLink", () => {
     expect(h.writeActivityLog).not.toHaveBeenCalled();
   });
 
+  it("orders the lookup by age so the same row always wins", async () => {
+    h.selectQueue.push([stored()]);
+
+    await addExternalLink(actor(), "t1", {
+      url: "https://github.com/o/r/pull/12",
+    });
+
+    expect(h.selectOrders[0].map((o) => render(o).sql)).toEqual([
+      `"task_external_link"."created_at" asc`,
+      `"task_external_link"."id" asc`,
+    ]);
+  });
+
+  it("a conflict on the provider key re-reads the row that holds it", async () => {
+    // Another writer added the same pull request under a different spelling
+    // between the lookup and the insert: the unique index on (task, key)
+    // refuses the insert, and the add returns that row.
+    const winner = stored({ url: "https://github.com/acme/web/pull/12" });
+    h.selectQueue.push([], [{ n: 0 }], [winner]);
+    h.insertQueue.push([]);
+
+    const res = await addExternalLink(actor(), "t1", {
+      url: "https://github.com/Acme/Web/pull/12",
+    });
+
+    expect(res).toMatchObject({
+      ok: true,
+      created: false,
+      link: { id: "e1", url: "https://github.com/acme/web/pull/12" },
+    });
+    // The re-read looks the row up the way the first lookup did.
+    const reread = render(h.selectWheres[2]);
+    expect(reread.params).toEqual(
+      expect.arrayContaining([
+        "t1",
+        "https://github.com/Acme/Web/pull/12",
+        "acme/web#12",
+      ])
+    );
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a title of 200 characters is accepted and 201 is refused", async () => {
+    h.selectQueue.push([], [{ n: 0 }]);
+    h.insertQueue.push([{ id: "e1" }]);
+    expect(
+      await addExternalLink(actor(), "t1", {
+        url: "https://example.com/a",
+        title: ` ${"x".repeat(200)} `,
+      })
+    ).toMatchObject({ ok: true, created: true });
+
+    expect(
+      await addExternalLink(actor(), "t1", {
+        url: "https://example.com/b",
+        title: "x".repeat(201),
+      })
+    ).toEqual({ error: EXTERNAL_TITLE_ERROR });
+    expect(EXTERNAL_TITLE_ERROR).toBe("title must be at most 200 characters.");
+    expect(h.inserts).toHaveLength(1);
+  });
+
   it("an empty title is stored as null", async () => {
     h.selectQueue.push([], [{ n: 0 }]);
     h.insertQueue.push([stored({ kind: "url", url: "https://example.com/a" })]);
@@ -1337,6 +1399,14 @@ describe("updateExternalLink", () => {
     expect(h.updates).toHaveLength(0);
   });
 
+  it("refuses a title over 200 characters", async () => {
+    expect(
+      await updateExternalLink(actor(), "e1", { title: "x".repeat(201) })
+    ).toEqual({ error: EXTERNAL_TITLE_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(h.updates).toHaveLength(0);
+  });
+
   it("a patch with nothing different writes nothing", async () => {
     h.selectQueue.push([row]);
     const res = await updateExternalLink(actor(), "e1", { state: "open" });
@@ -1391,9 +1461,43 @@ describe("removeExternalLink", () => {
       url: "https://github.com/o/r/pull/12/files",
     });
 
+    // The url, or the provider's own key.
     expect(render(h.deletes[0].where).params).toEqual([
       "t1",
       "https://github.com/o/r/pull/12",
+      "o/r#12",
+    ]);
+  });
+
+  it("removes a link whose stored url differs only in case from the one given", async () => {
+    h.deleteQueue.push([
+      {
+        id: "e1",
+        kind: "pull_request",
+        url: "https://github.com/Acme/Web/pull/12",
+      },
+    ]);
+
+    const res = await removeExternalLink(actor(), "t1", {
+      url: "https://github.com/acme/web/pull/12",
+    });
+
+    expect(res).toEqual({ ok: true, changed: true });
+    const where = render(h.deletes[0].where);
+    expect(where.sql).toContain(`"task_external_link"."external_id" = $3`);
+    expect(where.params).toEqual([
+      "t1",
+      "https://github.com/acme/web/pull/12",
+      "acme/web#12",
+    ]);
+  });
+
+  it("a plain url is matched by url alone", async () => {
+    h.deleteQueue.push([]);
+    await removeExternalLink(actor(), "t1", { url: "https://example.com/a" });
+    expect(render(h.deletes[0].where).params).toEqual([
+      "t1",
+      "https://example.com/a",
     ]);
   });
 
@@ -1623,6 +1727,29 @@ describe("loadTaskLinks", () => {
     expect(blocksWhere.sql).toContain(`"task"."deleted_at" is null`);
   });
 
+  it("keeps the links inside the task's own project even when that project is archived", async () => {
+    // actorAccessibleSpaceIds leaves archived projects out; the task's own
+    // project already passed the View check, so it counts as visible.
+    h.accessible = { "ws-1": ["sp-2"] };
+    h.selectQueue.push(
+      [
+        linkRow({ taskId: "r1", seqNumber: 4, projectId: "sp-1" }),
+        linkRow({ taskId: "r2", seqNumber: 5, projectId: "sp-other-archived" }),
+      ],
+      []
+    );
+
+    const res = await loadTaskLinks(actor(), ctx(), {
+      blockedBy: [],
+      blocks: [],
+    });
+
+    expect(res.links.relatesTo).toEqual([
+      expect.objectContaining({ taskId: "r1" }),
+    ]);
+    expect(res.links.hiddenCount).toBe(1);
+  });
+
   it("an agent only sees the projects it holds a grant on", async () => {
     // The owner reaches sp-1 and sp-2; the agent's grants are checked inside
     // actorAccessibleSpaceIds, which filters the owner's ids.
@@ -1744,6 +1871,20 @@ describe("loadLinkSummaries", () => {
     const [, forward, reverse] = h.selectWheres.map(render);
     expect(forward.sql).toContain(`"task"."deleted_at" is null`);
     expect(reverse.sql).toContain(`"task"."deleted_at" is null`);
+  });
+
+  it("counts links inside the project being viewed, archived or not", async () => {
+    h.selectQueue.push(
+      [],
+      [{ owner: "a", kind: "relates_to", seqNumber: 5, projectId: "sp-arch" }],
+      [{ owner: "a", kind: "relates_to", seqNumber: 6, projectId: "sp-other" }]
+    );
+
+    // The viewer's accessible ids leave the archived project out; the page
+    // names the project it is showing.
+    const res = await loadLinkSummaries(["a"], ["sp-1"], "sp-arch");
+
+    expect(res.get("a")).toMatchObject({ linkedTasks: 1 });
   });
 
   it("a hidden original shows Duplicate without a number", async () => {

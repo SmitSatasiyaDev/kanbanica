@@ -2537,6 +2537,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "task_external_link_task_external_id_unique": {
+          "name": "task_external_link_task_external_id_unique",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "external_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"task_external_link\".\"external_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {

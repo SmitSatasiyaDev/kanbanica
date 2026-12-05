@@ -45,6 +45,8 @@ export const LINK_LIMIT_ERROR = "A task can have at most 100 links.";
 export const EXTERNAL_URL_ERROR =
   "url must be an http or https URL of at most 2000 characters, with no user name or password.";
 export const PR_STATE_KIND_ERROR = "state is only for pull_request links.";
+export const MAX_EXTERNAL_TITLE_LENGTH = 200;
+export const EXTERNAL_TITLE_ERROR = "title must be at most 200 characters.";
 export const EXTERNAL_LINK_LIMIT_ERROR =
   "A task can have at most 50 external links.";
 export const EXTERNAL_LINK_NOT_FOUND = "External link not found";

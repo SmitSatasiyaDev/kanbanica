@@ -170,6 +170,35 @@ describe("task link actions", () => {
     expect(await removeExternalLinkAction("t1", "e1")).toEqual({ ok: true });
   });
 
+  it("refuses a url or title that is not a string, without a TypeError", async () => {
+    for (const url of [undefined, null, 5, { toString: () => "x" }]) {
+      expect(await addExternalLinkAction("t1", { url: url as never })).toEqual({
+        error: "Invalid link.",
+      });
+    }
+    for (const title of [5, {}, ["x"]]) {
+      expect(
+        await addExternalLinkAction("t1", {
+          url: "https://example.com",
+          title: title as never,
+        })
+      ).toEqual({ error: "Invalid link." });
+      expect(
+        await updateExternalLinkAction("e1", { title: title as never })
+      ).toEqual({ error: "Invalid link." });
+    }
+    expect(h.addExternalLink).not.toHaveBeenCalled();
+    expect(h.updateExternalLink).not.toHaveBeenCalled();
+
+    // A null title clears it on update, and no title is fine on add.
+    expect(await updateExternalLinkAction("e1", { title: null })).toEqual({
+      ok: true,
+    });
+    expect(
+      await addExternalLinkAction("t1", { url: "https://example.com" })
+    ).toMatchObject({ ok: true });
+  });
+
   it("refuses a link kind, external kind or state a client invented", async () => {
     // Blockers have their own web actions; a crafted "blocks" must not reach
     // the service through this one.

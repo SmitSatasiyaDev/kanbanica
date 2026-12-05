@@ -1,5 +1,5 @@
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 import {
   list,
   listStatus,
@@ -37,6 +37,7 @@ import {
   DUPLICATE_HAS_DUPLICATES_ERROR,
   EXTERNAL_LINK_LIMIT_ERROR,
   EXTERNAL_LINK_NOT_FOUND,
+  EXTERNAL_TITLE_ERROR,
   EXTERNAL_URL_ERROR,
   type ExternalLinkKind,
   externalLinkLabel,
@@ -47,6 +48,7 @@ import {
   LINK_TARGET_NOT_FOUND,
   type LinkType,
   MAX_EXTERNAL_LINKS_PER_TASK,
+  MAX_EXTERNAL_TITLE_LENGTH,
   MAX_TASK_LINKS_PER_TASK,
   normalizeRelatedPair,
   PR_STATE_KIND_ERROR,
@@ -601,6 +603,28 @@ function cleanTitle(title: string | null | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
+// True for a title longer than 200 characters once trimmed.
+function titleTooLong(title: string | null | undefined): boolean {
+  return [...(title?.trim() ?? "")].length > MAX_EXTERNAL_TITLE_LENGTH;
+}
+
+// The rows of one task that an add of this url would land on: the same url, or
+// the same object under another spelling (the provider's own key).
+function sameLinkWhere(
+  taskId: string,
+  parsed: { url: string; externalId: string | null }
+) {
+  return and(
+    eq(taskExternalLink.taskId, taskId),
+    parsed.externalId
+      ? or(
+          eq(taskExternalLink.url, parsed.url),
+          eq(taskExternalLink.externalId, parsed.externalId)
+        )
+      : eq(taskExternalLink.url, parsed.url)
+  );
+}
+
 function externalMeta(actor: Actor, row: Pick<ExternalRow, "kind" | "url">) {
   return withActorSource(actor, {
     kind: row.kind,
@@ -635,6 +659,9 @@ export async function addExternalLink(
   if (input.state && kind !== "pull_request") {
     return { error: PR_STATE_KIND_ERROR };
   }
+  if (titleTooLong(input.title)) {
+    return { error: EXTERNAL_TITLE_ERROR };
+  }
 
   // The same url, or the same object under another spelling (the provider's
   // own key), is one link.
@@ -654,17 +681,9 @@ export async function addExternalLink(
     const matches = await tx
       .select(externalColumns)
       .from(taskExternalLink)
-      .where(
-        and(
-          eq(taskExternalLink.taskId, taskId),
-          parsed.externalId
-            ? or(
-                eq(taskExternalLink.url, parsed.url),
-                eq(taskExternalLink.externalId, parsed.externalId)
-              )
-            : eq(taskExternalLink.url, parsed.url)
-        )
-      );
+      .where(sameLinkWhere(taskId, parsed))
+      // Oldest first, so the same row wins every time.
+      .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
     const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
 
     if (existing) {
@@ -722,17 +741,15 @@ export async function addExternalLink(
         createdAt: taskExternalLink.createdAt,
       });
     if (inserted.length === 0) {
-      // Not expected under the lock; if another writer got there first, that
-      // row is the link.
+      // ON CONFLICT DO NOTHING means a unique index refused the row: the same
+      // url, or the same provider key under another spelling. Another writer
+      // that doesn't take the lock got there first, so that row is the link
+      // (an idempotent add).
       const [winner] = await tx
         .select(externalColumns)
         .from(taskExternalLink)
-        .where(
-          and(
-            eq(taskExternalLink.taskId, taskId),
-            eq(taskExternalLink.url, parsed.url)
-          )
-        )
+        .where(sameLinkWhere(taskId, parsed))
+        .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id))
         .limit(1);
       return winner
         ? { link: winner, created: false, event: null }
@@ -805,6 +822,9 @@ export async function updateExternalLink(
   if (actor.scope === "read") {
     return { error: READ_ONLY_ERROR };
   }
+  if (titleTooLong(patch.title)) {
+    return { error: EXTERNAL_TITLE_ERROR };
+  }
   const [row] = await db
     .select({ ...externalColumns, taskId: taskExternalLink.taskId })
     .from(taskExternalLink)
@@ -857,14 +877,21 @@ export async function removeExternalLink(
     return { error: EXTERNAL_LINK_REF_ERROR };
   }
   // Any spelling of a pull request url finds the one stored link.
-  let which =
-    ref.linkId === undefined ? null : eq(taskExternalLink.id, ref.linkId);
+  let which: SQL | undefined =
+    ref.linkId === undefined ? undefined : eq(taskExternalLink.id, ref.linkId);
   if (ref.url !== undefined) {
     const parsed = parseExternalUrl(ref.url);
     if (!parsed) {
       return { error: EXTERNAL_URL_ERROR };
     }
-    which = eq(taskExternalLink.url, parsed.url);
+    // The stored url keeps the case it was typed in, so the provider's own
+    // key (lower case) finds the link whatever spelling was given.
+    which = parsed.externalId
+      ? or(
+          eq(taskExternalLink.url, parsed.url),
+          eq(taskExternalLink.externalId, parsed.externalId)
+        )
+      : eq(taskExternalLink.url, parsed.url);
   }
 
   const source = await editableTask(actor, taskId);
@@ -876,7 +903,7 @@ export async function removeExternalLink(
   // Only this task's own rows can match.
   const deleted = await db
     .delete(taskExternalLink)
-    .where(and(eq(taskExternalLink.taskId, taskId), which ?? undefined))
+    .where(and(eq(taskExternalLink.taskId, taskId), which))
     .returning({
       id: taskExternalLink.id,
       kind: taskExternalLink.kind,
@@ -977,9 +1004,13 @@ export async function loadTaskLinks(
   ctx: TaskContext,
   loaded?: { blockedBy: LoadedBlocker[]; blocks: LoadedBlocker[] }
 ): Promise<{ links: TaskLinksView; externalLinks: ExternalLinkView[] }> {
+  // The accessible list leaves archived projects out. This task's own project
+  // has already passed the View check, so its links stay visible when it is
+  // archived.
   const accessible = new Set(
     await actorAccessibleSpaceIds(actor, ctx.workspaceId)
   );
+  accessible.add(ctx.spaceId);
 
   let blockedByRows: PlacedRow[];
   let blocksRows: PlacedRow[];
@@ -1103,15 +1134,22 @@ const PR_STATE_RANK: PrState[] = ["open", "draft", "merged", "closed"];
 // size. Only live tasks (not in the Trash) in projects the viewer can open
 // are counted, so a count or a task number never reveals a hidden task.
 // `accessibleSpaceIds` is the viewer's own list (the page already has it).
+// That list leaves archived projects out, so the page passes the project it is
+// showing as `viewedSpaceId` (already checked for View) to keep same-project
+// links visible there.
 export async function loadLinkSummaries(
   taskIds: string[],
-  accessibleSpaceIds: readonly string[]
+  accessibleSpaceIds: readonly string[],
+  viewedSpaceId?: string
 ): Promise<Map<string, LinkSummary>> {
   const summaries = new Map<string, LinkSummary>();
   if (taskIds.length === 0) {
     return summaries;
   }
   const accessible = new Set(accessibleSpaceIds);
+  if (viewedSpaceId) {
+    accessible.add(viewedSpaceId);
+  }
   const summaryOf = (id: string): LinkSummary => {
     let s = summaries.get(id);
     if (!s) {

@@ -103,20 +103,25 @@ type NamedTag = { id: string; name: string };
 // "ignore": missing names are skipped.
 type MissingMode = "create" | "require" | "ignore";
 
+// A name is 1 to 50 characters once trimmed.
+function isBadTagName(raw: string): boolean {
+  const { length } = [...raw.trim()];
+  return length === 0 || length > MAX_TAG_NAME_LENGTH;
+}
+
 async function resolveTags(
   actor: Actor,
   workspaceId: string,
   names: string[],
   mode: MissingMode
 ): Promise<{ ok: true; tags: NamedTag[] } | TaskServiceError> {
+  if (names.some(isBadTagName)) {
+    return { error: TAG_NAME_ERROR };
+  }
   // One entry per name ignoring case, in the order given.
   const wanted = new Map<string, string>();
   for (const raw of names) {
     const name = raw.trim();
-    const { length } = [...name];
-    if (length === 0 || length > MAX_TAG_NAME_LENGTH) {
-      return { error: TAG_NAME_ERROR };
-    }
     const key = name.toLowerCase();
     if (!wanted.has(key)) {
       wanted.set(key, name);
@@ -126,6 +131,8 @@ async function resolveTags(
     return { ok: true, tags: [] };
   }
 
+  // Oldest first. Names are unique per workspace only by exact case, so "Bug"
+  // and "bug" can both exist: the exact-case match wins, else the oldest.
   const found = await db
     .select({ id: tag.id, name: tag.name })
     .from(tag)
@@ -134,8 +141,16 @@ async function resolveTags(
         eq(tag.workspaceId, workspaceId),
         inArray(sql`lower(${tag.name})`, [...wanted.keys()])
       )
-    );
-  const byKey = new Map(found.map((row) => [row.name.toLowerCase(), row]));
+    )
+    .orderBy(asc(tag.createdAt), asc(tag.id));
+  const byKey = new Map<string, NamedTag>();
+  for (const [key, typed] of wanted) {
+    const candidates = found.filter((c) => c.name.toLowerCase() === key);
+    const row = candidates.find((c) => c.name === typed) ?? candidates[0];
+    if (row) {
+      byKey.set(key, row);
+    }
+  }
 
   const missing = [...wanted.entries()].filter(([key]) => !byKey.has(key));
   if (missing.length > 0 && mode === "require") {
@@ -210,6 +225,12 @@ export async function setTaskTags(
   const err = await actorRequireEditAccess(actor, ctx.workspaceId, ctx.spaceId);
   if (err) {
     return err;
+  }
+
+  // Every name is checked first, so a bad name to remove can't leave behind
+  // the tags a good `add` would have created.
+  if ([...(input.add ?? []), ...(input.remove ?? [])].some(isBadTagName)) {
+    return { error: TAG_NAME_ERROR };
   }
 
   const toAdd = await resolveTags(
@@ -289,6 +310,7 @@ export async function setTaskTags(
     .select({ id: tag.id, name: tag.name, color: tag.color })
     .from(taskTag)
     .innerJoin(tag, eq(taskTag.tagId, tag.id))
-    .where(eq(taskTag.taskId, taskId));
+    .where(eq(taskTag.taskId, taskId))
+    .orderBy(asc(tag.name), asc(tag.id));
   return { ok: true, tags, changed };
 }
