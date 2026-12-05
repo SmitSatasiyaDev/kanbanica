@@ -764,7 +764,9 @@ export function CreateTaskModal({
         onSaved={(updated) => {
           setLocalStatuses(updated);
           if (!updated.find((s) => s.id === statusId)) {
-            setStatusId(updated[0]?.id ?? "");
+            setStatusId(
+              landingStatusOf(updated, listId)?.id ?? updated[0]?.id ?? ""
+            );
           }
         }}
         open={manageStatusesOpen}

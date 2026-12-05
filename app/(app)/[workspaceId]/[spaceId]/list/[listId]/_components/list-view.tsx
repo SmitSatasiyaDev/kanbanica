@@ -373,13 +373,17 @@ function PinnedSection({
   }
 
   return (
-    // The card scrolls sideways (rows keep a 896px floor, like the status
-    // groups) so the Name column isn't squeezed at 1024px with the sidebar open.
-    <div className="flex flex-col border border-primary/20 rounded-xl overflow-x-auto overflow-y-hidden bg-primary/2 mb-2">
+    // The list view's one horizontal scroller (see the render below) carries
+    // this card sideways with the status groups. The header is as wide as the
+    // visible part (`100cqw`) and sticks to the left edge, so the chevron and
+    // select-all stay in reach while the rows scroll. `overflow-clip` rounds
+    // the corners without becoming a scroll container, which would stop the
+    // header from sticking to the list view's scroller.
+    <div className="flex flex-col border border-primary/20 rounded-xl overflow-clip bg-primary/2 mb-2">
       {/* Header */}
       {/* biome-ignore lint/a11y/useSemanticElements: wraps a nested interactive "select all" button, so it can't literally be a <button>; kept keyboard-accessible via role+tabIndex+onKeyDown */}
       <div
-        className="flex items-center gap-2 px-3 py-1.5 cursor-pointer select-none hover:bg-primary/5 transition-colors"
+        className="flex items-center gap-2 px-3 py-1.5 cursor-pointer select-none hover:bg-primary/5 transition-colors md:sticky md:left-0 md:w-[100cqw]"
         onClick={() => setCollapsed((v) => !v)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) {
@@ -828,15 +832,17 @@ function StatusGroup({
   return (
     <>
       {/* The Assignee, Due Date, Priority and Actions cells are fixed width
-          (635px with the checkbox column). On a narrower group, such as 1024px
-          with the sidebar open, the Name cell shrank to a few characters.
-          Header and rows below keep a floor (`md:min-w-224`) that leaves Name
-          about 260px, and the group scrolls sideways when it is narrower. */}
-      <div className="flex flex-col overflow-x-auto">
+          (635px with the checkbox column). Header and rows below keep a floor
+          (`md:min-w-224`) that leaves Name about 260px. The list view's one
+          scroller around every group scrolls sideways when it is narrower, so
+          the groups move together. The header is as wide as what is visible
+          (`100cqw`) and sticks to the left edge, so the chevron and select-all
+          stay in reach. */}
+      <div className="flex flex-col">
         {/* Status Group Header */}
         {/* biome-ignore lint/a11y/useSemanticElements: wraps nested interactive controls (settings menu button), so it can't literally be a <button>; kept keyboard-accessible via role+tabIndex+onKeyDown */}
         <div
-          className="group/header flex items-center gap-2.5 py-1.5 px-3 hover:bg-base-200/30 transition-colors cursor-pointer select-none border-b border-base-300"
+          className="group/header flex items-center gap-2.5 py-1.5 px-3 hover:bg-base-200/30 transition-colors cursor-pointer select-none border-b border-base-300 md:sticky md:left-0 md:w-[100cqw]"
           onClick={() => onCollapsedChange(!collapsed)}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget) {
@@ -1048,7 +1054,7 @@ function StatusGroup({
             </div>
             <div
               className={cn(
-                "flex flex-col overflow-x-auto transition-all min-h-1 md:min-w-224",
+                "flex flex-col transition-all min-h-1 md:min-w-224",
                 isOver &&
                   "bg-base-200/20 border-y border-dashed border-base-300"
               )}
@@ -3334,7 +3340,9 @@ export function ListView({
                 <button
                   aria-label="Create task"
                   className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-content shadow-sm transition-all hover:bg-primary/95"
-                  onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
+                  onClick={() =>
+                    setCreateForStatusId(defaultOpenStatusId ?? "")
+                  }
                   type="button"
                 >
                   <PlusIcon className="size-4.5" weight="bold" />
@@ -3497,22 +3505,19 @@ export function ListView({
                         <div className="flex flex-col gap-0.5">
                           {(
                             ["status", "priority", "assignee", "type"] as const
-                          ).map(
-                            (g) => (
-                              <button
-                                className={cn(
-                                  "rounded-md px-2.5 py-2 text-left text-sm font-medium capitalize hover:bg-base-200",
-                                  groupBy === g &&
-                                    "bg-base-200 text-base-content"
-                                )}
-                                key={g}
-                                onClick={() => setGroupBy(g)}
-                                type="button"
-                              >
-                                {g}
-                              </button>
-                            )
-                          )}
+                          ).map((g) => (
+                            <button
+                              className={cn(
+                                "rounded-md px-2.5 py-2 text-left text-sm font-medium capitalize hover:bg-base-200",
+                                groupBy === g && "bg-base-200 text-base-content"
+                              )}
+                              key={g}
+                              onClick={() => setGroupBy(g)}
+                              type="button"
+                            >
+                              {g}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
@@ -3775,74 +3780,89 @@ export function ListView({
             </div>
           )}
 
-          {/* Pinned tasks sticky section */}
-          {pinnedTasks.length > 0 && (
-            <PinnedSection
-              canEdit={canEdit}
-              canPinToList={canPinToList}
-              isAdmin={isAdmin}
-              listId={listId}
-              onSelect={handleSelect}
-              personallyPinnedIds={personallyPinnedIds}
-              selectedIds={selectedIds}
-              spaceId={spaceId}
-              statuses={statuses}
-              taskNavIds={visibleOrderedTaskIds}
-              tasks={pinnedTasks}
-              visibleCustomFields={visibleCustomFields}
-              workspaceId={workspaceId}
-              workspaceMembers={members}
-            />
-          )}
+          {/* One horizontal scroller for the pinned card and every group. The
+              Assignee, Due Date, Priority and Actions cells are fixed width
+              (635px with the checkbox column), so below 896px the Name cell
+              would shrink to a few letters. The content keeps a 896px floor
+              (`md:min-w-224`, Name about 260px) and this wrapper scrolls
+              sideways, so every group scrolls together and the columns stay
+              aligned. It is a size container (`@container`) so each group
+              header can be as wide as what is visible (`100cqw`) and stay
+              pinned to the left edge while the rows scroll. */}
+          <div className="@container overflow-x-auto">
+            <div className="flex flex-col gap-4 md:min-w-224">
+              {/* Pinned tasks sticky section */}
+              {pinnedTasks.length > 0 && (
+                <PinnedSection
+                  canEdit={canEdit}
+                  canPinToList={canPinToList}
+                  isAdmin={isAdmin}
+                  listId={listId}
+                  onSelect={handleSelect}
+                  personallyPinnedIds={personallyPinnedIds}
+                  selectedIds={selectedIds}
+                  spaceId={spaceId}
+                  statuses={statuses}
+                  taskNavIds={visibleOrderedTaskIds}
+                  tasks={pinnedTasks}
+                  visibleCustomFields={visibleCustomFields}
+                  workspaceId={workspaceId}
+                  workspaceMembers={members}
+                />
+              )}
 
-          {/* Group Content Container */}
-          <div className="flex flex-col gap-6">
-            {(hasActiveFilter || groupBy === "type"
-              ? groupedGroups.filter((group) => group.tasks.length > 0)
-              : groupedGroups
-            ).map((group) => (
-              <StatusGroup
-                addOpen={openAddGroupId === group.id}
-                canEdit={canEdit}
-                canPinToList={canPinToList}
-                collapsed={collapsedGroupIds.has(group.id)}
-                createDefaults={quickCreateDefaultsFor(group.id)}
-                headerBadge={
-                  groupBy === "type" ? (
-                    <TaskTypeBadge
-                      className="text-sm font-semibold"
-                      showTask
-                      type={group.id}
-                      withLabel
-                    />
-                  ) : undefined
-                }
-                hideStatusMenu={groupBy === "type"}
-                isAdmin={isAdmin}
-                key={group.id}
-                listId={listId}
-                onAddOpenChange={(v) => setOpenAddGroupId(v ? group.id : null)}
-                onCollapsedChange={(v) => setGroupCollapsed(group.id, v)}
-                onSelect={handleSelect}
-                personallyPinnedIds={personallyPinnedIds}
-                selectedIds={selectedIds}
-                sortControl={sortControl}
-                spaceId={spaceId}
-                status={{
-                  id: group.id,
-                  name: group.name,
-                  color: group.color,
-                  type: "OPEN",
-                  orderIndex: 0,
-                }}
-                statuses={statuses}
-                taskNavIds={visibleOrderedTaskIds}
-                tasks={group.tasks}
-                visibleCustomFields={visibleCustomFields}
-                workspaceId={workspaceId}
-                workspaceMembers={members}
-              />
-            ))}
+              {/* Group Content Container */}
+              <div className="flex flex-col gap-6">
+                {(hasActiveFilter || groupBy === "type"
+                  ? groupedGroups.filter((group) => group.tasks.length > 0)
+                  : groupedGroups
+                ).map((group) => (
+                  <StatusGroup
+                    addOpen={openAddGroupId === group.id}
+                    canEdit={canEdit}
+                    canPinToList={canPinToList}
+                    collapsed={collapsedGroupIds.has(group.id)}
+                    createDefaults={quickCreateDefaultsFor(group.id)}
+                    headerBadge={
+                      groupBy === "type" ? (
+                        <TaskTypeBadge
+                          className="text-sm font-semibold"
+                          showTask
+                          type={group.id}
+                          withLabel
+                        />
+                      ) : undefined
+                    }
+                    hideStatusMenu={groupBy === "type"}
+                    isAdmin={isAdmin}
+                    key={group.id}
+                    listId={listId}
+                    onAddOpenChange={(v) =>
+                      setOpenAddGroupId(v ? group.id : null)
+                    }
+                    onCollapsedChange={(v) => setGroupCollapsed(group.id, v)}
+                    onSelect={handleSelect}
+                    personallyPinnedIds={personallyPinnedIds}
+                    selectedIds={selectedIds}
+                    sortControl={sortControl}
+                    spaceId={spaceId}
+                    status={{
+                      id: group.id,
+                      name: group.name,
+                      color: group.color,
+                      type: "OPEN",
+                      orderIndex: 0,
+                    }}
+                    statuses={statuses}
+                    taskNavIds={visibleOrderedTaskIds}
+                    tasks={group.tasks}
+                    visibleCustomFields={visibleCustomFields}
+                    workspaceId={workspaceId}
+                    workspaceMembers={members}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </DndContext>

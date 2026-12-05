@@ -22,8 +22,8 @@ import {
   updateExternalLinkAction,
 } from "@/app/actions/task-link";
 import {
+  PR_STATE_ICON,
   PR_STATE_LABELS,
-  PR_STATE_TEXT,
 } from "@/components/task/task-link-indicators";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -93,14 +93,27 @@ const EXTERNAL_KIND_ICONS: Record<ExternalLinkKind, PhosphorIcon> = {
 };
 
 // The outline of a pull request's state pill, from the theme tokens so it
-// follows light and dark. The pill's text color comes from PR_STATE_TEXT, the
-// one place the state colors are set (it also colors the icons on cards).
+// follows light and dark. The state's hue comes from PR_STATE_ICON (the one
+// place the state colors are set) and shows on the dot and the icon; the
+// pill's own text is the text color, which reads at 4.5:1 on both themes.
 const PR_STATE_BORDER: Record<PrState, string> = {
   open: "border-success/50",
   draft: "border-base-300",
   merged: "border-info/50",
   closed: "border-error/50",
 };
+
+function PrStateDot({ state }: { state: PrState }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "size-1.5 shrink-0 rounded-full bg-current",
+        PR_STATE_ICON[state]
+      )}
+    />
+  );
+}
 
 const URL_KIND_OPTIONS: {
   value: "detect" | ExternalLinkKind;
@@ -322,7 +335,7 @@ function GroupTitle({ children }: { children: React.ReactNode }) {
 }
 
 const ADD_TRIGGER_CLASS = cn(
-  "-ml-1.5 flex items-center gap-1.5 rounded-md px-1.5 py-1.5 text-xs text-base-content/60 transition-colors hover:text-base-content",
+  "-ml-1.5 flex min-h-9 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-xs text-base-content/60 transition-colors hover:text-base-content sm:min-h-0",
   FOCUS_RING
 );
 
@@ -368,7 +381,12 @@ function TaskGroupList({
                 </span>
               </span>
             </div>
-            {canEdit && <RemoveButton onClick={() => onRemove(row)} />}
+            {canEdit && (
+              <RemoveButton
+                label={`Remove link to #${row.seqNumber} ${row.title}`}
+                onClick={() => onRemove(row)}
+              />
+            )}
           </li>
         ))}
       </ul>
@@ -392,12 +410,19 @@ function StatusPill({ status }: { status: TaskLinkRef["status"] }) {
   );
 }
 
-function RemoveButton({ onClick }: { onClick: () => void }) {
+function RemoveButton({
+  onClick,
+  label,
+}: {
+  onClick: () => void;
+  /** The accessible name: which row this removes. */
+  label: string;
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          aria-label="Remove link"
+          aria-label={label}
           className="size-9 shrink-0 text-base-content/60 hover:text-error sm:size-7 focus-visible:border-transparent focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
           onClick={onClick}
           size="icon-xs"
@@ -431,17 +456,19 @@ function ExternalLinkRow({
     <li className="flex items-center gap-2 rounded-md border px-2.5 py-1.5">
       <Tooltip>
         <TooltipTrigger asChild>
+          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the icon is the only place the kind shows, so it takes focus to open its tooltip for keyboard and touch */}
           <span
             aria-label={kindLabel}
-            className="inline-flex shrink-0 items-center"
+            className={cn("inline-flex shrink-0 items-center", FOCUS_RING)}
             role="img"
+            tabIndex={0}
           >
             <KindIcon
               aria-hidden="true"
               className={cn(
                 "size-4",
                 isPullRequest && state
-                  ? PR_STATE_TEXT[state]
+                  ? PR_STATE_ICON[state]
                   : "text-base-content/60"
               )}
             />
@@ -479,23 +506,36 @@ function ExternalLinkRow({
       {isPullRequest &&
         state &&
         (canEdit ? (
-          <PrStateSelect onChange={onChangeState} value={state} />
+          <PrStateSelect
+            label={`Pull request state for ${link.label}`}
+            onChange={onChangeState}
+            value={state}
+          />
         ) : (
           <Badge
             className={cn(
-              "rounded-full border px-2 py-0.5 text-2xs font-medium",
-              PR_STATE_BORDER[state],
-              PR_STATE_TEXT[state]
+              "gap-1.5 rounded-full border px-2 py-0.5 text-2xs font-medium text-base-content",
+              PR_STATE_BORDER[state]
             )}
             variant="outline"
           >
+            <PrStateDot state={state} />
             {PR_STATE_LABELS[state]}
           </Badge>
         ))}
       {isPullRequest && !state && canEdit && (
-        <PrStateSelect onChange={onChangeState} value={undefined} />
+        <PrStateSelect
+          label={`Pull request state for ${link.label}`}
+          onChange={onChangeState}
+          value={undefined}
+        />
       )}
-      {canEdit && <RemoveButton onClick={onRemove} />}
+      {canEdit && (
+        <RemoveButton
+          label={`Remove link to ${link.title ?? link.label}`}
+          onClick={onRemove}
+        />
+      )}
     </li>
   );
 }
@@ -504,11 +544,14 @@ function PrStateSelect({
   value,
   onChange,
   id,
+  label,
   triggerClassName,
 }: {
   value: PrState | undefined;
   onChange: (state: PrState) => void;
   id?: string;
+  /** The accessible name when the select has no visible label (a row). */
+  label?: string;
   triggerClassName?: string;
 }) {
   return (
@@ -521,11 +564,12 @@ function PrStateSelect({
       value={value}
     >
       {/* The trigger's own `data-[size=default]:h-10` beats a plain `h-*`, so
-          the height is set on the same variant. */}
+          the height is set on the same variant: 36px to tap on a phone, 24px
+          from `sm` up. */}
       <SelectTrigger
-        aria-label={id ? undefined : "Pull request state"}
+        aria-label={id ? undefined : (label ?? "Pull request state")}
         className={cn(
-          "w-auto shrink-0 gap-1.5 px-2 py-0 text-2xs data-[size=default]:h-6",
+          "w-auto shrink-0 gap-1.5 px-2 py-0 text-2xs data-[size=default]:h-9 sm:data-[size=default]:h-6",
           triggerClassName
         )}
         id={id}
@@ -535,7 +579,10 @@ function PrStateSelect({
       <SelectContent align="end" position="popper" sideOffset={4}>
         {PR_STATES.map((s) => (
           <SelectItem key={s} value={s}>
-            <span className={PR_STATE_TEXT[s]}>{PR_STATE_LABELS[s]}</span>
+            <span className="flex items-center gap-1.5">
+              <PrStateDot state={s} />
+              {PR_STATE_LABELS[s]}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -570,7 +617,7 @@ function AddTaskLinkPopover({
       <PopoverTrigger asChild>
         <button className={ADD_TRIGGER_CLASS} type="button">
           <PlusIcon className="size-3.5" />
-          Add link
+          Link a task
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -862,7 +909,7 @@ function AddUrlForm({
           <PrStateSelect
             id={stateId}
             onChange={setState}
-            triggerClassName="w-full data-[size=default]:h-10 text-sm"
+            triggerClassName="w-full text-sm data-[size=default]:h-10 sm:data-[size=default]:h-10"
             value={state}
           />
         </div>

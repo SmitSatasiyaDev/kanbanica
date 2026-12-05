@@ -13,6 +13,7 @@ import {
   normalizeStatusChoice,
   templateChoiceValue,
 } from "@/lib/status-choice";
+import { templateShortLabel } from "@/lib/status-settings-ui";
 import type { StatusTemplateId } from "@/lib/status-templates";
 import { STATUS_TEMPLATE_IDS, STATUS_TEMPLATES } from "@/lib/status-templates";
 
@@ -110,11 +111,12 @@ export function StatusChoiceField({
               title={STATUS_TEMPLATES[t].label}
               value={templateChoiceValue(t)}
             >
+              {/* A short label: the chips under the select list the names. */}
               <span
                 className="min-w-0 truncate"
                 title={STATUS_TEMPLATES[t].label}
               >
-                {STATUS_TEMPLATES[t].label}
+                {templateShortLabel(t)}
               </span>
             </SelectItem>
           ))}
