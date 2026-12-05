@@ -15,6 +15,7 @@ import {
   AGENT_PROJECT_ERROR,
   createList,
   createProject,
+  INVALID_TEMPLATE_ERROR,
   nextListOrderIndex,
   PROJECT_ADMIN_ERROR,
 } from "@/lib/services/project-create-service";
@@ -22,6 +23,10 @@ import {
   COPY_SOURCE_NOT_FOUND,
   DEFAULT_STATUSES,
 } from "@/lib/services/status-service";
+import {
+  STATUS_TEMPLATES,
+  TEMPLATE_AND_COPY_ERROR,
+} from "@/lib/status-templates";
 import { authz, dbState, spaceRow } from "@/test/authz-mock";
 
 const web = webActor({
@@ -366,6 +371,113 @@ describe("createProject", () => {
     });
   });
 
+  describe("statusTemplate", () => {
+    const seedOf = (r: Record<string, unknown>) => ({
+      name: r.name,
+      color: r.color,
+      type: r.type,
+      dashboardCategory: r.dashboardCategory,
+      orderIndex: r.orderIndex,
+      role: r.role,
+    });
+
+    beforeEach(() => {
+      authz.memberships = { "ws-1": "OWNER" };
+    });
+
+    it("full_workflow writes the nine seeds with roles", async () => {
+      dbState.selectQueue.push(lockedWorkspace(), [], [{ value: 3 }]);
+
+      const res = await createProject(web, {
+        ...projectInput,
+        statusTemplate: "full_workflow",
+      });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      const rows = statusW?.args[1] as Record<string, unknown>[];
+      expect(rows.map(seedOf)).toEqual(STATUS_TEMPLATES.full_workflow.seeds);
+      expect(rows.map((r) => r.role)).toEqual([
+        "backlog",
+        "todo",
+        "on_hold",
+        "in_progress",
+        "in_review",
+        "waiting_on_owner",
+        "blocked",
+        "done",
+        "cancelled",
+      ]);
+      expect(res).toMatchObject({ ok: true });
+      if ("ok" in res) {
+        expect(res.statuses).toHaveLength(9);
+        expect(res.statuses.map((s) => s.role)).toEqual(
+          rows.map((r) => r.role)
+        );
+      }
+    });
+
+    it("default writes four seeds with roles", async () => {
+      dbState.selectQueue.push(lockedWorkspace(), [], [{ value: 3 }]);
+
+      await createProject(web, { ...projectInput, statusTemplate: "default" });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      const rows = statusW?.args[1] as Record<string, unknown>[];
+      expect(rows.map(seedOf)).toEqual(DEFAULT_STATUSES);
+      expect(rows.map((r) => r.role)).toEqual([
+        "todo",
+        "in_progress",
+        "in_review",
+        "done",
+      ]);
+    });
+
+    it("null keeps the default template", async () => {
+      dbState.selectQueue.push(lockedWorkspace(), [], [{ value: 3 }]);
+
+      await createProject(web, { ...projectInput, statusTemplate: null });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      expect(statusW?.args[1]).toHaveLength(4);
+    });
+
+    it("statusTemplate and copyStatusesFrom together are refused before any query", async () => {
+      const res = await createProject(web, {
+        ...projectInput,
+        statusTemplate: "full_workflow",
+        copyStatusesFrom: "space-S",
+      });
+
+      expect(res).toEqual({ error: TEMPLATE_AND_COPY_ERROR });
+      expect(db.select).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+      expect(db.transaction).not.toHaveBeenCalled();
+    });
+
+    it("an empty copyStatusesFrom does not clash with a template", async () => {
+      dbState.selectQueue.push(lockedWorkspace(), [], [{ value: 3 }]);
+
+      const res = await createProject(web, {
+        ...projectInput,
+        statusTemplate: "full_workflow",
+        copyStatusesFrom: "",
+      });
+
+      expect(res).toMatchObject({ ok: true });
+    });
+
+    it("an unknown template is refused before any query", async () => {
+      const res = await createProject(web, {
+        ...projectInput,
+        statusTemplate: "bogus",
+      } as never);
+
+      expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
+      expect(db.select).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+    });
+  });
+
   it("MCP ADMIN creates a project", async () => {
     dbState.selectQueue.push(
       [{ workspaceId: "ws-1", role: "ADMIN" }],
@@ -570,6 +682,196 @@ describe("createList", () => {
     if ("ok" in res) {
       expect(res.statuses).toHaveLength(4);
     }
+  });
+});
+
+describe("createList statuses", () => {
+  const backlog = {
+    name: "Backlog",
+    color: "#111111",
+    type: "OPEN",
+    dashboardCategory: "OPEN",
+    orderIndex: 5,
+    role: "backlog",
+  };
+  const shipped = {
+    name: "Shipped",
+    color: "#222222",
+    type: "CLOSED",
+    dashboardCategory: "COMPLETED",
+    orderIndex: 9,
+    role: "done",
+  };
+  const statusRowsOf = () => {
+    const statusW = dbState.writes.find((w) => w.table === listStatus);
+    return statusW?.args[1] as Record<string, unknown>[];
+  };
+
+  beforeEach(() => {
+    authz.spaces = { "space-A": "ws-1", "space-S": "ws-1" };
+    // The source is a project the caller can view, not edit.
+    authz.perms = {
+      "ws-1/space-A": "full_access",
+      "ws-1/space-S": "view",
+    };
+  });
+
+  it("createList applies a template", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      statusTemplate: "full_workflow",
+    });
+
+    const rows = statusRowsOf();
+    expect(rows.map((r) => r.name)).toEqual(
+      STATUS_TEMPLATES.full_workflow.seeds.map((s) => s.name)
+    );
+    expect(rows.map((r) => r.role)).toEqual(
+      STATUS_TEMPLATES.full_workflow.seeds.map((s) => s.role)
+    );
+    expect(res).toMatchObject({ ok: true });
+    if ("ok" in res) {
+      expect(res.statuses).toHaveLength(9);
+      expect(res.statuses[0]).not.toHaveProperty("listId");
+    }
+  });
+
+  it("createList without a template or source keeps the default statuses with roles", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    await createList(web, "space-A", { name: "Backlog" });
+
+    expect(statusRowsOf().map((r) => r.role)).toEqual([
+      "todo",
+      "in_progress",
+      "in_review",
+      "done",
+    ]);
+  });
+
+  it("createList copies statuses from a visible project", async () => {
+    dbState.selectQueue.push(
+      [ownSpace()],
+      [{ maxIdx: 2000 }],
+      [{ id: "list-S1" }],
+      [backlog, shipped]
+    );
+
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      copyStatusesFrom: "space-S",
+    });
+
+    const rows = statusRowsOf();
+    expect(rows.map((r) => [r.name, r.orderIndex, r.role])).toEqual([
+      ["Backlog", 1000, "backlog"],
+      ["Shipped", 2000, "done"],
+    ]);
+    expect(res).toMatchObject({ ok: true });
+    if ("ok" in res) {
+      expect(res.statuses.map((s) => s.name)).toEqual(["Backlog", "Shipped"]);
+    }
+  });
+
+  it("createList reads the copy source after the order index", async () => {
+    dbState.selectQueue.push(
+      [ownSpace()],
+      [{ maxIdx: 2000 }],
+      [{ id: "list-S1" }],
+      [backlog, shipped]
+    );
+
+    await createList(web, "space-A", {
+      name: "Backlog",
+      copyStatusesFrom: "space-S",
+    });
+
+    // Context, order index, then the copy source's list and statuses.
+    expect(dbState.selectLog.map((s) => s.table)).toEqual([
+      expect.anything(),
+      list,
+      list,
+      listStatus,
+    ]);
+  });
+
+  it("createList refuses an invisible copy source with COPY_SOURCE_NOT_FOUND", async () => {
+    // The source is in another workspace, and the caller has no access to it.
+    authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
+    authz.perms = { "ws-1/space-A": "full_access" };
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      copyStatusesFrom: "space-S",
+    });
+
+    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+    expect(dbState.writes).toEqual([]);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("createList refuses a project in the workspace that the caller can't open", async () => {
+    authz.perms = { "ws-1/space-A": "full_access" };
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      copyStatusesFrom: "space-S",
+    });
+
+    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("createList refuses a source the agent holds no grant on", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const res = await createList(
+      agentWith({ "space-A": "full_access" }),
+      "space-A",
+      { name: "Backlog", copyStatusesFrom: "space-S" }
+    );
+
+    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("createList refuses a template together with a copy source before any query", async () => {
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      statusTemplate: "default",
+      copyStatusesFrom: "space-S",
+    });
+
+    expect(res).toEqual({ error: TEMPLATE_AND_COPY_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("createList refuses an unknown template before any query", async () => {
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      statusTemplate: "bogus",
+    } as never);
+
+    expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("createList with a template makes no copy-source read", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    await createList(web, "space-A", {
+      name: "Backlog",
+      statusTemplate: "default",
+    });
+
+    expect(dbState.selectLog).toHaveLength(2);
   });
 });
 

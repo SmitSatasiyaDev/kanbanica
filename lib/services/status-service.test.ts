@@ -43,6 +43,7 @@ import {
   statusSeedsFromProject,
   updateStatus,
 } from "@/lib/services/status-service";
+import { ROLE_TYPE_ERRORS } from "@/lib/status-templates";
 import { authz, dbState, listRow, statusRow } from "@/test/authz-mock";
 
 const web = webActor({
@@ -83,9 +84,13 @@ const lockedList = () => [
   { id: "list-A", isArchived: false, spaceIsArchived: false },
 ];
 
-// The status's row as read under the lock (its current type, not the one the
-// context lookup saw before the lock).
-const currentStatus = (type: "OPEN" | "ACTIVE" | "CLOSED") => [{ type }];
+// The status's row as read under the lock (its current type and role, not the
+// ones the context lookup saw before the lock). Without a role the row has no
+// `role` key at all, as the older fixtures queue it.
+const currentStatus = (
+  type: "OPEN" | "ACTIVE" | "CLOSED",
+  role?: string | null
+) => [role === undefined ? { type } : { type, role }];
 
 // The list-row lock is the first select inside the transaction, nothing but
 // the context lookup runs before it, and every select after it (the rule
@@ -1495,6 +1500,271 @@ describe("a type change moves the status to the end of its new type group", () =
   });
 });
 
+describe("status roles", () => {
+  const input = { name: "QA", color: "#112233", type: "ACTIVE" as const };
+  const setOf = () => {
+    const update = dbState.writes.find((w) => w.op === "update");
+    return update ? writtenSet(update) : undefined;
+  };
+
+  describe("createStatus", () => {
+    it("createStatus stores a fitting role", async () => {
+      dbState.selectQueue.push([ownList()], lockedList(), [], boardOf());
+
+      const res = await createStatus(web, "list-A", {
+        ...input,
+        role: "blocked",
+      });
+
+      const [insert] = dbState.writes;
+      expect(insert.op).toBe("insert");
+      expect(insert.args[1]).toMatchObject({ role: "blocked", type: "ACTIVE" });
+      expect(res).toMatchObject({ ok: true, status: { role: "blocked" } });
+    });
+
+    it("createStatus without a role stores null", async () => {
+      dbState.selectQueue.push([ownList()], lockedList(), [], boardOf());
+
+      const res = await createStatus(web, "list-A", input);
+
+      expect(dbState.writes[0].args[1]).toMatchObject({ role: null });
+      expect(res).toMatchObject({ ok: true, status: { role: null } });
+    });
+
+    it("createStatus refuses done on an OPEN status with the OPEN-type message", async () => {
+      dbState.selectQueue.push([ownList()]);
+
+      const res = await createStatus(web, "list-A", {
+        ...input,
+        type: "OPEN",
+        role: "done",
+      });
+
+      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+      expect(refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["backlog", "CLOSED"],
+      ["in_review", "OPEN"],
+      ["cancelled", "ACTIVE"],
+    ] as const)("createStatus refuses %s on a %s status", async (role, type) => {
+      dbState.selectQueue.push([ownList()]);
+
+      const res = await createStatus(web, "list-A", { ...input, type, role });
+
+      expect(res).toEqual({ error: ROLE_TYPE_ERRORS[type] });
+      expect(dbState.writes).toEqual([]);
+    });
+
+    it("createStatus treats role null like no role", async () => {
+      dbState.selectQueue.push([ownList()], lockedList(), [], boardOf());
+
+      const res = await createStatus(web, "list-A", { ...input, role: null });
+
+      expect(res).toMatchObject({ ok: true, status: { role: null } });
+    });
+
+    it("createStatus refuses a role outside the enum before the transaction", async () => {
+      dbState.selectQueue.push([ownList()]);
+
+      const res = await createStatus(web, "list-A", {
+        ...input,
+        role: "bogus",
+      } as never);
+
+      expect(res).toEqual({ error: INVALID_STATUS_VALUE_ERROR });
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+    });
+  });
+
+  describe("updateStatus", () => {
+    it("a type change clears a role that no longer fits", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("ACTIVE")],
+        lockedList(),
+        currentStatus("ACTIVE", "in_review"),
+        board(),
+        [viewRow({ type: "CLOSED", role: null })]
+      );
+
+      const res = await updateStatus(web, "st-A", { type: "CLOSED" });
+
+      expect(setOf()).toMatchObject({ type: "CLOSED", role: null });
+      expect(res).toMatchObject({
+        ok: true,
+        roleCleared: true,
+        status: { type: "CLOSED", role: null },
+      });
+    });
+
+    it("a type change keeps a role that still fits", async () => {
+      // The caller resends the type the status already has, with a rename.
+      dbState.selectQueue.push(
+        [ownStatus("ACTIVE")],
+        lockedList(),
+        currentStatus("ACTIVE", "in_review"),
+        [],
+        [viewRow({ type: "ACTIVE", name: "QA", role: "in_review" })]
+      );
+
+      const res = await updateStatus(web, "st-A", {
+        name: "QA",
+        type: "ACTIVE",
+      });
+
+      expect(setOf()).not.toHaveProperty("role");
+      expect(res).toMatchObject({
+        ok: true,
+        roleCleared: false,
+        status: { role: "in_review" },
+      });
+    });
+
+    it("an explicit role that fits the new type is written with it", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("ACTIVE")],
+        lockedList(),
+        currentStatus("ACTIVE", "in_review"),
+        board(),
+        [viewRow({ type: "CLOSED", role: "cancelled" })]
+      );
+
+      const res = await updateStatus(web, "st-A", {
+        type: "CLOSED",
+        role: "cancelled",
+      });
+
+      expect(setOf()).toMatchObject({ type: "CLOSED", role: "cancelled" });
+      expect(res).toMatchObject({ ok: true, roleCleared: false });
+    });
+
+    it("an explicit role that doesn't fit the new type is refused", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("OPEN")],
+        lockedList(),
+        currentStatus("OPEN", "todo")
+      );
+
+      const res = await updateStatus(web, "st-A", {
+        type: "CLOSED",
+        role: "todo",
+      });
+
+      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.CLOSED });
+      expect(dbState.writes).toEqual([]);
+      expect(refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it("an explicit role that doesn't fit the current type is refused when the type stays", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("OPEN")],
+        lockedList(),
+        currentStatus("OPEN", "todo")
+      );
+
+      const res = await updateStatus(web, "st-A", { role: "done" });
+
+      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
+      expect(dbState.writes).toEqual([]);
+    });
+
+    it("an explicit role fitting the current type is written", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("ACTIVE")],
+        lockedList(),
+        currentStatus("ACTIVE"),
+        [viewRow({ type: "ACTIVE", role: "blocked" })]
+      );
+
+      const res = await updateStatus(web, "st-A", { role: "blocked" });
+
+      expect(setOf()).toMatchObject({ role: "blocked" });
+      expect(res).toMatchObject({ ok: true, roleCleared: false });
+    });
+
+    it("role null clears it", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("ACTIVE")],
+        lockedList(),
+        currentStatus("ACTIVE", "in_review"),
+        [viewRow({ type: "ACTIVE", role: null })]
+      );
+
+      const res = await updateStatus(web, "st-A", { role: null });
+
+      expect(setOf()).toMatchObject({ role: null });
+      // The caller asked for the clear, so it is not reported as a side effect.
+      expect(res).toMatchObject({
+        ok: true,
+        roleCleared: false,
+        status: { role: null },
+      });
+    });
+
+    it("a fixture without a role key counts as no role", async () => {
+      // Rows read before roles existed carry no `role`: nothing to clear.
+      dbState.selectQueue.push(
+        [ownStatus("OPEN")],
+        lockedList(),
+        currentStatus("OPEN"),
+        board(),
+        [viewRow({ type: "ACTIVE" })]
+      );
+
+      const res = await updateStatus(web, "st-A", { type: "ACTIVE" });
+
+      expect(setOf()).not.toHaveProperty("role");
+      expect(res).toMatchObject({ ok: true, roleCleared: false });
+    });
+
+    it("refuses a role outside the enum before the transaction", async () => {
+      dbState.selectQueue.push([ownStatus("OPEN")]);
+
+      const res = await updateStatus(web, "st-A", { role: "bogus" } as never);
+
+      expect(res).toEqual({ error: INVALID_STATUS_VALUE_ERROR });
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+    });
+
+    it("a role change keeps the board order untouched", async () => {
+      dbState.selectQueue.push(
+        [ownStatus("ACTIVE")],
+        lockedList(),
+        currentStatus("ACTIVE", "in_review"),
+        [viewRow({ type: "ACTIVE", role: "blocked" })]
+      );
+
+      await updateStatus(web, "st-A", { role: "blocked" });
+
+      // Only the status row is written: no ordering query, no renumber.
+      expect(dbState.selectLog).toHaveLength(4);
+      expect(dbState.writes).toHaveLength(1);
+    });
+  });
+
+  describe("listStatuses", () => {
+    it("listStatuses returns role", async () => {
+      const rows = [
+        viewRow({ role: "todo" }),
+        viewRow({ id: "st-B", name: "Cut", type: "CLOSED", role: null }),
+      ];
+      dbState.selectQueue.push([ownList()], rows);
+
+      const res = await listStatuses(web, "list-A");
+
+      expect(res).toMatchObject({ ok: true });
+      if ("ok" in res) {
+        expect(res.statuses.map((s) => s.role)).toEqual(["todo", null]);
+      }
+    });
+  });
+});
+
 describe("statusSeedsFromProject", () => {
   const backlog = {
     name: "Backlog",
@@ -1529,6 +1799,23 @@ describe("statusSeedsFromProject", () => {
       ],
     });
     expect(db.select).toHaveBeenCalledTimes(2);
+  });
+
+  it("statusSeedsFromProject copies roles", async () => {
+    dbState.selectQueue.push(
+      [{ id: "list-S1" }],
+      [
+        { ...backlog, role: "backlog" },
+        { ...shipped, role: null },
+      ]
+    );
+
+    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toMatchObject({ ok: true });
+    if ("ok" in res) {
+      expect(res.seeds.map((s) => s.role)).toEqual(["backlog", null]);
+    }
   });
 
   it("refuses a project in another workspace", async () => {

@@ -14,12 +14,16 @@ import { authorizeWithGate } from "@/lib/services/workspace-gate";
 import { normalizeHexColor } from "@/lib/status-color";
 import type {
   DashboardCategory,
+  StatusRole,
   StatusSeed,
   StatusType,
 } from "@/lib/status-templates";
 import {
   DASHBOARD_CATEGORIES,
   DASHBOARD_CATEGORY_BY_TYPE,
+  ROLE_TYPE_ERRORS,
+  roleFitsType,
+  STATUS_ROLES,
   STATUS_TYPES,
 } from "@/lib/status-templates";
 import { notDeleted } from "@/lib/task-visibility";
@@ -126,37 +130,41 @@ async function lockList(
   return row ? { archived: row.isArchived || row.spaceIsArchived } : null;
 }
 
-// True when a type and a category, if given, are values of the database enums
-// (status_type, dashboard_category). A caller that bypasses the TypeScript
-// types would otherwise reach Postgres and get an enum error back.
+// True when a type, a category and a role, if given, are values of the database
+// enums (status_type, dashboard_category) and of STATUS_ROLES (a role may also
+// be null, which clears it). A caller that bypasses the TypeScript types would
+// otherwise reach Postgres and get a constraint error back.
 function validStatusValues(values: {
   type?: unknown;
   dashboardCategory?: unknown;
+  role?: unknown;
 }): boolean {
-  const { type, dashboardCategory } = values;
+  const { type, dashboardCategory, role } = values;
   return (
     (type === undefined || STATUS_TYPES.some((t) => t === type)) &&
     (dashboardCategory === undefined ||
-      DASHBOARD_CATEGORIES.some((c) => c === dashboardCategory))
+      DASHBOARD_CATEGORIES.some((c) => c === dashboardCategory)) &&
+    (role === undefined || role === null || STATUS_ROLES.some((r) => r === role))
   );
 }
 
 // The status as it is now, read after the list lock is held and bound to the
 // authorized list. The type seen by the context lookup (before the lock) can be
 // out of date: another request may have changed it while this one waited, and
-// the last-CLOSED check must run against the current type. Null when the
-// status is gone.
-async function currentStatusType(
+// the last-CLOSED check must run against the current type. The role is read
+// with it, so a type change clears a role that no longer fits the new type. A
+// row without a `role` key counts as no role. Null when the status is gone.
+async function currentStatusState(
   tx: StatusDb,
   statusId: string,
   listId: string
-): Promise<StatusType | null> {
+): Promise<{ type: StatusType; role: StatusRole | null } | null> {
   const [row] = await tx
-    .select({ type: listStatus.type })
+    .select({ type: listStatus.type, role: listStatus.role })
     .from(listStatus)
     .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)))
     .limit(1);
-  return row?.type ?? null;
+  return row ? { type: row.type, role: row.role ?? null } : null;
 }
 
 // Status names must be unique within a list (case-insensitive, trimmed): two
@@ -383,6 +391,8 @@ export async function createStatus(
     color: string;
     type: StatusType;
     dashboardCategory?: DashboardCategory;
+    // What the status means. It must fit `type` (roleFitsType).
+    role?: StatusRole | null;
     // 0-based index in board order. Without it the status goes last.
     position?: number;
   }
@@ -412,6 +422,10 @@ export async function createStatus(
   if (!validStatusValues(input)) {
     return { error: INVALID_STATUS_VALUE_ERROR };
   }
+  const role = input.role ?? null;
+  if (role && !roleFitsType(role, input.type)) {
+    return { error: ROLE_TYPE_ERRORS[input.type] };
+  }
 
   const name = input.name.trim();
   if (!name) {
@@ -439,7 +453,7 @@ export async function createStatus(
         type: input.type,
         dashboardCategory: input.dashboardCategory ?? "OPEN",
         orderIndex: 0,
-        role: null,
+        role,
       };
 
       // The status goes at the position given, or else at the end of its type
@@ -488,11 +502,21 @@ export async function updateStatus(
     color?: string;
     type?: StatusType;
     dashboardCategory?: DashboardCategory;
+    // A role must fit the type the status ends up with. null clears it. Left
+    // out, the current role stays, unless a type change makes it not fit: it is
+    // then cleared and the result says so (`roleCleared`).
+    role?: StatusRole | null;
     // 0-based index in board order to move the status to.
     position?: number;
   }
 ): Promise<
-  | { ok: true; workspaceId: string; listId: string; status: StatusView }
+  | {
+      ok: true;
+      workspaceId: string;
+      listId: string;
+      status: StatusView;
+      roleCleared: boolean;
+    }
   | StatusServiceError
 > {
   if (actor.scope === "read") {
@@ -518,15 +542,18 @@ export async function updateStatus(
   }
 
   const outcome = await db.transaction(
-    async (tx): Promise<StatusServiceError | { status: StatusView }> => {
+    async (
+      tx
+    ): Promise<StatusServiceError | { status: StatusView; roleCleared: boolean }> => {
       const locked = await lockList(tx, ctx.listId);
       if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
-      const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
-      if (!currentType) {
+      const current = await currentStatusState(tx, ctx.statusId, ctx.listId);
+      if (!current) {
         return { error: STATUS_NOT_FOUND };
       }
+      const currentType = current.type;
 
       const updates: Partial<typeof listStatus.$inferInsert> = {
         updatedAt: new Date(),
@@ -572,6 +599,22 @@ export async function updateStatus(
         updates.dashboardCategory = DASHBOARD_CATEGORY_BY_TYPE[patch.type];
       }
 
+      // The role is checked against the type the status ends up with, read
+      // under the lock, so a change of type never leaves a role the database
+      // CHECK would refuse. A named role that does not fit is an error. A role
+      // the caller did not touch is cleared when the new type no longer fits it.
+      const resultingType = patch.type ?? currentType;
+      let roleCleared = false;
+      if (patch.role !== undefined) {
+        if (patch.role && !roleFitsType(patch.role, resultingType)) {
+          return { error: ROLE_TYPE_ERRORS[resultingType] };
+        }
+        updates.role = patch.role;
+      } else if (current.role && !roleFitsType(current.role, resultingType)) {
+        updates.role = null;
+        roleCleared = true;
+      }
+
       const bound = and(
         eq(listStatus.id, ctx.statusId),
         eq(listStatus.listId, ctx.listId)
@@ -606,7 +649,7 @@ export async function updateStatus(
       if (!status) {
         return { error: STATUS_NOT_FOUND };
       }
-      return { status };
+      return { status, roleCleared };
     }
   );
   if ("error" in outcome) {
@@ -619,6 +662,7 @@ export async function updateStatus(
     workspaceId: ctx.workspaceId,
     listId: ctx.listId,
     status: outcome.status,
+    roleCleared: outcome.roleCleared,
   };
 }
 
@@ -656,10 +700,11 @@ export async function deleteStatus(
       if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
-      const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
-      if (!currentType) {
+      const current = await currentStatusState(tx, ctx.statusId, ctx.listId);
+      if (!current) {
         return { error: STATUS_NOT_FOUND };
       }
+      const currentType = current.type;
 
       const [{ n: activeCount }] = await tx
         .select({ n: count() })
