@@ -1,13 +1,12 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { comment, commentReaction, taskAttachment } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { extractInlineAttachmentIds } from "@/lib/notes";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
   canAccessSpace,
@@ -19,6 +18,7 @@ import { webActor } from "@/lib/services/actor";
 import {
   type CommentWithReplies,
   createComment as createCommentService,
+  editComment as editCommentService,
   listComments,
 } from "@/lib/services/comment-service";
 import {
@@ -127,79 +127,10 @@ export async function editComment(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the comment's task.
-  const existing = await resolveCommentContext(commentId);
-  if (!existing) {
-    return { error: "Comment not found" };
+  const res = await editCommentService(webActor(session), commentId, body);
+  if ("error" in res) {
+    return { error: res.error };
   }
-
-  const err = await requireSpaceAccess(
-    session.user.id,
-    existing.workspaceId,
-    existing.spaceId
-  );
-  if (err) {
-    return err;
-  }
-
-  if (existing.authorId !== session.user.id) {
-    return { error: "You can only edit your own comments" };
-  }
-
-  await db
-    .update(comment)
-    .set({ body, editedAt: new Date(), updatedAt: new Date() })
-    .where(eq(comment.id, commentId));
-
-  // Reconcile inline images. Link any newly-added ones (uploaded during the
-  // edit, still unlinked) to this comment.
-  const newImageIds = extractInlineAttachmentIds(body);
-  if (newImageIds.length > 0) {
-    await db
-      .update(taskAttachment)
-      .set({ commentId })
-      .where(
-        and(
-          eq(taskAttachment.isInline, true),
-          isNull(taskAttachment.commentId),
-          inArray(taskAttachment.id, newImageIds)
-        )
-      );
-  }
-
-  // Delete inline images that were removed from the body (their storage object
-  // + row). Scoped to THIS comment's inline images only — never touches other
-  // images or file attachments.
-  const orphanRows = await db
-    .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
-    .from(taskAttachment)
-    .where(
-      and(
-        eq(taskAttachment.commentId, commentId),
-        eq(taskAttachment.isInline, true),
-        ...(newImageIds.length > 0
-          ? [notInArray(taskAttachment.id, newImageIds)]
-          : [])
-      )
-    );
-  if (orphanRows.length > 0) {
-    await Promise.all(
-      orphanRows.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort: a missing storage file must not block the edit.
-        }
-      })
-    );
-    await db.delete(taskAttachment).where(
-      inArray(
-        taskAttachment.id,
-        orphanRows.map((a) => a.id)
-      )
-    );
-  }
-
-  revalidateTask(existing);
   return { ok: true };
 }
 
