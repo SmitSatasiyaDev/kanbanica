@@ -1,6 +1,7 @@
 import type { SpaceLevel } from "@/lib/permissions";
-import { checkSpaceAccess, getWorkspaceMembership } from "@/lib/permissions";
+import { getWorkspaceMembership } from "@/lib/permissions";
 import type { Actor } from "@/lib/services/actor";
+import { actorCheckSpaceAccess } from "@/lib/services/actor-access";
 import type { Denied, SpaceRef } from "@/lib/services/resource-context";
 
 // Whether the actor may use this workspace at all. Web actors fall back to the
@@ -20,11 +21,12 @@ export async function actorCanUseWorkspace(
   return true;
 }
 
-// Checks the token's workspace rules first, then the space permission. A gate
-// failure answers "not_found" even when the permission check would say
-// "forbidden", so a token cannot probe for resources it may not use. `ctx` is
-// a resolved location (resolveSpaceContext / resolveListContext /
-// resolveStatusContext); null means the resource is missing.
+// Checks the token's workspace rules first, then the space permission (for an
+// agent: the owner's permission capped by the agent's grant). A gate failure
+// answers "not_found" even when the permission check would say "forbidden", so
+// a token cannot probe for resources it may not use. `ctx` is a resolved
+// location (resolveSpaceContext / resolveListContext / resolveStatusContext);
+// null means the resource is missing.
 export async function authorizeWithGate<T extends SpaceRef>(
   actor: Actor,
   ctx: T | null,
@@ -33,8 +35,8 @@ export async function authorizeWithGate<T extends SpaceRef>(
   if (!ctx || !(await actorCanUseWorkspace(actor, ctx.workspaceId))) {
     return { denied: "not_found" };
   }
-  const result = await checkSpaceAccess(
-    actor.userId,
+  const result = await actorCheckSpaceAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId,
     minLevel

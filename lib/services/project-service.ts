@@ -21,8 +21,8 @@ import {
   workspaceMember,
 } from "@/db/schema";
 import { db } from "@/lib/db";
-import { getAccessibleSpaceIds } from "@/lib/permissions";
 import type { Actor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
 import {
   encodeCursor,
   INVALID_CURSOR_ERROR,
@@ -66,8 +66,8 @@ async function viewableProject(
     return null;
   }
   const [open, archived] = await Promise.all([
-    getAccessibleSpaceIds(actor.userId, found.workspaceId),
-    getAccessibleSpaceIds(actor.userId, found.workspaceId, true),
+    actorAccessibleSpaceIds(actor, found.workspaceId),
+    actorAccessibleSpaceIds(actor, found.workspaceId, true),
   ]);
   return open.includes(found.id) || archived.includes(found.id) ? found : null;
 }
@@ -129,9 +129,9 @@ export async function listProjects(
   const workspaces = await allowedWorkspaces(actor, opts.workspaceId);
   const idLists = await Promise.all(
     workspaces.flatMap((w) => [
-      getAccessibleSpaceIds(actor.userId, w.workspaceId),
+      actorAccessibleSpaceIds(actor, w.workspaceId),
       ...(opts.includeArchived
-        ? [getAccessibleSpaceIds(actor.userId, w.workspaceId, true)]
+        ? [actorAccessibleSpaceIds(actor, w.workspaceId, true)]
         : []),
     ])
   );

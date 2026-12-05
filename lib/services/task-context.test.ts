@@ -201,6 +201,43 @@ describe("resolveTaskContext with an actor", () => {
     });
   });
 
+  describe("agent actor", () => {
+    const agentActor = (
+      grants: Record<string, "view" | "edit" | "full_access">
+    ): Actor =>
+      mcpActor({
+        workspaceId: "ws-1",
+        agent: {
+          id: "ag-1",
+          name: "Bot",
+          image: null,
+          workspaceId: "ws-1",
+          grants,
+        },
+      });
+
+    it("agent without a grant on the task's project resolves to null", async () => {
+      h.selectQueue.push([row()], [{ role: "ADMIN", status: "ACTIVE" }]);
+      expect(
+        await resolveTaskContext("t1", agentActor({ "sp-task": "full_access" }))
+      ).toBeNull();
+    });
+
+    it("agent with a grant resolves", async () => {
+      h.selectQueue.push([row()], [{ role: "MEMBER", status: "ACTIVE" }]);
+      expect(
+        await resolveTaskContext("t1", agentActor({ "sp-list": "view" }))
+      ).toMatchObject({ taskId: "t1", spaceId: "sp-list" });
+    });
+
+    it("agent whose owner is a GUEST resolves to null", async () => {
+      h.selectQueue.push([row()], [{ role: "GUEST", status: "ACTIVE" }]);
+      expect(
+        await resolveTaskContext("t1", agentActor({ "sp-list": "full_access" }))
+      ).toBeNull();
+    });
+  });
+
   it("resolveCommentContext passes the actor on to the task lookup", async () => {
     h.selectQueue.push(
       [

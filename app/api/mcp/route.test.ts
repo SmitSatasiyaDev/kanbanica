@@ -32,6 +32,7 @@ vi.mock("@/lib/services/project-service", () => ({
 vi.mock("@/lib/services/project-create-service", () => ({
   createProject: vi.fn(),
   createList: vi.fn(),
+  AGENT_PROJECT_ERROR: "Agents can't create projects.",
 }));
 vi.mock("@/lib/services/status-service", () => ({
   listStatuses: vi.fn(),

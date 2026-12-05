@@ -35,6 +35,7 @@ import {
   markNotificationsRead,
 } from "@/lib/services/notification-service";
 import {
+  AGENT_PROJECT_ERROR,
   createList,
   createProject,
 } from "@/lib/services/project-create-service";
@@ -198,7 +199,12 @@ const SAFE_ERRORS = new Map<string, string>([
   [COPY_SOURCE_NOT_FOUND, COPY_SOURCE_NOT_FOUND],
   [COPY_SOURCE_NO_LIST, COPY_SOURCE_NO_LIST],
   [COPY_SOURCE_NO_CLOSED, COPY_SOURCE_NO_CLOSED],
+  [AGENT_PROJECT_ERROR, AGENT_PROJECT_ERROR],
 ]);
+
+// An agent has no inbox of its own, and its owner's notifications are not its
+// to read or mark.
+const AGENT_NO_INBOX_ERROR = "Agents have no inbox.";
 
 // update_status and delete_status take a statusId, so the shared "Status not
 // found" entry (which talks about a task's list) does not fit them.
@@ -510,7 +516,7 @@ export function createMcpServer(actor: Actor): McpServer {
       }
       // One line per call. Never the arguments or file bytes.
       console.info(
-        `[mcp] tool=${name} token=${actor.tokenId ?? "-"} user=${actor.userId} ms=${Date.now() - started} result=${result.isError ? "error" : "ok"}`
+        `[mcp] tool=${name} token=${actor.tokenId ?? "-"} agent=${actor.agent?.id ?? "-"} user=${actor.userId} ms=${Date.now() - started} result=${result.isError ? "error" : "ok"}`
       );
       return result;
     };
@@ -954,6 +960,9 @@ export function createMcpServer(actor: Actor): McpServer {
         .describe("Default 50, max 200."),
     },
     run: async (args) => {
+      if (actor.agent) {
+        return errorResult(AGENT_NO_INBOX_ERROR);
+      }
       const res = await listNotifications(actor, {
         unreadOnly: args.unreadOnly ?? true,
         workspaceId: args.workspaceId,
@@ -1675,6 +1684,9 @@ export function createMcpServer(actor: Actor): McpServer {
         .describe("With all: only this workspace."),
     },
     run: async (args) => {
+      if (actor.agent) {
+        return errorResult(AGENT_NO_INBOX_ERROR);
+      }
       const res = await markNotificationsRead(actor, {
         ids: args.ids,
         all: args.all,

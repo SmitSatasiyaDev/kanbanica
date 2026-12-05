@@ -4,11 +4,7 @@ import { taskAssignee, taskAttachment } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
-import {
-  canAccessSpace,
-  getWorkspaceMembership,
-  requireViewAccess,
-} from "@/lib/permissions";
+import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
@@ -16,6 +12,10 @@ import {
   READ_ONLY_ERROR,
   withActorSource,
 } from "@/lib/services/actor";
+import {
+  actorCanAccessSpace,
+  actorRequireViewAccess,
+} from "@/lib/services/actor-access";
 import {
   resolveTaskContext,
   type TaskContext,
@@ -62,7 +62,7 @@ export async function checkUploadAccess(
 
   const [membership, accessible] = await Promise.all([
     getWorkspaceMembership(actor.userId, ctx.workspaceId),
-    canAccessSpace(actor.userId, ctx.workspaceId, ctx.spaceId),
+    actorCanAccessSpace(actor, ctx.workspaceId, ctx.spaceId),
   ]);
   // Only Edit / Full Access / Admin / Owner can upload; guests cannot.
   if (!membership || !accessible || membership.role === "GUEST") {
@@ -284,8 +284,8 @@ export async function readAttachment(
   if (!ctx) {
     return { error: "Attachment not found" };
   }
-  const permErr = await requireViewAccess(
-    actor.userId,
+  const permErr = await actorRequireViewAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId
   );
