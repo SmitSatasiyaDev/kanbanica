@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { findMock, purgeMock } = vi.hoisted(() => ({
+const { findMock, purgeMock, sweepMock } = vi.hoisted(() => ({
   findMock: vi.fn(),
   purgeMock: vi.fn(),
+  sweepMock: vi.fn(),
 }));
 
 vi.mock("@/lib/trash", () => ({
   findExpiredTrashedTaskIds: findMock,
   purgeTrashedTask: purgeMock,
+}));
+vi.mock("@/lib/deleted-comment-attachments", () => ({
+  sweepDeletedCommentAttachments: sweepMock,
 }));
 
 import {
@@ -20,6 +24,8 @@ const NOW = new Date("2026-10-05T12:00:00Z");
 beforeEach(() => {
   findMock.mockReset();
   purgeMock.mockReset();
+  sweepMock.mockReset();
+  sweepMock.mockResolvedValue({ found: 0, removed: 0, kept: 0 });
 });
 
 describe("runTrashAutoPurge", () => {
@@ -117,5 +123,30 @@ describe("handleTrashAutoPurge", () => {
     findMock.mockResolvedValueOnce([]);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
+  });
+
+  it("also retries the kept files of deleted comments and logs counts only", async () => {
+    findMock.mockResolvedValueOnce([]);
+    sweepMock.mockResolvedValue({ found: 3, removed: 2, kept: 1 });
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await handleTrashAutoPurge([]);
+
+    expect(sweepMock).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("[trash-auto-purge] deleted-comment files", {
+      found: 3,
+      removed: 2,
+      kept: 1,
+    });
+  });
+
+  it("a failing sweep is logged and does not fail the job", async () => {
+    findMock.mockResolvedValueOnce([]);
+    sweepMock.mockRejectedValue(new Error("db down"));
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalled();
   });
 });

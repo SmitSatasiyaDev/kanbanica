@@ -119,10 +119,14 @@ export async function getSpaceActivity(
   );
 
   // The search and both redactions need the viewer's projects; look them up at
-  // most once.
+  // most once. The lookup leaves out archived projects, so the project being
+  // read is added: its own links and epics count as open to its reader.
   let accessibleIds: Promise<string[]> | undefined;
   const accessibleSpaceIds = () => {
-    accessibleIds ??= actorAccessibleSpaceIds(webActor(session), workspaceId);
+    accessibleIds ??= actorAccessibleSpaceIds(
+      webActor(session),
+      workspaceId
+    ).then((ids) => (ids.includes(spaceId) ? ids : [...ids, spaceId]));
     return accessibleIds;
   };
 

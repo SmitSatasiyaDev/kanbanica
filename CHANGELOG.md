@@ -30,6 +30,131 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
+### Added
+- `whoami` tells an MCP client who it acts as: the person, the named agent, the
+  session, the token's scope and its workspace restriction.
+- `get_task` marks each comment author with `isMe`, `isOwner` and `sameOwner`, and
+  `update_comment` edits a comment the agent wrote itself. Images on the comment stay,
+  and people newly mentioned are notified. A client that keeps no session acts as the
+  person, so `isMe` also covers comments the person wrote by hand, and it can edit them.
+- `edit_task_description` adds to a description or replaces or extends one section
+  under a heading, without sending the rest. Two partial edits made at the same time
+  never overwrite each other. A full `update_task` takes no lock, so it can still
+  overwrite a concurrent edit.
+- A "Waiting on you" queue. A move into a status with the role Waiting on You notifies
+  the task's assignees, and the owner when an agent made the move. The queue shows as
+  the first group on My Tasks and as a count on My Tasks in the sidebar. `list_my_tasks`
+  takes `waitingOnMe` to read it and `statusRoles` to filter by role. The new
+  notification is "Waiting on you" in Notification settings and in the Inbox filters.
+- `notify: false` on `create_task` and `create_subtask` creates quietly: no notice to
+  project members, assignees or people mentioned in the description. The activity entry
+  and the live board update still happen.
+
+### Changed
+- Editing a comment on the web now notifies people newly mentioned in it, as posting a
+  comment does.
+- Editing a deleted comment is refused ("Comment not found").
+- A person who is both an assignee and a watcher gets "Waiting on you" instead of
+  "status changed" for that move. People who get "Waiting on you" for a move no longer
+  also get "status changed" for the same move.
+- MCP create tools are also capped at 300 per hour per user, on top of 30 per minute.
+  Refused calls count toward the cap. The server now has 43 tools.
+
+### Fixed
+- A failed web comment edit, reply or new comment keeps its text and shows the error,
+  instead of clearing the editor.
+- Inline images and attachments are deleted from storage before their rows. A file
+  that can't be deleted keeps its row, and the daily trash job retries the files of
+  deleted comments.
+- A deleted comment's files are no longer listed or readable over MCP or the API.
+- A failure while sending notifications after a status change no longer makes the
+  committed change look failed.
+
+### Upgrade notes
+- No migration.
+- The `trash.auto-purge` job now also retries the kept files of deleted comments, up to
+  500 a day. Nothing to configure.
+- "Waiting on you" is on by default for in-app, push and email, and off for sound, for
+  people who never saved a preference for it. See `DEPLOYMENT.md`.
+
+## [0.12.0] - 2026-12-05
+
+### Added
+- Card types: Feature, Bug, Task, Chore, Spike and Epic. A task has one type (Task is
+  the default and shows no badge), and the other types show a badge on List and Board
+  cards. List and Board have a Type filter and Group by Type, and the create-task
+  dialog has a Type select. An Epic can only be a top-level task.
+- External refs, for safe and repeatable task creation from other systems. A task can
+  carry a ref that is unique within its list. Creating a task with a ref that already
+  exists returns that task (`created: false`) and writes nothing, so a retry never
+  makes a copy. The ref shows as a chip on rows and cards, with Copy, Edit, Clear and
+  Add ref on the task, and search finds it.
+- Links between tasks. "Relates to" and "Duplicate of" join the existing blocks and
+  blocked-by links. A task has at most one original, and a duplicate of a duplicate is
+  refused. Pull request, branch, commit and URL links can be added to a task too, and
+  a pull request carries a state (Open, Draft, Merged or Closed).
+- A Links section on the task page and panel, with a "Link a task" picker that
+  searches by title or `#number`, and a "Duplicate of #N" line on a task that is a
+  duplicate. Rows and cards show indicators for pull requests, linked tasks and
+  duplicates, and the type, pull request and link indicators can be reached from the
+  keyboard. List and Board have a Links filter.
+- Status roles. A status can have a role (Plans, Todo, On Hold, In Progress, In Review,
+  Waiting on You, Blocked, Done or Cancelled) that fits its type, set in the status
+  settings.
+- A Full workflow template (Plans, Todo, On Hold, In Progress, In Review, Waiting on
+  You, Blocked, Done, Cancelled) when you create a project or a list. The Default
+  template is the old four statuses.
+- MCP: `list_tasks`, `list_tags`, `set_task_tags`, `link_tasks`, `unlink_tasks`,
+  `add_external_link` and `remove_external_link`; `type`, `externalRef` and `tags` on
+  `create_task` and `update_task`; `statusId` on `create_subtask`; `statusTemplate` on
+  `create_project` and `create_list`; and `role` on statuses. The server now has 40
+  tools.
+
+### Changed
+- New tasks land in the list's Todo-role status. On a list without roles that is the
+  first open status, as before.
+- `complete_task` prefers the Done-role status.
+- Search also matches external refs.
+- CSV export adds Type and External Ref columns, and CSV import reads Type. An unknown
+  Type value is a warning and the row imports as a Task. An Epic on a subtask is still
+  an error.
+- A new workspace's first list uses the default statuses.
+- The List and Sprint list scroll sideways as one block, and the ref chip is hidden on
+  narrow rows.
+
+### Fixed
+- The activity feeds no longer show the title of a linked or dependent task in a
+  project the viewer can't open, and the project activity search no longer finds it.
+- Restoring tasks from the Trash whose external ref is now taken by another task
+  retries, and then answers "Some tasks changed while restoring. Try again." instead
+  of failing.
+- The status options menu, dropdown menus and tooltips work from the keyboard.
+- The status pills and count pills had low contrast.
+
+### Upgrade notes
+- Migration `0046_pm_card_model` runs automatically on start. It adds `task.type`
+  (default `task`) and `task.external_ref`, one partial unique index on `task`
+  (`task_list_external_ref_unique`, a ref is unique per list among tasks that are not in
+  the Trash), `list_status.role` (nullable), and the tables `task_link` and
+  `task_external_link` with their indexes. It sets roles on statuses whose name and type
+  match a template name exactly, which includes the old defaults Todo, In Progress,
+  Review and Done. It deletes no rows.
+- A board with an open status before "Todo" (for example Backlog, then Todo) now lands
+  new tasks in Todo instead of the first open status, because the migration gives the
+  status named "Todo" the Todo role. To get the old landing back, clear the role of that
+  status in the status settings.
+- The migration takes locks on `task` and `list_status` and holds them until the whole
+  file finishes, so reads and writes on those tables wait meanwhile, which is short on
+  most instances. It sets a 5-second lock timeout, so if a conflicting lock is held the
+  migration rolls back and nothing is half applied. On a busy instance, stop the app
+  before upgrading, or run it again at a quieter time if it times out.
+- A local development database that applied an earlier draft of `0046` must be reset
+  (`pnpm db:reset`, which deletes local data), because the migration was edited after it
+  first ran.
+- See `docs/task-model.md` for the full model.
+
 ## [0.11.0] - 2026-12-05
 
 ### Added

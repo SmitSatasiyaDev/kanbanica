@@ -66,8 +66,9 @@ type Committed =
 
 // Adds blocks to a task's description, or edits one section of it, without
 // touching the rest. The row is read FOR UPDATE and written in the same
-// transaction, so two concurrent edits run one after the other and neither
-// loses the other's text. Needs Edit.
+// transaction. Two concurrent edits run one after the other, so two appends
+// both keep their text; two replaces of the same section keep the later one.
+// Needs Edit.
 //
 // Inline images and files are deleted only when they sat in a block this edit
 // removed and the new document no longer links them. Appends delete nothing.

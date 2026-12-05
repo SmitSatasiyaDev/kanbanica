@@ -32,9 +32,14 @@ type DropdownMenuContextValue = {
   contentRef: React.RefObject<HTMLElement | null>
 }
 
-const DropdownMenuContext = React.createContext<DropdownMenuContextValue | null>(
-  null
-)
+type RootDropdownMenuContextValue = DropdownMenuContextValue & {
+  // True while the menu was opened from the keyboard (a click with no pointer,
+  // `detail` 0). Then focus moves to the first item once the menu has mounted.
+  openedByKeyboardRef: React.RefObject<boolean>
+}
+
+const DropdownMenuContext =
+  React.createContext<RootDropdownMenuContextValue | null>(null)
 
 function useDropdownMenuContext(component: string) {
   const context = React.useContext(DropdownMenuContext)
@@ -59,6 +64,7 @@ function DropdownMenu({
   const open = openProp ?? internalOpen
   const triggerRef = React.useRef<HTMLElement | null>(null)
   const contentRef = React.useRef<HTMLElement | null>(null)
+  const openedByKeyboardRef = React.useRef(false)
 
   const setOpen = React.useCallback(
     (next: boolean) => {
@@ -72,7 +78,7 @@ function DropdownMenu({
 
   return (
     <DropdownMenuContext.Provider
-      value={{ open, setOpen, triggerRef, contentRef }}
+      value={{ open, setOpen, triggerRef, contentRef, openedByKeyboardRef }}
     >
       {children}
     </DropdownMenuContext.Provider>
@@ -89,9 +95,8 @@ function DropdownMenuTrigger({
   children,
   ...props
 }: React.ComponentProps<"button"> & { asChild?: boolean }) {
-  const { open, setOpen, triggerRef } = useDropdownMenuContext(
-    "DropdownMenuTrigger"
-  )
+  const { open, setOpen, triggerRef, openedByKeyboardRef } =
+    useDropdownMenuContext("DropdownMenuTrigger")
   const Comp = asChild ? Slot : "button"
 
   return (
@@ -104,6 +109,7 @@ function DropdownMenuTrigger({
       onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
         onClick?.(event)
         if (event.defaultPrevented) return
+        openedByKeyboardRef.current = event.detail === 0
         setOpen(!open)
       }}
       {...props}
@@ -127,9 +133,8 @@ function DropdownMenuContent({
   align?: Align
   sideOffset?: number
 }) {
-  const { open, setOpen, triggerRef, contentRef } = useDropdownMenuContext(
-    "DropdownMenuContent"
-  )
+  const { open, setOpen, triggerRef, contentRef, openedByKeyboardRef } =
+    useDropdownMenuContext("DropdownMenuContent")
   const mounted = usePresence(open)
   const { referenceRef, floatingRef, styles, placement } = useFloatingPosition({
     open: mounted,
@@ -140,11 +145,43 @@ function DropdownMenuContent({
 
   useDismiss({ open, onOpenChange: setOpen, containerRefs: [triggerRef, contentRef] })
 
+  // Focus moves to the first item when the menu opens from the keyboard, as
+  // with a pointer the focus stays where the click put it. Not on the render
+  // where `open` turns true: the content mounts later (and its portal one
+  // more render after that), and it stays `visibility: hidden` until it has a
+  // position, which an element can't be focused through. So this waits for it
+  // to be visible.
+  const visible = styles.visibility !== "hidden"
+  const focusedFirstItemRef = React.useRef(false)
   React.useEffect(() => {
-    if (!open) return
-    const firstItem = focusableMenuItems(contentRef.current as HTMLElement)[0]
-    firstItem?.focus({ preventScroll: true })
-  }, [open, contentRef])
+    if (!open) {
+      focusedFirstItemRef.current = false
+      return
+    }
+    if (
+      !mounted ||
+      !visible ||
+      !openedByKeyboardRef.current ||
+      focusedFirstItemRef.current
+    ) {
+      return
+    }
+    // The portal attaches the node a render later still, so try each frame
+    // for a few frames.
+    let frame = 0
+    let attempts = 0
+    const tryFocus = () => {
+      const firstItem = focusableMenuItems(contentRef.current as HTMLElement)[0]
+      if (firstItem) {
+        focusedFirstItemRef.current = true
+        firstItem.focus({ preventScroll: true })
+      } else if (attempts++ < 10) {
+        frame = requestAnimationFrame(tryFocus)
+      }
+    }
+    tryFocus()
+    return () => cancelAnimationFrame(frame)
+  }, [open, mounted, visible, contentRef, openedByKeyboardRef])
 
   if (!mounted) return null
 

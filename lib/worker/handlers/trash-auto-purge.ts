@@ -1,4 +1,5 @@
 import type { Job } from "pg-boss";
+import { sweepDeletedCommentAttachments } from "@/lib/deleted-comment-attachments";
 import { findExpiredTrashedTaskIds, purgeTrashedTask } from "@/lib/trash";
 import { trashRetentionCutoff } from "@/lib/trash-retention";
 
@@ -69,4 +70,13 @@ export async function handleTrashAutoPurge(
 ) {
   const stats = await runTrashAutoPurge();
   console.log("[trash-auto-purge] done", stats);
+
+  // The same daily run retries the files that a deleted comment could not
+  // delete. It never fails the job: the trash purge above has already run.
+  try {
+    const swept = await sweepDeletedCommentAttachments();
+    console.log("[trash-auto-purge] deleted-comment files", swept);
+  } catch (err) {
+    console.error("[trash-auto-purge] deleted-comment file sweep failed", err);
+  }
 }

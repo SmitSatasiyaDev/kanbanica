@@ -1,0 +1,319 @@
+# Review package: 5495c3b..59567e7
+
+## Commits
+59567e7 feat(notifications): waiting on you trigger and the actor-recipient option
+
+## Files changed
+ .../[workspaceId]/notifications/settings/page.tsx  |  1 +
+ lib/notifications/create-notification.test.ts      | 35 ++++++++++++++++++++++
+ lib/notifications/create-notification.ts           | 10 ++++++-
+ lib/notifications/filters.ts                       |  5 ++++
+ lib/notifications/types.test.ts                    | 11 ++++++-
+ lib/notifications/types.ts                         |  2 ++
+ 6 files changed, 62 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/app/(app)/[workspaceId]/notifications/settings/page.tsx b/app/(app)/[workspaceId]/notifications/settings/page.tsx
+index 2dbc52c..49eb44f 100644
+--- a/app/(app)/[workspaceId]/notifications/settings/page.tsx
++++ b/app/(app)/[workspaceId]/notifications/settings/page.tsx
+@@ -65,20 +65,21 @@ const TRIGGER_LABELS: Record<string, string> = {
+   space_removed: "Removed from project",
+   space_archived: "Project archived",
+   space_restored: "Project restored",
+   role_changed: "Role changed",
+   space_permission_changed: "Project permission changed",
+   workspace_removed: "Removed from workspace",
+   sprint_started: "Sprint started",
+   sprint_ending_soon: "Sprint ending soon",
+   sprint_closed: "Sprint closed",
+   sprint_auto_created: "Sprint auto-created",
++  waiting_on_you: "Waiting on you",
+ };
+ 
+ interface NotifPref {
+   emailEnabled: boolean;
+   inAppEnabled: boolean;
+   pushEnabled: boolean;
+   soundEnabled: boolean;
+   triggerType: string;
+ }
+ 
+diff --git a/lib/notifications/create-notification.test.ts b/lib/notifications/create-notification.test.ts
+index c46bc1c..99bcf16 100644
+--- a/lib/notifications/create-notification.test.ts
++++ b/lib/notifications/create-notification.test.ts
+@@ -129,20 +129,55 @@ describe("createNotifications", () => {
+       baseParams({ actorId: "u1", recipientIds: ["u1", "u2"] })
+     );
+     await flush();
+     expect(insertValuesSpy).toHaveBeenCalledTimes(1);
+     const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+       recipientId: string;
+     }>;
+     expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
+   });
+ 
++  it("includeActorUser keeps the actor as a recipient", async () => {
++    queueSelectResults([], []);
++    createNotifications(
++      baseParams({
++        actorId: "u1",
++        recipientIds: ["u1", "u2"],
++        triggerType: "waiting_on_you",
++        includeActorUser: true,
++      })
++    );
++    await flush();
++    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
++      recipientId: string;
++      actorId: string;
++    }>;
++    expect(rows.map((r) => r.recipientId)).toEqual(["u1", "u2"]);
++    expect(rows[0].actorId).toBe("u1");
++  });
++
++  it("without includeActorUser the actor is still dropped", async () => {
++    queueSelectResults([], []);
++    createNotifications(
++      baseParams({
++        actorId: "u1",
++        recipientIds: ["u1", "u2"],
++        triggerType: "waiting_on_you",
++      })
++    );
++    await flush();
++    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
++      recipientId: string;
++    }>;
++    expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
++  });
++
+   it("stores actor_agent_id when given", async () => {
+     queueSelectResults([], []);
+     createNotifications(baseParams({ actorId: "owner1", actorAgentId: "ag1" }));
+     await flush();
+     const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+       actorId: string;
+       actorAgentId: string | null;
+     }>;
+     expect(rows[0]).toMatchObject({ actorId: "owner1", actorAgentId: "ag1" });
+   });
+diff --git a/lib/notifications/create-notification.ts b/lib/notifications/create-notification.ts
+index b777d7d..2300ef0 100644
+--- a/lib/notifications/create-notification.ts
++++ b/lib/notifications/create-notification.ts
+@@ -35,20 +35,24 @@ const DIRECT_ADDRESS_TRIGGERS = new Set<string>([
+ 
+ export interface CreateNotificationParams {
+   // The agent that acted, when the action came from an agent token. `actorId`
+   // is then the agent's owner, who is dropped from the recipients like any
+   // other actor, except for the direct-address triggers above.
+   actorAgentId?: string;
+   actorId: string | null;
+   body?: string;
+   entityId: string;
+   entityType: "TASK" | "COMMENT" | "SPACE" | "WORKSPACE" | "SPRINT";
++  // When true, `actorId` is not dropped from the recipients. For a request
++  // aimed at the actor's own user (an agent or token asking its owner to act).
++  // Mute and preference checks still apply.
++  includeActorUser?: boolean;
+   muteCheckEntityIds?: string[];
+   pushBody?: string;
+   // Push-specific overrides — separate from in-app title/body
+   pushTitle?: string;
+   pushUrl?: string;
+   recipientIds: string[];
+   title: string;
+   triggerType: NotificationTriggerType;
+   workspaceId: string;
+ }
+@@ -58,40 +62,44 @@ export function createNotifications(params: CreateNotificationParams): void {
+   void _create(params).catch((err) => {
+     console.error("[notifications] create failed", err);
+   });
+ }
+ 
+ async function _create(params: CreateNotificationParams) {
+   const {
+     workspaceId,
+     actorId,
+     actorAgentId,
++    includeActorUser,
+     recipientIds,
+     triggerType,
+     entityType,
+     entityId,
+     title,
+     body,
+     muteCheckEntityIds,
+     // `pushTitle` is intentionally not used: the OS push title is now the
+     // workspace name (see the push block below). The field stays on
+     // CreateNotificationParams for backward compatibility with callers.
+     pushBody,
+     pushUrl,
+   } = params;
+ 
+   // Remove actor from recipients (no self-notifications), deduplicate. The one
+   // exception: an agent's actorId is its owner, and when the agent addresses
+   // the owner directly (an assignment or a mention) the owner is still told.
+   // Watcher and broadcast traffic from the owner's own agent stays filtered.
++  // `includeActorUser` keeps the actor for any trigger the caller says is aimed
++  // at them (`waiting_on_you`).
+   const addressesOwner =
+-    Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType);
++    includeActorUser === true ||
++    (Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType));
+   const eligibleIds = [
+     ...new Set(recipientIds.filter((id) => addressesOwner || id !== actorId)),
+   ];
+   if (eligibleIds.length === 0) {
+     return;
+   }
+ 
+   // Source workspace name — headlines browser push + the in-app toast so
+   // multi-workspace users can tell where a notification came from. One cheap
+   // primary-key lookup per call (not per recipient).
+diff --git a/lib/notifications/filters.ts b/lib/notifications/filters.ts
+index f7a441a..d6b1164 100644
+--- a/lib/notifications/filters.ts
++++ b/lib/notifications/filters.ts
+@@ -8,20 +8,25 @@
+ // the client (range label + page-size math) and the API route (`.limit()`),
+ // so the two never drift.
+ export const NOTIFICATIONS_PAGE_SIZE = 50;
+ 
+ export const EVENT_FILTERS: {
+   value: string;
+   label: string;
+   triggers: string[];
+ }[] = [
+   { value: "assigned", label: "Assigned", triggers: ["task_assigned"] },
++  {
++    value: "waiting",
++    label: "Waiting on you",
++    triggers: ["waiting_on_you"],
++  },
+   { value: "unassigned", label: "Unassigned", triggers: ["task_unassigned"] },
+   {
+     value: "mentioned",
+     label: "Mentioned",
+     triggers: ["mention_comment", "mention_description"],
+   },
+   {
+     value: "commented",
+     label: "Commented",
+     triggers: ["comment_added", "comment_reply"],
+diff --git a/lib/notifications/types.test.ts b/lib/notifications/types.test.ts
+index bd53a03..d642e31 100644
+--- a/lib/notifications/types.test.ts
++++ b/lib/notifications/types.test.ts
+@@ -1,32 +1,33 @@
+ import { describe, expect, it } from "vitest";
+ import {
+   EMAIL_DEFAULT_ENABLED_TRIGGERS,
+   emailDefaultFor,
+   inAppDefaultFor,
+   NOTIFICATION_TRIGGERS,
+   OPT_IN_TRIGGERS,
+   pushDefaultFor,
++  soundDefaultFor,
+ } from "@/lib/notifications/types";
+ 
+ describe("emailDefaultFor", () => {
+   const allTriggers = Object.values(NOTIFICATION_TRIGGERS);
+   const enabledSet = new Set<string>(EMAIL_DEFAULT_ENABLED_TRIGGERS);
+ 
+   it.each(allTriggers)(
+     "matches EMAIL_DEFAULT_ENABLED_TRIGGERS membership for trigger '%s'",
+     (trigger) => {
+       expect(emailDefaultFor(trigger)).toBe(enabledSet.has(trigger));
+     }
+   );
+ 
+-  it("enables email by default for exactly the 7 documented 'about you' triggers", () => {
++  it("enables email by default for exactly the 8 documented 'about you' triggers", () => {
+     const enabled = allTriggers.filter((trigger) => emailDefaultFor(trigger));
+     expect(enabled.sort()).toEqual([...EMAIL_DEFAULT_ENABLED_TRIGGERS].sort());
+   });
+ 
+   it("defaults ambient/activity triggers (not about the recipient) to email off", () => {
+     expect(emailDefaultFor(NOTIFICATION_TRIGGERS.TASK_CREATED)).toBe(false);
+     expect(emailDefaultFor(NOTIFICATION_TRIGGERS.TASK_STATUS_CHANGED)).toBe(
+       false
+     );
+     expect(emailDefaultFor(NOTIFICATION_TRIGGERS.SPRINT_STARTED)).toBe(false);
+@@ -41,17 +42,25 @@ describe("in-app / push defaults", () => {
+   const allTriggers = Object.values(NOTIFICATION_TRIGGERS);
+ 
+   it("only the opt-in triggers default off; every other trigger stays on", () => {
+     const off = allTriggers.filter((t) => !inAppDefaultFor(t));
+     expect(off).toEqual([...OPT_IN_TRIGGERS]);
+     expect(allTriggers.filter((t) => !pushDefaultFor(t))).toEqual([
+       ...OPT_IN_TRIGGERS,
+     ]);
+   });
+ 
++  it("waiting_on_you defaults: in-app, push and email on, sound off", () => {
++    expect(NOTIFICATION_TRIGGERS.WAITING_ON_YOU).toBe("waiting_on_you");
++    expect(inAppDefaultFor("waiting_on_you")).toBe(true);
++    expect(pushDefaultFor("waiting_on_you")).toBe(true);
++    expect(emailDefaultFor("waiting_on_you")).toBe(true);
++    expect(soundDefaultFor("waiting_on_you")).toBe(false);
++  });
++
+   it("task_created is opt-in, task_assigned is not", () => {
+     expect(inAppDefaultFor(NOTIFICATION_TRIGGERS.TASK_CREATED)).toBe(false);
+     expect(pushDefaultFor(NOTIFICATION_TRIGGERS.TASK_CREATED)).toBe(false);
+     expect(inAppDefaultFor(NOTIFICATION_TRIGGERS.TASK_ASSIGNED)).toBe(true);
+     expect(pushDefaultFor(NOTIFICATION_TRIGGERS.TASK_ASSIGNED)).toBe(true);
+   });
+ });
+diff --git a/lib/notifications/types.ts b/lib/notifications/types.ts
+index faaa8f8..cc8af89 100644
+--- a/lib/notifications/types.ts
++++ b/lib/notifications/types.ts
+@@ -23,20 +23,21 @@ export const NOTIFICATION_TRIGGERS = {
+   SPACE_REMOVED: "space_removed",
+   SPACE_ARCHIVED: "space_archived",
+   SPACE_RESTORED: "space_restored",
+   ROLE_CHANGED: "role_changed",
+   SPACE_PERMISSION_CHANGED: "space_permission_changed",
+   WORKSPACE_REMOVED: "workspace_removed",
+   SPRINT_STARTED: "sprint_started",
+   SPRINT_ENDING_SOON: "sprint_ending_soon",
+   SPRINT_CLOSED: "sprint_closed",
+   SPRINT_AUTO_CREATED: "sprint_auto_created",
++  WAITING_ON_YOU: "waiting_on_you",
+ } as const;
+ 
+ export type NotificationTriggerType =
+   (typeof NOTIFICATION_TRIGGERS)[keyof typeof NOTIFICATION_TRIGGERS];
+ 
+ /**
+  * Events that get an email by default: the ones that are *about you*.
+  * Everything else defaults to email OFF, so enabling email delivery never
+  * floods a workspace with mail for ambient activity (task created, status
+  * changed, …). Users can still switch any trigger on from notification settings.
+@@ -47,20 +48,21 @@ export type NotificationTriggerType =
+  * are unrelated to this.
+  */
+ export const EMAIL_DEFAULT_ENABLED_TRIGGERS = [
+   "mention_comment",
+   "mention_description",
+   "task_assigned",
+   "comment_reply",
+   "comment_resolved",
+   "due_date_today",
+   "task_overdue",
++  "waiting_on_you",
+ ] as const satisfies readonly NotificationTriggerType[];
+ 
+ const EMAIL_DEFAULT_ENABLED = new Set<string>(EMAIL_DEFAULT_ENABLED_TRIGGERS);
+ 
+ /** Whether `triggerType` should send email when the user has no stored preference. */
+ export function emailDefaultFor(triggerType: string): boolean {
+   return EMAIL_DEFAULT_ENABLED.has(triggerType);
+ }
+ 
+ /**

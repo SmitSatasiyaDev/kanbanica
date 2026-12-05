@@ -54,10 +54,9 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
           <span className="min-w-0 max-w-full truncate">{task.spaceName}</span>
           {task.status ? (
             <span
-              className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-medium text-xs"
+              className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-medium text-base-content text-xs"
               style={{
                 backgroundColor: `${task.status.color}18`,
-                color: task.status.color,
               }}
             >
               <span

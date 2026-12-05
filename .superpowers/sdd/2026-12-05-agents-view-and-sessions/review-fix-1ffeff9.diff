@@ -1,0 +1,470 @@
+1ffeff9 fix(agents): bound the agents overview and hide archived lists
+
+ lib/services/agents-overview.test.ts | 174 +++++++++++++++++++++++++++++------
+ lib/services/agents-overview.ts      |  68 ++++++++++----
+ 2 files changed, 199 insertions(+), 43 deletions(-)
+diff --git a/lib/services/agents-overview.test.ts b/lib/services/agents-overview.test.ts
+index 2ac3678..4276f81 100644
+--- a/lib/services/agents-overview.test.ts
++++ b/lib/services/agents-overview.test.ts
+@@ -1,23 +1,29 @@
++import type { SQL } from "drizzle-orm";
+ import { PgDialect } from "drizzle-orm/pg-core";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+-const h = vi.hoisted(() => ({ and: vi.fn(), inArray: vi.fn() }));
++const h = vi.hoisted(() => ({
++  and: vi.fn(),
++  inArray: vi.fn(),
++  lte: vi.fn(),
++}));
+ 
+ // Record the conditions the read model builds; the real builders still run.
+ // The shared db mock never evaluates WHERE, so the SQL guards (project scope,
+ // Trash, 30-minute window, 7-day window) are asserted on the rendered SQL.
+ vi.mock("drizzle-orm", async (orig) => {
+   const actual = await orig<typeof import("drizzle-orm")>();
+   h.and.mockImplementation(actual.and);
+   h.inArray.mockImplementation(actual.inArray);
+-  return { ...actual, and: h.and, inArray: h.inArray };
++  h.lte.mockImplementation(actual.lte);
++  return { ...actual, and: h.and, inArray: h.inArray, lte: h.lte };
+ });
+ vi.mock("@/lib/permissions", async () =>
+   (await import("@/test/authz-mock")).permissionsMock()
+ );
+ vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+ 
+ import { db } from "@/lib/db";
+ import { getAccessibleSpaceIds } from "@/lib/permissions";
+ import { getAgentsOverview } from "@/lib/services/agents-overview";
+ import { effectiveTaskSpaceId } from "@/lib/services/task-context";
+@@ -115,20 +121,21 @@ const owner = (
+   id,
+   name,
+   image,
+ });
+ 
+ beforeEach(() => {
+   authz.reset();
+   dbState.reset();
+   h.and.mockClear();
+   h.inArray.mockClear();
++  h.lte.mockClear();
+   authz.memberships = { "ws-1": "MEMBER" };
+   authz.spaces = { "sp-1": "ws-1", "sp-2": "ws-1", "sp-private": "ws-1" };
+   authz.perms = { "ws-1/sp-1": "view", "ws-1/sp-2": "edit" };
+ });
+ 
+ describe("getAgentsOverview: project access", () => {
+   it("returns only tasks in projects the viewer can access", async () => {
+     queue({});
+ 
+     await getAgentsOverview("viewer", "ws-1", NOW);
+@@ -166,20 +173,24 @@ describe("getAgentsOverview: project access", () => {
+ 
+     await getAgentsOverview("viewer", "ws-1", NOW);
+ 
+     const [working, assigned, done] = wheres();
+     for (const w of [working, assigned, done]) {
+       expect(w.sql).toContain('"task"."workspace_id" = $');
+       expect(w.params).toContain("ws-1");
+       expect(w.sql).toContain('"task"."deleted_at" is null');
+       expect(w.sql).toContain('"task"."is_archived" = $');
+       expect(w.params).toContain(false);
++      // Tasks in an archived list are hidden; a task with no list stays.
++      expect(w.sql).toContain(
++        '("list"."id" is null or "list"."is_archived" = $'
++      );
+     }
+     // Working and assigned skip closed tasks; done requires one.
+     for (const w of [working, assigned]) {
+       expect(w.sql).toContain('"list_status"."type" is null');
+       expect(w.sql).toContain('"list_status"."type" <> $');
+       expect(w.params).toContain("CLOSED");
+     }
+     expect(done.sql).toContain('"list_status"."type" = $');
+     expect(done.params).toContain("CLOSED");
+   });
+@@ -570,50 +581,161 @@ describe("getAgentsOverview: done", () => {
+ 
+     const res = await getAgentsOverview("viewer", "ws-1", NOW);
+ 
+     expect(res.done.map((d) => [d.taskId, d.agentId])).toEqual([
+       ["t1", "s-new"],
+       ["t2", "s-x"],
+     ]);
+   });
+ });
+ 
+-describe("getAgentsOverview: caps", () => {
+-  it("working and assigned are capped at 200, done at 100", async () => {
+-    queue({});
+-    const limits: number[] = [];
+-    vi.mocked(db.select).mockImplementation((() => {
+-      const rows = dbState.selectQueue.shift() ?? [];
+-      const chain: Record<string, unknown> = {};
+-      for (const m of [
+-        "from",
+-        "where",
+-        "orderBy",
+-        "leftJoin",
+-        "innerJoin",
+-        "groupBy",
+-      ]) {
+-        chain[m] = () => chain;
+-      }
+-      chain.limit = (n: number) => {
+-        limits.push(n);
++type Captured = {
++  joins: unknown[];
++  orderBy: unknown[];
++  limit: number | undefined;
++};
++
++// Replaces db.select with a chain that records each query's joins, order by
++// and limit (in call order) and still serves rows from the select queue.
++function captureSelects(): Captured[] {
++  const captured: Captured[] = [];
++  vi.mocked(db.select).mockImplementation((() => {
++    const rows = dbState.selectQueue.shift() ?? [];
++    const c: Captured = { joins: [], orderBy: [], limit: undefined };
++    captured.push(c);
++    const chain: Record<string, unknown> = {};
++    for (const m of ["from", "where", "groupBy"]) {
++      chain[m] = () => chain;
++    }
++    for (const m of ["leftJoin", "innerJoin"]) {
++      chain[m] = (table: unknown) => {
++        c.joins.push(table);
+         return chain;
+       };
+-      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+-      chain.then = (resolve: (v: unknown) => unknown) =>
+-        Promise.resolve(rows).then(resolve);
++    }
++    chain.orderBy = (...o: unknown[]) => {
++      c.orderBy = o;
+       return chain;
+-    }) as never);
++    };
++    chain.limit = (n: number) => {
++      c.limit = n;
++      return chain;
++    };
++    // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++    chain.then = (resolve: (v: unknown) => unknown) =>
++      Promise.resolve(rows).then(resolve);
++    return chain;
++  }) as never);
++  return captured;
++}
++
++const render = (x: unknown) => dialect.sqlToQuery(x as SQL);
++
++describe("getAgentsOverview: caps", () => {
++  it("working is capped at 200, done at 100, assigned scans 2000 assignee rows", async () => {
++    queue({});
++    const captured = captureSelects();
+ 
+     await getAgentsOverview("viewer", "ws-1", NOW);
+ 
+-    expect(limits).toEqual([200, 200, 100]);
++    expect(captured.map((c) => c.limit)).toEqual([200, 2000, 100]);
++  });
++
++  it("assigned orders the newest assignee rows first, then limits, before it dedupes", async () => {
++    queue({});
++    const captured = captureSelects();
++
++    await getAgentsOverview("viewer", "ws-1", NOW);
++
++    const orderBy = captured[1].orderBy.map((o) => render(o).sql);
++    expect(orderBy).toEqual([
++      '"task_agent_assignee"."created_at" desc',
++      '"task"."id" desc',
++    ]);
++    expect(captured[1].limit).toBe(2000);
++  });
++
++  it("assigned dedupes the scanned rows by task, newest first, down to 200", async () => {
++    const rows = Array.from({ length: 250 }, (_, i) => `t${i}`).flatMap(
++      (id) => [taskBits({ taskId: id }), taskBits({ taskId: id })]
++    );
++    queue({ tasks: rows, agents: [] });
++
++    await getAgentsOverview("viewer", "ws-1", NOW);
++
++    const call = h.inArray.mock.calls.find((c) =>
++      (c[1] as unknown[]).includes("t0")
++    );
++    const ids = call?.[1] as string[];
++    expect(ids).toHaveLength(200);
++    expect(ids[0]).toBe("t0");
++    expect(ids[199]).toBe("t199");
++  });
++});
++
++describe("getAgentsOverview: agents per assigned task", () => {
++  const MAX = 20;
++
++  it("keeps at most 20 agents per task, live agents first, in one window query", async () => {
++    queue({ tasks: [taskBits({ taskId: "t1" })], agents: [] });
++    const captured = captureSelects();
++
++    await getAgentsOverview("viewer", "ws-1", NOW);
++
++    // The agents select has no global limit; the cap is per task.
++    expect(captured[3].limit).toBeUndefined();
++    const ranked = captured[3].joins[0] as {
++      _: { sql: { getSQL(): SQL } };
++    };
++    const inner = render(ranked._.sql.getSQL());
++    expect(inner.sql).toContain(
++      'row_number() over (partition by "task_agent_assignee"."task_id" order by ("agent"."ended_at" is null) desc, "task_agent_assignee"."created_at" desc'
++    );
++    expect(inner.sql).toContain('"task_agent_assignee"."task_id" in (');
++    expect(inner.params).toContain("t1");
++    // The outer query keeps rows ranked 1..20 only.
++    const lte = h.lte.mock.calls.at(-1);
++    expect(lte?.[1]).toBe(MAX);
++  });
++
++  it("a task with more than 20 agents still shows its live agent and is working now", async () => {
++    // What the window query returns: 19 ended sessions and the live one (the
++    // rest of the task's agents are ranked out in SQL).
++    const ended = Array.from({ length: 19 }, (_, i) =>
++      assigneeRow({
++        agentId: `s-ended-${i}`,
++        agentOwnerUserId: "u-ended",
++        agentEndedAt: hoursAgo(2),
++      })
++    );
++    const live = assigneeRow({
++      agentId: "s-live",
++      agentOwnerUserId: "u-live",
++      workingSince: hoursAgo(1),
++      lastSeenAt: minutesAgo(2),
++    });
++    queue({
++      tasks: [taskBits({ taskId: "t1" })],
++      agents: [...ended, live],
++      owners: [owner("u-live", "Liv"), owner("u-ended", "Ed")],
++    });
++
++    const res = await getAgentsOverview("viewer", "ws-1", NOW);
++
++    expect(res.assigned).toHaveLength(1);
++    expect(res.assigned[0].agents).toHaveLength(20);
++    expect(res.assigned[0].agents.some((a) => a.agentId === "s-live")).toBe(
++      true
++    );
++    // lead and workingNow come from the kept rows
++    expect(res.assigned[0].ownerUserId).toBe("u-live");
++    expect(res.assigned[0].workingNow).toBe(true);
+   });
+ });
+ 
+ describe("getAgentsOverview: owners", () => {
+   it("groups: the viewer's own owner entry comes first with isMe", async () => {
+     queue({
+       working: [
+         workingRow({ taskId: "t1", agentOwnerUserId: "u-zed" }),
+         workingRow({ taskId: "t2", agentOwnerUserId: "viewer" }),
+       ],
+diff --git a/lib/services/agents-overview.ts b/lib/services/agents-overview.ts
+index 5c26041..56c2d11 100644
+--- a/lib/services/agents-overview.ts
++++ b/lib/services/agents-overview.ts
+@@ -1,25 +1,25 @@
+ import {
+   and,
+   asc,
+   desc,
+   eq,
+   gte,
+   inArray,
+   isNotNull,
+   isNull,
+-  max,
++  lte,
+   ne,
+   or,
+   sql,
+ } from "drizzle-orm";
+-import { alias } from "drizzle-orm/pg-core";
++import { alias, QueryBuilder } from "drizzle-orm/pg-core";
+ import {
+   activityLog,
+   agent,
+   list,
+   listStatus,
+   space,
+   task,
+   taskAgentAssignee,
+   user,
+ } from "@/db/schema";
+@@ -85,22 +85,25 @@ export type OverviewOwner = {
+   isMe: boolean;
+ };
+ 
+ export type AgentsOverview = {
+   owners: OverviewOwner[];
+   working: OverviewWorking[];
+   assigned: OverviewAssigned[];
+   done: OverviewDone[];
+ };
+ 
+-// Safety bound on the agent rows read for the (at most 200) assigned tasks.
+-const ASSIGNED_AGENT_ROWS_CAP = 2000;
++// How many of the newest assignee rows the assigned list reads before it
++// keeps each task once (at most AGENTS_OVERVIEW_CAP tasks).
++const ASSIGNED_ROWS_SCAN = 2000;
++// Agents shown per assigned task; the rest are ranked out in SQL.
++const MAX_AGENTS_PER_TASK = 20;
+ 
+ const parentAgent = alias(agent, "parent_agent");
+ 
+ const taskColumns = {
+   taskId: task.id,
+   seqNumber: task.seqNumber,
+   title: task.title,
+   spaceId: space.id,
+   spaceName: space.name,
+   statusName: listStatus.name,
+@@ -185,20 +188,22 @@ function toAgentRef(r: AgentRow, agentId: string, now: Date): OverviewAgentRef {
+ }
+ 
+ // The conditions every task read shares. `inArray` on the effective project
+ // covers tasks that have no list of their own (subtasks, sprint-created tasks).
+ function taskScope(workspaceId: string, spaceIds: string[]) {
+   return [
+     eq(task.workspaceId, workspaceId),
+     inArray(effectiveTaskSpaceId, spaceIds),
+     notDeleted(),
+     eq(task.isArchived, false),
++    // A task with no list stays; a task in an archived list is hidden.
++    or(isNull(list.id), eq(list.isArchived, false)),
+   ];
+ }
+ 
+ // A task with no status counts as open.
+ const statusNotClosed = () =>
+   or(isNull(listStatus.type), ne(listStatus.type, "CLOSED"));
+ 
+ export async function getAgentsOverview(
+   viewerUserId: string,
+   workspaceId: string,
+@@ -269,70 +274,99 @@ async function loadWorking(
+             ownerUserId: r.agentOwnerUserId,
+             since: r.workingSince.toISOString(),
+             lastSeenAt: (r.lastSeenAt ?? r.workingSince).toISOString(),
+             note: r.note,
+           },
+         ]
+       : []
+   );
+ }
+ 
+-// Open tasks with at least one agent assignee, latest assignment first.
++// Open tasks with at least one agent assignee, latest assignment first. Reads
++// the newest ASSIGNED_ROWS_SCAN assignee rows (index on workspace, created_at
++// desc), then keeps each task once, in order of first appearance.
+ async function loadAssignedTasks(
+   workspaceId: string,
+   spaceIds: string[]
+ ): Promise<TaskRow[]> {
+-  return await db
++  const rows = await db
+     .select(taskColumns)
+     .from(taskAgentAssignee)
+     .innerJoin(task, eq(task.id, taskAgentAssignee.taskId))
+     .leftJoin(list, eq(list.id, task.listId))
+     .innerJoin(space, eq(space.id, effectiveTaskSpaceId))
+     .leftJoin(listStatus, eq(listStatus.id, task.statusId))
+     .where(
+       and(
+         eq(taskAgentAssignee.workspaceId, workspaceId),
+         ...taskScope(workspaceId, spaceIds),
+         statusNotClosed()
+       )
+     )
+-    .groupBy(task.id, space.id, listStatus.id)
+-    .orderBy(desc(max(taskAgentAssignee.createdAt)))
+-    .limit(AGENTS_OVERVIEW_CAP);
++    .orderBy(desc(taskAgentAssignee.createdAt), desc(task.id))
++    .limit(ASSIGNED_ROWS_SCAN);
++
++  const seen = new Set<string>();
++  const tasks: TaskRow[] = [];
++  for (const r of rows) {
++    if (seen.has(r.taskId)) {
++      continue;
++    }
++    seen.add(r.taskId);
++    tasks.push(r);
++    if (tasks.length === AGENTS_OVERVIEW_CAP) {
++      break;
++    }
++  }
++  return tasks;
+ }
+ 
+ async function attachAgents(
+   tasks: TaskRow[],
+   now: Date
+ ): Promise<OverviewAssigned[]> {
+   if (tasks.length === 0) {
+     return [];
+   }
++  // Rank each task's assignee rows, live agents first then newest, so the
++  // per-task cap never drops a live agent and every task keeps a row.
++  const ranked = new QueryBuilder()
++    .select({
++      rowId: taskAgentAssignee.id,
++      rn: sql<number>`row_number() over (partition by ${taskAgentAssignee.taskId} order by (${agent.endedAt} is null) desc, ${taskAgentAssignee.createdAt} desc, ${taskAgentAssignee.id} desc)`.as(
++        "rn"
++      ),
++    })
++    .from(taskAgentAssignee)
++    .innerJoin(agent, eq(agent.id, taskAgentAssignee.agentId))
++    .where(
++      inArray(
++        taskAgentAssignee.taskId,
++        tasks.map((t) => t.taskId)
++      )
++    )
++    .as("ranked");
++
+   const rows = await db
+     .select({
+       taskId: taskAgentAssignee.taskId,
+       ...agentColumns,
+       agentOwnerUserId: agent.ownerUserId,
+       workingSince: taskAgentAssignee.workingSince,
+       lastSeenAt: taskAgentAssignee.lastSeenAt,
+     })
+     .from(taskAgentAssignee)
++    .innerJoin(ranked, eq(ranked.rowId, taskAgentAssignee.id))
+     .innerJoin(agent, eq(agent.id, taskAgentAssignee.agentId))
+     .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
+-    .where(
+-      inArray(
+-        taskAgentAssignee.taskId,
+-        tasks.map((t) => t.taskId)
+-      )
+-    )
+-    .orderBy(asc(taskAgentAssignee.createdAt), asc(taskAgentAssignee.id))
+-    .limit(ASSIGNED_AGENT_ROWS_CAP);
++    .where(lte(ranked.rn, MAX_AGENTS_PER_TASK))
++    .orderBy(asc(taskAgentAssignee.createdAt), asc(taskAgentAssignee.id));
+ 
+   const byTask = new Map<string, typeof rows>();
+   for (const r of rows) {
+     const bucket = byTask.get(r.taskId);
+     if (bucket) {
+       bucket.push(r);
+     } else {
+       byTask.set(r.taskId, [r]);
+     }
+   }

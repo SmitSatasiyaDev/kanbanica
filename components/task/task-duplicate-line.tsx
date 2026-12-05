@@ -2,11 +2,8 @@
 
 import { CopyIcon } from "@phosphor-icons/react";
 import Link from "next/link";
-import {
-  duplicateCue,
-  HIDDEN_DUPLICATE_TEXT,
-  type TaskLinksWithHiddenOriginal,
-} from "@/lib/task-duplicate-cue";
+import type { TaskLinksView } from "@/lib/services/task-link-service";
+import { duplicateCue, HIDDEN_DUPLICATE_TEXT } from "@/lib/task-duplicate-cue";
 import { cn } from "@/lib/utils";
 
 /**
@@ -20,7 +17,7 @@ export function TaskDuplicateLine({
   workspaceId,
   className,
 }: {
-  links: TaskLinksWithHiddenOriginal;
+  links: TaskLinksView;
   workspaceId: string;
   className?: string;
 }) {

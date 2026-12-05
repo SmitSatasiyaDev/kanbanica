@@ -27,6 +27,7 @@ vi.mock("@/lib/services/task-context", async (importOriginal) =>
 import { getSpaceActivity } from "@/app/actions/space-activity";
 import { getTaskActivity } from "@/app/actions/task";
 import { getWorkspaceOverview } from "@/app/actions/workspace-overview";
+import { canAccessSpace, requireViewAccess } from "@/lib/permissions";
 
 const meta = {
   from: "e1",
@@ -188,3 +189,78 @@ describe.each(readers)("$name hides epic titles", ({ run }) => {
     });
   });
 });
+
+// getAccessibleSpaceIds leaves out archived projects, so the viewer's own
+// project (here archived, and let through by the guard) is added to the shared
+// set the link redaction, the epic redaction and the search all read. Titles of
+// an epic and a link target in that project stay.
+describe.each(["getTaskActivity", "getSpaceActivity"] as const)(
+  "%s in the reader's own archived project",
+  (reader) => {
+    const epics = [
+      { id: "e1", seqNumber: 3, title: "Secret old" },
+      { id: "e2", seqNumber: 13, title: "Payments" },
+    ];
+    const linkMeta = {
+      targetTaskId: "t9",
+      target_title: "Same project task",
+      target_number: 5,
+    };
+
+    const run = async () => {
+      authz.archived = ["sp-1"];
+      vi.mocked(canAccessSpace).mockResolvedValue(true);
+      vi.mocked(requireViewAccess).mockResolvedValue(null);
+      const link = { ...linkRow, meta: linkMeta };
+      // The link target lookup runs before the epic lookup.
+      const located = [{ id: "t9", spaceId: "sp-1" }];
+      if (reader === "getTaskActivity") {
+        authz.resolveTaskContext.mockResolvedValue(
+          taskCtx({ taskId: "t1", workspaceId: "ws-1", spaceId: "sp-1" })
+        );
+        dbState.selectQueue = [
+          [
+            { ...base, userId: "u1", ...user, taskId: "t1" },
+            { ...link, userId: "u1", ...user, taskId: "t1" },
+          ],
+          located,
+          epics,
+        ];
+        const res = await getTaskActivity("ws-1", "sp-1", "t1");
+        return (res as unknown as { logs: Record<string, unknown>[] }).logs;
+      }
+      const shape = {
+        taskId: "t1",
+        taskTitle: "Fix",
+        taskSeq: 7,
+        listId: "l1",
+        listName: "Backlog",
+        ...actor,
+      };
+      dbState.selectQueue = [
+        [
+          { ...base, ...shape },
+          { ...link, ...shape },
+        ],
+        located,
+        epics,
+      ];
+      const res = await getSpaceActivity("ws-1", "sp-1");
+      return (res as unknown as { entries: Record<string, unknown>[] }).entries;
+    };
+
+    it("keeps the epic titles", async () => {
+      const rows = await run();
+      expect(rows.find((r) => r.eventType === "epic_changed")?.meta).toEqual(
+        meta
+      );
+    });
+
+    it("keeps the title of a link target in the same project", async () => {
+      const rows = await run();
+      expect(rows.find((r) => r.eventType === "link_added")?.meta).toEqual(
+        linkMeta
+      );
+    });
+  }
+);

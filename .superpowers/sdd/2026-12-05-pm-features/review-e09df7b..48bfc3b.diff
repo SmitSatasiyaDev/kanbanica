@@ -1,0 +1,669 @@
+# Review package: e09df7b..48bfc3b
+
+## Commits
+48bfc3b fix(statuses): task 9 review round 1
+
+## Files changed
+ .../sdd/2026-12-05-pm-features/task-9-report.md    | 13 ++++
+ app/actions/workspace-overview.ts                  |  3 +-
+ components/list/create-list-modal.tsx              | 49 ++++++------
+ components/list/list-statuses-settings.tsx         |  8 +-
+ components/workspace/create-space-modal.tsx        |  2 -
+ lib/list-order.test.ts                             | 19 +++++
+ lib/list-order.ts                                  | 10 +++
+ lib/services/status-service.ts                     |  3 +-
+ lib/status-copy-sources.test.ts                    | 90 ++++++++++++++++++++++
+ lib/status-copy-sources.ts                         |  3 +-
+ lib/status-role-options.test.ts                    | 41 +++++++++-
+ lib/status-role-options.ts                         | 30 +++++++-
+ 12 files changed, 233 insertions(+), 38 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features/task-9-report.md b/.superpowers/sdd/2026-12-05-pm-features/task-9-report.md
+index 61a0f0a..97014e0 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features/task-9-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features/task-9-report.md
+@@ -69,13 +69,26 @@ export function shownRole(picked: StatusRole | null | undefined, saved: StatusRo
+ export function roleToSend(picked: StatusRole | null | undefined, type: StatusType): { role?: StatusRole | null };
+ 
+ // @/lib/status-copy-sources (server)
+ export function loadStatusCopySources(userId: string, workspaceId: string): Promise<{ id; name; logoEmoji; firstListName }[]>;
+ 
+ // CreateListModal gains: copySources?: CopyStatusSource[]
+ // EmptySpace gains: copySources: CopyStatusSource[]
+ // ManageStatusesDialog / ListStatusesSettings: Status gains role: StatusRole | null
+ ```
+ 
++## Fix round 1
++
++Review minors, all fixed on top of e09df7b.
++
++1. **Stale role pick after a type round trip.** `shownRole` now keeps an explicit None, shows a pick that fits the type, and otherwise falls back to the saved role when it fits (None only when nothing fits). New pure helper `roleClearsOnSave(picked, saved, type)` (true only when the save leaves the role out and the saved role does not fit); `EditRow` uses it for the hint instead of its own expression. Tests added, including the exact sequence (saved `done` on CLOSED, type to OPEN, pick Backlog, type back to CLOSED: shows Done, no hint, the save carries no role, so the server keeps `done`). RED first: the fallback test and four `roleClearsOnSave` tests failed against the old file.
++2. **List dialog color dots.** The palette is now `{ hex, name }` (Gray, Red, Orange, Yellow, Green, Teal, Blue, Violet, Pink, Rose); `aria-label` reads "Color: Blue". The selected state is classes (`scale-110 border-base-content`, as in the project dialog) instead of inline `boxShadow`; the focus style is `focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100`. Rendered at 1440 dark: Tab onto a dot gives a 1px offset plus a 2px `base-content` ring (`:focus-visible` true), the selected dot shows the border and `aria-pressed` true on exactly one dot, a mouse click shows no ring.
++3. **First list per project.** New `lib/list-order.ts` (`firstListOrder()`: order index, creation time, id) used by `statusSeedsFromProject`, `loadStatusCopySources` and `app/actions/workspace-overview.ts`, so the three readers cannot drift. `lib/list-order.test.ts` renders the order with the Postgres dialect; `lib/status-copy-sources.test.ts` pins that the loader passes exactly that order to its list query, takes the first list per project, keeps project order, drops projects with no list, and runs no query when the user can open no project. The sidebar `spaceListMap` in the layout orders by order index and creation time only (no id tie-break) and is left alone. RED first: both new files failed to load without the helper.
++4. **`create-space-modal.tsx`:** removed the unused `export type { CopyStatusSource }` (nothing imports it from the modal).
++
++Verification (Docker `node:26-bookworm-slim`, own `node_modules` volume, removed afterwards; the remote host was not used): `pnpm typecheck` no errors; `pnpm lint:tokens` clean; `pnpm test` `Test Files 193 passed (193)`, `Tests 3217 passed (3217)`. Biome on the new files shows only `useImportsFirst` in the two tests that put `vi.mock` before imports (the repo's pattern). The throwaway stack (`kanbanica-pm9`, port 3962) was rebuilt for the dot check and torn down with `down -v`.
++
++Not re-rendered: the Edit-row round-trip sequence in the browser (covered by the unit test of the three helpers the row calls).
++
+ ## Worth remembering (project map)
+ 
+ Suggested line: "The Statuses field of the create project and create list dialogs is `components/common/status-choice-field.tsx` (values and the action input in `lib/status-choice.ts`); copy sources come from the sidebar's `spaces` (`workspace-shell.tsx`) or, on the empty-project page, from `lib/status-copy-sources.ts`. Role rules for the status settings form are in `lib/status-role-options.ts`."
+diff --git a/app/actions/workspace-overview.ts b/app/actions/workspace-overview.ts
+index 44b90b2..74ae8ba 100644
+--- a/app/actions/workspace-overview.ts
++++ b/app/actions/workspace-overview.ts
+@@ -18,20 +18,21 @@ import {
+   taskSprint,
+   user,
+   workspaceMember,
+   workspaceOverviewSnapshot,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { authorDisplay, normalizeAgentFields } from "@/lib/author";
+ import type { DashboardCategory } from "@/lib/dashboard-category";
+ import { db } from "@/lib/db";
+ import { addDays, daysBetween, todayInTz } from "@/lib/due-date";
++import { firstListOrder } from "@/lib/list-order";
+ import { getAccessibleSpaceIds } from "@/lib/permissions";
+ import type { Priority } from "@/lib/priority-config";
+ import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { getUserTimezone } from "@/lib/user-timezone";
+ 
+ // The named agent a session ran under, for "via <agent>" in Recent Activity.
+ const parentAgent = alias(agent, "parent_agent");
+ 
+ // Analytics-only classification, independent of `listStatus.type` (which
+@@ -325,21 +326,21 @@ async function buildWorkspaceOverview(
+     // "copy statuses from" reads (see statusSeedsFromProject).
+     db
+       .select({ spaceId: list.spaceId, name: list.name })
+       .from(list)
+       .where(
+         and(
+           inArray(list.spaceId, accessibleSpaceIds),
+           eq(list.isArchived, false)
+         )
+       )
+-      .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id)),
++      .orderBy(...firstListOrder()),
+   ]);
+ 
+   const firstListNameBySpace = new Map<string, string>();
+   for (const l of listRows) {
+     if (!firstListNameBySpace.has(l.spaceId)) {
+       firstListNameBySpace.set(l.spaceId, l.name);
+     }
+   }
+ 
+   const spaceNameById = new Map(spaceRows.map((s) => [s.id, s.name]));
+diff --git a/components/list/create-list-modal.tsx b/components/list/create-list-modal.tsx
+index 2430413..92babb2 100644
+--- a/components/list/create-list-modal.tsx
++++ b/components/list/create-list-modal.tsx
+@@ -9,60 +9,62 @@ import { Button } from "@/components/ui/button";
+ import {
+   Dialog,
+   DialogContent,
+   DialogFooter,
+   DialogHeader,
+   DialogTitle,
+ } from "@/components/ui/dialog";
+ import { Input } from "@/components/ui/input";
+ import { Label } from "@/components/ui/label";
+ import { STATUS_CHOICE_DEFAULT, statusChoiceInput } from "@/lib/status-choice";
++import { cn } from "@/lib/utils";
+ 
+ const COLOR_PALETTE = [
+-  "#6B7280",
+-  "#EF4444",
+-  "#F97316",
+-  "#EAB308",
+-  "#22C55E",
+-  "#14B8A6",
+-  "#3B82F6",
+-  "#8B5CF6",
+-  "#EC4899",
+-  "#F43F5E",
++  { hex: "#6B7280", name: "Gray" },
++  { hex: "#EF4444", name: "Red" },
++  { hex: "#F97316", name: "Orange" },
++  { hex: "#EAB308", name: "Yellow" },
++  { hex: "#22C55E", name: "Green" },
++  { hex: "#14B8A6", name: "Teal" },
++  { hex: "#3B82F6", name: "Blue" },
++  { hex: "#8B5CF6", name: "Violet" },
++  { hex: "#EC4899", name: "Pink" },
++  { hex: "#F43F5E", name: "Rose" },
+ ];
++const DEFAULT_COLOR = COLOR_PALETTE[5].hex;
+ 
+ interface CreateListModalProps {
+   /** Projects whose statuses can be copied, next to the two templates. */
+   copySources?: CopyStatusSource[];
+   onOpenChange: (open: boolean) => void;
+   open: boolean;
+   spaceId: string;
+   workspaceId: string;
+ }
+ 
+ export function CreateListModal({
+   copySources = [],
+   open,
+   onOpenChange,
+   workspaceId,
+   spaceId,
+ }: CreateListModalProps) {
+   const router = useRouter();
+   const [name, setName] = React.useState("");
+-  const [color, setColor] = React.useState(COLOR_PALETTE[5]);
++  const [color, setColor] = React.useState(DEFAULT_COLOR);
+   const [statusChoice, setStatusChoice] = React.useState(STATUS_CHOICE_DEFAULT);
+   const [loading, setLoading] = React.useState(false);
+   const [error, setError] = React.useState("");
+ 
+   function reset() {
+     setName("");
+-    setColor(COLOR_PALETTE[5]);
++    setColor(DEFAULT_COLOR);
+     setStatusChoice(STATUS_CHOICE_DEFAULT);
+     setError("");
+   }
+ 
+   function handleOpenChange(val: boolean) {
+     if (!val) {
+       reset();
+     }
+     onOpenChange(val);
+   }
+@@ -114,32 +116,31 @@ export function CreateListModal({
+               placeholder="e.g. Backlog, Sprint 1, Bug Reports"
+               value={name}
+             />
+           </div>
+ 
+           <div className="space-y-1.5">
+             <Label>Color</Label>
+             <div className="flex flex-wrap gap-1.5">
+               {COLOR_PALETTE.map((c) => (
+                 <button
+-                  aria-label={`Color ${c}`}
+-                  aria-pressed={color === c}
+-                  className="h-6 w-6 rounded-full transition-all focus-visible:outline-2 focus-visible:outline-base-content focus-visible:outline-offset-2"
+-                  key={c}
+-                  onClick={() => setColor(c)}
+-                  style={{
+-                    backgroundColor: c,
+-                    boxShadow:
+-                      color === c
+-                        ? `0 0 0 2px white, 0 0 0 4px ${c}`
+-                        : undefined,
+-                  }}
++                  aria-label={`Color: ${c.name}`}
++                  aria-pressed={color === c.hex}
++                  className={cn(
++                    "h-6 w-6 rounded-full border-2 transition-transform outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
++                    color === c.hex
++                      ? "scale-110 border-base-content"
++                      : "border-transparent"
++                  )}
++                  key={c.hex}
++                  onClick={() => setColor(c.hex)}
++                  style={{ backgroundColor: c.hex }}
+                   type="button"
+                 />
+               ))}
+             </div>
+           </div>
+ 
+           <StatusChoiceField
+             copySources={copySources}
+             id="list-statuses"
+             onValueChange={setStatusChoice}
+diff --git a/components/list/list-statuses-settings.tsx b/components/list/list-statuses-settings.tsx
+index 27c20b1..19630d7 100644
+--- a/components/list/list-statuses-settings.tsx
++++ b/components/list/list-statuses-settings.tsx
+@@ -49,20 +49,21 @@ import {
+   SelectItem,
+   SelectTrigger,
+   SelectValue,
+ } from "@/components/ui/select";
+ import {
+   DASHBOARD_CATEGORY_OPTIONS,
+   type DashboardCategory,
+ } from "@/lib/dashboard-category";
+ import {
+   NO_ROLE_VALUE,
++  roleClearsOnSave,
+   roleFromValue,
+   roleOptionsForType,
+   roleToSend,
+   roleValue,
+   shownRole,
+ } from "@/lib/status-role-options";
+ import type { StatusRole } from "@/lib/status-templates";
+ import { STATUS_ROLE_LABELS } from "@/lib/status-templates";
+ import { cn } from "@/lib/utils";
+ 
+@@ -322,24 +323,23 @@ function EditRow({
+     React.useState<DashboardCategory>(status.dashboardCategory);
+   // undefined until the user touches the Role select; see lib/status-role-options.
+   const [pickedRole, setPickedRole] = React.useState<
+     StatusRole | null | undefined
+   >(undefined);
+   const [colorOpen, setColorOpen] = React.useState(false);
+   const [loading, setLoading] = React.useState(false);
+   const [error, setError] = React.useState("");
+ 
+   const role = shownRole(pickedRole, status.role, type);
+-  // A role is set but does not fit the type being edited: the server clears it.
+-  const roleWillClear =
+-    (pickedRole === undefined ? status.role : pickedRole) !== null &&
+-    role === null;
++  // The save leaves the role out and the saved role does not fit the type
++  // being edited: the server clears it.
++  const roleWillClear = roleClearsOnSave(pickedRole, status.role, type);
+ 
+   async function save() {
+     if (!name.trim()) {
+       setError("Name required");
+       return;
+     }
+     setLoading(true);
+     const res = await updateListStatus(
+       workspaceId,
+       spaceId,
+diff --git a/components/workspace/create-space-modal.tsx b/components/workspace/create-space-modal.tsx
+index 7e2a09d..b5b8093 100644
+--- a/components/workspace/create-space-modal.tsx
++++ b/components/workspace/create-space-modal.tsx
+@@ -26,22 +26,20 @@ const COLORS = [
+   "#F59E0B",
+   "#22C55E",
+   "#14B8A6",
+   "#3B82F6",
+   "#8B5CF6",
+   "#EC4899",
+   "#6B7280",
+   "#0EA5E9",
+ ];
+ 
+-export type { CopyStatusSource };
+-
+ interface CreateSpaceModalProps {
+   /** Projects whose statuses can be copied, next to the two templates. */
+   copySources?: CopyStatusSource[];
+   onOpenChange: (open: boolean) => void;
+   open: boolean;
+   workspaceId: string;
+ }
+ 
+ export function CreateSpaceModal({
+   copySources = [],
+diff --git a/lib/list-order.test.ts b/lib/list-order.test.ts
+new file mode 100644
+index 0000000..a0c480e
+--- /dev/null
++++ b/lib/list-order.test.ts
+@@ -0,0 +1,19 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { describe, expect, it } from "vitest";
++import { firstListOrder } from "@/lib/list-order";
++
++const dialect = new PgDialect();
++
++describe("firstListOrder", () => {
++  // The first list of a project is the one "copy statuses from" reads
++  // (statusSeedsFromProject), so every reader of "first list per project"
++  // must share this order.
++  it("orders by order index, then creation time, then id", () => {
++    const rendered = firstListOrder().map((o) => dialect.sqlToQuery(o).sql);
++    expect(rendered).toEqual([
++      '"list"."order_index" asc',
++      '"list"."created_at" asc',
++      '"list"."id" asc',
++    ]);
++  });
++});
+diff --git a/lib/list-order.ts b/lib/list-order.ts
+new file mode 100644
+index 0000000..c7e7913
+--- /dev/null
++++ b/lib/list-order.ts
+@@ -0,0 +1,10 @@
++import { asc } from "drizzle-orm";
++import { list } from "@/db/schema";
++
++// The order that makes the first row per project its first list: the one
++// "copy statuses from" reads (`statusSeedsFromProject`). Every reader of "the
++// first list of a project" uses this, so the copy source shown in a dialog is
++// the list that is copied. A function, so the columns are read when called.
++export function firstListOrder() {
++  return [asc(list.orderIndex), asc(list.createdAt), asc(list.id)];
++}
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+index c6ba170..ca2916c 100644
+--- a/lib/services/status-service.ts
++++ b/lib/services/status-service.ts
+@@ -1,14 +1,15 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, asc, count, eq, isNotNull, ne, or, sql } from "drizzle-orm";
+ import { list, listStatus, space, task } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { firstListOrder } from "@/lib/list-order";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR } from "@/lib/services/actor";
+ import { actorCanAccessSpace } from "@/lib/services/actor-access";
+ import {
+   resolveListContext,
+   resolveStatusContext,
+ } from "@/lib/services/resource-context";
+ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ import { normalizeHexColor } from "@/lib/status-color";
+@@ -332,21 +333,21 @@ export async function statusSeedsFromProject(
+   sourceProjectId: string
+ ): Promise<{ ok: true; seeds: StatusSeed[] } | StatusServiceError> {
+   if (!(await actorCanAccessSpace(actor, workspaceId, sourceProjectId))) {
+     return { error: COPY_SOURCE_NOT_FOUND };
+   }
+ 
+   const [source] = await db
+     .select({ id: list.id })
+     .from(list)
+     .where(and(eq(list.spaceId, sourceProjectId), eq(list.isArchived, false)))
+-    .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id))
++    .orderBy(...firstListOrder())
+     .limit(1);
+   if (!source) {
+     return { error: COPY_SOURCE_NO_LIST };
+   }
+ 
+   const rows = await db
+     .select({
+       name: listStatus.name,
+       color: listStatus.color,
+       type: listStatus.type,
+diff --git a/lib/status-copy-sources.test.ts b/lib/status-copy-sources.test.ts
+new file mode 100644
+index 0000000..ef9deae
+--- /dev/null
++++ b/lib/status-copy-sources.test.ts
+@@ -0,0 +1,90 @@
++import type { SQL } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  spaceRows: [] as unknown[],
++  listRows: [] as unknown[],
++  listOrderBy: [] as SQL[][],
++  accessible: [] as string[],
++}));
++
++vi.mock("@/lib/permissions", () => ({
++  getAccessibleSpaceIds: vi.fn(async () => h.accessible),
++}));
++vi.mock("@/lib/db", () => ({
++  db: {
++    // The loader runs two selects: projects, then lists. The list select is
++    // the only one that selects `spaceId`.
++    select: (fields: Record<string, unknown>) => ({
++      from: () => ({
++        where: () => ({
++          orderBy: (...order: SQL[]) => {
++            if ("spaceId" in fields) {
++              h.listOrderBy.push(order);
++              return Promise.resolve(h.listRows);
++            }
++            return Promise.resolve(h.spaceRows);
++          },
++        }),
++      }),
++    }),
++  },
++}));
++
++import { firstListOrder } from "@/lib/list-order";
++import { loadStatusCopySources } from "@/lib/status-copy-sources";
++
++const dialect = new PgDialect();
++const render = (order: SQL[]) => order.map((o) => dialect.sqlToQuery(o).sql);
++
++beforeEach(() => {
++  h.spaceRows = [];
++  h.listRows = [];
++  h.listOrderBy = [];
++  h.accessible = ["sp-1", "sp-2", "sp-3"];
++});
++
++describe("loadStatusCopySources", () => {
++  it("reads each project's lists in the order statusSeedsFromProject copies from", async () => {
++    await loadStatusCopySources("user-1", "ws-1");
++    expect(h.listOrderBy).toHaveLength(1);
++    expect(render(h.listOrderBy[0])).toEqual(render(firstListOrder()));
++  });
++
++  it("takes the first list per project, keeps project order and drops projects with no list", async () => {
++    h.spaceRows = [
++      { id: "sp-1", name: "Alpha", logoEmoji: null },
++      { id: "sp-2", name: "Beta", logoEmoji: "🚀" },
++      { id: "sp-3", name: "Gamma", logoEmoji: null },
++    ];
++    h.listRows = [
++      { spaceId: "sp-2", name: "Beta board" },
++      { spaceId: "sp-1", name: "Alpha first" },
++      { spaceId: "sp-1", name: "Alpha second" },
++    ];
++
++    const sources = await loadStatusCopySources("user-1", "ws-1");
++
++    expect(sources).toEqual([
++      {
++        id: "sp-1",
++        name: "Alpha",
++        logoEmoji: null,
++        firstListName: "Alpha first",
++      },
++      {
++        id: "sp-2",
++        name: "Beta",
++        logoEmoji: "🚀",
++        firstListName: "Beta board",
++      },
++    ]);
++  });
++
++  it("returns nothing, and runs no query, when the user can open no project", async () => {
++    h.accessible = [];
++    expect(await loadStatusCopySources("user-1", "ws-1")).toEqual([]);
++    expect(h.listOrderBy).toHaveLength(0);
++  });
++});
+diff --git a/lib/status-copy-sources.ts b/lib/status-copy-sources.ts
+index 9a44335..3409e0d 100644
+--- a/lib/status-copy-sources.ts
++++ b/lib/status-copy-sources.ts
+@@ -1,13 +1,14 @@
+ import { and, asc, eq, inArray } from "drizzle-orm";
+ import { list, space } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { firstListOrder } from "@/lib/list-order";
+ import { getAccessibleSpaceIds } from "@/lib/permissions";
+ 
+ export type StatusCopySource = {
+   id: string;
+   name: string;
+   logoEmoji: string | null;
+   firstListName: string;
+ };
+ 
+ // The projects the user can open that have a list, for the "Copy from"
+@@ -30,21 +31,21 @@ export async function loadStatusCopySources(
+         name: space.name,
+         logoEmoji: space.logoEmoji,
+       })
+       .from(space)
+       .where(and(inArray(space.id, spaceIds), eq(space.isArchived, false)))
+       .orderBy(asc(space.orderIndex), asc(space.createdAt)),
+     db
+       .select({ spaceId: list.spaceId, name: list.name })
+       .from(list)
+       .where(and(inArray(list.spaceId, spaceIds), eq(list.isArchived, false)))
+-      .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id)),
++      .orderBy(...firstListOrder()),
+   ]);
+ 
+   const firstListBySpace = new Map<string, string>();
+   for (const l of lists) {
+     if (!firstListBySpace.has(l.spaceId)) {
+       firstListBySpace.set(l.spaceId, l.name);
+     }
+   }
+ 
+   return spaces.flatMap((s) => {
+diff --git a/lib/status-role-options.test.ts b/lib/status-role-options.test.ts
+index 1c5185e..92e826b 100644
+--- a/lib/status-role-options.test.ts
++++ b/lib/status-role-options.test.ts
+@@ -1,13 +1,14 @@
+ import { describe, expect, it } from "vitest";
+ import {
+   NO_ROLE_VALUE,
++  roleClearsOnSave,
+   roleFromValue,
+   roleOptionsForType,
+   roleToSend,
+   roleValue,
+   shownRole,
+ } from "@/lib/status-role-options";
+ 
+ describe("status role options", () => {
+   it("lists only the roles that fit the type, in role order", () => {
+     expect(roleOptionsForType("OPEN")).toEqual(["backlog", "todo", "on_hold"]);
+@@ -34,23 +35,61 @@ describe("status role options", () => {
+ 
+     it("shows None when the loaded role does not fit the edited type", () => {
+       expect(shownRole(undefined, "todo", "ACTIVE")).toBeNull();
+     });
+ 
+     it("shows the picked role over the loaded one", () => {
+       expect(shownRole("backlog", "todo", "OPEN")).toBe("backlog");
+       expect(shownRole(null, "todo", "OPEN")).toBeNull();
+     });
+ 
+-    it("shows None for a picked role that no longer fits", () => {
++    it("shows None for a picked role that no longer fits and no saved role", () => {
+       expect(shownRole("backlog", null, "CLOSED")).toBeNull();
+     });
++
++    it("falls back to the saved role when a stale pick no longer fits but the saved role does", () => {
++      expect(shownRole("backlog", "done", "CLOSED")).toBe("done");
++    });
++
++    it("shows None when neither the pick nor the saved role fits", () => {
++      expect(shownRole("backlog", "todo", "CLOSED")).toBeNull();
++    });
++  });
++
++  describe("roleClearsOnSave", () => {
++    it("is true when the untouched saved role does not fit the edited type", () => {
++      expect(roleClearsOnSave(undefined, "todo", "ACTIVE")).toBe(true);
++    });
++
++    it("is false when the saved role fits, or there is none", () => {
++      expect(roleClearsOnSave(undefined, "todo", "OPEN")).toBe(false);
++      expect(roleClearsOnSave(undefined, null, "ACTIVE")).toBe(false);
++    });
++
++    it("is false after an explicit None or a pick that fits", () => {
++      expect(roleClearsOnSave(null, "todo", "ACTIVE")).toBe(false);
++      expect(roleClearsOnSave("blocked", "todo", "ACTIVE")).toBe(false);
++    });
++
++    it("is true when a stale pick is ignored and the saved role does not fit", () => {
++      expect(roleClearsOnSave("backlog", "todo", "CLOSED")).toBe(true);
++    });
++  });
++
++  // Saved role done on a CLOSED status; the user changes the type to OPEN,
++  // picks Backlog, then changes the type back to CLOSED.
++  it("keeps the saved role, with no clear hint and no role in the save, after a type round trip", () => {
++    const saved = "done" as const;
++    const picked = "backlog" as const;
++    expect(shownRole(picked, saved, "CLOSED")).toBe("done");
++    expect(roleClearsOnSave(picked, saved, "CLOSED")).toBe(false);
++    expect("role" in roleToSend(picked, "CLOSED")).toBe(false);
+   });
+ 
+   describe("roleToSend", () => {
+     it("omits the role until the user picks one, so a type change clears it on the server", () => {
+       expect("role" in roleToSend(undefined, "ACTIVE")).toBe(false);
+     });
+ 
+     it("sends an explicit None", () => {
+       expect(roleToSend(null, "OPEN")).toEqual({ role: null });
+     });
+diff --git a/lib/status-role-options.ts b/lib/status-role-options.ts
+index ad760b3..cc6f170 100644
+--- a/lib/status-role-options.ts
++++ b/lib/status-role-options.ts
+@@ -21,29 +21,51 @@ export function roleOptionsForType(type: StatusType): StatusRole[] {
+ export function roleValue(role: StatusRole | null): string {
+   return role ?? NO_ROLE_VALUE;
+ }
+ 
+ export function roleFromValue(value: string): StatusRole | null {
+   return (STATUS_ROLES as readonly string[]).includes(value)
+     ? (value as StatusRole)
+     : null;
+ }
+ 
+-// The role the select shows for the type being edited: the user's pick, else
+-// the saved role, and None when that role does not fit the type.
++// The role the select shows for the type being edited. An explicit None stays
++// None. A pick that fits the type wins. Otherwise (no pick, or a pick the type
++// has moved away from) the saved role, when it fits: the save leaves the role
++// out in that case, so the server keeps it. None when nothing fits.
+ export function shownRole(
+   picked: StatusRole | null | undefined,
+   saved: StatusRole | null,
+   type: StatusType
+ ): StatusRole | null {
+-  const role = picked === undefined ? saved : picked;
+-  return role && roleFitsType(role, type) ? role : null;
++  if (picked === null) {
++    return null;
++  }
++  if (picked !== undefined && roleFitsType(picked, type)) {
++    return picked;
++  }
++  return saved && roleFitsType(saved, type) ? saved : null;
++}
++
++// True when saving will clear the saved role: the save leaves the role out
++// (no pick, or a pick that no longer fits) and the saved role does not fit
++// the type, so the server sets it to None (`roleCleared`). An explicit None
++// or a pick that fits is the user's own choice and clears nothing.
++export function roleClearsOnSave(
++  picked: StatusRole | null | undefined,
++  saved: StatusRole | null,
++  type: StatusType
++): boolean {
++  if (picked === null || (picked !== undefined && roleFitsType(picked, type))) {
++    return false;
++  }
++  return saved !== null && !roleFitsType(saved, type);
+ }
+ 
+ // The role field of the save call. Left out until the user picks one, so the
+ // server decides: it keeps a role that fits the new type and clears one that
+ // does not (`roleCleared`). A pick that stopped fitting is left out for the
+ // same reason.
+ export function roleToSend(
+   picked: StatusRole | null | undefined,
+   type: StatusType
+ ): { role?: StatusRole | null } {
