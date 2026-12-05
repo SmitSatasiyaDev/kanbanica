@@ -49,7 +49,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { duplicateList } from "@/app/actions/list";
-import { listStatus } from "@/db/schema";
+import { listStatus, task } from "@/db/schema";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { authz, listRow } from "@/test/authz-mock";
 
@@ -75,6 +75,7 @@ const mkTask = (id: string, over: Record<string, unknown> = {}) => ({
   description: null,
   priority: "NONE",
   reporterId: "u1",
+  reporterAgentId: null,
   dueDateStart: null,
   dueDateEnd: null,
   orderIndex: 1000,
@@ -231,6 +232,22 @@ describe("duplicateList — task limit", () => {
         orderIndex: 3000,
       },
     ]);
+  });
+
+  it("duplicateList copies reporterAgentId", async () => {
+    seed([
+      mkTask("a", { reporterAgentId: "ag-1" }),
+      mkTask("b", { parentTaskId: "a", reporterAgentId: "ag-2" }),
+      mkTask("c"),
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const taskInsert = h.inserts.find((i) => i.table === task);
+    const rows = taskInsert?.values as Record<string, unknown>[];
+    expect(
+      Object.fromEntries(rows.map((r) => [r.title, r.reporterAgentId]))
+    ).toEqual({ a: "ag-1", b: "ag-2", c: null });
   });
 
   it("a list from another workspace is rejected before any gate", async () => {

@@ -12,8 +12,9 @@ import {
 } from "drizzle-orm";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { notification, user, workspace } from "@/db/schema";
+import { agent, notification, user, workspace } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { authorTypeOf, normalizeAgentFields } from "@/lib/author";
 import { db } from "@/lib/db";
 import {
   EVENT_TRIGGERS,
@@ -131,11 +132,15 @@ export async function GET(req: NextRequest) {
           createdAt: notification.createdAt,
           actorName: user.name,
           actorImage: user.image,
+          actorAgentId: notification.actorAgentId,
+          actorAgentName: agent.name,
+          actorAgentImage: agent.image,
           workspaceName: workspace.name,
           workspaceIcon: workspace.logoEmoji,
         })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
+        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...conditions))
         .orderBy(desc(notification.createdAt))
@@ -160,5 +165,27 @@ export async function GET(req: NextRequest) {
   const unreadCount = unreadCountResult[0]?.count ?? 0;
   const totalCount = totalCountResult[0]?.count ?? 0;
 
-  return NextResponse.json({ notifications, unreadCount, totalCount, page });
+  // actorId / actorName stay the owner's; the agent fields say which agent
+  // acted for them. A deleted agent reads "Deleted agent".
+  const items = notifications.map((n) => {
+    const a = normalizeAgentFields({
+      agentId: n.actorAgentId,
+      agentName: n.actorAgentName,
+      agentImage: n.actorAgentImage,
+    });
+    return {
+      ...n,
+      actorType: authorTypeOf(a.agentId),
+      actorAgentId: a.agentId,
+      actorAgentName: a.agentName,
+      actorAgentImage: a.agentImage,
+    };
+  });
+
+  return NextResponse.json({
+    notifications: items,
+    unreadCount,
+    totalCount,
+    page,
+  });
 }

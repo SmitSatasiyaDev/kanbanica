@@ -380,6 +380,7 @@ export async function duplicateList(
         description: opts.copyDescriptions ? t.description : null,
         priority: opts.copyPriorities ? t.priority : ("NONE" as const),
         reporterId: t.reporterId,
+        reporterAgentId: t.reporterAgentId,
         dueDateStart: opts.copyDueDates ? t.dueDateStart : null,
         dueDateEnd: opts.copyDueDates ? t.dueDateEnd : null,
         orderIndex: t.orderIndex,

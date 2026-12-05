@@ -7,6 +7,7 @@ import { unstable_cache } from "next/cache";
 import { headers } from "next/headers";
 import {
   activityLog,
+  agent,
   list,
   listStatus,
   space,
@@ -19,6 +20,7 @@ import {
   workspaceOverviewSnapshot,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
 import { addDays, daysBetween, todayInTz } from "@/lib/due-date";
@@ -108,6 +110,10 @@ export interface WorkspaceOverviewData {
     actorName: string | null;
     actorEmail: string | null;
     actorImage: string | null;
+    /** Set when an agent acted; the actor* user fields then hold its owner. */
+    actorAgentId: string | null;
+    actorAgentName: string | null;
+    actorAgentImage: string | null;
   }[];
   statusBreakdown: { type: DashboardCategory; label: string; count: number }[];
   summary: {
@@ -692,12 +698,16 @@ async function buildWorkspaceOverview(
       actorName: user.name,
       actorEmail: user.email,
       actorImage: user.image,
+      actorAgentId: activityLog.agentId,
+      actorAgentName: agent.name,
+      actorAgentImage: agent.image,
     })
     .from(activityLog)
     .innerJoin(task, eq(activityLog.taskId, task.id))
     .innerJoin(list, eq(task.listId, list.id))
     .innerJoin(space, eq(list.spaceId, space.id))
     .leftJoin(user, eq(activityLog.userId, user.id))
+    .leftJoin(agent, eq(activityLog.agentId, agent.id))
     .where(
       and(
         inArray(space.id, accessibleSpaceIds),
@@ -733,15 +743,25 @@ async function buildWorkspaceOverview(
   const activityToCategoryById = new Map(
     activityToStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
-  const recentActivity = activityRows.map((r) => ({
-    ...r,
-    toDashboardCategory:
-      r.eventType === "status_changed"
-        ? (activityToCategoryById.get(
-            (r.meta as Record<string, unknown> | null)?.to as string
-          ) ?? null)
-        : null,
-  }));
+  const recentActivity = activityRows.map((r) => {
+    const a = normalizeAgentFields({
+      agentId: r.actorAgentId,
+      agentName: r.actorAgentName,
+      agentImage: r.actorAgentImage,
+    });
+    return {
+      ...r,
+      actorAgentId: a.agentId,
+      actorAgentName: a.agentName,
+      actorAgentImage: a.agentImage,
+      toDashboardCategory:
+        r.eventType === "status_changed"
+          ? (activityToCategoryById.get(
+              (r.meta as Record<string, unknown> | null)?.to as string
+            ) ?? null)
+          : null,
+    };
+  });
 
   const totalTasks = taskRows.length;
 
