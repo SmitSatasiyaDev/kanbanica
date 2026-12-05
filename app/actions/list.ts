@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, count, eq, inArray, max, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, max } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
   checklist,
@@ -21,15 +21,22 @@ import {
   getWorkspaceMembership,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { webActor } from "@/lib/services/actor";
 import {
   authorizeList,
   authorizeSpace,
-  authorizeStatus,
   deniedError,
   isDenied,
   resolveListContext,
 } from "@/lib/services/resource-context";
-import { normalizeHexColor } from "@/lib/status-color";
+import {
+  createStatus,
+  DEFAULT_STATUSES,
+  deleteStatus,
+  listStatuses,
+  statusRowsFor,
+  updateStatus,
+} from "@/lib/services/status-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { deleteStorageForTasks } from "@/lib/trash";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
@@ -43,47 +50,6 @@ async function getNextListOrderIndex(spaceId: string): Promise<number> {
     .where(and(eq(list.spaceId, spaceId), eq(list.isArchived, false)));
   return (row?.maxIdx ?? 0) + 1000;
 }
-
-async function getNextStatusOrderIndex(listId: string): Promise<number> {
-  const [row] = await db
-    .select({ maxIdx: max(listStatus.orderIndex) })
-    .from(listStatus)
-    .where(eq(listStatus.listId, listId));
-  return (row?.maxIdx ?? 0) + 1000;
-}
-
-// ── Default statuses ───────────────────────────────────────────────────────
-
-const DEFAULT_STATUSES = [
-  {
-    name: "Todo",
-    color: "#6B7280",
-    type: "OPEN" as const,
-    dashboardCategory: "OPEN" as const,
-    orderIndex: 1000,
-  },
-  {
-    name: "In Progress",
-    color: "#3B82F6",
-    type: "ACTIVE" as const,
-    dashboardCategory: "WORKING" as const,
-    orderIndex: 2000,
-  },
-  {
-    name: "Review",
-    color: "#F59E0B",
-    type: "ACTIVE" as const,
-    dashboardCategory: "REVIEW" as const,
-    orderIndex: 3000,
-  },
-  {
-    name: "Done",
-    color: "#10B981",
-    type: "CLOSED" as const,
-    dashboardCategory: "COMPLETED" as const,
-    orderIndex: 4000,
-  },
-];
 
 // ── List CRUD ──────────────────────────────────────────────────────────────
 
@@ -124,9 +90,7 @@ export async function createList(
       createdBy: session.user.id,
     });
 
-    await tx
-      .insert(listStatus)
-      .values(DEFAULT_STATUSES.map((s) => ({ id: createId(), listId, ...s })));
+    await tx.insert(listStatus).values(statusRowsFor(listId, DEFAULT_STATUSES));
   });
 
   void refreshWorkspace(ctx.workspaceId);
@@ -618,33 +582,8 @@ export async function getListTaskCounts(
 
 // ── Status management ──────────────────────────────────────────────────────
 
-// Status names must be unique within a list (case-insensitive, trimmed). Board's
-// "Add group" and the Manage Statuses editor both land here, and two columns with
-// the same name are indistinguishable on the board. `excludeId` lets a rename
-// keep its own name.
-async function statusNameTaken(
-  listId: string,
-  name: string,
-  excludeId?: string
-): Promise<boolean> {
-  const conditions = [
-    eq(listStatus.listId, listId),
-    sql`lower(trim(${listStatus.name})) = ${name.trim().toLowerCase()}`,
-  ];
-  if (excludeId) {
-    conditions.push(ne(listStatus.id, excludeId));
-  }
-  const [existing] = await db
-    .select({ id: listStatus.id })
-    .from(listStatus)
-    .where(and(...conditions))
-    .limit(1);
-  return !!existing;
-}
-
-function duplicateStatusError(name: string) {
-  return { error: `A group named “${name}” already exists in this list` };
-}
+// The rules (permissions, unique names, last closed status, tasks still using a
+// status) live in lib/services/status-service.ts, shared with the MCP tools.
 
 export async function createListStatus(
   _workspaceId: string,
@@ -662,42 +601,11 @@ export async function createListStatus(
     return { error: "Unauthorized" };
   }
 
-  const access = await authorizeList(session.user.id, listId, "full_access");
-  if (isDenied(access)) {
-    return deniedError(access, {
-      notFound: "List not found",
-      forbidden: "You need Full Access to manage statuses",
-    });
+  const res = await createStatus(webActor(session), listId, data);
+  if ("error" in res) {
+    return { error: res.error };
   }
-  const { ctx } = access;
-
-  const name = data.name.trim();
-  if (!name) {
-    return { error: "Status name is required" };
-  }
-  const color = normalizeHexColor(data.color);
-  if (!color) {
-    return { error: "Color must be a hex value like #3B82F6" };
-  }
-  if (await statusNameTaken(ctx.listId, name)) {
-    return duplicateStatusError(name);
-  }
-
-  const orderIndex = await getNextStatusOrderIndex(ctx.listId);
-  const statusId = createId();
-
-  await db.insert(listStatus).values({
-    id: statusId,
-    listId: ctx.listId,
-    name,
-    color,
-    type: data.type,
-    dashboardCategory: data.dashboardCategory ?? "OPEN",
-    orderIndex,
-  });
-
-  void refreshWorkspace(ctx.workspaceId);
-  return { statusId };
+  return { statusId: res.status.id };
 }
 
 export async function updateListStatus(
@@ -717,52 +625,10 @@ export async function updateListStatus(
     return { error: "Unauthorized" };
   }
 
-  const access = await authorizeStatus(
-    session.user.id,
-    statusId,
-    "full_access"
-  );
-  if (isDenied(access)) {
-    return deniedError(access, {
-      notFound: "Status not found",
-      forbidden: "You need Full Access to manage statuses",
-    });
+  const res = await updateStatus(webActor(session), statusId, data);
+  if ("error" in res) {
+    return { error: res.error };
   }
-  const { ctx } = access;
-
-  const updates: Record<string, unknown> = { updatedAt: new Date() };
-  if (data.name !== undefined) {
-    const name = data.name.trim();
-    if (!name) {
-      return { error: "Status name is required" };
-    }
-    if (await statusNameTaken(ctx.listId, name, ctx.statusId)) {
-      return duplicateStatusError(name);
-    }
-    updates.name = name;
-  }
-  if (data.color !== undefined) {
-    const color = normalizeHexColor(data.color);
-    if (!color) {
-      return { error: "Color must be a hex value like #3B82F6" };
-    }
-    updates.color = color;
-  }
-  if (data.type !== undefined) {
-    updates.type = data.type;
-  }
-  if (data.dashboardCategory !== undefined) {
-    updates.dashboardCategory = data.dashboardCategory;
-  }
-
-  await db
-    .update(listStatus)
-    .set(updates)
-    .where(
-      and(eq(listStatus.id, ctx.statusId), eq(listStatus.listId, ctx.listId))
-    );
-
-  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
@@ -777,68 +643,10 @@ export async function deleteListStatus(
     return { error: "Unauthorized" };
   }
 
-  const access = await authorizeStatus(
-    session.user.id,
-    statusId,
-    "full_access"
-  );
-  if (isDenied(access)) {
-    return deniedError(access, {
-      notFound: "Status not found",
-      forbidden: "You need Full Access to manage statuses",
-    });
+  const res = await deleteStatus(webActor(session), statusId);
+  if ("error" in res) {
+    return { error: res.error };
   }
-  const { ctx } = access;
-
-  try {
-    await db.transaction(async (tx) => {
-      const [{ taskCount }] = await tx
-        .select({ taskCount: count() })
-        .from(task)
-        .where(and(eq(task.statusId, statusId), eq(task.isArchived, false)));
-
-      if (taskCount > 0) {
-        throw new Error(`TASKS_EXIST:${taskCount}`);
-      }
-
-      const [status] = await tx
-        .select()
-        .from(listStatus)
-        .where(eq(listStatus.id, statusId));
-
-      if (status?.type === "CLOSED") {
-        const [{ remaining }] = await tx
-          .select({ remaining: count() })
-          .from(listStatus)
-          .where(
-            and(
-              eq(listStatus.listId, ctx.listId),
-              eq(listStatus.type, "CLOSED"),
-              ne(listStatus.id, statusId)
-            )
-          );
-        if (remaining === 0) {
-          throw new Error("LAST_CLOSED_STATUS");
-        }
-      }
-
-      await tx.delete(listStatus).where(eq(listStatus.id, statusId));
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "";
-    if (msg.startsWith("TASKS_EXIST:")) {
-      const n = msg.split(":")[1];
-      return {
-        error: `Reassign or delete the ${n} task(s) using this status first`,
-      };
-    }
-    if (msg === "LAST_CLOSED_STATUS") {
-      return { error: "A list must have at least one closed status" };
-    }
-    throw err;
-  }
-
-  void refreshWorkspace(ctx.workspaceId);
   return { ok: true };
 }
 
@@ -989,24 +797,9 @@ export async function getListStatuses(
     return { error: "Unauthorized" };
   }
 
-  const access = await authorizeList(session.user.id, listId, "view");
-  if (isDenied(access)) {
+  const res = await listStatuses(webActor(session), listId);
+  if ("error" in res) {
     return { error: "Unauthorized" };
   }
-  const { ctx } = access;
-
-  const statuses = await db
-    .select({
-      id: listStatus.id,
-      name: listStatus.name,
-      color: listStatus.color,
-      type: listStatus.type,
-      dashboardCategory: listStatus.dashboardCategory,
-      orderIndex: listStatus.orderIndex,
-    })
-    .from(listStatus)
-    .where(eq(listStatus.listId, ctx.listId))
-    .orderBy(listStatus.orderIndex);
-
-  return statuses;
+  return res.statuses;
 }

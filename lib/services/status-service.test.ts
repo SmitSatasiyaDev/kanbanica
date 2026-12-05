@@ -1,0 +1,386 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  eq: vi.fn(),
+  and: vi.fn(),
+}));
+
+// Record the conditions the service builds; the real builders still run. The
+// shared db mock never evaluates WHERE, so SQL-only guards are asserted here.
+vi.mock("drizzle-orm", async (orig) => {
+  const actual = await orig<typeof import("drizzle-orm")>();
+  h.eq.mockImplementation(actual.eq);
+  h.and.mockImplementation(actual.and);
+  return { ...actual, eq: h.eq, and: h.and };
+});
+
+vi.mock("@/lib/permissions", async () =>
+  (await import("@/test/authz-mock")).permissionsMock()
+);
+vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+
+import { listStatus } from "@/db/schema";
+import { db } from "@/lib/db";
+import { refreshWorkspace } from "@/lib/realtime/refresh";
+import type { Actor } from "@/lib/services/actor";
+import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
+import {
+  createStatus,
+  DEFAULT_STATUSES,
+  deleteStatus,
+  LAST_CLOSED_STATUS_ERROR,
+  listStatuses,
+  STATUS_USED_BY_HIDDEN_TASKS_ERROR,
+  statusRowsFor,
+  updateStatus,
+} from "@/lib/services/status-service";
+import { authz, dbState, listRow, statusRow } from "@/test/authz-mock";
+
+const web = webActor({
+  user: { id: "u1", name: "Dana", email: "d@x.io" },
+});
+const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
+const mcpRead: Actor = { ...mcp, scope: "read" };
+
+const ownList = () =>
+  listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
+const ownStatus = (type: "OPEN" | "ACTIVE" | "CLOSED" = "OPEN") =>
+  statusRow({
+    workspaceId: "ws-1",
+    spaceId: "space-A",
+    listId: "list-A",
+    statusId: "st-A",
+    type,
+  });
+const viewRow = (o: Record<string, unknown> = {}) => ({
+  id: "st-A",
+  name: "Todo",
+  color: "#6B7280",
+  type: "OPEN",
+  dashboardCategory: "OPEN",
+  orderIndex: 1000,
+  ...o,
+});
+
+// True when some and(...) call holds both eq(listStatus.id, statusId) and
+// eq(listStatus.listId, listId): the write is bound to the authorized list.
+function hasAndOfIdAndList(statusId: string, listId: string): boolean {
+  const eqResults = (col: unknown, val: string) =>
+    h.eq.mock.calls.flatMap((args, i) =>
+      args[0] === col && args[1] === val ? [h.eq.mock.results[i].value] : []
+    );
+  const idEq = eqResults(listStatus.id, statusId);
+  const listEq = eqResults(listStatus.listId, listId);
+  return h.and.mock.calls.some(
+    (args) =>
+      idEq.some((r) => args.includes(r)) && listEq.some((r) => args.includes(r))
+  );
+}
+
+beforeEach(() => {
+  authz.reset();
+  dbState.reset();
+  vi.mocked(refreshWorkspace).mockReset();
+  h.eq.mockClear();
+  h.and.mockClear();
+  authz.memberships = { "ws-1": "MEMBER" };
+  authz.perms = { "ws-1/space-A": "full_access" };
+  authz.spaces = { "space-A": "ws-1" };
+});
+
+describe("statusRowsFor", () => {
+  it("gives every seed its own id and the list id, in order", () => {
+    const rows = statusRowsFor("list-A", DEFAULT_STATUSES);
+
+    expect(rows.map((r) => r.name)).toEqual([
+      "Todo",
+      "In Progress",
+      "Review",
+      "Done",
+    ]);
+    expect(rows.every((r) => r.listId === "list-A")).toBe(true);
+    expect(new Set(rows.map((r) => r.id)).size).toBe(4);
+  });
+});
+
+describe("listStatuses", () => {
+  it("returns the list's statuses for a viewer", async () => {
+    authz.perms = { "ws-1/space-A": "view" };
+    const rows = [viewRow(), viewRow({ id: "st-B", name: "Done" })];
+    dbState.selectQueue.push([ownList()], rows);
+
+    const res = await listStatuses(web, "list-A");
+
+    expect(res).toEqual({
+      ok: true,
+      workspaceId: "ws-1",
+      listId: "list-A",
+      statuses: rows,
+    });
+  });
+
+  it("hides a list in another workspace", async () => {
+    dbState.selectQueue.push([listRow()]);
+
+    const res = await listStatuses(web, "list-V");
+
+    expect(res).toEqual({ error: "List not found" });
+    expect(db.select).toHaveBeenCalledTimes(1);
+  });
+
+  it("GUEST over MCP gets not found despite full access", async () => {
+    authz.memberships = { "ws-1": "GUEST" };
+    dbState.selectQueue.push([ownList()], [viewRow()]);
+
+    const res = await listStatuses(mcp, "list-A");
+
+    expect(res).toEqual({ error: "List not found" });
+  });
+
+  it("token restricted to another workspace gets not found", async () => {
+    dbState.selectQueue.push([ownList()], [viewRow()]);
+
+    const res = await listStatuses({ ...mcp, workspaceId: "ws-9" }, "list-A");
+
+    expect(res).toEqual({ error: "List not found" });
+  });
+});
+
+describe("createStatus", () => {
+  const input = { name: "QA", color: "#112233", type: "OPEN" as const };
+
+  it("refuses a read token before any query", async () => {
+    const res = await createStatus(mcpRead, "list-A", input);
+
+    expect(res).toEqual({ error: READ_ONLY_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("needs Full Access", async () => {
+    authz.perms = { "ws-1/space-A": "edit" };
+    dbState.selectQueue.push([ownList()]);
+
+    const res = await createStatus(web, "list-A", input);
+
+    expect(res).toEqual({ error: "You need Full Access to manage statuses" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("GUEST over MCP gets not found despite full access", async () => {
+    authz.memberships = { "ws-1": "GUEST" };
+    dbState.selectQueue.push([ownList()]);
+
+    const res = await createStatus(mcp, "list-A", input);
+
+    expect(res).toEqual({ error: "List not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("inserts one normalized status and refreshes", async () => {
+    dbState.selectQueue.push([ownList()], [], [{ maxIdx: 4000 }]);
+
+    const res = await createStatus(web, "list-A", {
+      name: " QA ",
+      color: "f80",
+      type: "ACTIVE",
+    });
+
+    expect(dbState.writes).toHaveLength(1);
+    const [write] = dbState.writes;
+    expect(write.op).toBe("insert");
+    expect(write.table).toBe(listStatus);
+    expect(write.args).toEqual([
+      "values",
+      {
+        id: expect.any(String),
+        listId: "list-A",
+        name: "QA",
+        color: "#FF8800",
+        type: "ACTIVE",
+        dashboardCategory: "OPEN",
+        orderIndex: 5000,
+      },
+    ]);
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+    expect(res).toMatchObject({
+      ok: true,
+      workspaceId: "ws-1",
+      listId: "list-A",
+      status: { name: "QA", color: "#FF8800", orderIndex: 5000 },
+    });
+  });
+
+  it("duplicate ignores case and spaces", async () => {
+    dbState.selectQueue.push([ownList()], [{ id: "st-x" }]);
+
+    const res = await createStatus(web, "list-A", {
+      ...input,
+      name: "done ",
+    });
+
+    expect(res).toEqual({
+      error: "A group named “done” already exists in this list",
+      code: "DUPLICATE_NAME",
+    });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("rejects a color that is not hex", async () => {
+    dbState.selectQueue.push([ownList()]);
+
+    const res = await createStatus(web, "list-A", {
+      ...input,
+      color: "blue",
+    });
+
+    expect(res).toEqual({ error: "Color must be a hex value like #3B82F6" });
+    expect(dbState.writes).toEqual([]);
+  });
+});
+
+describe("updateStatus", () => {
+  it("hides a status in another workspace", async () => {
+    dbState.selectQueue.push([statusRow()]);
+
+    const res = await updateStatus(web, "status-V", { name: "x" });
+
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("refuses to change the last CLOSED status", async () => {
+    dbState.selectQueue.push([ownStatus("CLOSED")], [{ remaining: 0 }]);
+
+    const res = await updateStatus(web, "st-A", { type: "OPEN" });
+
+    expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("allows it when another CLOSED status exists", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("CLOSED")],
+      [{ remaining: 1 }],
+      [viewRow({ type: "OPEN" })]
+    );
+
+    const res = await updateStatus(web, "st-A", { type: "OPEN" });
+
+    expect(res).toMatchObject({
+      ok: true,
+      workspaceId: "ws-1",
+      listId: "list-A",
+      status: { id: "st-A", type: "OPEN" },
+    });
+    expect(dbState.writes).toHaveLength(1);
+    expect(dbState.writes[0].op).toBe("update");
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+  });
+
+  it("binds the update to the authorized list", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      [viewRow({ color: "#000000" })]
+    );
+
+    await updateStatus(web, "st-A", { color: "#000000" });
+
+    expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
+  });
+
+  it("rejects a rename to another status's name", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], [{ id: "st-x" }]);
+
+    const res = await updateStatus(web, "st-A", { name: "Done" });
+
+    expect(res).toEqual({
+      error: "A group named “Done” already exists in this list",
+      code: "DUPLICATE_NAME",
+    });
+    expect(dbState.writes).toEqual([]);
+  });
+});
+
+describe("deleteStatus", () => {
+  it("refuses a read token", async () => {
+    const res = await deleteStatus(mcpRead, "st-A");
+
+    expect(res).toEqual({ error: READ_ONLY_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("hides a status in another workspace", async () => {
+    dbState.selectQueue.push([statusRow()]);
+
+    const res = await deleteStatus(web, "status-V");
+
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("GUEST over MCP gets not found despite full access", async () => {
+    authz.memberships = { "ws-1": "GUEST" };
+    dbState.selectQueue.push([ownStatus("OPEN")]);
+
+    const res = await deleteStatus(mcp, "st-A");
+
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("refuses while active tasks use it", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 2 }]);
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toEqual({
+      error: "Reassign or delete the 2 task(s) using this status first",
+      code: "STATUS_IN_USE",
+      taskCount: 2,
+    });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("refuses when only archived or trashed tasks use it", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 0 }], [{ n: 1 }]);
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toEqual({ error: STATUS_USED_BY_HIDDEN_TASKS_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("refuses to delete the last CLOSED status", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("CLOSED")],
+      [{ n: 0 }],
+      [{ n: 0 }],
+      [{ remaining: 0 }]
+    );
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("deletes the last OPEN status like the web does", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 0 }], [{ n: 0 }]);
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toEqual({
+      ok: true,
+      workspaceId: "ws-1",
+      listId: "list-A",
+      statusId: "st-A",
+    });
+    expect(dbState.writes).toHaveLength(1);
+    expect(dbState.writes[0].op).toBe("delete");
+    expect(dbState.writes[0].table).toBe(listStatus);
+    expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+  });
+});
