@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import {
   activityLog,
@@ -91,16 +91,39 @@ function clampLimit(value: number | undefined): number {
 const epochMs = (column: AnyPgColumn) =>
   sql<string>`floor(extract(epoch from ${column}) * 1000)::bigint::text`;
 
+type Candidate = Awaited<ReturnType<typeof loadCandidates>>[number];
+
 type Kept = {
-  row: Awaited<ReturnType<typeof loadCandidates>>[number];
+  row: Candidate;
   mover: Awaited<ReturnType<typeof loadMovers>>[number] | null;
   // Epoch milliseconds, text.
   sinceMs: string;
 };
 
-// Tasks in a waiting_on_owner status that are live and in a project the actor
-// may see. Whether they are in the person's queue is decided afterwards.
+// Tasks in a waiting_on_owner status that are live, in a project the actor
+// may see, and in the person's queue: they are a human assignee, or the latest
+// move into the current status was made by an agent acting for them. That is
+// a `status_changed` row whose `to` is the current status, from the person's
+// user id, with an agent id or a source of "mcp" (a personal token with no
+// session). A `task_moved` row newer than that row ends the attribution: a
+// list move writes no status_changed row, so the old one no longer says who
+// put the task where it is now.
 async function loadCandidates(actor: Actor, spaceIds: string[]) {
+  const isAssignee = sql`exists (select 1 from ${taskAssignee} where ${taskAssignee.taskId} = ${task.id} and ${taskAssignee.userId} = ${actor.userId})`;
+  const movedByMyAgent = sql`exists (
+    select 1 from (
+      select wl.user_id, wl.agent_id, wl.meta, wl.created_at
+      from activity_log wl
+      where wl.task_id = ${task.id}
+        and wl.event_type = 'status_changed'
+        and wl.meta->>'to' = ${task.statusId}
+      order by wl.created_at desc, wl.id desc
+      limit 1
+    ) latest
+    where latest.user_id = ${actor.userId}
+      and (latest.agent_id is not null or latest.meta->>'source' = 'mcp')
+      and not exists (select 1 from activity_log wm where wm.task_id = ${task.id} and wm.event_type = 'task_moved' and wm.created_at > latest.created_at)
+  )`;
   return await db
     .select({
       id: task.id,
@@ -123,7 +146,7 @@ async function loadCandidates(actor: Actor, spaceIds: string[]) {
       spaceLogoEmoji: space.logoEmoji,
       workspaceId: workspace.id,
       workspaceName: workspace.name,
-      assignedToMe: sql<boolean>`exists (select 1 from ${taskAssignee} where ${taskAssignee.taskId} = ${task.id} and ${taskAssignee.userId} = ${actor.userId})`,
+      assignedToMe: sql<boolean>`${isAssignee}`,
       updatedMs: epochMs(task.updatedAt),
     })
     .from(task)
@@ -137,15 +160,16 @@ async function loadCandidates(actor: Actor, spaceIds: string[]) {
         inArray(space.id, spaceIds),
         notDeleted(),
         eq(task.isArchived, false),
-        eq(list.isArchived, false)
+        eq(list.isArchived, false),
+        or(isAssignee, movedByMyAgent)
       )
     );
 }
 
 // The latest `status_changed` row of each task whose `meta.to` is the task's
-// current status: the move that put it where it is. One row per task. The task
-// join does not repeat notDeleted(): the ids come from the candidates, which
-// already exclude trashed tasks.
+// current status: the move that put it where it is, unless a list move
+// (`task_moved`) came after it. One row per task. The task join repeats
+// notDeleted() so a trashed task is never read.
 async function loadMovers(taskIds: string[]) {
   return await db
     .selectDistinctOn([activityLog.taskId], {
@@ -170,7 +194,9 @@ async function loadMovers(taskIds: string[]) {
     .where(
       and(
         inArray(activityLog.taskId, taskIds),
-        eq(activityLog.eventType, "status_changed")
+        eq(activityLog.eventType, "status_changed"),
+        notDeleted(),
+        sql`not exists (select 1 from activity_log wm where wm.task_id = ${activityLog.taskId} and wm.event_type = 'task_moved' and wm.created_at > ${activityLog.createdAt})`
       )
     )
     .orderBy(
@@ -180,12 +206,12 @@ async function loadMovers(taskIds: string[]) {
     );
 }
 
-// Steps 2-8 of the read model, shared by the list and the count: the tasks in
-// the person's queue, oldest wait first.
-async function loadQueue(
+// Steps 2-4 of the read model, shared by the list and the count: the tasks in
+// the person's queue, decided in SQL, in no particular order.
+async function findQueueTasks(
   actor: Actor,
   workspaceId: string | undefined
-): Promise<Kept[]> {
+): Promise<Candidate[]> {
   const workspaces = await allowedWorkspaces(actor, workspaceId);
   if (workspaces.length === 0) {
     return [];
@@ -198,31 +224,27 @@ async function loadQueue(
     return [];
   }
 
-  const candidates = await loadCandidates(actor, spaceIds);
+  return await loadCandidates(actor, spaceIds);
+}
+
+// The tasks in the person's queue with their mover and wait start, oldest
+// wait first. The candidates are already the queue; the movers only say who
+// moved each one and when.
+async function loadQueue(
+  actor: Actor,
+  workspaceId: string | undefined
+): Promise<Kept[]> {
+  const candidates = await findQueueTasks(actor, workspaceId);
   if (candidates.length === 0) {
     return [];
   }
   const movers = await loadMovers(candidates.map((c) => c.id));
   const moverByTask = new Map(movers.map((m) => [m.taskId, m]));
 
-  const kept: Kept[] = [];
-  for (const row of candidates) {
+  const kept: Kept[] = candidates.map((row) => {
     const mover = moverByTask.get(row.id) ?? null;
-    // An agent acting for the person: an agent identity, or an MCP call from a
-    // personal token that has no session. The person's own manual move is not
-    // a request to themselves.
-    const byMyAgent =
-      mover !== null &&
-      mover.userId === actor.userId &&
-      (Boolean(mover.agentId) || mover.source === "mcp");
-    if (row.assignedToMe || byMyAgent) {
-      kept.push({
-        row,
-        mover,
-        sinceMs: mover?.createdMs ?? row.updatedMs,
-      });
-    }
-  }
+    return { row, mover, sinceMs: mover?.createdMs ?? row.updatedMs };
+  });
   return kept.sort(
     (a, b) =>
       Number(a.sinceMs) - Number(b.sinceMs) ||
@@ -349,10 +371,10 @@ export async function listWaitingOnMe(
 }
 
 // How many tasks listWaitingOnMe would return without a limit: the same set,
-// without the tag query.
+// without the movers and the tags.
 export async function countWaitingOnMe(
   actor: Actor,
   opts: { workspaceId?: string } = {}
 ): Promise<number> {
-  return (await loadQueue(actor, opts.workspaceId)).length;
+  return (await findQueueTasks(actor, opts.workspaceId)).length;
 }
