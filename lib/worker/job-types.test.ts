@@ -5,6 +5,7 @@ import { SESSION_SWEEP_CRON } from "@/lib/agent-limits";
 import { QUEUE_OPTIONS } from "@/lib/worker/ensure-queues";
 import { JOB_DESCRIPTIONS } from "@/lib/worker/job-descriptions";
 import {
+  GIT_DELIVERY_PRUNE_CRON,
   JOB_NAMES,
   RATE_LIMIT_CLEANUP_CRON,
   SPRINT_AUTO_CLOSE_CRON,
@@ -66,6 +67,29 @@ describe("rate-limit cleanup job registration", () => {
     );
     expect(src).toMatch(
       /boss\.schedule\(\s*JOB_NAMES\.RATE_LIMIT_CLEANUP,\s*RATE_LIMIT_CLEANUP_CRON/
+    );
+  });
+});
+
+describe("git delivery prune job registration", () => {
+  it("git.delivery-prune has a queue, a description, a schedule and a handler", () => {
+    expect(JOB_NAMES.GIT_DELIVERY_PRUNE).toBe("git.delivery-prune");
+    expect(QUEUE_OPTIONS[JOB_NAMES.GIT_DELIVERY_PRUNE]).toEqual({
+      expireInSeconds: 300,
+      policy: "exclusive",
+      retryLimit: 0,
+    });
+    expect(JOB_DESCRIPTIONS[JOB_NAMES.GIT_DELIVERY_PRUNE]).toBe(
+      "Deletes GitHub webhook delivery ids older than 8 days. Repeats inside that window are ignored; older events are ignored as stale."
+    );
+    expect(GIT_DELIVERY_PRUNE_CRON).toBe("45 3 * * *");
+
+    const src = readFileSync(join(import.meta.dirname, "boss.ts"), "utf8");
+    expect(src).toContain(
+      "work(JOB_NAMES.GIT_DELIVERY_PRUNE, handleGitDeliveryPrune)"
+    );
+    expect(src).toMatch(
+      /boss\.schedule\(\s*JOB_NAMES\.GIT_DELIVERY_PRUNE,\s*GIT_DELIVERY_PRUNE_CRON/
     );
   });
 });

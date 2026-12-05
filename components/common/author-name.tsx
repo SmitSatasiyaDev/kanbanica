@@ -14,6 +14,9 @@ export type ActorFields = {
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
+  // The row's author column. A system id (GitHub) has no user row, so without
+  // it the row reads as a deleted user.
+  actorUserId?: string | null;
 };
 
 export function actorAuthor(
@@ -27,6 +30,7 @@ export function actorAuthor(
     userName: a.actorName,
     userEmail: a.actorEmail,
     userImage: a.actorImage,
+    userId: a.actorUserId ?? null,
   });
   const author = withVia(display, a.actorAgentVia);
   if (
@@ -46,6 +50,9 @@ export function actorAvatarProps(
   a: ActorFields,
   display: AuthorDisplay
 ): { email: string | null; image: string | null; name: string | null } {
+  if (display.type === "system") {
+    return { name: display.name, email: null, image: null };
+  }
   if (display.type === "agent") {
     return { name: display.name, email: null, image: display.image };
   }

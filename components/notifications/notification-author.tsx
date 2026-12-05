@@ -10,6 +10,9 @@ export type NotificationActorFields = {
   actorAgentImage?: string | null;
   actorAgentName?: string | null;
   actorAgentVia?: string | null;
+  // The author column: `system:github` for a GitHub notification, which the
+  // list API also names, but the id is what makes the type "system".
+  actorId?: string | null;
   actorImage: string | null;
   actorName: string | null;
 };
@@ -22,6 +25,7 @@ export function notificationAuthor(n: NotificationActorFields): AuthorDisplay {
       agentImage: n.actorAgentImage ?? null,
       userName: n.actorName,
       userImage: n.actorImage,
+      userId: n.actorId ?? null,
     }),
     n.actorAgentVia
   );
@@ -34,7 +38,7 @@ export function notificationAvatar(n: NotificationActorFields): {
   name: string | null;
 } {
   const author = notificationAuthor(n);
-  if (author.type === "agent") {
+  if (author.type === "agent" || author.type === "system") {
     return { name: author.name, image: author.image };
   }
   return { name: n.actorName, image: n.actorImage };

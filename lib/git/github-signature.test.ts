@@ -31,13 +31,13 @@ describe("verifyGithubSignature", () => {
   });
 
   it("rejects a wrong secret, a wrong length, a non-hex value and a missing prefix", () => {
-    expect(verifyGithubSignature(DOC_BODY, DOC_HEADER, ["another secret"])).toBe(
-      false
-    );
+    expect(
+      verifyGithubSignature(DOC_BODY, DOC_HEADER, ["another secret"])
+    ).toBe(false);
     // Wrong length: 62 hex characters.
-    expect(verifyGithubSignature(DOC_BODY, DOC_HEADER.slice(0, -2), [DOC_SECRET])).toBe(
-      false
-    );
+    expect(
+      verifyGithubSignature(DOC_BODY, DOC_HEADER.slice(0, -2), [DOC_SECRET])
+    ).toBe(false);
     // 64 characters, but not hex.
     expect(
       verifyGithubSignature(DOC_BODY, `sha256=${"z".repeat(64)}`, [DOC_SECRET])
@@ -49,11 +49,9 @@ describe("verifyGithubSignature", () => {
       ])
     ).toBe(false);
     expect(
-      verifyGithubSignature(
-        DOC_BODY,
-        DOC_HEADER.replace("sha256=", "sha1="),
-        [DOC_SECRET]
-      )
+      verifyGithubSignature(DOC_BODY, DOC_HEADER.replace("sha256=", "sha1="), [
+        DOC_SECRET,
+      ])
     ).toBe(false);
     expect(verifyGithubSignature(DOC_BODY, null, [DOC_SECRET])).toBe(false);
     expect(verifyGithubSignature(DOC_BODY, "", [DOC_SECRET])).toBe(false);
@@ -72,9 +70,7 @@ describe("verifyGithubSignature", () => {
     expect(
       verifyGithubSignature(DOC_BODY, header, ["new-secret", "old-secret"])
     ).toBe(true);
-    expect(verifyGithubSignature(DOC_BODY, header, ["new-secret"])).toBe(
-      false
-    );
+    expect(verifyGithubSignature(DOC_BODY, header, ["new-secret"])).toBe(false);
   });
 
   it("refuses everything when there is no secret", () => {

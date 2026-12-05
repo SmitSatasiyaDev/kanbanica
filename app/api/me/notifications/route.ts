@@ -19,6 +19,7 @@ import {
   authorDisplay,
   authorTypeOf,
   normalizeAgentFields,
+  systemActorName,
 } from "@/lib/author";
 import { db } from "@/lib/db";
 import {
@@ -189,9 +190,14 @@ export async function GET(req: NextRequest) {
       agentName: n.actorAgentName,
       agentImage: n.actorAgentImage,
     });
+    // A system actor (GitHub) is no user row: the join found no name, so it is
+    // named here, never left to read as a deleted user.
+    const system = systemActorName(n.actorId);
     return {
       ...n,
-      actorType: authorTypeOf(a.agentId),
+      actorName: system ?? n.actorName,
+      actorImage: system ? null : n.actorImage,
+      actorType: authorTypeOf(a.agentId, n.actorId),
       actorAgentId: a.agentId,
       actorAgentName: a.agentName,
       actorAgentImage: a.agentImage,

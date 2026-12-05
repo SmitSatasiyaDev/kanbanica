@@ -5,6 +5,7 @@ import { sanitizeDatabaseUrl } from "@/lib/pg-connection";
 import { sleep } from "@/lib/utils";
 import { ensureJobQueues } from "@/lib/worker/ensure-queues";
 import {
+  GIT_DELIVERY_PRUNE_CRON,
   JOB_NAMES,
   RATE_LIMIT_CLEANUP_CRON,
   SPRINT_AUTO_CLOSE_CRON,
@@ -98,7 +99,12 @@ export async function startWorker() {
     "@/lib/worker/handlers/agent-session-sweep"
   );
 
+  const { handleGitDeliveryPrune } = await import(
+    "@/lib/worker/handlers/git-delivery-prune"
+  );
+
   await Promise.all([
+    work(JOB_NAMES.GIT_DELIVERY_PRUNE, handleGitDeliveryPrune),
     work(JOB_NAMES.AGENT_SESSION_SWEEP, handleAgentSessionSweep),
     work(JOB_NAMES.TRASH_AUTO_PURGE, handleTrashAutoPurge),
     work(JOB_NAMES.RATE_LIMIT_CLEANUP, handleRateLimitCleanup),
@@ -131,6 +137,11 @@ export async function startWorker() {
     {}
   );
   await boss.schedule(JOB_NAMES.AGENT_SESSION_SWEEP, SESSION_SWEEP_CRON, {});
+  await boss.schedule(
+    JOB_NAMES.GIT_DELIVERY_PRUNE,
+    GIT_DELIVERY_PRUNE_CRON,
+    {}
+  );
 
   // Catch-up run: closes sprints that went overdue while the worker was down,
   // without waiting for the next cron slot. The queue's "exclusive" policy

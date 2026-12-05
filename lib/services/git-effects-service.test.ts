@@ -60,13 +60,13 @@ import type {
   GithubBranchEvent,
   GithubPullRequestEvent,
 } from "@/lib/git/github-events";
+import type { WebhookBinding } from "@/lib/services/git-binding-service";
 import {
   applyGithubEvent,
-  canStartFrom,
-  canReviewFrom,
   canFinishFrom,
+  canReviewFrom,
+  canStartFrom,
 } from "@/lib/services/git-effects-service";
-import type { WebhookBinding } from "@/lib/services/git-binding-service";
 
 const dialect = new PgDialect();
 const render = (q: unknown) =>
@@ -102,9 +102,7 @@ const pr = (
   ...over,
 });
 
-const branch = (
-  over: Partial<GithubBranchEvent> = {}
-): GithubBranchEvent => ({
+const branch = (over: Partial<GithubBranchEvent> = {}): GithubBranchEvent => ({
   kind: "branch_created",
   repo: "acme/web",
   repoDisplay: "Acme/Web",
@@ -229,7 +227,11 @@ describe("pull request links", () => {
       userId: "system:github",
       meta: { source: "github", delivery: "d-1" },
     });
-    expect(h.statusIdByRole).toHaveBeenCalledWith(expect.anything(), "l1", "in_review");
+    expect(h.statusIdByRole).toHaveBeenCalledWith(
+      expect.anything(),
+      "l1",
+      "in_review"
+    );
     expect(moveCalls()).toHaveLength(1);
     expect(moveCalls()[0][0]).toMatchObject({
       taskId: "t3",
@@ -241,7 +243,11 @@ describe("pull request links", () => {
 
   it("truncates the link title to 200 characters", async () => {
     h.selectQueue.push([card()]);
-    await applyGithubEvent(binding(), pr({ title: `KAN-3 ${"x".repeat(400)}` }), "d-1");
+    await applyGithubEvent(
+      binding(),
+      pr({ title: `KAN-3 ${"x".repeat(400)}` }),
+      "d-1"
+    );
     const prLink = linkCalls().find(([i]) => i.kind === "pull_request");
     expect([...(prLink?.[0].title as string)]).toHaveLength(200);
   });
@@ -257,7 +263,11 @@ describe("pull request links", () => {
 
   it("ready_for_review moves a card the draft left alone", async () => {
     h.selectQueue.push([card()]);
-    await applyGithubEvent(binding(), pr({ action: "ready_for_review" }), "d-1");
+    await applyGithubEvent(
+      binding(),
+      pr({ action: "ready_for_review" }),
+      "d-1"
+    );
     expect(moveCalls()).toHaveLength(1);
   });
 
@@ -288,7 +298,13 @@ describe("pull request links", () => {
   });
 
   it("merged with Fixes KAN-3 moves to done", async () => {
-    h.selectQueue.push([card({ statusId: "s-rev", statusType: "ACTIVE", statusRole: "in_review" })]);
+    h.selectQueue.push([
+      card({
+        statusId: "s-rev",
+        statusType: "ACTIVE",
+        statusRole: "in_review",
+      }),
+    ]);
     await applyGithubEvent(
       binding(),
       pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
@@ -303,7 +319,9 @@ describe("pull request links", () => {
   });
 
   it("merged without a keyword only changes the state", async () => {
-    h.selectQueue.push([card({ statusType: "ACTIVE", statusRole: "in_review" })]);
+    h.selectQueue.push([
+      card({ statusType: "ACTIVE", statusRole: "in_review" }),
+    ]);
     await applyGithubEvent(
       binding(),
       pr({
@@ -322,7 +340,9 @@ describe("pull request links", () => {
   });
 
   it("a closing keyword in the title or the branch does not count, only the body", async () => {
-    h.selectQueue.push([card({ statusType: "ACTIVE", statusRole: "in_review" })]);
+    h.selectQueue.push([
+      card({ statusType: "ACTIVE", statusRole: "in_review" }),
+    ]);
     await applyGithubEvent(
       binding(),
       pr({
@@ -340,8 +360,18 @@ describe("pull request links", () => {
 
   it("only the keys that follow a closing keyword move to done", async () => {
     h.selectQueue.push([
-      card({ id: "t3", seqNumber: 3, statusType: "ACTIVE", statusRole: "in_review" }),
-      card({ id: "t4", seqNumber: 4, statusType: "ACTIVE", statusRole: "in_review" }),
+      card({
+        id: "t3",
+        seqNumber: 3,
+        statusType: "ACTIVE",
+        statusRole: "in_review",
+      }),
+      card({
+        id: "t4",
+        seqNumber: 4,
+        statusType: "ACTIVE",
+        statusRole: "in_review",
+      }),
     ]);
     await applyGithubEvent(
       binding(),
@@ -358,7 +388,9 @@ describe("pull request links", () => {
   });
 
   it("a merge into a branch that is not the default branch does not move to done", async () => {
-    h.selectQueue.push([card({ statusType: "ACTIVE", statusRole: "in_review" })]);
+    h.selectQueue.push([
+      card({ statusType: "ACTIVE", statusRole: "in_review" }),
+    ]);
     await applyGithubEvent(
       binding(),
       pr({
@@ -378,7 +410,9 @@ describe("pull request links", () => {
   });
 
   it("a merge with no known default branch does not move to done", async () => {
-    h.selectQueue.push([card({ statusType: "ACTIVE", statusRole: "in_review" })]);
+    h.selectQueue.push([
+      card({ statusType: "ACTIVE", statusRole: "in_review" }),
+    ]);
     await applyGithubEvent(
       binding(),
       pr({
@@ -394,7 +428,12 @@ describe("pull request links", () => {
   });
 
   it("only a reopen may take a link back from merged or closed", async () => {
-    for (const action of ["opened", "edited", "ready_for_review", "reopened"] as const) {
+    for (const action of [
+      "opened",
+      "edited",
+      "ready_for_review",
+      "reopened",
+    ] as const) {
       h.selectQueue.push([card()]);
       await applyGithubEvent(binding(), pr({ action }), "d-1");
     }
@@ -422,7 +461,11 @@ describe("branch links", () => {
       state: null,
       provider: "github",
     });
-    expect(h.statusIdByRole).toHaveBeenCalledWith(expect.anything(), "l1", "in_progress");
+    expect(h.statusIdByRole).toHaveBeenCalledWith(
+      expect.anything(),
+      "l1",
+      "in_progress"
+    );
     expect(moveCalls()[0][0]).toMatchObject({ statusId: "s-progress" });
   });
 
@@ -460,7 +503,9 @@ describe("branch links", () => {
 
 describe("moves by status role", () => {
   const rule = (name: "review" | "start" | "finish") =>
-    ({ review: canReviewFrom, start: canStartFrom, finish: canFinishFrom })[name];
+    ({ review: canReviewFrom, start: canStartFrom, finish: canFinishFrom })[
+      name
+    ];
   const cur = (type: "OPEN" | "ACTIVE" | "CLOSED", role: string | null) =>
     ({ type, role }) as never;
 
@@ -562,7 +607,9 @@ describe("moves by status role", () => {
   it("a task with no list or no status is linked, not moved", async () => {
     h.selectQueue.push([card({ listId: null })]);
     await applyGithubEvent(binding(), pr(), "d-1");
-    h.selectQueue.push([card({ statusId: null, statusType: null, statusRole: null })]);
+    h.selectQueue.push([
+      card({ statusId: null, statusType: null, statusRole: null }),
+    ]);
     await applyGithubEvent(binding(), pr(), "d-1");
     expect(linkCalls().length).toBeGreaterThan(0);
     expect(moveCalls()).toHaveLength(0);
@@ -576,7 +623,9 @@ describe("moves by status role", () => {
   });
 
   it("a list with no closed status moves nothing on merge", async () => {
-    h.selectQueue.push([card({ statusType: "ACTIVE", statusRole: "in_review" })]);
+    h.selectQueue.push([
+      card({ statusType: "ACTIVE", statusRole: "in_review" }),
+    ]);
     h.doneStatusId.mockResolvedValue(null);
     await applyGithubEvent(
       binding(),
@@ -587,7 +636,9 @@ describe("moves by status role", () => {
   });
 
   it("a card already in the target status is not asked to move", async () => {
-    h.selectQueue.push([card({ statusId: "s-review", statusType: "OPEN", statusRole: "todo" })]);
+    h.selectQueue.push([
+      card({ statusId: "s-review", statusType: "OPEN", statusRole: "todo" }),
+    ]);
     await applyGithubEvent(binding(), pr(), "d-1");
     expect(moveCalls()).toHaveLength(0);
   });
@@ -615,11 +666,13 @@ describe("what is refreshed", () => {
       card({ id: "t5", seqNumber: 5 }),
     ]);
     // t5 changes nothing: its links and status are already right.
-    h.upsertExternalLinkRow.mockImplementation(async (i: { taskId: string }) => ({
-      created: false,
-      changed: i.taskId !== "t5",
-      skipped: false,
-    }));
+    h.upsertExternalLinkRow.mockImplementation(
+      async (i: { taskId: string }) => ({
+        created: false,
+        changed: i.taskId !== "t5",
+        skipped: false,
+      })
+    );
     h.applySystemStatusChange.mockImplementation(
       async (i: { taskId: string }) => ({ changed: i.taskId === "t3" })
     );

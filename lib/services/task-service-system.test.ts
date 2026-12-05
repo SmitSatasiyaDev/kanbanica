@@ -109,8 +109,8 @@ vi.mock("@/lib/db", () => {
   return { db };
 });
 
-import { applySystemStatusChange } from "@/lib/services/task-service";
 import { githubWriter } from "@/lib/services/system-writer";
+import { applySystemStatusChange } from "@/lib/services/task-service";
 
 const dialect = new PgDialect();
 const render = (q: unknown) =>
@@ -197,11 +197,7 @@ describe("applySystemStatusChange", () => {
   });
 
   it("re-checks the allowed-from rule under the lock: a card a person just closed stays closed", async () => {
-    h.selectQueue.push(
-      [taskRow({ statusId: "s-done" })],
-      [DONE, REVIEW],
-      []
-    );
+    h.selectQueue.push([taskRow({ statusId: "s-done" })], [DONE, REVIEW], []);
     const res = await run();
     expect(res).toEqual({ changed: false });
     expect(h.updates).toHaveLength(0);

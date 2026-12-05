@@ -116,7 +116,10 @@ export async function peekRateLimit(
     .where(
       and(
         eq(rateLimitCounter.key, key),
-        eq(rateLimitCounter.windowStart, new Date(windowStartFor(now, windowMs)))
+        eq(
+          rateLimitCounter.windowStart,
+          new Date(windowStartFor(now, windowMs))
+        )
       )
     )
     .limit(1);

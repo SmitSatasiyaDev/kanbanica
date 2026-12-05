@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  type GithubPullRequestEvent,
-  parseGithubEvent,
-  payloadRepo,
-  STALE_EVENT_MS,
-} from "./github-events";
+import type { GithubPullRequestEvent } from "./github-events";
+import { parseGithubEvent, payloadRepo, STALE_EVENT_MS } from "./github-events";
 
 const NOW = new Date("2026-12-05T12:00:00.000Z");
 
@@ -46,8 +42,9 @@ describe("payloadRepo", () => {
 
 describe("parseGithubEvent", () => {
   it("answers a ping", () => {
-    expect(parseGithubEvent("ping", { zen: "Keep it logically awesome." }, NOW))
-      .toEqual({ kind: "ping" });
+    expect(
+      parseGithubEvent("ping", { zen: "Keep it logically awesome." }, NOW)
+    ).toEqual({ kind: "ping" });
   });
 
   it("ignores events it does not handle", () => {
@@ -110,7 +107,11 @@ describe("parseGithubEvent", () => {
   });
 
   it("reads the base branch, the default branch and whether the head is a fork", () => {
-    const same = parseGithubEvent("pull_request", pr(), NOW) as GithubPullRequestEvent;
+    const same = parseGithubEvent(
+      "pull_request",
+      pr(),
+      NOW
+    ) as GithubPullRequestEvent;
     expect(same).toMatchObject({
       baseRef: "main",
       defaultBranch: "main",
@@ -159,7 +160,9 @@ describe("parseGithubEvent", () => {
 
   it("an event updated just inside 7 days is not stale, and the limit is 7 days", () => {
     expect(STALE_EVENT_MS).toBe(7 * 86_400_000);
-    const inside = new Date(NOW.getTime() - STALE_EVENT_MS + 1000).toISOString();
+    const inside = new Date(
+      NOW.getTime() - STALE_EVENT_MS + 1000
+    ).toISOString();
     expect(
       parseGithubEvent("pull_request", pr({ updated_at: inside }), NOW).kind
     ).toBe("pull_request");
@@ -179,15 +182,17 @@ describe("parseGithubEvent", () => {
       kind: "ignored",
       reason: "action",
     });
-    expect(
-      parseGithubEvent("pull_request", { action: "opened" }, NOW)
-    ).toEqual({ kind: "ignored", reason: "action" });
-    expect(
-      parseGithubEvent("pull_request", pr({ number: 0 }), NOW)
-    ).toEqual({ kind: "ignored", reason: "action" });
-    expect(
-      parseGithubEvent("pull_request", pr({ head: null }), NOW)
-    ).toEqual({ kind: "ignored", reason: "action" });
+    expect(parseGithubEvent("pull_request", { action: "opened" }, NOW)).toEqual(
+      { kind: "ignored", reason: "action" }
+    );
+    expect(parseGithubEvent("pull_request", pr({ number: 0 }), NOW)).toEqual({
+      kind: "ignored",
+      reason: "action",
+    });
+    expect(parseGithubEvent("pull_request", pr({ head: null }), NOW)).toEqual({
+      kind: "ignored",
+      reason: "action",
+    });
   });
 
   it("a payload with no repository is ignored", () => {
@@ -229,7 +234,11 @@ describe("create events", () => {
 
   it("create is never stale, even with an old pushed_at as epoch seconds or text", () => {
     const old = Math.floor((NOW.getTime() - 40 * 86_400_000) / 1000);
-    for (const pushed_at of [old, new Date(old * 1000).toISOString(), undefined]) {
+    for (const pushed_at of [
+      old,
+      new Date(old * 1000).toISOString(),
+      undefined,
+    ]) {
       expect(
         parseGithubEvent(
           "create",

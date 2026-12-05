@@ -1404,7 +1404,9 @@ export async function applySystemStatusChange(input: {
       );
     const from = statuses.find((s) => s.id === row.statusId);
     const to = statuses.find((s) => s.id === statusId);
-    if (!(from && to && input.allowFrom({ type: from.type, role: from.role }))) {
+    if (
+      !(from && to && input.allowFrom({ type: from.type, role: from.role }))
+    ) {
       return null;
     }
 

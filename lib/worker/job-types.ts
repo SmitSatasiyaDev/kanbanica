@@ -13,6 +13,7 @@ export const JOB_NAMES = {
   TRASH_AUTO_PURGE: "trash.auto-purge",
   RATE_LIMIT_CLEANUP: "rate-limit.cleanup",
   AGENT_SESSION_SWEEP: "agents.session-sweep",
+  GIT_DELIVERY_PRUNE: "git.delivery-prune",
 } as const;
 
 // Sprint auto-close is idempotent (it only touches ACTIVE sprints past their end
@@ -29,7 +30,11 @@ export const TRASH_AUTO_PURGE_CRON = "30 2 * * *";
 // is often enough to keep the table tiny.
 export const RATE_LIMIT_CLEANUP_CRON = "*/15 * * * *";
 
-export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
+// Webhook delivery ids are only needed for the 8-day replay window, so one pass
+// a day is enough.
+export const GIT_DELIVERY_PRUNE_CRON = "45 3 * * *";
+
+export type JobName =(typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 
 export interface EmailSendPayload {
   outboxId: string;
@@ -54,4 +59,5 @@ export type JobPayloads = {
   [JOB_NAMES.TRASH_AUTO_PURGE]: Record<string, never>;
   [JOB_NAMES.RATE_LIMIT_CLEANUP]: Record<string, never>;
   [JOB_NAMES.AGENT_SESSION_SWEEP]: Record<string, never>;
+  [JOB_NAMES.GIT_DELIVERY_PRUNE]: Record<string, never>;
 };

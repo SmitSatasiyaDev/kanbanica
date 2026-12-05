@@ -37,6 +37,7 @@ import {
   authorDisplay,
   DELETED_USER_LABEL,
   normalizeAgentFields,
+  systemActorName,
 } from "@/lib/author";
 import { webCreateResult } from "@/lib/card-templates";
 import { db } from "@/lib/db";
@@ -1013,7 +1014,8 @@ export async function getTaskActivity(
         const a = normalizeAgentFields(l);
         return {
           ...l,
-          name: l.name ?? DELETED_USER_LABEL,
+          // GitHub's rows have no user to join: name them, never "Deleted User".
+          name: systemActorName(l.userId) ?? l.name ?? DELETED_USER_LABEL,
           email: l.email ?? null,
           image: l.image ?? null,
           ...a,

@@ -184,6 +184,8 @@ export async function getSpaceActivity(
       actorName: user.name,
       actorEmail: user.email,
       actorImage: user.image,
+      // The author column: `system:github` has no user row to join.
+      actorUserId: activityLog.userId,
       actorAgentId: activityLog.agentId,
       actorAgentName: agent.name,
       actorAgentImage: agent.image,

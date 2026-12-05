@@ -666,7 +666,11 @@ async function upsertExternalLinkTx(
   a: {
     taskId: string;
     workspaceId: string;
-    parsed: { url: string; externalId: string | null; provider: ExternalRow["provider"] };
+    parsed: {
+      url: string;
+      externalId: string | null;
+      provider: ExternalRow["provider"];
+    };
     kind: ExternalLinkKind;
     input: {
       kind?: ExternalLinkKind;
@@ -869,7 +873,9 @@ export async function upsertExternalLinkRow(
   },
   writer: SystemWriter
 ): Promise<{ created: boolean; changed: boolean; skipped: boolean }> {
-  const title = input.title ? [...input.title].slice(0, MAX_EXTERNAL_TITLE_LENGTH).join("") : null;
+  const title = input.title
+    ? [...input.title].slice(0, MAX_EXTERNAL_TITLE_LENGTH).join("")
+    : null;
   const outcome = await db.transaction((tx) =>
     upsertExternalLinkTx(tx, {
       taskId: input.taskId,

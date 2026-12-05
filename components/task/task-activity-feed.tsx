@@ -225,6 +225,8 @@ interface ActivityEntry {
   image?: string | null;
   meta: unknown;
   name: string | null;
+  // The author column. `system:github` marks a row GitHub wrote.
+  userId?: string | null;
 }
 
 interface FeedItem {
@@ -278,6 +280,11 @@ function avatarSrc(key: string | null | undefined): string | undefined {
 
 function feedItemAgentId(item: FeedItem): string | null | undefined {
   return item.comment?.agentId ?? item.activity?.agentId;
+}
+
+// Only activity rows can come from a system writer (GitHub); comments cannot.
+function feedItemUserId(item: FeedItem): string | null | undefined {
+  return item.activity?.userId;
 }
 
 // ─── Comment editor ───────────────────────────────────────────────────────────
@@ -1315,6 +1322,7 @@ function ActivityRow({ entry }: { entry: ActivityEntry }) {
       userName: entry.name,
       userEmail: entry.email,
       userImage: entry.image ?? null,
+      userId: entry.userId ?? null,
     }),
     entry.agentVia
   );
@@ -1462,7 +1470,11 @@ export const TaskActivityFeed = function TaskActivityFeed({
   const visibleFeed = React.useMemo(
     () =>
       feed.filter((item) =>
-        matchesAuthorFilter(feedItemAgentId(item), activeFilter)
+        matchesAuthorFilter(
+          feedItemAgentId(item),
+          activeFilter,
+          feedItemUserId(item)
+        )
       ),
     [feed, activeFilter]
   );

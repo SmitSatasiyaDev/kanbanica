@@ -118,6 +118,8 @@ export interface WorkspaceOverviewData {
     actorName: string | null;
     actorEmail: string | null;
     actorImage: string | null;
+    /** The author column. `system:github` marks a row GitHub wrote (no user row). */
+    actorUserId: string | null;
     /** Set when an agent acted; the actor* user fields then hold its owner. */
     actorAgentId: string | null;
     actorAgentName: string | null;
@@ -728,6 +730,8 @@ async function buildWorkspaceOverview(
       actorName: user.name,
       actorEmail: user.email,
       actorImage: user.image,
+      // The author column: `system:github` has no user row to join.
+      actorUserId: activityLog.userId,
       actorAgentId: activityLog.agentId,
       actorAgentName: agent.name,
       actorAgentImage: agent.image,

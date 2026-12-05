@@ -84,6 +84,7 @@ interface ActivityRun {
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
+  actorUserId: string | null;
   entries: ActivityEntry[];
   eventType: string;
   key: string;
@@ -97,7 +98,7 @@ function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
   const runs: ActivityRun[] = [];
   for (const entry of entries) {
     const actorKey = `${entry.actorAgentId ?? ""}|${
-      entry.actorEmail ?? entry.actorName ?? "system"
+      entry.actorEmail ?? entry.actorName ?? entry.actorUserId ?? "system"
     }`;
     const last = runs.at(-1);
     if (
@@ -113,6 +114,7 @@ function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
       actorName: entry.actorName,
       actorEmail: entry.actorEmail,
       actorImage: entry.actorImage,
+      actorUserId: entry.actorUserId ?? null,
       actorAgentId: entry.actorAgentId ?? null,
       actorAgentName: entry.actorAgentName ?? null,
       actorAgentImage: entry.actorAgentImage ?? null,
