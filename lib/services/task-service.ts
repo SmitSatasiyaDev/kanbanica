@@ -8,6 +8,7 @@ import {
   isNull,
   ne,
   notInArray,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -16,6 +17,7 @@ import {
   agent,
   checklist,
   checklistItem,
+  comment,
   customFieldDefinition,
   customFieldValue,
   list,
@@ -1035,7 +1037,15 @@ export async function getTask(
         size: taskAttachment.fileSize,
       })
       .from(taskAttachment)
-      .where(eq(taskAttachment.taskId, taskId))
+      .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
+      // Same rule as readAttachment: a deleted comment can keep an attachment
+      // row when its file delete failed, and that file is not offered.
+      .where(
+        and(
+          eq(taskAttachment.taskId, taskId),
+          or(isNull(taskAttachment.commentId), eq(comment.isDeleted, false))
+        )
+      )
       .orderBy(asc(taskAttachment.createdAt)),
   ]);
   const attachments: TaskAttachmentSummary[] = attachmentRows.map((a) => ({

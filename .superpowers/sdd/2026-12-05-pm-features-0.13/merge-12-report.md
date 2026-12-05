@@ -48,4 +48,12 @@ Also: the `lib/task-duplicate-cue.test.ts` fixture got `hiddenDuplicateOf: false
 
 - `get_task` (`lib/services/task-service.ts`, the attachment summary query near line 1030) still lists every attachment of the task, including the kept file of a deleted comment, and `get_attachment` now refuses it. The same predicate would fix it. Not done: outside the list.
 - `/api/files/[...key]` serves a kept file by key to anyone who can view the task; unchanged.
-- The `edit_task_description` tool text and `docs/mcp.md` still say concurrent edits never overwrite / neither loses the other's text (see fix 5).
+- The `edit_task_description` tool text and `docs/mcp.md` still say concurrent edits never overwrite / neither loses the other's text (see fix 5). Resolved in "Follow-ups".
+
+## Follow-ups
+
+1. `get_task` (`getTask` in `lib/services/task-service.ts`) omits the attachments of a deleted comment: left join on `comment` with `comment_id is null or comment.is_deleted = false`, the same predicate as `readAttachment` and the web attachments route. Test: `lib/services/task-service.test.ts`, "leaves out the attachments of a deleted comment, as get_attachment does" (renders the where clause; failed first on the missing `comment_id is null` guard).
+2. The `edit_task_description` tool description (`lib/mcp/server.ts`), `docs/mcp.md` (row-lock bullet) and `docs/task-model.md` (Safety bullet, found by grep) now use the user-guide wording: applied one after the other, two appends both keep their text, two replaces of the same section: the later one wins. No test pinned the old text.
+3. Ruling, no change: `/api/files/[...key]` keeps serving by key. The key is unguessable and the viewer could already open the task.
+
+Checks (remote host): `pnpm typecheck`, `pnpm lint:tokens`, `pnpm docs:check` clean; `pnpm test` 217 files passed, 1 skipped; 4005 tests passed, 1 skipped. Remote copy cleaned.
