@@ -29,6 +29,7 @@ import { firstListOrder } from "@/lib/list-order";
 import { getAccessibleSpaceIds } from "@/lib/permissions";
 import type { Priority } from "@/lib/priority-config";
 import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
+import { redactEpicActivity } from "@/lib/services/epic-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { getUserTimezone } from "@/lib/user-timezone";
 
@@ -775,7 +776,7 @@ async function buildWorkspaceOverview(
   const activityToCategoryById = new Map(
     activityToStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
-  const recentActivity = activityRows.map((row) => {
+  const activityEntries = activityRows.map((row) => {
     const { actorAgentParentId, actorAgentParentName, ...r } = row;
     const a = normalizeAgentFields({
       agentId: r.actorAgentId,
@@ -802,6 +803,11 @@ async function buildWorkspaceOverview(
           : null,
     };
   });
+  // Epic titles in the feed are only for epics this viewer can open.
+  const recentActivity = await redactEpicActivity(
+    activityEntries,
+    accessibleSpaceIds
+  );
 
   const totalTasks = taskRows.length;
 
