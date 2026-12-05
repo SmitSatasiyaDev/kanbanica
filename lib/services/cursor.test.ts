@@ -86,6 +86,30 @@ describe("cursors", () => {
     expect(readCursor("tags", updated)).toBeNull();
   });
 
+  it("waiting cursors round-trip and reject non-digit w", () => {
+    const raw = encodeCursor("waiting", { w: "1796000000000", id: "t1" });
+    expect(readCursor("waiting", raw)).toEqual({
+      w: "1796000000000",
+      id: "t1",
+    });
+    // Its own kind: a my_tasks cursor can't be replayed on it, nor the reverse.
+    expect(
+      readCursor(
+        "waiting",
+        encodeCursor("my_tasks", { e: null, s: null, id: "t1" })
+      )
+    ).toBeNull();
+    expect(readCursor("my_tasks", raw)).toBeNull();
+    for (const w of ["", "12ab", "-5", "1.5", "1".repeat(17), " 12"]) {
+      expect(
+        readCursor("waiting", encodeCursor("waiting", { w, id: "t1" }))
+      ).toBeNull();
+    }
+    expect(
+      readCursor("waiting", encodeCursor("waiting", { w: 12, id: "t1" }))
+    ).toBeNull();
+  });
+
   it("refuses a tag cursor with a name over 500 characters and a position cursor with a non-integer", () => {
     expect(
       readCursor("tags", encodeCursor("tags", { n: "x".repeat(501), i: "t" }))
