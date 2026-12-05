@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgEnum, pgTable, text, timestamp, boolean, integer, index, unique } from "drizzle-orm/pg-core";
 
 export const notificationEntityTypeEnum = pgEnum("notification_entity_type", [
@@ -33,6 +34,10 @@ export const notification = pgTable(
   (t) => [
     index("notification_recipient_read_idx").on(t.recipientId, t.isRead),
     index("notification_expires_at_idx").on(t.expiresAt),
+    // Lets the session sweep check that no notification names a session.
+    index("notification_actor_agent_id_idx")
+      .on(t.actorAgentId)
+      .where(sql`${t.actorAgentId} is not null`),
   ],
 );
 

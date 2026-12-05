@@ -125,6 +125,25 @@ describe("agents view and sessions migration", () => {
     expect(activityIdx).toBeLessThan(firstAgentLock);
   });
 
+  it("indexes the four history columns right after the activity index, before any agent lock", () => {
+    const statements = sql()
+      .split("--> statement-breakpoint")
+      .map((x) => x.trim());
+    // The purge checks these columns for a session id, so each needs an index
+    // that holds only the rows that name an agent.
+    const expected = [
+      /^CREATE INDEX "comment_agent_id_idx" ON "comment" USING btree \("agent_id"\) WHERE "comment"\."agent_id" is not null;$/,
+      /^CREATE INDEX "activity_log_agent_id_idx" ON "activity_log" USING btree \("agent_id"\) WHERE "activity_log"\."agent_id" is not null;$/,
+      /^CREATE INDEX "notification_actor_agent_id_idx" ON "notification" USING btree \("actor_agent_id"\) WHERE "notification"\."actor_agent_id" is not null;$/,
+      /^CREATE INDEX "task_reporter_agent_id_idx" ON "task" USING btree \("reporter_agent_id"\) WHERE "task"\."reporter_agent_id" is not null;$/,
+    ];
+    expect(statements[1]).toMatch(/^CREATE INDEX "activity_log_agent_status_idx"/);
+    expected.forEach((re, i) => {
+      expect(statements[2 + i]).toMatch(re);
+    });
+    expect(statements[6]).toMatch(/^CREATE TABLE "task_agent_assignee"/);
+  });
+
   it("schema: new agent columns and the assignee table", () => {
     const cols = getTableColumns(agent);
     expect(cols.kind.notNull).toBe(true);
