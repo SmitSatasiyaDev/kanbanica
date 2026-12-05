@@ -23,7 +23,7 @@ import {
 } from "@/lib/epics";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
-import { withActorSource } from "@/lib/services/actor";
+import { READ_ONLY_ERROR, withActorSource } from "@/lib/services/actor";
 import {
   actorAccessibleSpaceIds,
   actorRequireEditAccess,
@@ -92,10 +92,12 @@ export function noEpicSql(accessibleSpaceIds: readonly string[]): SQL {
 
 // Number and title of each epic the viewer may see. Ids that are missing,
 // trashed, not epics or in other projects are left out. No query for an empty
-// list.
+// list. `joinableOnly` also leaves archived epics out (what a new member may
+// join; existing members of an archived epic stay valid).
 export async function loadEpicSummaries(
   epicIds: string[],
-  accessibleSpaceIds: readonly string[]
+  accessibleSpaceIds: readonly string[],
+  options?: { joinableOnly?: boolean }
 ): Promise<Map<string, EpicRef>> {
   const ids = [...new Set(epicIds)];
   if (ids.length === 0 || accessibleSpaceIds.length === 0) {
@@ -111,10 +113,57 @@ export async function loadEpicSummaries(
         eq(task.type, "epic"),
         isNull(task.parentTaskId),
         notDeleted(),
-        inArray(effectiveTaskSpaceId, [...accessibleSpaceIds])
+        inArray(effectiveTaskSpaceId, [...accessibleSpaceIds]),
+        options?.joinableOnly ? eq(task.isArchived, false) : undefined
       )
     );
   return new Map(rows.map((row) => [row.id, row]));
+}
+
+type ActivityRow = { eventType: string; meta: unknown };
+
+// An `epic_changed` row stores the epic's number and title when it is written.
+// Readers drop them again for an epic the viewer cannot see now (a private
+// project, a trashed epic, or one that moved to a private project), so the feed
+// reads "added this to an epic". One lookup for the whole page, none when no
+// row is an epic change. `accessible` is the viewer's project ids, or a
+// function that reads them only when needed. Returns copies; the rows that
+// came in are not changed.
+export async function redactEpicActivity<T extends ActivityRow>(
+  rows: T[],
+  accessible: readonly string[] | (() => Promise<readonly string[]>)
+): Promise<T[]> {
+  const metaOf = (row: T) => row.meta as Record<string, unknown> | null;
+  const changes = rows.filter(
+    (row) => row.eventType === "epic_changed" && metaOf(row)
+  );
+  if (changes.length === 0) {
+    return rows;
+  }
+  const ids = changes.flatMap((row) =>
+    [metaOf(row)?.from, metaOf(row)?.to].filter(
+      (id): id is string => typeof id === "string"
+    )
+  );
+  const visible = await loadEpicSummaries(
+    ids,
+    typeof accessible === "function" ? await accessible() : accessible
+  );
+  return rows.map((row) => {
+    const meta = metaOf(row);
+    if (row.eventType !== "epic_changed" || !meta) {
+      return row;
+    }
+    const redacted = { ...meta };
+    for (const side of ["from", "to"] as const) {
+      const id = meta[side];
+      if (typeof id !== "string" || !visible.has(id)) {
+        delete redacted[`${side}_title`];
+        delete redacted[`${side}_number`];
+      }
+    }
+    return { ...row, meta: redacted };
+  });
 }
 
 type EpicRead = {
@@ -160,10 +209,14 @@ async function readEpic(
 // trashed, not an epic or in a project the actor cannot open.
 export async function loadTaskEpic(
   actor: Actor,
-  epicId: string
+  epicId: string,
+  options?: { joinableOnly?: boolean }
 ): Promise<EpicRef | null> {
   const found = await readEpic(actor, epicId);
   if (found?.type !== "epic" || found.parentTaskId) {
+    return null;
+  }
+  if (options?.joinableOnly && found.isArchived) {
     return null;
   }
   return { id: found.id, seqNumber: found.seqNumber, title: found.title };
@@ -485,6 +538,9 @@ export async function applyEpicChange(
   ctx: TaskContext,
   epicId: string | null
 ): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
   const checked = await checkEpicChange(actor, ctx, epicId);
   if ("error" in checked) {
     return checked;
@@ -509,6 +565,19 @@ export async function hasLiveEpicMembers(epicTaskId: string): Promise<boolean> {
     .where(and(eq(task.epicId, epicTaskId), notDeleted()))
     .limit(1);
   return !!row;
+}
+
+// True when a card's `epic_id` points at nothing live: the epic is trashed,
+// gone or no longer an epic. Readers show such a card as having no epic, so a
+// type change treats it the same way. An epic the viewer merely cannot see is
+// not stale: the card really is in it.
+export async function isStaleEpicPointer(epicId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ type: task.type })
+    .from(task)
+    .where(and(eq(task.id, epicId), notDeleted()))
+    .limit(1);
+  return row?.type !== "epic";
 }
 
 // An epic that stops being one lets go of the trashed cards still pointing at

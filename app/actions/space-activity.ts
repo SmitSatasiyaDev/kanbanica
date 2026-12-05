@@ -27,6 +27,9 @@ import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
 import { canAccessSpace } from "@/lib/permissions";
+import { webActor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+import { redactEpicActivity } from "@/lib/services/epic-service";
 import {
   categoryEventTypes,
   DEFAULT_ACTIVITY_RANGE,
@@ -224,7 +227,7 @@ export async function getSpaceActivity(
     toStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
 
-  const entries = page.map((row) => {
+  const pageEntries = page.map((row) => {
     const { actorAgentParentId, actorAgentParentName, ...r } = row;
     const a = normalizeAgentFields({
       agentId: r.actorAgentId,
@@ -251,6 +254,11 @@ export async function getSpaceActivity(
           : null,
     };
   });
+
+  // Epic titles in the feed are only for viewers who can open that epic.
+  const entries = await redactEpicActivity(pageEntries, () =>
+    actorAccessibleSpaceIds(webActor(session), workspaceId)
+  );
 
   const last = entries.at(-1);
   return {
