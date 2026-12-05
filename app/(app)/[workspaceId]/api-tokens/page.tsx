@@ -47,6 +47,11 @@ export default async function ApiTokensPage() {
             workspaceName: t.workspaceName,
           }))}
         />
+
+        <p className="text-base-content/60 text-sm">
+          Want an agent's updates to show under its own name? Workspace Owners
+          and Admins can create agents in Workspace Settings → Agents.
+        </p>
       </div>
     </div>
   );
