@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, ne, or } from "drizzle-orm";
 import { headers } from "next/headers";
 import { list, task, taskDependency } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
@@ -239,6 +239,10 @@ export async function searchTasksForDependency(
     return { tasks: recent.filter((t) => t.id !== excludeTaskId).slice(0, 8) };
   }
 
+  // The match runs in SQL, so a task is found however many newer ones there
+  // are. `#12` and `12` also match the task number.
+  const text = query.trim();
+  const seqMatch = text.match(/^#?(\d{1,9})$/);
   const results = await db
     .select(select)
     .from(task)
@@ -248,18 +252,21 @@ export async function searchTasksForDependency(
         eq(task.workspaceId, workspaceId),
         eq(task.isArchived, false),
         inArray(effectiveTaskSpaceId, accessibleSpaceIds),
-        notDeleted()
+        notDeleted(),
+        ne(task.id, excludeTaskId),
+        or(
+          ilike(task.title, `%${escapeLike(text)}%`),
+          seqMatch ? eq(task.seqNumber, Number(seqMatch[1])) : undefined
+        )
       )
     )
     .orderBy(desc(task.updatedAt))
-    .limit(50);
+    .limit(10);
 
-  const filtered = results.filter(
-    (t) =>
-      t.id !== excludeTaskId &&
-      (t.title.toLowerCase().includes(query.toLowerCase()) ||
-        String(t.seqNumber).includes(query.replace("#", "")))
-  );
+  return { tasks: results };
+}
 
-  return { tasks: filtered.slice(0, 10) };
+// A user's text as a literal inside an ILIKE pattern.
+function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
