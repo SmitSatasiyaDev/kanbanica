@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { label: "Members", path: "members" },
   { label: "Sprints", path: "sprints" },
   { label: "Custom Fields", path: "custom-fields" },
+  { label: "Card templates", path: "card-templates" },
 ];
 
 export function SpaceSettingsNav({

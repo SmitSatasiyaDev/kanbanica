@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 
 // A page segment can render without its layout re-running, so each page must
 // call its own guard instead of relying on the layout.
-const LIST_SETTINGS = "app/(app)/[workspaceId]/[spaceId]/list/[listId]/settings";
+const LIST_SETTINGS =
+  "app/(app)/[workspaceId]/[spaceId]/list/[listId]/settings";
 const WORKSPACE_SETTINGS = "app/(app)/[workspaceId]/settings";
 const SPACE_SETTINGS = "app/(app)/[workspaceId]/[spaceId]/settings";
 
@@ -23,6 +24,11 @@ const CASES: [string, string][] = [
   [`${WORKSPACE_SETTINGS}/limits/page.tsx`, "requireWorkspaceAdminPage("],
   [`${WORKSPACE_SETTINGS}/integrations/page.tsx`, "requireWorkspaceAdminPage("],
   [`${WORKSPACE_SETTINGS}/members/page.tsx`, "requireWorkspaceAdminPage("],
+  [
+    `${WORKSPACE_SETTINGS}/card-templates/page.tsx`,
+    "requireWorkspaceAdminPage(",
+  ],
+  [`${SPACE_SETTINGS}/card-templates/page.tsx`, "requireSpaceSettingsPage("],
   [`${SPACE_SETTINGS}/general/page.tsx`, "requireSpaceSettingsPage("],
   [`${SPACE_SETTINGS}/sprints/page.tsx`, "requireSpaceSettingsPage("],
   [`${SPACE_SETTINGS}/custom-fields/page.tsx`, "requireSpaceSettingsPage("],
@@ -48,18 +54,22 @@ const METADATA_CASES: [string, string][] = [
   [`${SPACE_ROUTE}/sprint/[sprintId]/page.tsx`, "sprintPageTitle("],
   ["app/(app)/[workspaceId]/task/[taskId]/page.tsx", "taskPageTitle("],
   [`${SPACE_SETTINGS}/general/page.tsx`, "spaceSettingsTitle("],
+  [`${SPACE_SETTINGS}/card-templates/page.tsx`, "spaceSettingsTitle("],
 ];
 
 describe("pages' metadata uses a guarded helper", () => {
-  it.each(METADATA_CASES)("%s generateMetadata uses its guarded helper %s", (file, helper) => {
-    const source = readFileSync(join(process.cwd(), file), "utf8");
-    const metadata = source.slice(
-      source.indexOf("export async function generateMetadata"),
-      source.indexOf("export default async function")
-    );
-    expect(metadata).toContain(helper);
-    expect(metadata).not.toContain("db.");
-  });
+  it.each(METADATA_CASES)(
+    "%s generateMetadata uses its guarded helper %s",
+    (file, helper) => {
+      const source = readFileSync(join(process.cwd(), file), "utf8");
+      const metadata = source.slice(
+        source.indexOf("export async function generateMetadata"),
+        source.indexOf("export default async function")
+      );
+      expect(metadata).toContain(helper);
+      expect(metadata).not.toContain("db.");
+    }
+  );
 });
 
 // The workspace layout renders for guests too; it must not read every channel
@@ -80,6 +90,7 @@ describe("space settings pages guard before any data read", () => {
     ["general", "await db"],
     ["sprints", "await db"],
     ["custom-fields", "getCustomFieldDefinitions("],
+    ["card-templates", "listCardTemplates("],
   ])("%s calls the guard before reading data", (page, firstRead) => {
     const source = readFileSync(
       join(process.cwd(), `${SPACE_SETTINGS}/${page}/page.tsx`),
@@ -89,6 +100,22 @@ describe("space settings pages guard before any data read", () => {
     const guard = body.indexOf("requireSpaceSettingsPage(");
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(body.indexOf(firstRead));
+  });
+});
+
+// The workspace card templates page reads templates and field definitions, so
+// the admin guard must come first.
+describe("workspace card templates page", () => {
+  it("guards before reading templates or fields", () => {
+    const source = readFileSync(
+      join(process.cwd(), `${WORKSPACE_SETTINGS}/card-templates/page.tsx`),
+      "utf8"
+    );
+    const body = source.slice(source.indexOf("export default async function"));
+    const guard = body.indexOf("requireWorkspaceAdminPage(");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(body.indexOf("listCardTemplates("));
+    expect(guard).toBeLessThan(body.indexOf("queryFieldDefinitions("));
   });
 });
 

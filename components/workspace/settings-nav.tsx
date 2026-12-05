@@ -42,6 +42,10 @@ export function SettingsNav({
     { label: "General", href: `/${workspaceId}/settings/general` },
     { label: "Members", href: `/${workspaceId}/settings/members` },
     { label: "Limits", href: `/${workspaceId}/settings/limits` },
+    {
+      label: "Card templates",
+      href: `/${workspaceId}/settings/card-templates`,
+    },
     ...(showAgents
       ? [{ label: "Agents", href: `/${workspaceId}/settings/agents` }]
       : []),
