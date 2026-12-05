@@ -25,6 +25,7 @@ import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
 import { addDays, daysBetween, todayInTz } from "@/lib/due-date";
+import { firstListOrder } from "@/lib/list-order";
 import { getAccessibleSpaceIds } from "@/lib/permissions";
 import type { Priority } from "@/lib/priority-config";
 import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
@@ -332,7 +333,7 @@ async function buildWorkspaceOverview(
           eq(list.isArchived, false)
         )
       )
-      .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id)),
+      .orderBy(...firstListOrder()),
   ]);
 
   const firstListNameBySpace = new Map<string, string>();
