@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type { StatusRole } from "@/lib/status-templates";
 import { ListStatusesSettings } from "./list-statuses-settings";
 
 interface Status {
@@ -16,6 +17,7 @@ interface Status {
   id: string;
   name: string;
   orderIndex: number;
+  role: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 

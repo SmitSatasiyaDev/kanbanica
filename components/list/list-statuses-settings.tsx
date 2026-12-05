@@ -54,6 +54,16 @@ import {
   DASHBOARD_CATEGORY_OPTIONS,
   type DashboardCategory,
 } from "@/lib/dashboard-category";
+import {
+  NO_ROLE_VALUE,
+  roleFromValue,
+  roleOptionsForType,
+  roleToSend,
+  roleValue,
+  shownRole,
+} from "@/lib/status-role-options";
+import type { StatusRole } from "@/lib/status-templates";
+import { STATUS_ROLE_LABELS } from "@/lib/status-templates";
 import { cn } from "@/lib/utils";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -93,6 +103,8 @@ interface Status {
   id: string;
   name: string;
   orderIndex: number;
+  /** What the status means to agents and automations; null for none. */
+  role: StatusRole | null;
   type: StatusType;
 }
 
@@ -102,6 +114,53 @@ interface ListStatusesSettingsProps {
   onStatusesChange?: (statuses: Status[]) => void;
   spaceId: string;
   workspaceId: string;
+}
+
+// ─── Role select ──────────────────────────────────────────────────────────────
+
+// "None", then the roles that fit `type`. The same control sits in the add and
+// the edit form.
+function RoleSelect({
+  type,
+  value,
+  disabled,
+  onChange,
+}: {
+  type: StatusType;
+  value: StatusRole | null;
+  disabled: boolean;
+  onChange: (role: StatusRole | null) => void;
+}) {
+  const labelId = React.useId();
+  return (
+    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+      <span className="w-32 shrink-0 text-xs text-base-content/60" id={labelId}>
+        Role
+      </span>
+      <Select
+        disabled={disabled}
+        onValueChange={(v) => onChange(roleFromValue(v))}
+        value={roleValue(value)}
+      >
+        <SelectTrigger
+          aria-labelledby={labelId}
+          className="h-7 w-40 shrink-0 text-xs"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent className="p-1.5">
+          <SelectItem className="text-xs" value={NO_ROLE_VALUE}>
+            None
+          </SelectItem>
+          {roleOptionsForType(type).map((role) => (
+            <SelectItem className="text-xs" key={role} value={role}>
+              {STATUS_ROLE_LABELS[role]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
 }
 
 // ─── Add Row ──────────────────────────────────────────────────────────────────
@@ -123,6 +182,7 @@ function AddRow({
   const [color, setColor] = React.useState(DEFAULT_COLORS[type]);
   const [dashboardCategory, setDashboardCategory] =
     React.useState<DashboardCategory>("OPEN");
+  const [role, setRole] = React.useState<StatusRole | null>(null);
   const [colorOpen, setColorOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -138,6 +198,7 @@ function AddRow({
       color,
       type,
       dashboardCategory,
+      role,
     });
     setLoading(false);
     if ("error" in res) {
@@ -189,7 +250,7 @@ function AddRow({
         />
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-        <span className="text-xs text-base-content/60 shrink-0">
+        <span className="w-32 shrink-0 text-xs text-base-content/60">
           Dashboard category
         </span>
         <Select
@@ -197,7 +258,7 @@ function AddRow({
           onValueChange={(v) => setDashboardCategory(v as DashboardCategory)}
           value={dashboardCategory}
         >
-          <SelectTrigger className="h-7 w-32 text-xs shrink-0">
+          <SelectTrigger className="h-7 w-40 text-xs shrink-0">
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="p-1.5">
@@ -209,6 +270,12 @@ function AddRow({
           </SelectContent>
         </Select>
       </div>
+      <RoleSelect
+        disabled={loading}
+        onChange={setRole}
+        type={type}
+        value={role}
+      />
       {error && <p className="text-xs text-error">{error}</p>}
       <div className="flex gap-2">
         <Button
@@ -253,9 +320,19 @@ function EditRow({
   const [type, setType] = React.useState<StatusType>(status.type);
   const [dashboardCategory, setDashboardCategory] =
     React.useState<DashboardCategory>(status.dashboardCategory);
+  // undefined until the user touches the Role select; see lib/status-role-options.
+  const [pickedRole, setPickedRole] = React.useState<
+    StatusRole | null | undefined
+  >(undefined);
   const [colorOpen, setColorOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
+
+  const role = shownRole(pickedRole, status.role, type);
+  // A role is set but does not fit the type being edited: the server clears it.
+  const roleWillClear =
+    (pickedRole === undefined ? status.role : pickedRole) !== null &&
+    role === null;
 
   async function save() {
     if (!name.trim()) {
@@ -268,12 +345,21 @@ function EditRow({
       spaceId,
       listId,
       status.id,
-      { name: name.trim(), color, type, dashboardCategory }
+      {
+        name: name.trim(),
+        color,
+        type,
+        dashboardCategory,
+        ...roleToSend(pickedRole, type),
+      }
     );
     setLoading(false);
     if ("error" in res) {
       setError(res.error);
       return;
+    }
+    if (res.roleCleared) {
+      toast.info("Role cleared: it didn't fit the new type.");
     }
     onDone();
   }
@@ -339,7 +425,7 @@ function EditRow({
         </Select>
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-        <span className="text-xs text-base-content/60 shrink-0">
+        <span className="w-32 shrink-0 text-xs text-base-content/60">
           Dashboard category
         </span>
         <Select
@@ -347,7 +433,7 @@ function EditRow({
           onValueChange={(v) => setDashboardCategory(v as DashboardCategory)}
           value={dashboardCategory}
         >
-          <SelectTrigger className="h-7 w-32 text-xs shrink-0">
+          <SelectTrigger className="h-7 w-40 text-xs shrink-0">
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="p-1.5">
@@ -359,6 +445,17 @@ function EditRow({
           </SelectContent>
         </Select>
       </div>
+      <RoleSelect
+        disabled={loading}
+        onChange={setPickedRole}
+        type={type}
+        value={role}
+      />
+      {roleWillClear ? (
+        <p className="text-xs text-base-content/60">
+          The role is cleared on save: it doesn't fit this type.
+        </p>
+      ) : null}
       {error && <p className="text-xs text-error">{error}</p>}
       <div className="flex gap-2">
         <Button
@@ -489,6 +586,11 @@ export function ListStatusesSettings({
       sensors={sensors}
     >
       <div className="space-y-8 max-w-lg">
+        <p className="text-sm text-base-content/60">
+          Agents and automations use the role to find the right status, for
+          example where new tasks land (Todo) and where finished work goes
+          (Done).
+        </p>
         {GROUPS.map(({ type, label, accent }) => {
           const group = statuses.filter((s) => s.type === type);
           const isAddingHere = addingType === type;
@@ -630,9 +732,17 @@ function SortableStatusRow({
         className="size-3.5 shrink-0 rounded-full"
         style={{ backgroundColor: status.color }}
       />
-      <span className="flex-1 min-w-0 text-sm font-medium truncate">
+      <span
+        className="flex-1 min-w-0 text-sm font-medium truncate"
+        title={status.name}
+      >
         {status.name}
       </span>
+      {status.role ? (
+        <span className="max-w-[40%] shrink-0 truncate text-xs text-base-content/60">
+          {STATUS_ROLE_LABELS[status.role]}
+        </span>
+      ) : null}
       <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
         <Popover>
           <PopoverTrigger asChild>
