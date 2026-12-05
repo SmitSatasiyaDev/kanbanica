@@ -70,6 +70,13 @@ const envSchema = z.object({
     (v) => v === "true" || v === "1",
     z.boolean()
   ),
+  // GitHub webhooks (PR and branch links on cards). EXPLICIT OPT-IN, default
+  // false: the receiver answers 404 until an admin turns it on in Orbit or sets
+  // GITHUB_WEBHOOKS_ENABLED=true here. A value saved in Orbit wins over this.
+  GITHUB_WEBHOOKS_ENABLED: z.preprocess(
+    (v) => v === "true" || v === "1",
+    z.boolean()
+  ),
   STORAGE_DRIVER: z.enum(["local", "s3", "r2"]).default("local"),
   S3_ENDPOINT: z.string().min(1).default("http://localhost:9000"),
   S3_REGION: z.string().min(1).default("auto"),

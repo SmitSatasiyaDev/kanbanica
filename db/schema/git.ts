@@ -13,7 +13,7 @@ import {
 import { workspace } from "./workspace";
 
 // A GitHub repository bound to a workspace. A signed webhook from the
-// repository reaches the app at /api/webhooks/github/<id>; the secret is
+// repository reaches the app at /api/integrations/github/<id>/webhook; the secret is
 // AES-256-GCM ciphertext (lib/crypto.ts), shown once in plain text at
 // creation and never returned again. `repo_full_name` is stored lowercase
 // (`owner/repo`). `created_by` is plain text, no FK, so it is safe when
