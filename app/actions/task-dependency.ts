@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, desc, eq, ilike, inArray, ne, or } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, ne, notInArray, or } from "drizzle-orm";
 import { headers } from "next/headers";
 import { list, task, taskDependency } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
@@ -182,12 +182,18 @@ export async function removeDependency(
   return { ok: true };
 }
 
-// Search tasks for dependency picker
+// The most ids the picker may ask to leave out. A task has far fewer links.
+const MAX_EXCLUDED_IDS = 200;
+
+// Search tasks for dependency picker. `alsoExcludeTaskIds` are the tasks the
+// picker already shows as linked: they are left out in SQL, before the limit,
+// so a full page of linked tasks can't hide the ones that are still free.
 export async function searchTasksForDependency(
   workspaceId: string,
   spaceId: string,
   query: string,
-  excludeTaskId: string
+  excludeTaskId: string,
+  alsoExcludeTaskIds: string[] = []
 ) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
@@ -219,6 +225,16 @@ export async function searchTasksForDependency(
     workspaceId
   );
 
+  const leftOut = [
+    ...new Set(
+      alsoExcludeTaskIds
+        .filter((id) => typeof id === "string" && id.length > 0)
+        .slice(0, MAX_EXCLUDED_IDS)
+    ),
+  ];
+  const notLeftOut =
+    leftOut.length > 0 ? notInArray(task.id, leftOut) : undefined;
+
   // Empty query → offer the most recently updated tasks as a quick-pick list,
   // so a dependency can be added without typing.
   if (query.trim().length < 2) {
@@ -231,7 +247,8 @@ export async function searchTasksForDependency(
           eq(task.workspaceId, workspaceId),
           eq(task.isArchived, false),
           inArray(effectiveTaskSpaceId, accessibleSpaceIds),
-          notDeleted()
+          notDeleted(),
+          notLeftOut
         )
       )
       .orderBy(desc(task.updatedAt))
@@ -254,6 +271,7 @@ export async function searchTasksForDependency(
         inArray(effectiveTaskSpaceId, accessibleSpaceIds),
         notDeleted(),
         ne(task.id, excludeTaskId),
+        notLeftOut,
         or(
           ilike(task.title, `%${escapeLike(text)}%`),
           seqMatch ? eq(task.seqNumber, Number(seqMatch[1])) : undefined

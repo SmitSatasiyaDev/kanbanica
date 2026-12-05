@@ -3,15 +3,6 @@
 
 import type { TaskLinksView } from "@/lib/services/task-link-service";
 
-/**
- * The links of a task. `hiddenDuplicateOf` is true when the task is a
- * duplicate and its original is in a project the viewer can't open. The
- * service sends it with the links; a payload without it reads as false.
- */
-export type TaskLinksWithHiddenOriginal = TaskLinksView & {
-  hiddenDuplicateOf?: boolean;
-};
-
 export type DuplicateCue =
   | { kind: "visible"; taskId: string; seqNumber: number; title: string }
   | { kind: "hidden" }
@@ -20,7 +11,11 @@ export type DuplicateCue =
 export const HIDDEN_DUPLICATE_TEXT =
   "Duplicate of a task in a project you can't open";
 
-export function duplicateCue(links: TaskLinksWithHiddenOriginal): DuplicateCue {
+/**
+ * `links.hiddenDuplicateOf` is true when the task is a duplicate and its
+ * original is in a project the viewer can't open.
+ */
+export function duplicateCue(links: TaskLinksView): DuplicateCue {
   if (links.duplicateOf) {
     return {
       kind: "visible",
@@ -29,5 +24,5 @@ export function duplicateCue(links: TaskLinksWithHiddenOriginal): DuplicateCue {
       title: links.duplicateOf.title,
     };
   }
-  return links.hiddenDuplicateOf === true ? { kind: "hidden" } : null;
+  return links.hiddenDuplicateOf ? { kind: "hidden" } : null;
 }
