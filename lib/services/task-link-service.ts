@@ -83,7 +83,11 @@ export type TaskLinksView = {
   duplicateOf: TaskLinkRef | null;
   duplicates: TaskLinkRef[];
   // Linked tasks left out because they are in projects the viewer can't open.
+  // Counts blockers too (Ruling 14).
   hiddenCount: number;
+  // The same, for related and duplicate links only: what the Links section
+  // of the task views notes, since blockers show in Dependencies.
+  hiddenLinkCount: number;
 };
 
 export type ExternalLinkView = {
@@ -1083,35 +1087,46 @@ export async function loadTaskLinks(
     .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
 
   let hiddenCount = 0;
-  const visibleRefs = (rows: PlacedRow[]): TaskLinkRef[] => {
+  let hiddenLinkCount = 0;
+  const visibleRefs = (
+    rows: PlacedRow[],
+    countsAsLink: boolean
+  ): TaskLinkRef[] => {
     const shown: TaskLinkRef[] = [];
     for (const row of rows) {
       if (row.projectId !== null && accessible.has(row.projectId)) {
         shown.push(toRef(row));
       } else {
         hiddenCount += 1;
+        if (countsAsLink) {
+          hiddenLinkCount += 1;
+        }
       }
     }
     return shown.sort(bySeq);
   };
 
   // `duplicate_of` rows whose source is this task name its original; the
-  // others are copies of this task.
-  const blockedBy = visibleRefs(blockedByRows);
-  const blocks = visibleRefs(blocksRows);
+  // others are copies of this task. Blockers are not links here: they count
+  // in `hiddenCount` only.
+  const blockedBy = visibleRefs(blockedByRows, false);
+  const blocks = visibleRefs(blocksRows, false);
   const relatesTo = visibleRefs(
-    linkRows.filter((r) => r.kind === "relates_to")
+    linkRows.filter((r) => r.kind === "relates_to"),
+    true
   );
   const duplicateOf =
     visibleRefs(
       linkRows.filter(
         (r) => r.kind === "duplicate_of" && r.sourceId === ctx.taskId
-      )
+      ),
+      true
     )[0] ?? null;
   const duplicates = visibleRefs(
     linkRows.filter(
       (r) => r.kind === "duplicate_of" && r.sourceId !== ctx.taskId
-    )
+    ),
+    true
   );
 
   return {
@@ -1122,6 +1137,7 @@ export async function loadTaskLinks(
       duplicateOf,
       duplicates,
       hiddenCount,
+      hiddenLinkCount,
     },
     externalLinks: externalRows.map(externalView),
   };

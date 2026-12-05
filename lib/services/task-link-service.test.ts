@@ -1647,6 +1647,9 @@ describe("loadTaskLinks", () => {
       duplicateOf: null,
       duplicates: [expect.objectContaining({ taskId: "d1", seqNumber: 5 })],
       hiddenCount: 2,
+      // The hidden blocker is in hiddenCount only; the hidden original counts
+      // in both.
+      hiddenLinkCount: 1,
     });
     expect(res.externalLinks).toEqual([
       {
@@ -1675,6 +1678,51 @@ describe("loadTaskLinks", () => {
     expect(linkWhere.sql).toContain(`"task"."deleted_at" is null`);
     expect(linkWhere.params).toEqual(["t1", "t1"]);
     expect(render(h.selectWheres[1]).params).toEqual(["t1"]);
+  });
+
+  it("a hidden blocker counts in hiddenCount but not in hiddenLinkCount", async () => {
+    h.accessible = { "ws-1": ["sp-1"] };
+    h.selectQueue.push(
+      [{ id: "b1", projectId: "sp-private", projectName: "Secret" }],
+      [linkRow({ taskId: "r1", seqNumber: 4, projectId: "sp-1" })],
+      []
+    );
+
+    const res = await loadTaskLinks(actor(), ctx(), {
+      blockedBy: [blocker("b1", 3)],
+      blocks: [],
+    });
+
+    expect(res.links.relatesTo).toEqual([
+      expect.objectContaining({ taskId: "r1" }),
+    ]);
+    expect(res.links.blockedBy).toEqual([]);
+    expect(res.links.hiddenCount).toBe(1);
+    expect(res.links.hiddenLinkCount).toBe(0);
+  });
+
+  it("a hidden related link and a hidden duplicate count in both", async () => {
+    h.accessible = { "ws-1": ["sp-1"] };
+    h.selectQueue.push(
+      [
+        linkRow({ taskId: "r1", projectId: "sp-private" }),
+        linkRow({
+          kind: "duplicate_of",
+          sourceId: "t1",
+          taskId: "o1",
+          projectId: "sp-private",
+        }),
+      ],
+      []
+    );
+
+    const res = await loadTaskLinks(actor(), ctx(), {
+      blockedBy: [],
+      blocks: [],
+    });
+
+    expect(res.links.hiddenCount).toBe(2);
+    expect(res.links.hiddenLinkCount).toBe(2);
   });
 
   it("names a duplicate original the viewer can open", async () => {

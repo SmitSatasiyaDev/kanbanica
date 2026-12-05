@@ -3868,6 +3868,7 @@ describe("get_task: type, ref, status role, links and external links", () => {
         duplicateOf: ref({ taskId: "t7", seqNumber: 7, title: "Original" }),
         duplicates: [ref({ taskId: "t6", seqNumber: 6, title: "Copy" })],
         hiddenCount: 2,
+        hiddenLinkCount: 1,
       },
       externalLinks: [
         {
