@@ -59,8 +59,8 @@ export type ActivityMeta = Record<string, unknown>;
 export const AGENT_META_KEY = "agentId";
 
 // Moves a non-empty string meta.agentId into its own column value. Anything
-// else (no key, non-string or empty value) passes through untouched, so rows from web and personal
-// token actors are stored exactly as before.
+// else (no key, non-string or empty value) passes through untouched, so rows
+// from web and personal token actors are stored exactly as before.
 function splitAgentId(meta: ActivityMeta): {
   meta: ActivityMeta;
   agentId?: string;
