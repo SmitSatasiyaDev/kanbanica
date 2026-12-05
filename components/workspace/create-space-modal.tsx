@@ -14,6 +14,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
@@ -30,13 +37,25 @@ const COLORS = [
   "#0EA5E9",
 ];
 
+export interface CopyStatusSource {
+  firstListName: string;
+  id: string;
+  logoEmoji: string | null;
+  name: string;
+}
+
 interface CreateSpaceModalProps {
+  /** Projects whose statuses can be copied. Empty or omitted hides the Statuses field. */
+  copySources?: CopyStatusSource[];
   onOpenChange: (open: boolean) => void;
   open: boolean;
   workspaceId: string;
 }
 
+const DEFAULT_STATUSES_VALUE = "default";
+
 export function CreateSpaceModal({
+  copySources = [],
   open,
   onOpenChange,
   workspaceId,
@@ -47,6 +66,8 @@ export function CreateSpaceModal({
   const [color, setColor] = useState(COLORS[5]);
   const [logoEmoji, setLogoEmoji] = useState<string | null>(null);
   const [isPrivate, setIsPrivate] = useState(false);
+  const [copyFrom, setCopyFrom] = useState(DEFAULT_STATUSES_VALUE);
+  const copySource = copySources.find((s) => s.id === copyFrom);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -59,6 +80,7 @@ export function CreateSpaceModal({
         color,
         logoEmoji,
         isPrivate,
+        copyStatusesFrom: copyFrom === DEFAULT_STATUSES_VALUE ? null : copyFrom,
       });
       if ("error" in result) {
         toast.error(result.error);
@@ -69,6 +91,7 @@ export function CreateSpaceModal({
       setColor(COLORS[5]);
       setLogoEmoji(null);
       setIsPrivate(false);
+      setCopyFrom(DEFAULT_STATUSES_VALUE);
       onOpenChange(false);
       router.push(`/${workspaceId}/${result.spaceId}/list/${result.listId}`);
     });
@@ -146,6 +169,33 @@ export function CreateSpaceModal({
               ))}
             </div>
           </div>
+
+          {copySources.length > 0 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="space-statuses">Statuses</Label>
+              <Select onValueChange={setCopyFrom} value={copyFrom}>
+                <SelectTrigger className="w-full" id="space-statuses">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="p-1.5">
+                  <SelectItem value={DEFAULT_STATUSES_VALUE}>
+                    Default (Todo, In Progress, Review, Done)
+                  </SelectItem>
+                  {copySources.map((source) => (
+                    <SelectItem key={source.id} value={source.id}>
+                      {`${source.logoEmoji ? `${source.logoEmoji} ` : ""}${source.name}`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {copySource && (
+                <p className="text-base-content/60 text-xs">
+                  Copies the statuses of the {copySource.firstListName} list in{" "}
+                  {copySource.name}.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
             <Button
