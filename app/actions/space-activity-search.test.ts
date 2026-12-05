@@ -42,9 +42,9 @@ describe("getSpaceActivity search", () => {
 
     const where = renderedWhere();
     expect(where.params).toContain("%Secret plan%");
-    // For link_* and dependency_* events the searched text is the meta with
-    // the other task's names removed...
-    expect(where.sql).toContain("'^(link|dependency)_'");
+    // For link_*, dependency_* and marked_duplicate events the searched text
+    // is the meta with the other task's names removed...
+    expect(where.sql).toContain("'^(link_|dependency_|marked_duplicate$)'");
     expect(where.sql).toContain(
       `"meta"::jsonb - array['target_title','target_number','depends_on_task_title']`
     );

@@ -86,6 +86,62 @@ describe("redactHiddenActivityTargets", () => {
     });
   });
 
+  it("covers marked_duplicate rows by the original's title and number", async () => {
+    dbState.selectQueue = [
+      [
+        { id: "o-hidden", spaceId: "sp-hidden" },
+        { id: "o-open", spaceId: "sp-1" },
+      ],
+    ];
+    const rows = [
+      row(
+        "marked_duplicate",
+        {
+          duplicateOfTaskId: "o-hidden",
+          target_title: "Secret plan",
+          target_number: 45,
+          source: "mcp",
+        },
+        "r1"
+      ),
+      row(
+        "marked_duplicate",
+        {
+          duplicateOfTaskId: "o-open",
+          target_title: "Fine",
+          target_number: 7,
+        },
+        "r2"
+      ),
+    ];
+
+    const out = await redactHiddenActivityTargets(rows, open("sp-1"));
+
+    expect(out[0].meta).toEqual({
+      duplicateOfTaskId: "o-hidden",
+      source: "mcp",
+    });
+    expect(out[1].meta).toEqual({
+      duplicateOfTaskId: "o-open",
+      target_title: "Fine",
+      target_number: 7,
+    });
+  });
+
+  it("matches marked_duplicate exactly, not as a prefix", async () => {
+    const rows = [
+      row("marked_duplicate_later", {
+        duplicateOfTaskId: "t9",
+        target_title: "keep",
+      }),
+    ];
+
+    const out = await redactHiddenActivityTargets(rows, open());
+
+    expect(out).toEqual(rows);
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
   it("strips when the target no longer resolves (purged, or trashed)", async () => {
     dbState.selectQueue = [[]];
     const [out] = await redactHiddenActivityTargets(

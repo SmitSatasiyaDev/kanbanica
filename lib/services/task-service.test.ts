@@ -441,9 +441,14 @@ describe("getTask", () => {
 
     await getTask(actor(), { taskId: "t1" });
 
-    // The attachment listing is the last query before the card key prefix read.
-    const { sql, params } = render(h.wheres[h.wheres.length - 2]);
-    expect(sql).toContain('"task_attachment"."task_id" = $1');
+    // Found by what it filters on, not by its place among the queries.
+    const attachmentWhere = h.wheres
+      .map((w) => render(w))
+      .find((q) => q.sql.includes('"task_attachment"."task_id" = $1'));
+    expect(attachmentWhere).toBeDefined();
+    const { sql, params } = attachmentWhere as NonNullable<
+      typeof attachmentWhere
+    >;
     expect(sql).toContain('"task_attachment"."comment_id" is null');
     expect(sql).toContain('"comment"."is_deleted" = $2');
     expect(params).toEqual(["t1", false]);
