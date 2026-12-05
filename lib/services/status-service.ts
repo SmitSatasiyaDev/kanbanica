@@ -99,10 +99,28 @@ const statusColumns = {
   orderIndex: listStatus.orderIndex,
 };
 
+type StatusDb = Pick<typeof db, "select">;
+
+// Every status change on a list (create, update, delete) runs in a transaction
+// that takes this lock first. The rules are checks against the list's other
+// statuses (unique name, next order index, at least one CLOSED status, no
+// task still using the status); the lock makes parallel changes on one list
+// take turns, so each one checks against the result of the one before it.
+// Returns false when the list is gone.
+async function lockList(tx: StatusDb, listId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: list.id })
+    .from(list)
+    .where(eq(list.id, listId))
+    .for("update");
+  return !!row;
+}
+
 // Status names must be unique within a list (case-insensitive, trimmed): two
 // columns with the same name are indistinguishable on the board. `excludeId`
 // lets a rename keep its own name.
 async function statusNameTaken(
+  database: StatusDb,
   listId: string,
   name: string,
   excludeId?: string
@@ -114,7 +132,7 @@ async function statusNameTaken(
   if (excludeId) {
     conditions.push(ne(listStatus.id, excludeId));
   }
-  const [existing] = await db
+  const [existing] = await database
     .select({ id: listStatus.id })
     .from(listStatus)
     .where(and(...conditions))
@@ -131,7 +149,7 @@ function duplicateNameError(name: string): StatusServiceError {
 
 // True when the list has another CLOSED status besides `exceptStatusId`.
 async function hasOtherClosedStatus(
-  database: Pick<typeof db, "select">,
+  database: StatusDb,
   listId: string,
   exceptStatusId: string
 ): Promise<boolean> {
@@ -263,27 +281,44 @@ export async function createStatus(
   if (!color) {
     return { error: COLOR_ERROR };
   }
-  if (await statusNameTaken(ctx.listId, name)) {
-    return duplicateNameError(name);
+
+  const outcome = await db.transaction(
+    async (tx): Promise<StatusServiceError | { status: StatusView }> => {
+      if (!(await lockList(tx, ctx.listId))) {
+        return { error: LIST_NOT_FOUND };
+      }
+      if (await statusNameTaken(tx, ctx.listId, name)) {
+        return duplicateNameError(name);
+      }
+
+      const [row] = await tx
+        .select({ maxIdx: max(listStatus.orderIndex) })
+        .from(listStatus)
+        .where(eq(listStatus.listId, ctx.listId));
+      const status: StatusView = {
+        id: createId(),
+        name,
+        color,
+        type: input.type,
+        dashboardCategory: input.dashboardCategory ?? "OPEN",
+        orderIndex: (row?.maxIdx ?? 0) + 1000,
+      };
+
+      await tx.insert(listStatus).values({ ...status, listId: ctx.listId });
+      return { status };
+    }
+  );
+  if ("error" in outcome) {
+    return outcome;
   }
 
-  const [row] = await db
-    .select({ maxIdx: max(listStatus.orderIndex) })
-    .from(listStatus)
-    .where(eq(listStatus.listId, ctx.listId));
-  const status: StatusView = {
-    id: createId(),
-    name,
-    color,
-    type: input.type,
-    dashboardCategory: input.dashboardCategory ?? "OPEN",
-    orderIndex: (row?.maxIdx ?? 0) + 1000,
-  };
-
-  await db.insert(listStatus).values({ ...status, listId: ctx.listId });
-
   void refreshWorkspace(ctx.workspaceId);
-  return { ok: true, workspaceId: ctx.workspaceId, listId: ctx.listId, status };
+  return {
+    ok: true,
+    workspaceId: ctx.workspaceId,
+    listId: ctx.listId,
+    status: outcome.status,
+  };
 }
 
 // ─── updateStatus ─────────────────────────────────────────────────────────────
@@ -317,57 +352,74 @@ export async function updateStatus(
   }
   const { ctx } = access;
 
-  const updates: Partial<typeof listStatus.$inferInsert> = {
-    updatedAt: new Date(),
-  };
-  if (patch.name !== undefined) {
-    const name = patch.name.trim();
-    if (!name) {
-      return { error: "Status name is required" };
-    }
-    if (await statusNameTaken(ctx.listId, name, ctx.statusId)) {
-      return duplicateNameError(name);
-    }
-    updates.name = name;
-  }
-  if (patch.color !== undefined) {
-    const color = normalizeHexColor(patch.color);
-    if (!color) {
-      return { error: COLOR_ERROR };
-    }
-    updates.color = color;
-  }
-  if (patch.type !== undefined) {
-    if (
-      ctx.type === "CLOSED" &&
-      patch.type !== "CLOSED" &&
-      !(await hasOtherClosedStatus(db, ctx.listId, ctx.statusId))
-    ) {
-      return { error: LAST_CLOSED_STATUS_ERROR };
-    }
-    updates.type = patch.type;
-  }
-  if (patch.dashboardCategory !== undefined) {
-    updates.dashboardCategory = patch.dashboardCategory;
-  }
+  const outcome = await db.transaction(
+    async (tx): Promise<StatusServiceError | { status: StatusView }> => {
+      if (!(await lockList(tx, ctx.listId))) {
+        return { error: STATUS_NOT_FOUND };
+      }
 
-  const bound = and(
-    eq(listStatus.id, ctx.statusId),
-    eq(listStatus.listId, ctx.listId)
+      const updates: Partial<typeof listStatus.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (patch.name !== undefined) {
+        const name = patch.name.trim();
+        if (!name) {
+          return { error: "Status name is required" };
+        }
+        if (await statusNameTaken(tx, ctx.listId, name, ctx.statusId)) {
+          return duplicateNameError(name);
+        }
+        updates.name = name;
+      }
+      if (patch.color !== undefined) {
+        const color = normalizeHexColor(patch.color);
+        if (!color) {
+          return { error: COLOR_ERROR };
+        }
+        updates.color = color;
+      }
+      if (patch.type !== undefined) {
+        if (
+          ctx.type === "CLOSED" &&
+          patch.type !== "CLOSED" &&
+          !(await hasOtherClosedStatus(tx, ctx.listId, ctx.statusId))
+        ) {
+          return { error: LAST_CLOSED_STATUS_ERROR };
+        }
+        updates.type = patch.type;
+      }
+      if (patch.dashboardCategory !== undefined) {
+        updates.dashboardCategory = patch.dashboardCategory;
+      }
+
+      const bound = and(
+        eq(listStatus.id, ctx.statusId),
+        eq(listStatus.listId, ctx.listId)
+      );
+      await tx.update(listStatus).set(updates).where(bound);
+
+      const [status] = await tx
+        .select(statusColumns)
+        .from(listStatus)
+        .where(bound)
+        .limit(1);
+      if (!status) {
+        return { error: STATUS_NOT_FOUND };
+      }
+      return { status };
+    }
   );
-  await db.update(listStatus).set(updates).where(bound);
-
-  const [status] = await db
-    .select(statusColumns)
-    .from(listStatus)
-    .where(bound)
-    .limit(1);
-  if (!status) {
-    return { error: STATUS_NOT_FOUND };
+  if ("error" in outcome) {
+    return outcome;
   }
 
   void refreshWorkspace(ctx.workspaceId);
-  return { ok: true, workspaceId: ctx.workspaceId, listId: ctx.listId, status };
+  return {
+    ok: true,
+    workspaceId: ctx.workspaceId,
+    listId: ctx.listId,
+    status: outcome.status,
+  };
 }
 
 // ─── deleteStatus ─────────────────────────────────────────────────────────────
@@ -397,6 +449,10 @@ export async function deleteStatus(
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | null> => {
+      if (!(await lockList(tx, ctx.listId))) {
+        return { error: STATUS_NOT_FOUND };
+      }
+
       const [{ n: activeCount }] = await tx
         .select({ n: count() })
         .from(task)

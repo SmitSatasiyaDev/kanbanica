@@ -20,7 +20,7 @@ vi.mock("@/lib/permissions", async () =>
 vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 
-import { listStatus } from "@/db/schema";
+import { list, listStatus } from "@/db/schema";
 import { db } from "@/lib/db";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
@@ -66,6 +66,23 @@ const viewRow = (o: Record<string, unknown> = {}) => ({
   orderIndex: 1000,
   ...o,
 });
+
+// The row the list-row lock select returns while the list exists.
+const lockedList = () => [{ id: "list-A" }];
+
+// The list-row lock is the first select inside the transaction, nothing but
+// the context lookup runs before it, and every select after it (the rule
+// checks) runs on the transaction handle. That is what makes parallel status
+// changes on one list take turns.
+function expectListLockedFirst() {
+  const first = dbState.selectLog.findIndex((s) => s.inTx);
+  expect(first).toBe(1);
+  const inTx = dbState.selectLog.slice(first);
+  expect(inTx.every((s) => s.inTx)).toBe(true);
+  expect(inTx[0].table === list).toBe(true);
+  expect(inTx[0].lock).toBe("update");
+  expect(inTx.slice(1).filter((s) => s.lock)).toEqual([]);
+}
 
 // True when some and(...) call holds both eq(listStatus.id, statusId) and
 // eq(listStatus.listId, listId): the write is bound to the authorized list.
@@ -183,7 +200,7 @@ describe("createStatus", () => {
   });
 
   it("inserts one normalized status and refreshes", async () => {
-    dbState.selectQueue.push([ownList()], [], [{ maxIdx: 4000 }]);
+    dbState.selectQueue.push([ownList()], lockedList(), [], [{ maxIdx: 4000 }]);
 
     const res = await createStatus(web, "list-A", {
       name: " QA ",
@@ -191,6 +208,8 @@ describe("createStatus", () => {
       type: "ACTIVE",
     });
 
+    expectListLockedFirst();
+    expect(dbState.selectLog).toHaveLength(4);
     expect(dbState.writes).toHaveLength(1);
     const [write] = dbState.writes;
     expect(write.op).toBe("insert");
@@ -217,7 +236,7 @@ describe("createStatus", () => {
   });
 
   it("duplicate ignores case and spaces", async () => {
-    dbState.selectQueue.push([ownList()], [{ id: "st-x" }]);
+    dbState.selectQueue.push([ownList()], lockedList(), [{ id: "st-x" }]);
 
     const res = await createStatus(web, "list-A", {
       ...input,
@@ -228,7 +247,19 @@ describe("createStatus", () => {
       error: "A group named “done” already exists in this list",
       code: "DUPLICATE_NAME",
     });
+    expectListLockedFirst();
     expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("answers List not found when the list is gone under the lock", async () => {
+    dbState.selectQueue.push([ownList()], []);
+
+    const res = await createStatus(web, "list-A", input);
+
+    expect(res).toEqual({ error: "List not found" });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
   });
 
   it("rejects a color that is not hex", async () => {
@@ -255,23 +286,28 @@ describe("updateStatus", () => {
   });
 
   it("refuses to change the last CLOSED status", async () => {
-    dbState.selectQueue.push([ownStatus("CLOSED")], [{ remaining: 0 }]);
+    dbState.selectQueue.push([ownStatus("CLOSED")], lockedList(), [
+      { remaining: 0 },
+    ]);
 
     const res = await updateStatus(web, "st-A", { type: "OPEN" });
 
     expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
+    expectListLockedFirst();
     expect(dbState.writes).toEqual([]);
   });
 
   it("allows it when another CLOSED status exists", async () => {
     dbState.selectQueue.push(
       [ownStatus("CLOSED")],
+      lockedList(),
       [{ remaining: 1 }],
       [viewRow({ type: "OPEN" })]
     );
 
     const res = await updateStatus(web, "st-A", { type: "OPEN" });
 
+    expectListLockedFirst();
     expect(res).toMatchObject({
       ok: true,
       workspaceId: "ws-1",
@@ -284,10 +320,9 @@ describe("updateStatus", () => {
   });
 
   it("binds the update to the authorized list", async () => {
-    dbState.selectQueue.push(
-      [ownStatus("OPEN")],
-      [viewRow({ color: "#000000" })]
-    );
+    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), [
+      viewRow({ color: "#000000" }),
+    ]);
 
     await updateStatus(web, "st-A", { color: "#000000" });
 
@@ -295,7 +330,9 @@ describe("updateStatus", () => {
   });
 
   it("rejects a rename to another status's name", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], [{ id: "st-x" }]);
+    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), [
+      { id: "st-x" },
+    ]);
 
     const res = await updateStatus(web, "st-A", { name: "Done" });
 
@@ -303,7 +340,33 @@ describe("updateStatus", () => {
       error: "A group named “Done” already exists in this list",
       code: "DUPLICATE_NAME",
     });
+    expectListLockedFirst();
     expect(dbState.writes).toEqual([]);
+  });
+
+  it("checks a rename under the lock before writing it", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      [],
+      [viewRow({ name: "Backlog" })]
+    );
+
+    const res = await updateStatus(web, "st-A", { name: " Backlog " });
+
+    expectListLockedFirst();
+    expect(dbState.selectLog).toHaveLength(4);
+    expect(res).toMatchObject({ ok: true, status: { name: "Backlog" } });
+  });
+
+  it("answers Status not found when the list is gone under the lock", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], []);
+
+    const res = await updateStatus(web, "st-A", { color: "#000000" });
+
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
   });
 });
 
@@ -335,7 +398,7 @@ describe("deleteStatus", () => {
   });
 
   it("refuses while active tasks use it", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 2 }]);
+    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), [{ n: 2 }]);
 
     const res = await deleteStatus(web, "st-A");
 
@@ -344,11 +407,17 @@ describe("deleteStatus", () => {
       code: "STATUS_IN_USE",
       taskCount: 2,
     });
+    expectListLockedFirst();
     expect(dbState.writes).toEqual([]);
   });
 
   it("refuses when only archived or trashed tasks use it", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 0 }], [{ n: 1 }]);
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      [{ n: 0 }],
+      [{ n: 1 }]
+    );
 
     const res = await deleteStatus(web, "st-A");
 
@@ -359,6 +428,7 @@ describe("deleteStatus", () => {
   it("refuses to delete the last CLOSED status", async () => {
     dbState.selectQueue.push(
       [ownStatus("CLOSED")],
+      lockedList(),
       [{ n: 0 }],
       [{ n: 0 }],
       [{ remaining: 0 }]
@@ -367,14 +437,31 @@ describe("deleteStatus", () => {
     const res = await deleteStatus(web, "st-A");
 
     expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
+    expectListLockedFirst();
     expect(dbState.writes).toEqual([]);
   });
 
-  it("deletes the last OPEN status like the web does", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 0 }], [{ n: 0 }]);
+  it("answers Status not found when the list is gone under the lock", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], []);
 
     const res = await deleteStatus(web, "st-A");
 
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("deletes the last OPEN status like the web does", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      [{ n: 0 }],
+      [{ n: 0 }]
+    );
+
+    const res = await deleteStatus(web, "st-A");
+
+    expectListLockedFirst();
     expect(res).toEqual({
       ok: true,
       workspaceId: "ws-1",

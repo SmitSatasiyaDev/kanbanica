@@ -6,7 +6,7 @@ vi.mock("@/lib/permissions", async () =>
 vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 
-import { list, listStatus, space, spaceMember } from "@/db/schema";
+import { list, listStatus, space, spaceMember, workspace } from "@/db/schema";
 import { db } from "@/lib/db";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
@@ -36,6 +36,23 @@ const projectInput = {
   isPrivate: false,
 };
 const ownSpace = () => spaceRow({ workspaceId: "ws-1", spaceId: "space-A" });
+
+// The row the workspace lock select returns while the workspace exists.
+const lockedWorkspace = () => [{ id: "ws-1" }];
+
+// The workspace row lock (the row the task and member limit gates lock) is the
+// first select inside the transaction, `before` selects of permission and
+// copy-source lookups run ahead of it, and every select after it (duplicate
+// name, project count) runs on the transaction handle. That is what makes
+// parallel creates take turns.
+function expectWorkspaceLockedFirst(before = 0) {
+  expect(dbState.selectLog.findIndex((s) => s.inTx)).toBe(before);
+  const inTx = dbState.selectLog.slice(before);
+  expect(inTx.every((s) => s.inTx)).toBe(true);
+  expect(inTx[0].table === workspace).toBe(true);
+  expect(inTx[0].lock).toBe("update");
+  expect(inTx.slice(1).filter((s) => s.lock)).toEqual([]);
+}
 
 beforeEach(() => {
   authz.reset();
@@ -103,7 +120,7 @@ describe("createProject", () => {
 
   it("duplicate project name", async () => {
     authz.memberships = { "ws-1": "OWNER" };
-    dbState.selectQueue.push([{ id: "sp-x" }]);
+    dbState.selectQueue.push(lockedWorkspace(), [{ id: "sp-x" }]);
 
     const res = await createProject(web, projectInput);
 
@@ -111,13 +128,25 @@ describe("createProject", () => {
       error: 'A space named "Roadmap" already exists in this workspace',
       code: "DUPLICATE_NAME",
     });
+    expectWorkspaceLockedFirst();
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("answers Workspace not found when the workspace is gone under the lock", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+    dbState.selectQueue.push([]);
+
+    const res = await createProject(web, projectInput);
+
+    expect(res).toEqual({ error: "Workspace not found" });
     expect(dbState.writes).toEqual([]);
     expect(refreshWorkspace).not.toHaveBeenCalled();
   });
 
   it("OWNER creates project, member row, list and default statuses in one transaction", async () => {
     authz.memberships = { "ws-1": "OWNER" };
-    dbState.selectQueue.push([], [{ value: 3 }]);
+    dbState.selectQueue.push(lockedWorkspace(), [], [{ value: 3 }]);
 
     const res = await createProject(web, {
       ...projectInput,
@@ -126,6 +155,8 @@ describe("createProject", () => {
     });
 
     expect(db.transaction).toHaveBeenCalledTimes(1);
+    expectWorkspaceLockedFirst();
+    expect(dbState.selectLog).toHaveLength(3);
     expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
       ["insert", space],
       ["insert", spaceMember],
@@ -201,9 +232,10 @@ describe("createProject", () => {
 
     it("inserts the copied statuses instead of the defaults", async () => {
       dbState.selectQueue.push(
-        [],
         [{ id: "list-S1" }],
         [backlog, shipped],
+        lockedWorkspace(),
+        [],
         [{ value: 3 }]
       );
 
@@ -212,6 +244,7 @@ describe("createProject", () => {
         copyStatusesFrom: "space-S",
       });
 
+      expectWorkspaceLockedFirst(2);
       const statusW = dbState.writes.find((w) => w.table === listStatus);
       const rows = statusW?.args[1] as Record<string, unknown>[];
       expect(rows.map((r) => r.name)).toEqual(["Backlog", "Shipped"]);
@@ -242,7 +275,7 @@ describe("createProject", () => {
     });
 
     it.each([null, undefined, ""])("%j keeps the defaults", async (value) => {
-      dbState.selectQueue.push([], [{ value: 3 }]);
+      dbState.selectQueue.push(lockedWorkspace(), [], [{ value: 3 }]);
 
       const res = await createProject(web, {
         ...projectInput,
@@ -258,12 +291,14 @@ describe("createProject", () => {
   it("MCP ADMIN creates a project", async () => {
     dbState.selectQueue.push(
       [{ workspaceId: "ws-1", role: "ADMIN" }],
+      lockedWorkspace(),
       [],
       [{ value: 0 }]
     );
 
     const res = await createProject(mcp, projectInput);
 
+    expectWorkspaceLockedFirst(1);
     expect(res).toMatchObject({ ok: true, workspaceId: "ws-1" });
     expect(dbState.writes).toHaveLength(4);
   });

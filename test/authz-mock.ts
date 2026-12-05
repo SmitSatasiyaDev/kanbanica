@@ -234,15 +234,29 @@ type Write = {
   args: unknown[];
 };
 
+type SelectCall = {
+  // The table passed to .from(), the mode passed to .for() (a row lock), and
+  // whether the select ran inside db.transaction().
+  table: unknown;
+  lock: string | undefined;
+  inTx: boolean;
+};
+
 export const dbState = {
   // One entry per db.select() call, in call order. Empty queue gives [].
   selectQueue: [] as unknown[][],
   writes: [] as Write[],
-  // Empties the queue and writes and mockReset()s the db fns (history and
-  // once-overrides go; the default chains stay).
+  // One entry per db.select() call, in call order, for lock-order assertions.
+  selectLog: [] as SelectCall[],
+  // True while a db.transaction() callback runs.
+  inTx: false,
+  // Empties the queue, writes and select log and mockReset()s the db fns
+  // (history and once-overrides go; the default chains stay).
   reset() {
     dbState.selectQueue = [];
     dbState.writes = [];
+    dbState.selectLog = [];
+    dbState.inTx = false;
     for (const fn of Object.values(db)) {
       fn.mockReset();
     }
@@ -252,9 +266,14 @@ export const dbState = {
 // Thenable select chain fed from `dbState.selectQueue`.
 function selectChain() {
   const rows = dbState.selectQueue.shift() ?? [];
+  const call: SelectCall = {
+    table: undefined,
+    lock: undefined,
+    inTx: dbState.inTx,
+  };
+  dbState.selectLog.push(call);
   const chain: Record<string, unknown> = {};
   for (const m of [
-    "from",
     "where",
     "orderBy",
     "leftJoin",
@@ -264,6 +283,14 @@ function selectChain() {
   ]) {
     chain[m] = () => chain;
   }
+  chain.from = (table: unknown) => {
+    call.table = table;
+    return chain;
+  };
+  chain.for = (mode: string) => {
+    call.lock = mode;
+    return chain;
+  };
   // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
   chain.then = (
     resolve: (v: unknown) => unknown,
@@ -309,7 +336,14 @@ const db = {
   insert: vi.fn(writeChain("insert")),
   update: vi.fn(writeChain("update")),
   delete: vi.fn(writeChain("delete")),
-  transaction: vi.fn(async (cb: (tx: unknown) => unknown) => cb(db)),
+  transaction: vi.fn(async (cb: (tx: unknown) => unknown) => {
+    dbState.inTx = true;
+    try {
+      return await cb(db);
+    } finally {
+      dbState.inTx = false;
+    }
+  }),
 };
 
 // Module factory for `@/lib/db`.
