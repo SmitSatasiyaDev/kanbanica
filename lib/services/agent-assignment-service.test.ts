@@ -655,6 +655,7 @@ describe("listAgentTasks", () => {
         name: "In progress",
         color: "#00f",
         type: "ACTIVE",
+        role: null,
       },
       list: { id: "l1", name: "Backlog" },
       space: { id: "sp-1", name: "Web", color: null, logoEmoji: null },

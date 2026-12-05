@@ -1174,6 +1174,7 @@ export async function bulkUpdateStatus(
       name: listStatus.name,
       type: listStatus.type,
       listId: listStatus.listId,
+      role: listStatus.role,
     })
     .from(listStatus)
     .innerJoin(list, eq(listStatus.listId, list.id))
@@ -1275,7 +1276,29 @@ export async function bulkUpdateStatus(
       watchersByTask.set(row.taskId, ids);
     }
 
+    // A move into a "waiting on owner" status tells each task's human
+    // assignees (waiting_on_you). They are left out of the status-changed
+    // notification below, so nobody is told twice.
+    const assigneesByTask = new Map<string, string[]>();
+    if (statusRow.role === "waiting_on_owner") {
+      const assigneeRows = await db
+        .select({ taskId: taskAssignee.taskId, userId: taskAssignee.userId })
+        .from(taskAssignee)
+        .where(
+          inArray(
+            taskAssignee.taskId,
+            changed.map((t) => t.id)
+          )
+        );
+      for (const row of assigneeRows) {
+        const ids = assigneesByTask.get(row.taskId) ?? [];
+        ids.push(row.userId);
+        assigneesByTask.set(row.taskId, ids);
+      }
+    }
+
     const bulkTasks: BulkNotifyTaskInfo<{ title: string }>[] = [];
+    const waitingTasks: BulkNotifyTaskInfo<{ title: string }>[] = [];
     for (const t of changed) {
       await writeActivityLog(t.id, session.user.id, "status_changed", {
         from: t.oldStatusId,
@@ -1284,7 +1307,17 @@ export async function bulkUpdateStatus(
         to_status_name: statusRow.name,
       });
 
-      const watcherIds = watchersByTask.get(t.id) ?? [];
+      const waitingIds = assigneesByTask.get(t.id) ?? [];
+      if (waitingIds.length > 0) {
+        waitingTasks.push({
+          taskId: t.id,
+          recipientIds: waitingIds,
+          data: { title: t.title },
+        });
+      }
+      const watcherIds = (watchersByTask.get(t.id) ?? []).filter(
+        (id) => !waitingIds.includes(id)
+      );
       if (watcherIds.length > 0) {
         bulkTasks.push({
           taskId: t.id,
@@ -1320,6 +1353,29 @@ export async function bulkUpdateStatus(
         };
       },
     });
+
+    if (waitingTasks.length > 0) {
+      createBulkNotifications({
+        workspaceId,
+        actorId: session.user.id,
+        triggerType: "waiting_on_you",
+        entityType: "TASK",
+        tasks: waitingTasks,
+        buildMessage: ({ tasks: group }) => {
+          if (group.length === 1) {
+            return {
+              title: `${actorName} is waiting on you: "${group[0].data.title}"`,
+            };
+          }
+          const titles = group.map((g) => g.data.title);
+          return {
+            title: `${actorName} is waiting on you for ${group.length} tasks`,
+            body:
+              titles.slice(0, 5).join(", ") + (titles.length > 5 ? "…" : ""),
+          };
+        },
+      });
+    }
   }
 
   revalidateList(workspaceId, spaceId, statusRow.listId);

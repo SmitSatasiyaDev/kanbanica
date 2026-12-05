@@ -739,6 +739,7 @@ export async function listAgentTasks(
       statusName: listStatus.name,
       statusColor: listStatus.color,
       statusType: listStatus.type,
+      statusRole: listStatus.role,
       listId: list.id,
       listName: list.name,
       spaceId: space.id,
@@ -800,6 +801,7 @@ export async function listAgentTasks(
       name: r.statusName,
       color: r.statusColor,
       type: r.statusType as MyTask["status"]["type"],
+      role: (r.statusRole ?? null) as MyTask["status"]["role"],
     },
     list: { id: r.listId, name: r.listName },
     space: {
