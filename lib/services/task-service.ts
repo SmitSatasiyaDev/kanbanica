@@ -42,6 +42,7 @@ import {
   EXTERNAL_REF_INVALID_ERROR,
   EXTERNAL_REF_NEEDS_LIST_ERROR,
   EXTERNAL_REF_TAKEN_ERROR,
+  isExternalRefConflict,
   normalizeExternalRef,
 } from "@/lib/external-ref";
 import {
@@ -1427,8 +1428,6 @@ export async function assigneeAndWatcherIds(taskId: string): Promise<string[]> {
 
 // ─── External refs ────────────────────────────────────────────────────────────
 
-const REF_UNIQUE_CONSTRAINT = "task_list_external_ref_unique";
-
 type RefHolder = {
   id: string;
   isArchived: boolean;
@@ -1483,24 +1482,7 @@ export async function findRefClash(
   return row ?? null;
 }
 
-// A Postgres unique violation on the ref index. Drizzle wraps driver errors
-// and keeps the original in `cause`.
-export function isExternalRefConflict(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; current && depth < 3; depth += 1) {
-    const e = current as {
-      code?: unknown;
-      constraint?: unknown;
-      constraint_name?: unknown;
-      cause?: unknown;
-    };
-    if (e.code === "23505") {
-      return (e.constraint ?? e.constraint_name) === REF_UNIQUE_CONSTRAINT;
-    }
-    current = e.cause;
-  }
-  return false;
-}
+export { isExternalRefConflict };
 
 // The gate's refusal (the task limit is reached).
 type CapacityRefusal = Extract<
@@ -1520,16 +1502,14 @@ class RefShortCircuit extends Error {
 }
 
 // What a create call answers when a live task already holds its ref: that
-// task, with `created: false`. A subtask create only accepts a holder that is
-// a subtask of the same parent; any other holder is a real clash.
+// task, with `created: false`. The holder must have the parent the caller is
+// creating under: `null` for a top-level task (a holder that is a subtask is a
+// real clash), the parent's id for a subtask.
 function heldRefResult(
   held: RefHolder,
-  expectedParentId?: string
+  expectedParentId: string | null
 ): CreateResult {
-  if (
-    expectedParentId !== undefined &&
-    held.parentTaskId !== expectedParentId
-  ) {
+  if (held.parentTaskId !== expectedParentId) {
     return { error: EXTERNAL_REF_TAKEN_ERROR };
   }
   return { taskId: held.id, created: false };
@@ -1539,7 +1519,7 @@ function heldRefResult(
 async function refRaceResult(
   listId: string,
   ref: string,
-  expectedParentId?: string
+  expectedParentId: string | null
 ): Promise<CreateResult> {
   const held = await findTaskIdByRef(db, listId, ref);
   return held
@@ -1816,7 +1796,7 @@ export async function createTask(
     if (externalRef) {
       const held = await findTaskIdByRef(db, effectiveListId, externalRef);
       if (held) {
-        return heldRefResult(held);
+        return heldRefResult(held, null);
       }
     }
   }
@@ -1855,7 +1835,7 @@ export async function createTask(
       if (externalRef && effectiveListId) {
         const held = await findTaskIdByRef(tx, effectiveListId, externalRef);
         if (held) {
-          throw new RefShortCircuit(heldRefResult(held));
+          throw new RefShortCircuit(heldRefResult(held, null));
         }
       }
       const taskSeq = capacity.seqBase + 1;
@@ -1908,7 +1888,7 @@ export async function createTask(
       return error.result;
     }
     if (externalRef && effectiveListId && isExternalRefConflict(error)) {
-      return await refRaceResult(effectiveListId, externalRef);
+      return await refRaceResult(effectiveListId, externalRef, null);
     }
     throw error;
   }
@@ -2381,6 +2361,7 @@ export async function updateTask(
 
   const updates: Partial<typeof task.$inferInsert> = { updatedAt: new Date() };
   const logs: Array<() => Promise<void>> = [];
+  let unreferencedInline: { id: string; fileUrl: string }[] = [];
 
   if (data.title !== undefined && data.title.trim() !== existing.title) {
     updates.title = data.title.trim();
@@ -2466,14 +2447,15 @@ export async function updateTask(
           )
     );
 
-    // Delete the storage object + row for any inline image removed from the
-    // description (isInline + no commentId; mirrors editComment). Only runs
-    // once the new description actually parses: treating an unparseable JSON
-    // string as "no images kept" previously wiped every image on save.
+    // Find the inline images the new description no longer links
+    // (isInline + no commentId; mirrors editComment). Only runs once the new
+    // description actually parses: treating an unparseable JSON string as "no
+    // images kept" previously wiped every image on save. They are deleted
+    // after the update below, so a refused update leaves every file in place.
     const newDescDoc = toTiptapDoc(data.description);
     if (newDescDoc !== null && newDescDoc !== undefined) {
       const keptIds = extractInlineAttachmentIds(newDescDoc);
-      const removed = await db
+      unreferencedInline = await db
         .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
         .from(taskAttachment)
         .where(
@@ -2486,23 +2468,6 @@ export async function updateTask(
               : [])
           )
         );
-      if (removed.length > 0) {
-        await Promise.all(
-          removed.map(async (a) => {
-            try {
-              await storage.delete(a.fileUrl);
-            } catch {
-              // Best-effort: a missing storage file must not block the update.
-            }
-          })
-        );
-        await db.delete(taskAttachment).where(
-          inArray(
-            taskAttachment.id,
-            removed.map((a) => a.id)
-          )
-        );
-      }
     }
   }
 
@@ -2526,6 +2491,26 @@ export async function updateTask(
       }
       throw error;
     }
+  }
+
+  // The update went through: now delete the storage object + row of each
+  // inline image the new description dropped.
+  if (unreferencedInline.length > 0) {
+    await Promise.all(
+      unreferencedInline.map(async (a) => {
+        try {
+          await storage.delete(a.fileUrl);
+        } catch {
+          // Best-effort: a missing storage file must not block the update.
+        }
+      })
+    );
+    await db.delete(taskAttachment).where(
+      inArray(
+        taskAttachment.id,
+        unreferencedInline.map((a) => a.id)
+      )
+    );
   }
 
   await Promise.all(logs.map((fn) => fn()));

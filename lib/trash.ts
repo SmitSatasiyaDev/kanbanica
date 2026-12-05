@@ -12,6 +12,7 @@ import {
 import { task, taskAttachment } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
+import { isExternalRefConflict } from "@/lib/external-ref";
 import { storage } from "@/lib/storage";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -79,6 +80,11 @@ export type ClearedRef = { id: string; ref: string };
 // it (and so does the larger id of two tasks restored together that share one:
 // the smaller id keeps it). That runs first, while the rows are still in the
 // Trash, and the cleared refs are returned so the caller can log them.
+//
+// A task created between the clearing step and the restore can still take a ref
+// first. Each attempt runs in its own savepoint, so a unique violation on the
+// ref index undoes just that attempt, and the whole thing runs once more: the
+// clearing step then sees the new holder.
 export async function restoreTasks(
   tx: Tx,
   taskIds: string[]
@@ -86,6 +92,21 @@ export async function restoreTasks(
   if (taskIds.length === 0) {
     return { restored: [], clearedRefs: [] };
   }
+  const attempt = () => tx.transaction((sp) => restoreOnce(sp, taskIds));
+  try {
+    return await attempt();
+  } catch (error) {
+    if (!isExternalRefConflict(error)) {
+      throw error;
+    }
+    return await attempt();
+  }
+}
+
+async function restoreOnce(
+  tx: Tx,
+  taskIds: string[]
+): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
   const now = new Date();
   // The ids are bound one by one: a postgres-js array parameter would not bind
   // as an array inside a raw `sql` template.

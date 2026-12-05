@@ -129,17 +129,32 @@ const render = (q: unknown) =>
 
 // A scripted transaction for restoreTasks: `execute` is the ref-clearing
 // statement (it answers `cleared`), `update` is the restore itself.
+// `transaction` is the savepoint: it runs the callback on the same scripted tx
+// and records how many savepoints were opened. `attempts` scripts each attempt
+// (the nth call of `execute`); an attempt with `failWith` makes the restore
+// update throw, as a unique violation on the ref index would.
 function restoreTx(script: {
+  attempts?: {
+    cleared?: { id: string; ref: string }[];
+    failWith?: unknown;
+  }[];
   cleared?: { id: string; ref: string }[];
   restored?: string[];
 }) {
   const calls: string[] = [];
   const executed: unknown[] = [];
+  let attempt = -1;
   const tx = {
+    transaction: (fn: (sp: unknown) => unknown) => {
+      calls.push("savepoint");
+      return Promise.resolve().then(() => fn(tx));
+    },
     execute: (query: unknown) => {
       calls.push("execute");
       executed.push(query);
-      return Promise.resolve(script.cleared ?? []);
+      attempt += 1;
+      const scripted = script.attempts?.[attempt];
+      return Promise.resolve(scripted?.cleared ?? script.cleared ?? []);
     },
     update: (table: unknown) => {
       expect(table).toBe(task);
@@ -147,9 +162,14 @@ function restoreTx(script: {
         set: () => ({
           where: () => {
             calls.push("update");
+            const failWith = script.attempts?.[attempt]?.failWith;
             return {
               returning: () =>
-                Promise.resolve((script.restored ?? []).map((id) => ({ id }))),
+                failWith === undefined
+                  ? Promise.resolve(
+                      (script.restored ?? []).map((id) => ({ id }))
+                    )
+                  : Promise.reject(failWith),
               // biome-ignore lint/suspicious/noThenProperty: thenable for awaiting without returning()
               then: (ok: (v: unknown) => unknown) =>
                 Promise.resolve(undefined).then(ok),
@@ -176,7 +196,7 @@ describe("restoreTasks", () => {
       clearedRefs: [{ id: "t1", ref: "R-1" }],
     });
     // The ref is cleared first, while the rows are still in the Trash.
-    expect(calls).toEqual(["execute", "update", "update"]);
+    expect(calls).toEqual(["savepoint", "execute", "update", "update"]);
     const q = render(executed[0]);
     // A live task holding the same ref in the same list is a clash.
     expect(q.sql).toContain("o.list_id = t.list_id");
@@ -233,7 +253,77 @@ describe("restoreTasks", () => {
       restored: [],
       clearedRefs: [],
     });
-    expect(calls).toEqual(["execute", "update"]);
+    expect(calls).toEqual(["savepoint", "execute", "update"]);
+  });
+
+  // A create can take a ref between the clearing step and the restore update.
+  const refRace = Object.assign(new Error("duplicate key"), {
+    code: "23505",
+    constraint: "task_list_external_ref_unique",
+  });
+
+  it("a ref taken between the clear and the restore is cleared on a second attempt", async () => {
+    const { tx, calls } = restoreTx({
+      attempts: [
+        { cleared: [], failWith: refRace },
+        { cleared: [{ id: "t1", ref: "R-1" }] },
+      ],
+      restored: ["t1"],
+    });
+
+    const res = await restoreTasks(tx as never, ["t1"]);
+
+    // The first attempt's savepoint is undone; the second one sees the new holder.
+    expect(calls).toEqual([
+      "savepoint",
+      "execute",
+      "update",
+      "savepoint",
+      "execute",
+      "update",
+      "update",
+    ]);
+    expect(res).toEqual({
+      restored: ["t1"],
+      clearedRefs: [{ id: "t1", ref: "R-1" }],
+    });
+  });
+
+  it("wraps the unique violation the way drizzle does (cause)", async () => {
+    const wrapped = Object.assign(new Error("Failed query"), {
+      cause: refRace,
+    });
+    const { tx } = restoreTx({
+      attempts: [{ failWith: wrapped }, {}],
+      restored: ["t1"],
+    });
+    await expect(restoreTasks(tx as never, ["t1"])).resolves.toEqual({
+      restored: ["t1"],
+      clearedRefs: [],
+    });
+  });
+
+  it("retries only once: a second ref conflict is thrown", async () => {
+    const { tx, calls } = restoreTx({
+      attempts: [{ failWith: refRace }, { failWith: refRace }],
+    });
+
+    await expect(restoreTasks(tx as never, ["t1"])).rejects.toBe(refRace);
+
+    expect(calls.filter((c) => c === "savepoint")).toHaveLength(2);
+  });
+
+  it("does not retry on any other error", async () => {
+    const other = Object.assign(new Error("deadlock"), { code: "40P01" });
+    const otherUnique = Object.assign(new Error("dup"), {
+      code: "23505",
+      constraint: "task_pkey",
+    });
+    for (const failWith of [other, otherUnique]) {
+      const { tx, calls } = restoreTx({ attempts: [{ failWith }] });
+      await expect(restoreTasks(tx as never, ["t1"])).rejects.toBe(failWith);
+      expect(calls.filter((c) => c === "savepoint")).toHaveLength(1);
+    }
   });
 });
 

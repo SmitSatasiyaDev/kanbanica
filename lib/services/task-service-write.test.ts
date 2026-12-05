@@ -1547,6 +1547,38 @@ describe("createTask with a type and an external ref", () => {
     expectNothingSent();
   });
 
+  describe("a ref held by a subtask is a clash, not a repeat", () => {
+    const subtask = heldBy({ id: "t-sub", parentTaskId: "p9" });
+
+    it("found before the transaction", async () => {
+      arrange([subtask]);
+      const res = await createTask(actor(), { ...withList, externalRef: "R" });
+      expect(res).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
+      expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+      expectNothingSent();
+    });
+
+    it("found inside the transaction, which rolls back", async () => {
+      arrange([], [subtask]);
+      const seen = watchRollback();
+      const res = await createTask(actor(), { ...withList, externalRef: "R" });
+      expect(res).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
+      expect(seen.rolledBack).toBe(true);
+      expect(h.txInserts).toHaveLength(0);
+      expectNothingSent();
+    });
+
+    it("found after a unique violation", async () => {
+      arrange([], [], [subtask]);
+      tx.insert.mockImplementationOnce((() => ({
+        values: () => Promise.reject(refConflict()),
+      })) as never);
+      const res = await createTask(actor(), { ...withList, externalRef: "R" });
+      expect(res).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
+      expectNothingSent();
+    });
+  });
+
   it("any other database error on the insert is not swallowed", async () => {
     arrange([], []);
     tx.insert.mockImplementationOnce((() => ({
@@ -1891,6 +1923,35 @@ describe("updateTask with a type and an external ref", () => {
       error: EXTERNAL_REF_TAKEN_ERROR,
     });
     expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("no file is deleted when the update is refused, and they go once it succeeds", async () => {
+    const kept = {
+      type: "doc",
+      content: [
+        { type: "noteImage", attrs: { attachmentId: "kept", fileKey: "k" } },
+      ],
+    };
+    const gone = [{ id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" }];
+
+    // A ref race refuses the update: the unreferenced image stays.
+    h.selectQueue.push(existing(), [], gone);
+    vi.mocked(db.update).mockImplementationOnce((() => ({
+      set: () => ({ where: () => Promise.reject(refConflict()) }),
+    })) as never);
+    expect(
+      await updateTask(actor(), "t1", { description: kept, externalRef: "RACE" })
+    ).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
+    expect(h.storageDelete).not.toHaveBeenCalled();
+    expect(db.delete).not.toHaveBeenCalled();
+
+    // The same save without a race deletes the file and its row.
+    h.selectQueue.push(existing(), [], gone);
+    await updateTask(actor(), "t1", { description: kept, externalRef: "OK" });
+    expect(h.storageDelete).toHaveBeenCalledWith(
+      "attachments/ws-1/t1/gone/a.png"
+    );
+    expect(db.delete).toHaveBeenCalledTimes(1);
   });
 
   it("updateTask makes no ref lookup when externalRef is absent", async () => {
