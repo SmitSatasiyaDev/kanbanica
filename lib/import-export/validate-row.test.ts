@@ -576,17 +576,38 @@ describe("task type", () => {
     expect(result.data?.type).toBe(type);
   });
 
-  it("an unknown type is a row error with the valid list", async () => {
+  it("an unknown type is a row warning and the row imports as a task", async () => {
+    // A Jira-style "Issue Type" column ("Story", "Sub-task") maps to Type on
+    // its own; those rows must still import.
     const result = await validateImportRow(
       { Title: "Fix bug", Type: "story" },
       mapping,
       baseContext(),
       1
     );
-    expect(result.status).toBe("invalid");
-    expect(result.errors).toContain(
-      'Type "story" is invalid. Valid values: task, feature, bug, chore, spike, epic'
+    expect(result.status).toBe("warning");
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toContain(
+      'Type "story" is not a known type. Valid values: task, feature, bug, chore, spike, epic. Importing it as task.'
     );
+    expect(result.data?.type).toBe("task");
+  });
+
+  it("an unknown type on a row that is also a subtask stays a warning, not an epic error", async () => {
+    const ctx = baseContext({
+      existingTasksByRef: new Map([
+        ["parent", { taskId: "t-parent", hasParent: false }],
+      ]),
+    });
+    const result = await validateImportRow(
+      { Title: "Child", Type: "Sub-task", Parent: "Parent" },
+      { ...mapping, Parent: "parentTask" },
+      ctx,
+      1
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.status).toBe("warning");
+    expect(result.data?.type).toBe("task");
   });
 
   it("epic on a subtask row is a row error", async () => {
