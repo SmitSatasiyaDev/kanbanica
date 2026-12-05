@@ -1,0 +1,1019 @@
+# Review package: 3a7256c..378b4fc
+
+## Commits
+378b4fc feat(services): shared project and list creation for web and MCP
+
+## Files changed
+ app/actions/list-scope.test.ts              |   4 +-
+ app/actions/list.ts                         |  56 +----
+ app/actions/space.ts                        | 103 +---------
+ lib/services/project-create-service.test.ts | 303 ++++++++++++++++++++++++++++
+ lib/services/project-create-service.ts      | 232 +++++++++++++++++++++
+ lib/services/status-service.ts              |  24 +--
+ lib/services/workspace-gate.ts              |  26 ++-
+ 7 files changed, 580 insertions(+), 168 deletions(-)
+
+## Diff
+diff --git a/app/actions/list-scope.test.ts b/app/actions/list-scope.test.ts
+index 3cd6f7d..a91b158 100644
+--- a/app/actions/list-scope.test.ts
++++ b/app/actions/list-scope.test.ts
+@@ -222,23 +222,21 @@ describe("status actions", () => {
+     expect(dbState.writes).toEqual([]);
+   });
+ });
+ 
+ describe("createList", () => {
+   it("OWNER of ws-1 cannot create a list in ws-2's space", async () => {
+     dbState.selectQueue.push([spaceRow()]);
+ 
+     const res = await createList("ws-1", "space-V", { name: "x" });
+ 
+-    expect(res).toEqual({
+-      error: "You need Full Access to create lists in this space",
+-    });
++    expect(res).toEqual({ error: "Project not found" });
+     expect(dbState.writes).toEqual([]);
+     expect(refreshWorkspace).not.toHaveBeenCalled();
+   });
+ });
+ 
+ describe("getFilteredTasks", () => {
+   it("cannot read a ws-2 list from an own space", async () => {
+     dbState.selectQueue.push([listRow()]);
+ 
+     const res = await getFilteredTasks("ws-1", "space-A", "list-V", {});
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index 9c894dd..da5811e 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -1,107 +1,71 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, eq, inArray, max } from "drizzle-orm";
++import { and, eq, inArray } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import {
+   checklist,
+   checklistItem,
+   list,
+   listStatus,
+   space,
+   task,
+   taskAssignee,
+   taskDependency,
+   taskTag,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import {
+   getAccessibleSpaceIds,
+   getWorkspaceMembership,
+ } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { webActor } from "@/lib/services/actor";
++import {
++  createList as createListService,
++  nextListOrderIndex,
++} from "@/lib/services/project-create-service";
+ import {
+   authorizeList,
+-  authorizeSpace,
+   deniedError,
+   isDenied,
+   resolveListContext,
+ } from "@/lib/services/resource-context";
+ import {
+   createStatus,
+-  DEFAULT_STATUSES,
+   deleteStatus,
+   listStatuses,
+-  statusRowsFor,
+   updateStatus,
+ } from "@/lib/services/status-service";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { deleteStorageForTasks } from "@/lib/trash";
+ import { requireTaskCapacity } from "@/lib/workspace-limits";
+ 
+-// ── Order index helpers ────────────────────────────────────────────────────
+-
+-async function getNextListOrderIndex(spaceId: string): Promise<number> {
+-  const [row] = await db
+-    .select({ maxIdx: max(list.orderIndex) })
+-    .from(list)
+-    .where(and(eq(list.spaceId, spaceId), eq(list.isArchived, false)));
+-  return (row?.maxIdx ?? 0) + 1000;
+-}
+-
+ // ── List CRUD ──────────────────────────────────────────────────────────────
+ 
+ export async function createList(
+   _workspaceId: string,
+   spaceId: string,
+   data: { name: string; color?: string; description?: string }
+ ): Promise<{ listId: string } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+-  const access = await authorizeSpace(session.user.id, spaceId, "full_access");
+-  if (isDenied(access)) {
+-    return {
+-      error: "You need Full Access to create lists in this space",
+-    };
+-  }
+-  const { ctx } = access;
+-
+-  const name = data.name.trim();
+-  if (!name) {
+-    return { error: "List name is required" };
++  const res = await createListService(webActor(session), spaceId, data);
++  if (!("ok" in res)) {
++    return { error: res.error };
+   }
+-
+-  const orderIndex = await getNextListOrderIndex(ctx.spaceId);
+-  const listId = createId();
+-
+-  await db.transaction(async (tx) => {
+-    await tx.insert(list).values({
+-      id: listId,
+-      spaceId: ctx.spaceId,
+-      name,
+-      color: data.color ?? null,
+-      description: data.description ?? null,
+-      orderIndex,
+-      createdBy: session.user.id,
+-    });
+-
+-    await tx.insert(listStatus).values(statusRowsFor(listId, DEFAULT_STATUSES));
+-  });
+-
+-  void refreshWorkspace(ctx.workspaceId);
+-  return { listId };
++  return { listId: res.listId };
+ }
+ 
+ export async function updateList(
+   _workspaceId: string,
+   _spaceId: string,
+   listId: string,
+   data: { name: string; color?: string | null; description?: string | null }
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+@@ -335,21 +299,21 @@ export async function duplicateList(
+         (t) =>
+           t.parentTaskId !== null &&
+           includedIds.has(t.parentTaskId) &&
+           passesArchived(t)
+       )
+     : [];
+ 
+   const copiedTasks = [...includedTopLevel, ...includedSubtasks];
+   const oldTaskIds = copiedTasks.map((t) => t.id);
+ 
+-  const orderIndex = await getNextListOrderIndex(ctx.spaceId);
++  const orderIndex = await nextListOrderIndex(ctx.spaceId);
+   const newListId = createId();
+ 
+   const duplicated = await db.transaction(async (tx) => {
+     // Workspace task-limit gate for every task the copy will create
+     // (all-or-nothing), then a contiguous block of seq numbers. Runs before any
+     // insert so a rejected copy leaves no half-created list behind.
+     let seqBase = 0;
+     if (copiedTasks.length > 0) {
+       const capacity = await requireTaskCapacity(
+         tx,
+diff --git a/app/actions/space.ts b/app/actions/space.ts
+index 0522c3c..d49d707 100644
+--- a/app/actions/space.ts
++++ b/app/actions/space.ts
+@@ -1,21 +1,23 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, count, eq, ne } from "drizzle-orm";
++import { and, eq, ne } from "drizzle-orm";
+ import { headers } from "next/headers";
+-import { list, listStatus, space, spaceMember, task } from "@/db/schema";
++import { space, spaceMember, task } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import { getWorkspaceMembership, spaceInWorkspace } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { webActor } from "@/lib/services/actor";
++import { createProject } from "@/lib/services/project-create-service";
+ import { spaceRecipientUserIds } from "@/lib/space-recipients";
+ import { deleteStorageForTasks } from "@/lib/trash";
+ 
+ type SpacePermission = "FULL_ACCESS" | "EDIT" | "VIEW";
+ 
+ const PERMISSION_LABELS: Record<SpacePermission, string> = {
+   FULL_ACCESS: "Full access",
+   EDIT: "Edit",
+   VIEW: "View",
+ };
+@@ -37,128 +39,39 @@ function actorNameFrom(session: {
+ }
+ 
+ async function requireWorkspaceAdmin(userId: string, workspaceId: string) {
+   const m = await getWorkspaceMembership(userId, workspaceId);
+   if (!m || (m.role !== "OWNER" && m.role !== "ADMIN")) {
+     return null;
+   }
+   return m;
+ }
+ 
+-const DEFAULT_STATUSES = [
+-  {
+-    name: "Todo",
+-    color: "#6B7280",
+-    type: "OPEN" as const,
+-    dashboardCategory: "OPEN" as const,
+-    orderIndex: 0,
+-  },
+-  {
+-    name: "In Progress",
+-    color: "#3B82F6",
+-    type: "ACTIVE" as const,
+-    dashboardCategory: "WORKING" as const,
+-    orderIndex: 1,
+-  },
+-  {
+-    name: "Review",
+-    color: "#F59E0B",
+-    type: "ACTIVE" as const,
+-    dashboardCategory: "REVIEW" as const,
+-    orderIndex: 2,
+-  },
+-  {
+-    name: "Done",
+-    color: "#10B981",
+-    type: "CLOSED" as const,
+-    dashboardCategory: "COMPLETED" as const,
+-    orderIndex: 3,
+-  },
+-];
+-
+ export async function createSpace(
+   workspaceId: string,
+   data: {
+     name: string;
+     color: string;
+     isPrivate: boolean;
+     logoEmoji?: string | null;
+   }
+ ): Promise<{ spaceId: string; listId: string } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+-  const admin = await requireWorkspaceAdmin(session.user.id, workspaceId);
+-  if (!admin) {
+-    return { error: "Only Admin and Owner can create Spaces" };
+-  }
+-
+-  const name = data.name.trim();
+-  if (!name) {
+-    return { error: "Space name is required" };
+-  }
+-
+-  const existing = await db
+-    .select({ id: space.id })
+-    .from(space)
+-    .where(and(eq(space.workspaceId, workspaceId), eq(space.name, name)))
+-    .limit(1);
+-  if (existing.length > 0) {
+-    return {
+-      error: `A space named "${name}" already exists in this workspace`,
+-    };
++  const res = await createProject(webActor(session), { workspaceId, ...data });
++  if (!("ok" in res)) {
++    return { error: res.error };
+   }
+-
+-  const [{ value: spaceCount }] = await db
+-    .select({ value: count() })
+-    .from(space)
+-    .where(eq(space.workspaceId, workspaceId));
+-
+-  const spaceId = createId();
+-  const listId = createId();
+-
+-  await db.transaction(async (tx) => {
+-    await tx.insert(space).values({
+-      id: spaceId,
+-      workspaceId,
+-      name,
+-      color: data.color,
+-      logoEmoji: data.logoEmoji ?? null,
+-      isPrivate: data.isPrivate,
+-      createdBy: session.user.id,
+-      orderIndex: spaceCount,
+-    });
+-
+-    await tx.insert(spaceMember).values({
+-      id: createId(),
+-      spaceId,
+-      userId: session.user.id,
+-      permission: "FULL_ACCESS",
+-    });
+-
+-    await tx.insert(list).values({
+-      id: listId,
+-      spaceId,
+-      name: "List",
+-      createdBy: session.user.id,
+-      orderIndex: 0,
+-    });
+-
+-    await tx
+-      .insert(listStatus)
+-      .values(DEFAULT_STATUSES.map((s) => ({ id: createId(), listId, ...s })));
+-  });
+-
+-  void refreshWorkspace(workspaceId);
+-  return { spaceId, listId };
++  return { spaceId: res.projectId, listId: res.listId };
+ }
+ 
+ // ── Update / Archive / Delete ──────────────────────────────────────────────
+ 
+ export async function updateSpace(
+   workspaceId: string,
+   spaceId: string,
+   data: {
+     name: string;
+     color: string;
+diff --git a/lib/services/project-create-service.test.ts b/lib/services/project-create-service.test.ts
+new file mode 100644
+index 0000000..008084c
+--- /dev/null
++++ b/lib/services/project-create-service.test.ts
+@@ -0,0 +1,303 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++
++import { list, listStatus, space, spaceMember } from "@/db/schema";
++import { db } from "@/lib/db";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import type { Actor } from "@/lib/services/actor";
++import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
++import {
++  createList,
++  createProject,
++  nextListOrderIndex,
++  PROJECT_ADMIN_ERROR,
++} from "@/lib/services/project-create-service";
++import { DEFAULT_STATUSES } from "@/lib/services/status-service";
++import { authz, dbState, spaceRow } from "@/test/authz-mock";
++
++const web = webActor({
++  user: { id: "u1", name: "Dana", email: "d@x.io" },
++});
++const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
++const mcpRead: Actor = { ...mcp, scope: "read" };
++
++const projectInput = {
++  workspaceId: "ws-1",
++  name: "Roadmap",
++  color: "#3B82F6",
++  isPrivate: false,
++};
++const ownSpace = () => spaceRow({ workspaceId: "ws-1", spaceId: "space-A" });
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  vi.mocked(refreshWorkspace).mockReset();
++  authz.memberships = { "ws-1": "MEMBER" };
++  authz.perms = { "ws-1/space-A": "full_access" };
++  authz.spaces = { "space-A": "ws-1" };
++});
++
++describe("createProject", () => {
++  it("refuses a read token", async () => {
++    const res = await createProject(mcpRead, projectInput);
++
++    expect(res).toEqual({ error: READ_ONLY_ERROR });
++    expect(dbState.writes).toEqual([]);
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("refuses a MEMBER", async () => {
++    authz.memberships = { "ws-1": "MEMBER" };
++
++    const res = await createProject(web, projectInput);
++
++    expect(res).toEqual({ error: PROJECT_ADMIN_ERROR });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("MCP: token restricted to another workspace", async () => {
++    authz.memberships = { "ws-1": "OWNER" };
++
++    const res = await createProject(
++      { ...mcp, workspaceId: "ws-9" },
++      projectInput
++    );
++
++    expect(res).toEqual({ error: "Workspace not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("MCP: GUEST gets Workspace not found", async () => {
++    dbState.selectQueue.push([{ workspaceId: "ws-1", role: "GUEST" }]);
++
++    const res = await createProject(mcp, projectInput);
++
++    expect(res).toEqual({ error: "Workspace not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("MCP: a non-member gets Workspace not found", async () => {
++    const res = await createProject(mcp, projectInput);
++
++    expect(res).toEqual({ error: "Workspace not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("rejects a blank name", async () => {
++    authz.memberships = { "ws-1": "OWNER" };
++
++    const res = await createProject(web, { ...projectInput, name: "  " });
++
++    expect(res).toEqual({ error: "Space name is required" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("duplicate project name", async () => {
++    authz.memberships = { "ws-1": "OWNER" };
++    dbState.selectQueue.push([{ id: "sp-x" }]);
++
++    const res = await createProject(web, projectInput);
++
++    expect(res).toEqual({
++      error: 'A space named "Roadmap" already exists in this workspace',
++      code: "DUPLICATE_NAME",
++    });
++    expect(dbState.writes).toEqual([]);
++    expect(refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("OWNER creates project, member row, list and default statuses in one transaction", async () => {
++    authz.memberships = { "ws-1": "OWNER" };
++    dbState.selectQueue.push([], [{ value: 3 }]);
++
++    const res = await createProject(web, {
++      ...projectInput,
++      name: " Roadmap ",
++      logoEmoji: "🚀",
++    });
++
++    expect(db.transaction).toHaveBeenCalledTimes(1);
++    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
++      ["insert", space],
++      ["insert", spaceMember],
++      ["insert", list],
++      ["insert", listStatus],
++    ]);
++    const [spaceW, memberW, listW, statusW] = dbState.writes;
++    expect(spaceW.args[1]).toMatchObject({
++      workspaceId: "ws-1",
++      name: "Roadmap",
++      color: "#3B82F6",
++      logoEmoji: "🚀",
++      isPrivate: false,
++      createdBy: "u1",
++      orderIndex: 3,
++    });
++    expect(memberW.args[1]).toMatchObject({
++      userId: "u1",
++      permission: "FULL_ACCESS",
++    });
++    expect(listW.args[1]).toMatchObject({
++      name: "List",
++      orderIndex: 0,
++      createdBy: "u1",
++    });
++    const statusRows = statusW.args[1] as Record<string, unknown>[];
++    expect(statusRows).toHaveLength(4);
++    expect(
++      statusRows.map(
++        ({ name, color, type, dashboardCategory, orderIndex }) => ({
++          name,
++          color,
++          type,
++          dashboardCategory,
++          orderIndex,
++        })
++      )
++    ).toEqual(DEFAULT_STATUSES);
++    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
++    expect(res).toMatchObject({
++      ok: true,
++      workspaceId: "ws-1",
++      listName: "List",
++    });
++    if ("ok" in res) {
++      expect(res.projectId).toBe((spaceW.args[1] as { id: string }).id);
++      expect(res.listId).toBe((listW.args[1] as { id: string }).id);
++      expect(res.statuses).toHaveLength(4);
++      expect(res.statuses[0]).not.toHaveProperty("listId");
++    }
++  });
++
++  it("MCP ADMIN creates a project", async () => {
++    dbState.selectQueue.push(
++      [{ workspaceId: "ws-1", role: "ADMIN" }],
++      [],
++      [{ value: 0 }]
++    );
++
++    const res = await createProject(mcp, projectInput);
++
++    expect(res).toMatchObject({ ok: true, workspaceId: "ws-1" });
++    expect(dbState.writes).toHaveLength(4);
++  });
++});
++
++describe("createList", () => {
++  it("refuses a read token", async () => {
++    const res = await createList(mcpRead, "space-A", { name: "Backlog" });
++
++    expect(res).toEqual({ error: READ_ONLY_ERROR });
++    expect(dbState.writes).toEqual([]);
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("needs Full Access", async () => {
++    authz.perms = { "ws-1/space-A": "edit" };
++    dbState.selectQueue.push([ownSpace()]);
++
++    const res = await createList(web, "space-A", { name: "Backlog" });
++
++    expect(res).toEqual({
++      error: "You need Full Access to create lists in this space",
++    });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("hides a project in another workspace", async () => {
++    dbState.selectQueue.push([spaceRow()]);
++
++    const res = await createList(web, "space-V", { name: "Backlog" });
++
++    expect(res).toEqual({ error: "Project not found" });
++    expect(dbState.writes).toEqual([]);
++    expect(refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("GUEST over MCP gets not found despite full access", async () => {
++    authz.memberships = { "ws-1": "GUEST" };
++    dbState.selectQueue.push([ownSpace()]);
++
++    const res = await createList(mcp, "space-A", { name: "Backlog" });
++
++    expect(res).toEqual({ error: "Project not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("MCP: a token restricted to another workspace gets not found, not forbidden", async () => {
++    authz.perms = { "ws-1/space-A": "view" };
++    dbState.selectQueue.push([ownSpace()]);
++
++    const res = await createList({ ...mcp, workspaceId: "ws-9" }, "space-A", {
++      name: "Backlog",
++    });
++
++    expect(res).toEqual({ error: "Project not found" });
++  });
++
++  it("rejects a blank name", async () => {
++    dbState.selectQueue.push([ownSpace()]);
++
++    const res = await createList(web, "space-A", { name: "   " });
++
++    expect(res).toEqual({ error: "List name is required" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("creates the list with default statuses", async () => {
++    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
++
++    const res = await createList(web, "space-A", {
++      name: " Backlog ",
++      color: "#10B981",
++    });
++
++    expect(db.transaction).toHaveBeenCalledTimes(1);
++    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
++      ["insert", list],
++      ["insert", listStatus],
++    ]);
++    const [listW, statusW] = dbState.writes;
++    expect(listW.args[1]).toMatchObject({
++      spaceId: "space-A",
++      name: "Backlog",
++      color: "#10B981",
++      description: null,
++      orderIndex: 3000,
++      createdBy: "u1",
++    });
++    expect(statusW.args[1] as unknown[]).toHaveLength(4);
++    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
++    const listId = (listW.args[1] as { id: string }).id;
++    expect(res).toMatchObject({
++      ok: true,
++      workspaceId: "ws-1",
++      projectId: "space-A",
++      listId,
++      name: "Backlog",
++    });
++    if ("ok" in res) {
++      expect(res.statuses).toHaveLength(4);
++    }
++  });
++});
++
++describe("nextListOrderIndex", () => {
++  it("is the highest active order index plus 1000", async () => {
++    dbState.selectQueue.push([{ maxIdx: 4000 }]);
++
++    expect(await nextListOrderIndex("space-A")).toBe(5000);
++  });
++
++  it("starts at 1000 for a project with no active list", async () => {
++    dbState.selectQueue.push([{ maxIdx: null }]);
++
++    expect(await nextListOrderIndex("space-A")).toBe(1000);
++  });
++});
+diff --git a/lib/services/project-create-service.ts b/lib/services/project-create-service.ts
+new file mode 100644
+index 0000000..4631921
+--- /dev/null
++++ b/lib/services/project-create-service.ts
+@@ -0,0 +1,232 @@
++import { createId } from "@paralleldrive/cuid2";
++import { and, count, eq, max } from "drizzle-orm";
++import { list, listStatus, space, spaceMember } from "@/db/schema";
++import { db } from "@/lib/db";
++import { getWorkspaceMembership } from "@/lib/permissions";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import type { Actor } from "@/lib/services/actor";
++import { READ_ONLY_ERROR } from "@/lib/services/actor";
++import { resolveSpaceContext } from "@/lib/services/resource-context";
++import type {
++  StatusServiceError,
++  StatusView,
++} from "@/lib/services/status-service";
++import {
++  DEFAULT_STATUSES,
++  DUPLICATE_NAME_CODE,
++  statusRowsFor,
++} from "@/lib/services/status-service";
++import { allowedWorkspaces } from "@/lib/services/task-context";
++import { authorizeWithGate } from "@/lib/services/workspace-gate";
++
++export const PROJECT_ADMIN_ERROR = "Only Admin and Owner can create Spaces";
++const PROJECT_NOT_FOUND = "Project not found";
++const WORKSPACE_NOT_FOUND = "Workspace not found";
++const FULL_ACCESS_ERROR = "You need Full Access to create lists in this space";
++const FIRST_LIST_NAME = "List";
++
++export type CreateProjectInput = {
++  workspaceId: string;
++  name: string;
++  color: string;
++  isPrivate: boolean;
++  logoEmoji?: string | null;
++};
++
++export type CreateListInput = {
++  name: string;
++  color?: string | null;
++  description?: string | null;
++};
++
++// The new rows as the caller sees them: the status fields without `listId`.
++function viewsOf(rows: ReturnType<typeof statusRowsFor>): StatusView[] {
++  return rows.map(({ listId: _listId, ...view }) => view);
++}
++
++// Next order index for an active list in the project (max + 1000).
++export async function nextListOrderIndex(projectId: string): Promise<number> {
++  const [row] = await db
++    .select({ maxIdx: max(list.orderIndex) })
++    .from(list)
++    .where(and(eq(list.spaceId, projectId), eq(list.isArchived, false)));
++  return (row?.maxIdx ?? 0) + 1000;
++}
++
++// The actor's role in the workspace, or null when the actor cannot use it. MCP
++// actors go through allowedWorkspaces (token restriction, GUEST rule, ACTIVE
++// workspace); web actors keep the single membership lookup they always had.
++async function workspaceRoleOf(
++  actor: Actor,
++  workspaceId: string
++): Promise<string | null> {
++  if (actor.source === "mcp") {
++    const [found] = await allowedWorkspaces(actor, workspaceId);
++    return found?.role ?? null;
++  }
++  const membership = await getWorkspaceMembership(actor.userId, workspaceId);
++  return membership?.role ?? null;
++}
++
++// ─── createProject ────────────────────────────────────────────────────────────
++
++export async function createProject(
++  actor: Actor,
++  input: CreateProjectInput
++): Promise<
++  | {
++      ok: true;
++      workspaceId: string;
++      projectId: string;
++      listId: string;
++      listName: string;
++      statuses: StatusView[];
++    }
++  | StatusServiceError
++> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const { workspaceId } = input;
++
++  const role = await workspaceRoleOf(actor, workspaceId);
++  if (actor.source === "mcp" && !role) {
++    return { error: WORKSPACE_NOT_FOUND };
++  }
++  if (role !== "OWNER" && role !== "ADMIN") {
++    return { error: PROJECT_ADMIN_ERROR };
++  }
++
++  const name = input.name.trim();
++  if (!name) {
++    return { error: "Space name is required" };
++  }
++
++  const existing = await db
++    .select({ id: space.id })
++    .from(space)
++    .where(and(eq(space.workspaceId, workspaceId), eq(space.name, name)))
++    .limit(1);
++  if (existing.length > 0) {
++    return {
++      error: `A space named "${name}" already exists in this workspace`,
++      code: DUPLICATE_NAME_CODE,
++    };
++  }
++
++  const [{ value: projectCount }] = await db
++    .select({ value: count() })
++    .from(space)
++    .where(eq(space.workspaceId, workspaceId));
++
++  const projectId = createId();
++  const listId = createId();
++  const statusRows = statusRowsFor(listId, DEFAULT_STATUSES);
++
++  await db.transaction(async (tx) => {
++    await tx.insert(space).values({
++      id: projectId,
++      workspaceId,
++      name,
++      color: input.color,
++      logoEmoji: input.logoEmoji ?? null,
++      isPrivate: input.isPrivate,
++      createdBy: actor.userId,
++      orderIndex: projectCount,
++    });
++
++    await tx.insert(spaceMember).values({
++      id: createId(),
++      spaceId: projectId,
++      userId: actor.userId,
++      permission: "FULL_ACCESS",
++    });
++
++    await tx.insert(list).values({
++      id: listId,
++      spaceId: projectId,
++      name: FIRST_LIST_NAME,
++      createdBy: actor.userId,
++      orderIndex: 0,
++    });
++
++    await tx.insert(listStatus).values(statusRows);
++  });
++
++  void refreshWorkspace(workspaceId);
++  return {
++    ok: true,
++    workspaceId,
++    projectId,
++    listId,
++    listName: FIRST_LIST_NAME,
++    statuses: viewsOf(statusRows),
++  };
++}
++
++// ─── createList ───────────────────────────────────────────────────────────────
++
++export async function createList(
++  actor: Actor,
++  projectId: string,
++  input: CreateListInput
++): Promise<
++  | {
++      ok: true;
++      workspaceId: string;
++      projectId: string;
++      listId: string;
++      name: string;
++      statuses: StatusView[];
++    }
++  | StatusServiceError
++> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const access = await authorizeWithGate(
++    actor,
++    await resolveSpaceContext(projectId),
++    "full_access"
++  );
++  if ("denied" in access) {
++    return {
++      error:
++        access.denied === "not_found" ? PROJECT_NOT_FOUND : FULL_ACCESS_ERROR,
++    };
++  }
++  const { ctx } = access;
++
++  const name = input.name.trim();
++  if (!name) {
++    return { error: "List name is required" };
++  }
++
++  const orderIndex = await nextListOrderIndex(ctx.spaceId);
++  const listId = createId();
++  const statusRows = statusRowsFor(listId, DEFAULT_STATUSES);
++
++  await db.transaction(async (tx) => {
++    await tx.insert(list).values({
++      id: listId,
++      spaceId: ctx.spaceId,
++      name,
++      color: input.color ?? null,
++      description: input.description ?? null,
++      orderIndex,
++      createdBy: actor.userId,
++    });
++
++    await tx.insert(listStatus).values(statusRows);
++  });
++
++  void refreshWorkspace(ctx.workspaceId);
++  return {
++    ok: true,
++    workspaceId: ctx.workspaceId,
++    projectId: ctx.spaceId,
++    listId,
++    name,
++    statuses: viewsOf(statusRows),
++  };
++}
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+index 912ecb6..c5cc8c8 100644
+--- a/lib/services/status-service.ts
++++ b/lib/services/status-service.ts
+@@ -1,24 +1,22 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
+ import { listStatus, task } from "@/db/schema";
+ import { db } from "@/lib/db";
+-import { checkSpaceAccess } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR } from "@/lib/services/actor";
+-import type { Denied, SpaceRef } from "@/lib/services/resource-context";
+ import {
+   resolveListContext,
+   resolveStatusContext,
+ } from "@/lib/services/resource-context";
+-import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
++import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ import { normalizeHexColor } from "@/lib/status-color";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ export type StatusType = "OPEN" | "ACTIVE" | "CLOSED";
+ export type DashboardCategory = "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+ export type StatusSeed = {
+   name: string;
+   color: string;
+   type: StatusType;
+   dashboardCategory: DashboardCategory;
+@@ -87,40 +85,20 @@ export function statusRowsFor(
+ 
+ const statusColumns = {
+   id: listStatus.id,
+   name: listStatus.name,
+   color: listStatus.color,
+   type: listStatus.type,
+   dashboardCategory: listStatus.dashboardCategory,
+   orderIndex: listStatus.orderIndex,
+ };
+ 
+-// Checks the token's workspace rules first, then the space permission. A gate
+-// failure answers "not_found" even when the permission check would say
+-// "forbidden", so a token cannot probe for resources it may not use.
+-async function authorizeWithGate<T extends SpaceRef>(
+-  actor: Actor,
+-  ctx: T | null,
+-  minLevel: "view" | "full_access"
+-): Promise<{ ctx: T } | Denied> {
+-  if (!ctx || !(await actorCanUseWorkspace(actor, ctx.workspaceId))) {
+-    return { denied: "not_found" };
+-  }
+-  const result = await checkSpaceAccess(
+-    actor.userId,
+-    ctx.workspaceId,
+-    ctx.spaceId,
+-    minLevel
+-  );
+-  return result === "ok" ? { ctx } : { denied: result };
+-}
+-
+ // Status names must be unique within a list (case-insensitive, trimmed): two
+ // columns with the same name are indistinguishable on the board. `excludeId`
+ // lets a rename keep its own name.
+ async function statusNameTaken(
+   listId: string,
+   name: string,
+   excludeId?: string
+ ): Promise<boolean> {
+   const conditions = [
+     eq(listStatus.listId, listId),
+diff --git a/lib/services/workspace-gate.ts b/lib/services/workspace-gate.ts
+index 360025e..836bbe9 100644
+--- a/lib/services/workspace-gate.ts
++++ b/lib/services/workspace-gate.ts
+@@ -1,19 +1,43 @@
+-import { getWorkspaceMembership } from "@/lib/permissions";
++import type { SpaceLevel } from "@/lib/permissions";
++import { checkSpaceAccess, getWorkspaceMembership } from "@/lib/permissions";
+ import type { Actor } from "@/lib/services/actor";
++import type { Denied, SpaceRef } from "@/lib/services/resource-context";
+ 
+ // Whether the actor may use this workspace at all. Web actors fall back to the
+ // existing space-based checks; MCP actors need an ACTIVE non-guest membership
+ // and must be inside their token's workspace restriction.
+ export async function actorCanUseWorkspace(
+   actor: Actor,
+   workspaceId: string
+ ): Promise<boolean> {
+   if (actor.workspaceId && actor.workspaceId !== workspaceId) {
+     return false;
+   }
+   if (actor.source === "mcp") {
+     const membership = await getWorkspaceMembership(actor.userId, workspaceId);
+     return !!membership && membership.role !== "GUEST";
+   }
+   return true;
+ }
++
++// Checks the token's workspace rules first, then the space permission. A gate
++// failure answers "not_found" even when the permission check would say
++// "forbidden", so a token cannot probe for resources it may not use. `ctx` is
++// a resolved location (resolveSpaceContext / resolveListContext /
++// resolveStatusContext); null means the resource is missing.
++export async function authorizeWithGate<T extends SpaceRef>(
++  actor: Actor,
++  ctx: T | null,
++  minLevel: SpaceLevel
++): Promise<{ ctx: T } | Denied> {
++  if (!ctx || !(await actorCanUseWorkspace(actor, ctx.workspaceId))) {
++    return { denied: "not_found" };
++  }
++  const result = await checkSpaceAccess(
++    actor.userId,
++    ctx.workspaceId,
++    ctx.spaceId,
++    minLevel
++  );
++  return result === "ok" ? { ctx } : { denied: result };
++}
