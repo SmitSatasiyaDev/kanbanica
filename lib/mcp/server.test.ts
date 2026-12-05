@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   endConnectionSession: vi.fn(),
   assignSelf: vi.fn(),
   listAgentTasks: vi.fn(),
+  startWork: vi.fn(),
+  stopWork: vi.fn(),
+  touchWork: vi.fn(),
   listWorkspaces: vi.fn(),
   listMyTasks: vi.fn(),
   searchTasks: vi.fn(),
@@ -66,6 +69,12 @@ vi.mock("@/lib/rate-limit-db", () => ({
 vi.mock("@/lib/services/agent-assignment-service", () => ({
   assignSelf: mocks.assignSelf,
   listAgentTasks: mocks.listAgentTasks,
+  startWork: mocks.startWork,
+  stopWork: mocks.stopWork,
+  touchWork: mocks.touchWork,
+  WORK_LIMIT_ERROR:
+    "This agent is already working on 10 tasks. Call stop_work on one first.",
+  WORK_NOTE_TOO_LONG_ERROR: "Keep the note under 280 characters.",
 }));
 vi.mock("@/lib/services/notification-service", () => ({
   listNotifications: mocks.listNotifications,
@@ -228,14 +237,16 @@ beforeEach(() => {
 });
 
 describe("tool list", () => {
-  it("tool count is 30, with the right annotations", async () => {
+  it("tool count is 32, with the right annotations", async () => {
     const client = await connect(writeActor);
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(30);
+    expect(tools).toHaveLength(32);
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         "start_session",
         "end_session",
+        "start_work",
+        "stop_work",
         "add_comment",
         "assign_agent",
         "list_agent_tasks",
@@ -293,6 +304,8 @@ describe("tool list", () => {
       "update_status",
       "mark_notifications_read",
       "end_session",
+      "start_work",
+      "stop_work",
     ]) {
       expect(byName.get(name)?.annotations).toMatchObject({
         destructiveHint: false,
@@ -347,6 +360,8 @@ describe("read-only tokens", () => {
     ["delete_status", { statusId: "st1" }],
     ["start_session", { name: "Fix login" }],
     ["end_session", {}],
+    ["start_work", { taskId: "t1" }],
+    ["stop_work", { taskId: "t1" }],
   ];
 
   it.each(writes)("refuses %s", async (name, args) => {
@@ -358,6 +373,9 @@ describe("read-only tokens", () => {
       mocks.completeTask,
       mocks.assignTask,
       mocks.assignSelf,
+      mocks.startWork,
+      mocks.stopWork,
+      mocks.touchWork,
       mocks.createComment,
       mocks.uploadAttachment,
       mocks.storeUploadedBytes,
@@ -529,6 +547,8 @@ describe("agent sessions", () => {
     ],
     ["update_status", { statusId: "st1", name: "X" }],
     ["delete_status", { statusId: "st1" }],
+    ["start_work", { taskId: "t1" }],
+    ["stop_work", { taskId: "t1" }],
   ];
 
   it("covers every registered write tool in the table below", async () => {
@@ -2695,6 +2715,128 @@ describe("assign_agent", () => {
     expect(
       (await call(sessionActor, "assign_agent", { taskId: "t1" })).text
     ).toBe("Task not found");
+  });
+});
+
+describe("start_work and stop_work", () => {
+  it("start_work and stop_work return their results", async () => {
+    mocks.startWork.mockResolvedValue({ ok: true, resumed: false });
+    const started = await call(sessionActor, "start_work", {
+      taskId: "t1",
+      note: "Fixing login",
+    });
+    expect(started.isError).toBe(false);
+    expect(JSON.parse(started.text)).toEqual({ resumed: false });
+    expect(mocks.startWork).toHaveBeenCalledWith(
+      sessionActor,
+      "t1",
+      "Fixing login"
+    );
+
+    mocks.startWork.mockResolvedValue({ ok: true, resumed: true });
+    const again = await call(sessionActor, "start_work", { taskId: "t1" });
+    expect(JSON.parse(again.text)).toEqual({ resumed: true });
+    expect(mocks.startWork).toHaveBeenLastCalledWith(
+      sessionActor,
+      "t1",
+      undefined
+    );
+
+    mocks.stopWork.mockResolvedValue({ ok: true, stopped: true });
+    const stopped = await call(sessionActor, "stop_work", { taskId: "t1" });
+    expect(stopped.isError).toBe(false);
+    expect(JSON.parse(stopped.text)).toEqual({ stopped: true });
+    expect(mocks.stopWork).toHaveBeenCalledWith(sessionActor, "t1");
+  });
+
+  it("rejects a note over 280 characters before the service runs", async () => {
+    const res = await call(sessionActor, "start_work", {
+      taskId: "t1",
+      note: "x".repeat(281),
+    });
+    expect(res.isError).toBe(true);
+    expect(mocks.startWork).not.toHaveBeenCalled();
+  });
+
+  it("maps the service's errors to fixed messages", async () => {
+    mocks.startWork.mockResolvedValue({
+      error:
+        "This agent is already working on 10 tasks. Call stop_work on one first.",
+    });
+    expect(
+      (await call(sessionActor, "start_work", { taskId: "t1" })).text
+    ).toBe(
+      "This agent is already working on 10 tasks. Call stop_work on one first."
+    );
+    mocks.startWork.mockResolvedValue({
+      error: "Keep the note under 280 characters.",
+    });
+    expect(
+      (await call(sessionActor, "start_work", { taskId: "t1" })).text
+    ).toBe("Keep the note under 280 characters.");
+    mocks.startWork.mockResolvedValue({ error: "Forbidden" });
+    expect(
+      (await call(sessionActor, "start_work", { taskId: "t1" })).text
+    ).toBe("Task not found, or you do not have permission to do this.");
+    mocks.stopWork.mockResolvedValue({
+      error:
+        "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.",
+    });
+    expect(
+      (await call(writeActor, "stop_work", { taskId: "t1" })).text
+    ).toContain("no agent session");
+  });
+});
+
+describe("work heartbeat", () => {
+  it("a successful call naming a taskId touches work; a failed call does not", async () => {
+    mocks.listTaskStatuses.mockResolvedValue({ ok: true, statuses: [] });
+    mocks.completeTask.mockResolvedValue({ error: "Task not found" });
+    mocks.assignTask.mockResolvedValue({ ok: true, assignees: [] });
+
+    // A read that names the task keeps the work alive too.
+    const read = await call(sessionActor, "list_task_statuses", {
+      taskId: "t1",
+    });
+    expect(read.isError).toBe(false);
+    expect(mocks.touchWork).toHaveBeenCalledTimes(1);
+    expect(mocks.touchWork).toHaveBeenLastCalledWith(sessionActor, "t1");
+
+    await call(sessionActor, "assign_task", { taskId: "t2" });
+    expect(mocks.touchWork).toHaveBeenCalledTimes(2);
+    expect(mocks.touchWork).toHaveBeenLastCalledWith(sessionActor, "t2");
+
+    // A service error is an error result: no touch.
+    const failed = await call(sessionActor, "complete_task", { taskId: "t3" });
+    expect(failed.isError).toBe(true);
+    expect(mocks.touchWork).toHaveBeenCalledTimes(2);
+  });
+
+  it("a refused call does not touch work", async () => {
+    await call(readActor, "complete_task", { taskId: "t1" });
+    await call(
+      sessionActor,
+      "complete_task",
+      { taskId: "t1" },
+      { sessionAttachFailed: true }
+    );
+    mocks.consumeRateLimits.mockResolvedValue([
+      { key: "mcp:write:u1", ok: false, retryAfter: 12 },
+    ]);
+    await call(sessionActor, "complete_task", { taskId: "t1" });
+    expect(mocks.touchWork).not.toHaveBeenCalled();
+  });
+
+  it("a call without a taskId does not touch work", async () => {
+    mocks.listWorkspaces.mockResolvedValue({ ok: true, workspaces: [] });
+    mocks.listMyTasks.mockResolvedValue({
+      ok: true,
+      tasks: [],
+      nextCursor: null,
+    });
+    await call(sessionActor, "list_workspaces", {});
+    await call(sessionActor, "list_my_tasks", {});
+    expect(mocks.touchWork).not.toHaveBeenCalled();
   });
 });
 

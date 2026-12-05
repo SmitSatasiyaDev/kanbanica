@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   eq: vi.fn(),
   ne: vi.fn(),
   inArray: vi.fn(),
+  and: vi.fn(),
 }));
 
 vi.mock("@/lib/env", () => ({
@@ -30,19 +31,27 @@ vi.mock("drizzle-orm", async (orig) => {
   h.eq.mockImplementation(actual.eq);
   h.ne.mockImplementation(actual.ne);
   h.inArray.mockImplementation(actual.inArray);
-  return { ...actual, eq: h.eq, ne: h.ne, inArray: h.inArray };
+  h.and.mockImplementation(actual.and);
+  return { ...actual, eq: h.eq, ne: h.ne, inArray: h.inArray, and: h.and };
 });
 
 import type { Table } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { agent, listStatus, space, taskAgentAssignee } from "@/db/schema";
 import { SESSION_UNAVAILABLE_ERROR } from "@/lib/agent-sessions";
 import { db } from "@/lib/db";
 import {
   assignSelf,
+  endWorkOnClose,
   insertSelfAssignment,
   listAgentTasks,
   loadAgentAssigneesByTask,
   removeAgentAssignee,
+  startWork,
+  stopWork,
+  touchWork,
+  WORK_LIMIT_ERROR,
+  WORK_NOTE_TOO_LONG_ERROR,
 } from "@/lib/services/agent-assignment-service";
 import { type Actor, READ_ONLY_ERROR } from "@/lib/services/actor";
 import {
@@ -95,12 +104,18 @@ const valuesOf = (w: { args: unknown[] }) =>
 
 // The shared db mock resolves `.returning()` to []. A test that needs rows back
 // supplies its own chain for the next write of that kind.
-function nextWrite(op: "insert" | "delete", returned: unknown[]) {
+function nextWrite(op: "insert" | "delete" | "update", returned: unknown[]) {
   vi.mocked(db[op]).mockImplementationOnce(((table: unknown) => {
     const write = { op, table, args: [] as unknown[] };
     dbState.writes.push(write);
     const chain: Record<string, unknown> = {};
-    for (const m of ["values", "where", "onConflictDoNothing"]) {
+    for (const m of [
+      "values",
+      "set",
+      "where",
+      "onConflictDoNothing",
+      "onConflictDoUpdate",
+    ]) {
       chain[m] = (...a: unknown[]) => {
         write.args.push(m, ...a);
         return chain;
@@ -703,5 +718,377 @@ describe("listAgentTasks", () => {
     expect(await listAgentTasks(sessionActor(), { cursor })).toMatchObject({
       ok: true,
     });
+  });
+});
+
+// ─── Working now ──────────────────────────────────────────────────────────────
+
+const dialect = new PgDialect();
+// Every where clause the service built with and(), rendered to SQL. The db mock
+// never evaluates WHERE, so the guards are asserted on the rendered text.
+const renderedWheres = () =>
+  h.and.mock.results.map((r) => {
+    const q = dialect.sqlToQuery(r.value);
+    return { sql: q.sql, params: q.params };
+  });
+const whereWith = (fragment: string) =>
+  renderedWheres().find((w) => w.sql.includes(fragment));
+
+describe("startWork", () => {
+  it("startWork assigns and marks working, logging agent_work_started", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    const res = await startWork(
+      sessionActor(),
+      "task-V",
+      "  Fixing login  ",
+      NOW
+    );
+    expect(res).toEqual({ ok: true, resumed: false });
+    const inserts = writesTo("insert", taskAgentAssignee);
+    expect(inserts).toHaveLength(1);
+    expect(valuesOf(inserts[0])).toMatchObject({
+      taskId: "task-V",
+      agentId: "s1",
+      workspaceId: "ws-1",
+      assignedByUserId: "u1",
+      workingSince: NOW,
+      lastSeenAt: NOW,
+      note: "Fixing login",
+    });
+    // The conflict clause resets the claim on the (task, agent) pair.
+    const conflict = inserts[0].args[
+      inserts[0].args.indexOf("onConflictDoUpdate") + 1
+    ] as { target: unknown[]; set: Record<string, unknown> };
+    expect(conflict.target).toEqual([
+      taskAgentAssignee.taskId,
+      taskAgentAssignee.agentId,
+    ]);
+    expect(conflict.set).toEqual({
+      workingSince: NOW,
+      lastSeenAt: NOW,
+      note: "Fixing login",
+      updatedAt: NOW,
+    });
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_started",
+      { source: "mcp", agentId: "s1", note: "Fixing login" }
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalledWith(
+      "ws-1",
+      ["/ws-1/sp-1/list/l1", "/ws-1/agents"],
+      { taskId: "task-V" }
+    );
+  });
+
+  it("works for a named agent without a session", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    const res = await startWork(namedAgentActor(), "task-V", undefined, NOW);
+    expect(res).toEqual({ ok: true, resumed: false });
+    expect(valuesOf(writesTo("insert", taskAgentAssignee)[0])).toMatchObject({
+      agentId: "ag1",
+      note: null,
+    });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_started",
+      { source: "mcp", agentId: "ag1", note: null }
+    );
+  });
+
+  it("starting again while live only refreshes lastSeenAt and the note", async () => {
+    dbState.selectQueue.push([
+      { workingSince: minutesAgo(20), lastSeenAt: minutesAgo(10) },
+    ]);
+    const res = await startWork(sessionActor(), "task-V", "New focus", NOW);
+    expect(res).toEqual({ ok: true, resumed: true });
+    expect(writesTo("insert", taskAgentAssignee)).toHaveLength(0);
+    const updates = writesTo("update", taskAgentAssignee);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].args[updates[0].args.indexOf("set") + 1]).toEqual({
+      lastSeenAt: NOW,
+      note: "New focus",
+      updatedAt: NOW,
+    });
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    // The live row means no capacity query.
+    expect(db.select).toHaveBeenCalledTimes(1);
+    expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it("starting again without a note keeps the note already shown", async () => {
+    dbState.selectQueue.push([
+      { workingSince: minutesAgo(20), lastSeenAt: minutesAgo(10) },
+    ]);
+    await startWork(sessionActor(), "task-V", undefined, NOW);
+    const [update] = writesTo("update", taskAgentAssignee);
+    const set = update.args[update.args.indexOf("set") + 1] as object;
+    expect(set).toEqual({ lastSeenAt: NOW, updatedAt: NOW });
+    expect(set).not.toHaveProperty("note");
+  });
+
+  it("starting after 30 idle minutes logs again", async () => {
+    dbState.selectQueue.push(
+      [{ workingSince: minutesAgo(120), lastSeenAt: minutesAgo(31) }],
+      [{ n: 0 }]
+    );
+    const res = await startWork(sessionActor(), "task-V", undefined, NOW);
+    expect(res).toEqual({ ok: true, resumed: false });
+    expect(writesTo("insert", taskAgentAssignee)).toHaveLength(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_started",
+      { source: "mcp", agentId: "s1", note: null }
+    );
+  });
+
+  it("a claim that was stopped counts as not live", async () => {
+    dbState.selectQueue.push(
+      [{ workingSince: null, lastSeenAt: minutesAgo(1) }],
+      [{ n: 0 }]
+    );
+    const res = await startWork(sessionActor(), "task-V", undefined, NOW);
+    expect(res).toEqual({ ok: true, resumed: false });
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("the 11th live task is refused", async () => {
+    dbState.selectQueue.push([], [{ n: 10 }]);
+    const res = await startWork(sessionActor(), "task-V", undefined, NOW);
+    expect(res).toEqual({ error: WORK_LIMIT_ERROR });
+    expect(WORK_LIMIT_ERROR).toBe(
+      "This agent is already working on 10 tasks. Call stop_work on one first."
+    );
+    expect(dbState.writes).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("the 10th live task is allowed", async () => {
+    dbState.selectQueue.push([], [{ n: 9 }]);
+    expect(
+      await startWork(sessionActor(), "task-V", undefined, NOW)
+    ).toMatchObject({ ok: true });
+  });
+
+  it("counts only this identity's live working rows", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    await startWork(sessionActor(), "task-V", undefined, NOW);
+    const count = whereWith('"working_since" is not null');
+    expect(count?.sql).toContain('"task_agent_assignee"."agent_id" = $');
+    expect(count?.sql).toContain('"last_seen_at" >=');
+    expect(count?.params).toContain("s1");
+    // Live window: 30 minutes before now.
+    expect(count?.params).toContain(minutesAgo(30).toISOString());
+  });
+
+  it("a note over 280 characters is refused", async () => {
+    const res = await startWork(sessionActor(), "task-V", "x".repeat(281), NOW);
+    expect(res).toEqual({ error: WORK_NOTE_TOO_LONG_ERROR });
+    expect(WORK_NOTE_TOO_LONG_ERROR).toBe(
+      "Keep the note under 280 characters."
+    );
+    expect(dbState.writes).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("trims the note, keeps 280 characters and stores blank as null", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }], [], [{ n: 0 }]);
+    await startWork(sessionActor(), "task-V", ` ${"x".repeat(280)} `, NOW);
+    await startWork(sessionActor(), "task-V", "   ", NOW);
+    const [long, blank] = writesTo("insert", taskAgentAssignee);
+    expect(valuesOf(long).note).toBe("x".repeat(280));
+    expect(valuesOf(blank).note).toBeNull();
+  });
+
+  it("a view-only owner can't start work", async () => {
+    authz.perms = { "ws-1/sp-1": "view" };
+    const res = await startWork(sessionActor(), "task-V", undefined, NOW);
+    expect(res).toEqual({ error: "Forbidden" });
+    expect(dbState.writes).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a named agent with only a view grant can't start work", async () => {
+    const res = await startWork(
+      namedAgentActor({ "sp-1": "view" }),
+      "task-V",
+      undefined,
+      NOW
+    );
+    expect(res).toEqual({ error: "Forbidden" });
+    expect(dbState.writes).toHaveLength(0);
+  });
+
+  it("refuses read-only tokens, personal tokens without a session and unknown tasks", async () => {
+    expect(
+      await startWork(sessionActor({ scope: "read" }), "task-V", undefined, NOW)
+    ).toEqual({ error: READ_ONLY_ERROR });
+    expect(await startWork(actor(), "task-V", undefined, NOW)).toEqual({
+      error: SESSION_UNAVAILABLE_ERROR,
+    });
+    expect(authz.resolveTaskContext).not.toHaveBeenCalled();
+    authz.resolveTaskContext.mockResolvedValue(null);
+    expect(await startWork(sessionActor(), "nope", undefined, NOW)).toEqual({
+      error: "Task not found",
+    });
+    expect(dbState.writes).toHaveLength(0);
+  });
+});
+
+describe("stopWork", () => {
+  it("stopWork keeps the assignment and logs; a second stop returns stopped false", async () => {
+    nextWrite("update", [{ id: "row1" }]);
+    nextWrite("update", []);
+    const first = await stopWork(sessionActor(), "task-V");
+    const second = await stopWork(sessionActor(), "task-V");
+    expect(first).toEqual({ ok: true, stopped: true });
+    expect(second).toEqual({ ok: true, stopped: false });
+    expect(writesTo("delete", taskAgentAssignee)).toHaveLength(0);
+    const [update] = writesTo("update", taskAgentAssignee);
+    const set = update.args[update.args.indexOf("set") + 1] as Record<
+      string,
+      unknown
+    >;
+    expect(set).toMatchObject({ workingSince: null, note: null });
+    expect(set).not.toHaveProperty("lastSeenAt");
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_stopped",
+      { source: "mcp", agentId: "s1", reason: "stopped" }
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
+    expect(h.refreshWorkspace).toHaveBeenCalledWith(
+      "ws-1",
+      ["/ws-1/sp-1/list/l1", "/ws-1/agents"],
+      { taskId: "task-V" }
+    );
+  });
+
+  it("only touches this identity's row, and only while it is working", async () => {
+    nextWrite("update", []);
+    await stopWork(sessionActor(), "task-V");
+    const where = whereWith('"working_since" is not null');
+    expect(where?.sql).toContain('"task_agent_assignee"."task_id" = $');
+    expect(where?.sql).toContain('"task_agent_assignee"."agent_id" = $');
+    expect(where?.params).toEqual(["task-V", "s1"]);
+  });
+
+  it("a view-only owner can still stop work", async () => {
+    authz.perms = { "ws-1/sp-1": "view" };
+    nextWrite("update", [{ id: "row1" }]);
+    expect(await stopWork(sessionActor(), "task-V")).toEqual({
+      ok: true,
+      stopped: true,
+    });
+  });
+
+  it("an owner with no access to the project is refused", async () => {
+    authz.perms = {};
+    expect(await stopWork(sessionActor(), "task-V")).toEqual({
+      error: "Forbidden",
+    });
+    expect(dbState.writes).toHaveLength(0);
+  });
+
+  it("refuses read-only tokens, personal tokens without a session and unknown tasks", async () => {
+    expect(await stopWork(sessionActor({ scope: "read" }), "task-V")).toEqual({
+      error: READ_ONLY_ERROR,
+    });
+    expect(await stopWork(actor(), "task-V")).toEqual({
+      error: SESSION_UNAVAILABLE_ERROR,
+    });
+    authz.resolveTaskContext.mockResolvedValue(null);
+    expect(await stopWork(sessionActor(), "nope")).toEqual({
+      error: "Task not found",
+    });
+    expect(dbState.writes).toHaveLength(0);
+  });
+});
+
+describe("touchWork", () => {
+  it("touchWork runs no query without an agent identity and throttles in the WHERE", async () => {
+    touchWork(actor(), "task-V", NOW);
+    touchWork(webActor(), "task-V", NOW);
+    expect(db.update).not.toHaveBeenCalled();
+
+    touchWork(sessionActor(), "task-V", NOW);
+    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(db.update).toHaveBeenCalledWith(taskAgentAssignee);
+    const [update] = writesTo("update", taskAgentAssignee);
+    expect(update.args[update.args.indexOf("set") + 1]).toEqual({
+      lastSeenAt: NOW,
+      updatedAt: NOW,
+    });
+    const where = whereWith('"last_seen_at" <');
+    expect(where?.sql).toContain('"working_since" is not null');
+    expect(where?.sql).toContain('"task_agent_assignee"."task_id" = $');
+    expect(where?.sql).toContain('"task_agent_assignee"."agent_id" = $');
+    // Rows seen within the last minute are left alone.
+    expect(where?.params).toEqual([
+      "task-V",
+      "s1",
+      new Date(NOW.getTime() - 60_000).toISOString(),
+    ]);
+    // A fire-and-forget heartbeat never logs or refreshes.
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a failing update is logged and never thrown", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(db.update).mockImplementationOnce((() => {
+      throw new Error("db down");
+    }) as never);
+    expect(() => touchWork(sessionActor(), "task-V", NOW)).not.toThrow();
+    await vi.waitFor(() => expect(log).toHaveBeenCalled());
+    log.mockRestore();
+  });
+});
+
+describe("endWorkOnClose", () => {
+  it("endWorkOnClose clears working with reason completed", async () => {
+    nextWrite("update", [{ id: "row1", workspaceId: "ws-1" }]);
+    await endWorkOnClose(sessionActor(), "task-V");
+    const [update] = writesTo("update", taskAgentAssignee);
+    const set = update.args[update.args.indexOf("set") + 1] as Record<
+      string,
+      unknown
+    >;
+    expect(set).toMatchObject({ workingSince: null, note: null });
+    expect(set).not.toHaveProperty("lastSeenAt");
+    expect(whereWith('"working_since" is not null')?.params).toEqual([
+      "task-V",
+      "s1",
+    ]);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_stopped",
+      { source: "mcp", agentId: "s1", reason: "completed" }
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", ["/ws-1/agents"], {
+      taskId: "task-V",
+    });
+  });
+
+  it("logs nothing when the identity was not working on the task", async () => {
+    nextWrite("update", []);
+    await endWorkOnClose(sessionActor(), "task-V");
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("is a no-op for a web actor and a personal token without a session", async () => {
+    await endWorkOnClose(webActor(), "task-V");
+    await endWorkOnClose(actor(), "task-V");
+    expect(db.update).not.toHaveBeenCalled();
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
   });
 });

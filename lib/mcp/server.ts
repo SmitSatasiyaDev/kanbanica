@@ -31,6 +31,11 @@ import {
   type AgentAssigneeView,
   assignSelf,
   listAgentTasks,
+  startWork,
+  stopWork,
+  touchWork,
+  WORK_LIMIT_ERROR,
+  WORK_NOTE_TOO_LONG_ERROR,
 } from "@/lib/services/agent-assignment-service";
 import {
   checkUploadAccess,
@@ -219,6 +224,8 @@ const SAFE_ERRORS = new Map<string, string>([
   [SESSION_ATTACH_ERROR, SESSION_ATTACH_ERROR],
   [SESSION_NAME_ERROR, SESSION_NAME_ERROR],
   [SESSION_LABEL_ERROR, SESSION_LABEL_ERROR],
+  [WORK_LIMIT_ERROR, WORK_LIMIT_ERROR],
+  [WORK_NOTE_TOO_LONG_ERROR, WORK_NOTE_TOO_LONG_ERROR],
 ]);
 
 // An agent has no inbox of its own, and its owner's notifications are not its
@@ -601,6 +608,14 @@ export function createMcpServer(
         }
       } catch {
         result = errorResult(GENERIC_ERROR);
+      }
+      // Any successful call that names a task keeps this agent's claim on it
+      // alive (read tools too). Fire-and-forget; it never changes the result.
+      if (!result.isError) {
+        const taskId = (rawArgs as { taskId?: unknown } | null)?.taskId;
+        if (typeof taskId === "string") {
+          touchWork(actor, taskId);
+        }
       }
       // One line per call. Never the arguments or file bytes.
       console.info(
@@ -1254,6 +1269,36 @@ export function createMcpServer(
         changed: res.changed,
         agentAssignees: res.agentAssignees.map(agentAssigneeView),
       });
+    },
+  });
+
+  define("start_work", {
+    description:
+      "Say you are working on a task now. It assigns the task to this agent session and shows it as Working now on the task and the Agents page. Call it when you start, and again with a new note when your focus changes. Any call that names this task keeps it alive; after 30 minutes without one it stops showing. Call stop_work when you stop; complete_task ends it too.",
+    readOnly: false,
+    idempotent: true,
+    shape: { taskId: z.string(), note: z.string().max(280).optional() },
+    run: async (args) => {
+      const res = await startWork(actor, args.taskId, args.note);
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult({ resumed: res.resumed });
+    },
+  });
+
+  define("stop_work", {
+    description:
+      "Say you stopped working on a task. You stay assigned; use assign_agent with unassign: true to step off.",
+    readOnly: false,
+    idempotent: true,
+    shape: { taskId: z.string() },
+    run: async (args) => {
+      const res = await stopWork(actor, args.taskId);
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult({ stopped: res.stopped });
     },
   });
 

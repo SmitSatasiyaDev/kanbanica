@@ -58,6 +58,7 @@ import {
   withActorSource,
 } from "@/lib/services/actor";
 import {
+  endWorkOnClose,
   insertSelfAssignment,
   loadAgentAssigneesByTask,
 } from "@/lib/services/agent-assignment-service";
@@ -1176,6 +1177,12 @@ export async function setTaskStatus(
         muteCheckEntityIds: [taskId],
       });
     }
+  }
+
+  // Closing the task ends the closing agent's own claim on it, whether this
+  // call moved the status or found it already closed. Web actors write nothing.
+  if (newStatus.type === "CLOSED") {
+    await endWorkOnClose(actor, taskId);
   }
 
   revalidateTask(ctx);
