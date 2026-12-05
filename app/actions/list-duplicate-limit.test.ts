@@ -484,3 +484,56 @@ describe("duplicateList — card model", () => {
     expect(insertedOf(task)).toHaveLength(2);
   });
 });
+
+describe("duplicateList — epics", () => {
+  const copies = () =>
+    Object.fromEntries(
+      (
+        (h.inserts.find((i) => i.table === task)?.values ?? []) as Record<
+          string,
+          unknown
+        >[]
+      ).map((t) => [t.title, t])
+    );
+
+  it("duplicateList remaps epic_id to the copied epic", async () => {
+    seed([
+      mkTask("epic", { type: "epic" }),
+      mkTask("member", { epicId: "epic" }),
+      mkTask("loose"),
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const rows = copies();
+    expect(rows.member.epicId).toBe(rows.epic.id);
+    expect(rows.epic.epicId).toBeNull();
+    expect(rows.loose.epicId).toBeNull();
+    // The epic came along, so no epic lookup ran.
+    expect(h.selectQueue).toHaveLength(0);
+  });
+
+  it("an epic outside the copy is kept only when the copier can open it", async () => {
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [],
+      [
+        mkTask("a", { epicId: "e-open" }),
+        mkTask("b", { epicId: "e-open" }),
+        mkTask("c", { epicId: "e-hidden" }),
+      ],
+      // One lookup for every epic outside the copy; e-hidden is in a project
+      // the copier cannot open, so it does not come back.
+      [{ id: "e-open", seqNumber: 12, title: "Checkout" }],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const rows = copies();
+    expect(rows.a.epicId).toBe("e-open");
+    expect(rows.b.epicId).toBe("e-open");
+    expect(rows.c.epicId).toBeNull();
+  });
+});

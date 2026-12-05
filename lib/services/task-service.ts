@@ -96,7 +96,17 @@ import {
   insertCustomFieldValues,
   prepareCustomFieldValues,
 } from "@/lib/services/custom-field-service";
-import { checkEpicForCreate } from "@/lib/services/epic-service";
+import {
+  checkEpicChange,
+  checkEpicForCreate,
+  clearTrashedEpicMembers,
+  EPIC_HAS_TASKS_ERROR,
+  EPIC_IN_EPIC_ERROR,
+  hasLiveEpicMembers,
+  loadEpicProgress,
+  loadTaskEpic,
+  writeEpicChange,
+} from "@/lib/services/epic-service";
 import {
   effectiveTaskSpaceId,
   resolveTaskContext,
@@ -938,6 +948,15 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     blocks,
   });
 
+  // The epic this card belongs to (only when `epic_id` is set), and for an epic
+  // its progress and members. Both run after every select above. A trashed,
+  // non-epic or hidden epic reads as no epic.
+  const epic = t.epicId ? await loadTaskEpic(actor, t.epicId) : null;
+  const epicData =
+    t.type === "epic"
+      ? await loadEpicProgress(actor, taskId, workspaceId, spaceId)
+      : null;
+
   return {
     ok: true as const,
     task: t,
@@ -956,6 +975,10 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     agentAssignees,
     links,
     externalLinks,
+    epic,
+    epicProgress: epicData?.progress ?? null,
+    epicMembers: epicData?.members ?? [],
+    epicTotalMembers: epicData?.totalMembers ?? 0,
     canEdit,
   };
 }
@@ -2455,6 +2478,9 @@ export type UpdateTaskPatch = {
   type?: TaskType;
   // Absent leaves it alone, null clears it. Needs a task that is in a list.
   externalRef?: string | null;
+  // The epic the card belongs to. Absent leaves it alone, null takes the card
+  // out of its epic. Checked before anything is written, written last.
+  epicId?: string | null;
 };
 
 // Changes the title, priority, description, dates, type or ref of a task. Needs Edit.
@@ -2509,6 +2535,7 @@ export async function updateTask(
       externalRef: task.externalRef,
       parentTaskId: task.parentTaskId,
       listId: task.listId,
+      epicId: task.epicId,
     })
     .from(task)
     .where(and(eq(task.id, taskId), notDeleted()))
@@ -2518,6 +2545,28 @@ export async function updateTask(
   }
   if (data.type === "epic" && existing.parentTaskId) {
     return { error: EPIC_SUBTASK_ERROR };
+  }
+  // Epic rules, all checked before anything is written.
+  const becomesEpic = data.type === "epic" && existing.type !== "epic";
+  const epicIdAfter = data.epicId === undefined ? existing.epicId : data.epicId;
+  if (becomesEpic && epicIdAfter !== null) {
+    return { error: EPIC_IN_EPIC_ERROR };
+  }
+  const leavesEpicType =
+    existing.type === "epic" && data.type !== undefined && data.type !== "epic";
+  if (leavesEpicType && (await hasLiveEpicMembers(taskId))) {
+    return { error: EPIC_HAS_TASKS_ERROR };
+  }
+  let epicChange: Awaited<ReturnType<typeof checkEpicChange>> | null = null;
+  if (data.epicId !== undefined) {
+    epicChange = await checkEpicChange(actor, ctx, data.epicId, {
+      type: data.type ?? existing.type,
+      parentTaskId: existing.parentTaskId,
+      epicId: existing.epicId,
+    });
+    if ("error" in epicChange) {
+      return epicChange;
+    }
   }
   // Checked before anything is written, so a refusal leaves the task as it was.
   const refChanged =
@@ -2665,6 +2714,11 @@ export async function updateTask(
     }
   }
 
+  // The epic let go of its trashed members in the same breath as it changed type.
+  if (leavesEpicType) {
+    await clearTrashedEpicMembers(taskId);
+  }
+
   // The update went through: now delete the storage object + row of each
   // inline image the new description dropped.
   if (unreferencedInline.length > 0) {
@@ -2686,6 +2740,11 @@ export async function updateTask(
   }
 
   await Promise.all(logs.map((fn) => fn()));
+
+  // Last, so a refused epic (checked above) never leaves a half-saved update.
+  if (epicChange && "plan" in epicChange) {
+    await writeEpicChange(actor, ctx, epicChange.plan);
+  }
 
   const actorName = actorDisplayName(actor);
 

@@ -55,6 +55,7 @@ import {
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import { loadTaskEpic } from "@/lib/services/epic-service";
 import {
   authorizeList,
   isDenied,
@@ -244,6 +245,7 @@ export async function updateTask(
     timeEstimate?: number | null;
     type?: TaskType;
     externalRef?: string | null;
+    epicId?: string | null;
   }
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -502,6 +504,12 @@ export async function duplicateTask(
   // The copy lives in the same list as the original.
   const targetListId = original.listId;
 
+  // The copy joins the original's epic only when the copier can open it.
+  const copyEpicId =
+    original.epicId && (await loadTaskEpic(webActor(session), original.epicId))
+      ? original.epicId
+      : null;
+
   // Subtasks (one level deep — nesting beyond that is disallowed) come along as
   // fresh tasks. Archived subtasks are left behind (the copy starts clean).
   const subtasks = await db
@@ -576,6 +584,7 @@ export async function duplicateTask(
           // The copy keeps the card type but not the ref: a ref names one task.
           type: t.type,
           externalRef: null,
+          epicId: isParent ? copyEpicId : null,
           priority: t.priority,
           reporterId: isParent ? session.user.id : t.reporterId,
           // The new parent was made by the web user; copied subtasks keep

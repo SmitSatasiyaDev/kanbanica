@@ -24,6 +24,11 @@ import {
   readCursor,
 } from "@/lib/services/cursor";
 import {
+  epicIsVisibleSql,
+  loadEpicSummaries,
+  noEpicSql,
+} from "@/lib/services/epic-service";
+import {
   resolveListContext,
   resolveSpaceContext,
 } from "@/lib/services/resource-context";
@@ -64,6 +69,9 @@ export type ListTasksFilters = {
   statusTypes?: StatusKind[];
   statusRoles?: StatusRole[];
   types?: TaskType[];
+  // An epic's id for its members, or "none" for cards with no epic (no pointer,
+  // or a pointer to an epic that is trashed, not an epic or not visible).
+  epicId?: string;
   parentTaskId?: string;
   includeSubtasks?: boolean;
   assigneeId?: string;
@@ -97,6 +105,9 @@ export type TaskListItem = {
   project: { id: string; name: string };
   list: { id: string; name: string } | null;
   workspaceId: string;
+  // The epic the card belongs to; null when it has none or the epic reads as
+  // no epic for this viewer.
+  epicId: string | null;
   tags: string[];
   assignees: { userId: string; name: string | null }[];
   agentAssignees: { id: string; name: string; working: boolean }[];
@@ -245,6 +256,15 @@ export async function listTasks(
     }
   }
 
+  // The projects whose epics the actor may see. A workspace scope already has
+  // them; a project or list scope reads them only when an epic is involved.
+  let epicSpaceIds: string[] | undefined =
+    filters.listId || filters.projectId ? undefined : spaceIds;
+  const accessibleForEpics = async () => {
+    epicSpaceIds ??= await actorAccessibleSpaceIds(actor, workspaceId);
+    return epicSpaceIds;
+  };
+
   // 3. Base conditions.
   conditions.push(
     eq(task.workspaceId, workspaceId),
@@ -292,6 +312,17 @@ export async function listTasks(
   const types = nonEmpty(filters.types);
   if (types) {
     conditions.push(inArray(task.type, types));
+  }
+  if (filters.epicId) {
+    const visibleEpicSpaces = await accessibleForEpics();
+    conditions.push(
+      filters.epicId === "none"
+        ? noEpicSql(visibleEpicSpaces)
+        : and(
+            eq(task.epicId, filters.epicId),
+            epicIsVisibleSql(visibleEpicSpaces)
+          )
+    );
   }
   if (filters.assigneeId) {
     conditions.push(
@@ -349,6 +380,7 @@ export async function listTasks(
       dueDateEnd: task.dueDateEnd,
       externalRef: task.externalRef,
       parentTaskId: task.parentTaskId,
+      epicId: task.epicId,
       spaceId: space.id,
       spaceName: space.name,
       listId: list.id,
@@ -396,6 +428,13 @@ export async function listTasks(
       .orderBy(asc(taskAssignee.createdAt), asc(taskAssignee.userId)),
     loadAgentAssigneesByTask(ids),
   ]);
+  // Epics only when some card on the page has one; an epic the actor cannot
+  // see reads as no epic.
+  const epicIdsOnPage = page.flatMap((row) => (row.epicId ? [row.epicId] : []));
+  const visibleEpics =
+    epicIdsOnPage.length > 0
+      ? await loadEpicSummaries(epicIdsOnPage, await accessibleForEpics())
+      : new Map();
   const tagsByTask = new Map<string, string[]>();
   for (const row of tagRows) {
     tagsByTask.set(row.taskId, [
@@ -439,6 +478,7 @@ export async function listTasks(
         ? { id: row.listId, name: row.listName }
         : null,
     workspaceId: row.workspaceId,
+    epicId: row.epicId && visibleEpics.has(row.epicId) ? row.epicId : null,
     tags: tagsByTask.get(row.id) ?? [],
     assignees: assigneesByTask.get(row.id) ?? [],
     agentAssignees: (agentsByTask.get(row.id) ?? []).map((a) => ({

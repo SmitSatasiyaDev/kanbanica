@@ -23,6 +23,8 @@ import {
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+import { loadEpicSummaries } from "@/lib/services/epic-service";
 import {
   createList as createListService,
   nextListOrderIndex,
@@ -316,6 +318,21 @@ export async function duplicateList(
   const copiedTasks = [...includedTopLevel, ...includedSubtasks];
   const oldTaskIds = copiedTasks.map((t) => t.id);
 
+  // A copied card keeps its epic: remapped when the epic is copied too, kept
+  // when the epic stays outside the copy and the copier can open it, and cleared
+  // otherwise.
+  const copiedIdSet = new Set(oldTaskIds);
+  const outsideEpicIds = copiedTasks.flatMap((t) =>
+    t.epicId && !copiedIdSet.has(t.epicId) ? [t.epicId] : []
+  );
+  const keptOutsideEpics =
+    outsideEpicIds.length > 0
+      ? await loadEpicSummaries(
+          outsideEpicIds,
+          await actorAccessibleSpaceIds(webActor(session), ctx.workspaceId)
+        )
+      : new Map();
+
   const orderIndex = await nextListOrderIndex(ctx.spaceId);
   const newListId = createId();
 
@@ -391,6 +408,10 @@ export async function duplicateList(
         type: t.type,
         // A ref is the original's own key: a copy gets none.
         externalRef: null,
+        epicId: t.epicId
+          ? (taskMap.get(t.epicId) ??
+            (keptOutsideEpics.has(t.epicId) ? t.epicId : null))
+          : null,
         description: opts.copyDescriptions ? t.description : null,
         priority: opts.copyPriorities ? t.priority : ("NONE" as const),
         reporterId: t.reporterId,

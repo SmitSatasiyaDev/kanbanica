@@ -852,6 +852,7 @@ describe("listTasks: items", () => {
       project: { id: "sp-1", name: "Web" },
       list: { id: "l1", name: "Backlog" },
       workspaceId: "ws-1",
+      epicId: null,
       tags: ["api", "db"],
       assignees: [{ userId: "u-2", name: "Bo" }],
       agentAssignees: [
@@ -891,5 +892,71 @@ describe("listTasks: items", () => {
     ]);
     await listTasks(actor(), { ...workspaceScope, limit: 2 });
     expect(h.loadAgentAssignees).toHaveBeenCalledWith(["t3", "t2"]);
+  });
+});
+
+describe("listTasks: epics", () => {
+  it("epicId and none filter", async () => {
+    queueWorkspace([]);
+    await listTasks(actor(), { ...workspaceScope, epicId: "e1" });
+    const one = mainWhere();
+    // The card points at that epic, and the epic reads as a live visible epic.
+    expect(one.sql).toContain('"task"."epic_id" = $');
+    expect(one.params).toContain("e1");
+    expect(one.sql).toContain('"epic_row"."deleted_at" is null');
+
+    h.calls = [];
+    queueWorkspace([]);
+    await listTasks(actor(), { ...workspaceScope, epicId: "none" });
+    const none = mainWhere();
+    // No pointer, or a pointer that reads as no epic (trashed, retyped, hidden).
+    expect(none.sql).toContain('"task"."epic_id" is null or not exists');
+    expect(none.sql).toContain('"epic_row"."deleted_at" is null');
+    expect(none.params).not.toContain("none");
+
+    h.calls = [];
+    queueWorkspace([]);
+    await listTasks(actor(), workspaceScope);
+    expect(mainWhere().sql).not.toContain("epic_id");
+  });
+
+  it("a project scope checks epics against every project the actor can open", async () => {
+    h.queue = [[spaceRow({ spaceId: "sp-1", workspaceId: "ws-1" })], []];
+    await listTasks(actor(), { projectId: "sp-1", epicId: "e1" });
+    const { params } = mainWhere();
+    expect(params).toEqual(expect.arrayContaining(["sp-1", "sp-2"]));
+  });
+
+  it("items carry epicId", async () => {
+    queueWorkspace(
+      [
+        taskRow({ id: "t1", epicId: "e1" }),
+        taskRow({ id: "t2", epicId: "e-hidden" }),
+        taskRow({ id: "t3", epicId: null }),
+      ],
+      [],
+      []
+      // Only the epic the actor can see comes back.
+    );
+    h.queue.push([{ id: "e1", seqNumber: 12, title: "Checkout" }]);
+    const res = await listTasks(actor(), workspaceScope);
+    if (!("tasks" in res)) {
+      throw new Error("expected a page");
+    }
+    expect(res.tasks.map((t) => [t.id, t.epicId])).toEqual([
+      ["t1", "e1"],
+      ["t2", null],
+      ["t3", null],
+    ]);
+    const summaries = h.calls[h.calls.length - 1];
+    expect(render(summaries.where).params).toEqual(
+      expect.arrayContaining(["e1", "e-hidden", "sp-1", "sp-2"])
+    );
+  });
+
+  it("a page without epics makes no epic query", async () => {
+    queueWorkspace([taskRow({ id: "t1" })]);
+    await listTasks(actor(), workspaceScope);
+    expect(h.calls).toHaveLength(3);
   });
 });
