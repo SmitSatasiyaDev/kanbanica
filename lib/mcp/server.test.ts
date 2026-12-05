@@ -6221,6 +6221,42 @@ describe("edit_task_description", () => {
     });
   });
 
+  it.each([
+    ["a replace that matches the stored text", { mode: "replace" }, "replaced"],
+    ["an append of nothing", { mode: "append", content: "" }, "appended"],
+  ])("%s on an existing section is reported as unchanged", async (_name, section, outcome) => {
+    mocks.updateTaskDescription.mockResolvedValue({
+      ok: true,
+      changed: false,
+      outcome,
+    });
+    const res = await call(writeActor, "edit_task_description", {
+      taskId: "t1",
+      section: { heading: "Plan", content: "Same text", ...section },
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      changed: false,
+      outcome: "unchanged",
+      url: "https://app.example.com/w1/task/t1",
+    });
+  });
+
+  it("an append that adds nothing new is reported as unchanged", async () => {
+    mocks.updateTaskDescription.mockResolvedValue({
+      ok: true,
+      changed: false,
+      outcome: "appended",
+    });
+    const res = await call(writeActor, "edit_task_description", {
+      taskId: "t1",
+      append: "x",
+    });
+    expect(JSON.parse(res.text)).toMatchObject({
+      changed: false,
+      outcome: "unchanged",
+    });
+  });
+
   it("a section that was created is still reported as created", async () => {
     mocks.updateTaskDescription.mockResolvedValue({
       ok: true,
