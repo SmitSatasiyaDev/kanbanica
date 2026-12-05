@@ -37,6 +37,7 @@ import {
   deleteStatus,
   listStatuses,
   reorderStatuses,
+  STATUS_ORDER_MISMATCH_ERROR,
   updateStatus,
 } from "@/lib/services/status-service";
 import { notDeleted } from "@/lib/task-visibility";
@@ -633,7 +634,15 @@ export async function reorderListStatuses(
     statusIds: orderedIds,
   });
   if ("error" in res) {
-    return { error: res.error };
+    // The settings page sends the ids it has on screen, so a mismatch means
+    // another tab or a person changed the list. The MCP tool keeps the
+    // service's own text, which tells an agent what to send.
+    return {
+      error:
+        res.error === STATUS_ORDER_MISMATCH_ERROR
+          ? "The statuses changed in another tab. The list has been refreshed — try again."
+          : res.error,
+    };
   }
   return { ok: true };
 }

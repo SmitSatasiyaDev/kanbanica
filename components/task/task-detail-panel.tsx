@@ -689,7 +689,7 @@ export function TaskDetailPanel({
   // the owner is not in the members list (a guest, or one who has since left).
   // The members lookup stays as the fallback for a payload without it.
   const reporterOwnerName =
-    (reporterAgent as { ownerName?: string | null } | null)?.ownerName ??
+    reporterAgent?.ownerName ??
     members.find((m) => m.userId === t.reporterId)?.name ??
     null;
   const reporter = authorDisplay({

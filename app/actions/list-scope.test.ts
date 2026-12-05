@@ -367,7 +367,7 @@ describe("reorderListStatuses", () => {
   it("a foreign status id is refused and nothing is written", async () => {
     dbState.selectQueue.push(
       [ownListRow()],
-      [{ id: "list-A" }],
+      [{ id: "list-A", isArchived: false, spaceIsArchived: false }],
       [status("status-A", 1000)]
     );
 
@@ -376,8 +376,10 @@ describe("reorderListStatuses", () => {
       "status-A",
     ]);
 
+    // The web caller gets its own text; the MCP tool keeps the service text.
     expect(res).toEqual({
-      error: "The status ids must list every status of this list exactly once.",
+      error:
+        "The statuses changed in another tab. The list has been refreshed — try again.",
     });
     expect(dbState.writes).toEqual([]);
     expect(refreshWorkspace).not.toHaveBeenCalled();
