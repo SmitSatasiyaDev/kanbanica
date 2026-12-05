@@ -26,17 +26,28 @@ export function ownerGroupTitle(owner: OverviewOwner): string {
   return `${owner.name ?? "Deleted User"}'s agents`;
 }
 
-// "Only mine" keeps rows whose owner is the viewer. A viewer with no owner
-// entry (no agents anywhere) has nothing of their own.
-export function filterByOwner<T extends { ownerUserId: string }>(
-  rows: T[],
-  filter: OwnerFilter,
-  viewerId: string | null
-): T[] {
+// "Only mine" keeps rows whose owner is the viewer. A task several people's
+// agents share carries every owner in `ownerUserIds` (its `ownerUserId` is the
+// lead's): it is kept when the viewer is one of them, and grouped under the
+// viewer, so it shows under "Your agents". A viewer with no owner entry (no
+// agents anywhere) has nothing of their own.
+export function filterByOwner<
+  T extends { ownerUserId: string; ownerUserIds?: string[] },
+>(rows: T[], filter: OwnerFilter, viewerId: string | null): T[] {
   if (filter === "everyone") {
     return rows;
   }
-  return rows.filter((row) => row.ownerUserId === viewerId);
+  if (viewerId === null) {
+    return [];
+  }
+  return rows.flatMap((row) => {
+    if (row.ownerUserId === viewerId) {
+      return [row];
+    }
+    return row.ownerUserIds?.includes(viewerId)
+      ? [{ ...row, ownerUserId: viewerId }]
+      : [];
+  });
 }
 
 // One group per owner, in the order the overview lists owners (you first).

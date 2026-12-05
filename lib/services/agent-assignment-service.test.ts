@@ -488,6 +488,17 @@ describe("loadAgentAssigneesByTask", () => {
     expect(res.get("t1")?.[0].working).toMatchObject({ live: false });
   });
 
+  it("a claim that was never seen has no last-seen time and is not live", async () => {
+    dbState.selectQueue.push([
+      assigneeRow({ workingSince: minutesAgo(5), lastSeenAt: null }),
+    ]);
+    const res = await loadAgentAssigneesByTask(["t1"], NOW);
+    expect(res.get("t1")?.[0].working).toMatchObject({
+      lastSeenAt: null,
+      live: false,
+    });
+  });
+
   it("orders live work first, then other work, then by creation time", async () => {
     const live = { workingSince: minutesAgo(5), lastSeenAt: minutesAgo(1) };
     const stale = { workingSince: minutesAgo(90), lastSeenAt: minutesAgo(80) };
@@ -805,6 +816,7 @@ describe("startWork", () => {
     dbState.selectQueue.push([
       { workingSince: minutesAgo(20), lastSeenAt: minutesAgo(10) },
     ]);
+    nextWrite("update", [{ id: "row1" }]);
     const res = await startWork(sessionActor(), "task-V", "New focus", NOW);
     expect(res).toEqual({ ok: true, resumed: true });
     expect(writesTo("insert", taskAgentAssignee)).toHaveLength(0);
@@ -825,11 +837,55 @@ describe("startWork", () => {
     dbState.selectQueue.push([
       { workingSince: minutesAgo(20), lastSeenAt: minutesAgo(10) },
     ]);
+    nextWrite("update", [{ id: "row1" }]);
     await startWork(sessionActor(), "task-V", undefined, NOW);
     const [update] = writesTo("update", taskAgentAssignee);
     const set = update.args[update.args.indexOf("set") + 1] as object;
     expect(set).toEqual({ lastSeenAt: NOW, updatedAt: NOW });
     expect(set).not.toHaveProperty("note");
+  });
+
+  it("a stop_work that races the resume falls through to a fresh start", async () => {
+    // The row looked live when read, but stop_work cleared it before the
+    // update: the update matches nothing, so this is a new claim, not a resume.
+    dbState.selectQueue.push(
+      [{ workingSince: minutesAgo(20), lastSeenAt: minutesAgo(10) }],
+      [{ n: 0 }]
+    );
+    nextWrite("update", []);
+    const res = await startWork(sessionActor(), "task-V", "Again", NOW);
+    expect(res).toEqual({ ok: true, resumed: false });
+    // The resume update only matches a row that is still working.
+    const guard = whereWith('"working_since" is not null');
+    expect(guard?.params).toEqual(["task-V", "s1"]);
+    expect(writesTo("insert", taskAgentAssignee)).toHaveLength(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_started",
+      { source: "mcp", agentId: "s1", note: "Again" }
+    );
+  });
+
+  it("takes an advisory lock keyed on the agent before it reads or counts claims", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    let selectsBeforeLock = -1;
+    vi.mocked(db.execute).mockImplementationOnce((async (query: unknown) => {
+      selectsBeforeLock = dbState.selectLog.length;
+      dbState.executed.push(query);
+      return [];
+    }) as never);
+    await startWork(sessionActor(), "task-V", undefined, NOW);
+    expect(selectsBeforeLock).toBe(0);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(dbState.executed).toHaveLength(1);
+    const q = dialect.sqlToQuery(
+      dbState.executed[0] as Parameters<PgDialect["sqlToQuery"]>[0]
+    );
+    expect(q.sql).toContain("pg_advisory_xact_lock(hashtext(");
+    expect(q.params).toEqual(["s1"]);
+    // The claim read and the count run inside the same transaction.
+    expect(dbState.selectLog.map((c) => c.inTx)).toEqual([true, true]);
   });
 
   it("starting after 30 idle minutes logs again", async () => {
@@ -888,6 +944,19 @@ describe("startWork", () => {
     expect(count?.params).toContain(minutesAgo(30).toISOString());
   });
 
+  it("does not count claims on tasks that are closed or in the Trash", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    await startWork(sessionActor(), "task-V", undefined, NOW);
+    const count = whereWith('"working_since" is not null');
+    // The count joins task and list_status, so a closed or trashed task's
+    // leftover claim does not block new work.
+    expect(count?.sql).toContain('"task"."deleted_at" is null');
+    expect(count?.sql).toContain('"list_status"."type" <> $');
+    expect(count?.params).toContain("CLOSED");
+    const [, counted] = dbState.selectLog;
+    expect(counted.table).toBe(taskAgentAssignee);
+  });
+
   it("a note over 280 characters is refused", async () => {
     const res = await startWork(sessionActor(), "task-V", "x".repeat(281), NOW);
     expect(res).toEqual({ error: WORK_NOTE_TOO_LONG_ERROR });
@@ -905,6 +974,38 @@ describe("startWork", () => {
     const [long, blank] = writesTo("insert", taskAgentAssignee);
     expect(valuesOf(long).note).toBe("x".repeat(280));
     expect(valuesOf(blank).note).toBeNull();
+  });
+
+  it("cleans the note like a session name: no control, bidi or zero-width characters", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    const hidden = [0x20_2e, 0x20_0b, 0x20_60, 0xfe_ff]
+      .map((cp) => String.fromCodePoint(cp))
+      .join("");
+    await startWork(
+      sessionActor(),
+      "task-V",
+      `${hidden}Fix\u0000   the\tlogin\n bug${hidden}`,
+      NOW
+    );
+    const [insert] = writesTo("insert", taskAgentAssignee);
+    expect(valuesOf(insert).note).toBe("Fix the login bug");
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-V",
+      "u1",
+      "agent_work_started",
+      { source: "mcp", agentId: "s1", note: "Fix the login bug" }
+    );
+  });
+
+  it("a note of only hidden characters is no note", async () => {
+    dbState.selectQueue.push([], [{ n: 0 }]);
+    await startWork(
+      sessionActor(),
+      "task-V",
+      String.fromCodePoint(0x20_0b, 0x20_2e),
+      NOW
+    );
+    expect(valuesOf(writesTo("insert", taskAgentAssignee)[0]).note).toBeNull();
   });
 
   it("a view-only owner can't start work", async () => {
@@ -1032,15 +1133,30 @@ describe("touchWork", () => {
     expect(where?.sql).toContain('"working_since" is not null');
     expect(where?.sql).toContain('"task_agent_assignee"."task_id" = $');
     expect(where?.sql).toContain('"task_agent_assignee"."agent_id" = $');
-    // Rows seen within the last minute are left alone.
+    // Rows seen within the last minute are left alone, and a claim that
+    // lapsed (not seen for 30 minutes) is not extended.
     expect(where?.params).toEqual([
       "task-V",
       "s1",
       new Date(NOW.getTime() - 60_000).toISOString(),
+      new Date(NOW.getTime() - 1_800_000).toISOString(),
     ]);
     // A fire-and-forget heartbeat never logs or refreshes.
     expect(h.writeActivityLog).not.toHaveBeenCalled();
     expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("touchWork does not revive a lapsed claim", () => {
+    touchWork(sessionActor(), "task-V", NOW);
+    const where = whereWith('"last_seen_at" <');
+    // Only a claim seen within WORK_LIVE_MS is extended; a lapsed one needs
+    // start_work, which counts it against the limit, logs and refreshes.
+    expect(where?.sql).toMatch(
+      /"last_seen_at" < \$\d+ and "task_agent_assignee"\."last_seen_at" >= \$\d+/u
+    );
+    expect(where?.params).toContain(
+      new Date(NOW.getTime() - 30 * 60_000).toISOString()
+    );
   });
 
   it("a failing update is logged and never thrown", async () => {

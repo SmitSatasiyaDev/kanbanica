@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   account,
+  agent,
   apiToken,
   channelMember,
   checklistTask,
@@ -11,6 +12,7 @@ import {
   savedFilter,
   session as sessionTable,
   spaceMember,
+  taskAgentAssignee,
   taskAssignee,
   taskWatcher,
   timeEntry,
@@ -23,18 +25,34 @@ import {
 } from "@/db/schema";
 import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
 
-const { selectMock, transactionMock, storageDeleteMock, deleteCallOrder } =
-  vi.hoisted(() => ({
-    selectMock: vi.fn(),
-    transactionMock: vi.fn(),
-    storageDeleteMock: vi.fn(),
-    deleteCallOrder: [] as unknown[],
-  }));
+const {
+  selectMock,
+  transactionMock,
+  storageDeleteMock,
+  deleteCallOrder,
+  updateCalls,
+  refreshMock,
+  events,
+  claimRows,
+} = vi.hoisted(() => ({
+  selectMock: vi.fn(),
+  transactionMock: vi.fn(),
+  storageDeleteMock: vi.fn(),
+  deleteCallOrder: [] as unknown[],
+  // `order` = how many deletes had run when the update happened.
+  updateCalls: [] as { table: unknown; order: number; set?: unknown }[],
+  refreshMock: vi.fn(),
+  // "commit" when the transaction callback resolves, "refresh:<id>" per refresh.
+  events: [] as string[],
+  // What the claim clear's `.returning()` hands back.
+  claimRows: [] as { workspaceId: string }[],
+}));
 
 vi.mock("@/lib/db", () => ({
   db: { select: selectMock, transaction: transactionMock },
 }));
 vi.mock("@/lib/storage", () => ({ storage: { delete: storageDeleteMock } }));
+vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: refreshMock }));
 
 interface QueryChain extends PromiseLike<unknown[]> {
   from: () => QueryChain;
@@ -65,14 +83,31 @@ function queueSelectResults(...batches: unknown[][]) {
 
 function stubTransaction() {
   transactionMock.mockImplementation(
-    async (callback: (tx: unknown) => Promise<void>) => {
+    async (callback: (tx: unknown) => Promise<unknown>) => {
       const tx = {
         delete: (table: unknown) => {
           deleteCallOrder.push(table);
           return { where: () => Promise.resolve(undefined) };
         },
+        update: (table: unknown) => {
+          updateCalls.push({ table, order: deleteCallOrder.length });
+          const call = updateCalls[updateCalls.length - 1];
+          const chain = {
+            set: (values: unknown) => {
+              call.set = values;
+              return chain;
+            },
+            where: () =>
+              Object.assign(Promise.resolve(undefined), {
+                returning: () => Promise.resolve(claimRows),
+              }),
+          };
+          return chain;
+        },
       };
-      await callback(tx);
+      const result = await callback(tx);
+      events.push("commit");
+      return result;
     }
   );
 }
@@ -81,7 +116,13 @@ beforeEach(() => {
   selectMock.mockReset();
   transactionMock.mockReset();
   storageDeleteMock.mockReset();
+  refreshMock.mockReset().mockImplementation(async (id: string) => {
+    events.push(`refresh:${id}`);
+  });
   deleteCallOrder.length = 0;
+  updateCalls.length = 0;
+  events.length = 0;
+  claimRows.length = 0;
 });
 
 describe("soleOwnedWorkspaces", () => {
@@ -149,6 +190,65 @@ describe("purgeUser", () => {
       account,
       user,
     ]);
+  });
+
+  it("ends the user's agent sessions and clears their agents' claims in the same transaction", async () => {
+    stubTransaction();
+    await purgeUser("u1", null);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
+    expect(updateCalls.map((c) => c.table)).toEqual([agent, taskAgentAssignee]);
+    expect(updateCalls[0].set).toMatchObject({ endedAt: expect.any(Date) });
+    expect(updateCalls[1].set).toMatchObject({
+      workingSince: null,
+      note: null,
+    });
+    // Right after the api tokens go (the apiToken delete is the 6th), before the
+    // memberships and the user row.
+    const afterTokens = deleteCallOrder.indexOf(apiToken) + 1;
+    expect(updateCalls.every((c) => c.order === afterTokens)).toBe(true);
+    // The assignment rows themselves are never deleted.
+    expect(deleteCallOrder).not.toContain(taskAgentAssignee);
+    expect(deleteCallOrder).not.toContain(agent);
+  });
+
+  it("refreshes each workspace whose 'working now' claims it cleared, once, after the transaction commits", async () => {
+    stubTransaction();
+    claimRows.push(
+      { workspaceId: "ws-1" },
+      { workspaceId: "ws-2" },
+      { workspaceId: "ws-1" }
+    );
+    await purgeUser("u1", null);
+    expect(events).toEqual(["commit", "refresh:ws-1", "refresh:ws-2"]);
+  });
+
+  it("refreshes nothing when the user had no live claims", async () => {
+    stubTransaction();
+    await purgeUser("u1", null);
+    expect(refreshMock).not.toHaveBeenCalled();
+  });
+
+  it("refreshes nothing when the transaction fails", async () => {
+    stubTransaction();
+    claimRows.push({ workspaceId: "ws-1" });
+    transactionMock.mockImplementation(
+      async (callback: (tx: unknown) => Promise<void>) => {
+        await callback({
+          delete: () => ({ where: () => Promise.resolve(undefined) }),
+          update: () => ({
+            set: () => ({
+              where: () =>
+                Object.assign(Promise.resolve(undefined), {
+                  returning: () => Promise.resolve(claimRows),
+                }),
+            }),
+          }),
+        });
+        throw new Error("rolled back");
+      }
+    );
+    await expect(purgeUser("u1", null)).rejects.toThrow("rolled back");
+    expect(refreshMock).not.toHaveBeenCalled();
   });
 
   it("deletes the avatar from storage before the transaction when an imageKey is given", async () => {

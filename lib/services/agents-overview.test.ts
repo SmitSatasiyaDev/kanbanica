@@ -1,6 +1,8 @@
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Actor } from "@/lib/services/actor";
+import { webActor } from "@/lib/services/actor";
 
 const h = vi.hoisted(() => ({
   and: vi.fn(),
@@ -30,6 +32,8 @@ import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import { authz, dbState } from "@/test/authz-mock";
 
 const NOW = new Date("2026-12-05T12:00:00.000Z");
+// The page passes the signed-in person as a web actor.
+const viewer = webActor({ user: { id: "viewer", name: "Viewer" } });
 const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000);
 const hoursAgo = (hrs: number) => minutesAgo(hrs * 60);
 const daysAgo = (d: number) => hoursAgo(d * 24);
@@ -138,7 +142,7 @@ describe("getAgentsOverview: project access", () => {
   it("returns only tasks in projects the viewer can access", async () => {
     queue({});
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(getAccessibleSpaceIds).toHaveBeenCalledWith("viewer", "ws-1");
     const scoped = h.inArray.mock.calls.filter(
@@ -157,12 +161,39 @@ describe("getAgentsOverview: project access", () => {
     }
   });
 
+  it("reads project access through the actor wrappers: an agent actor is capped by its grants", async () => {
+    // The page passes a web actor, but the next caller may pass an agent actor;
+    // it then sees only the projects it holds a grant on.
+    const agentViewer: Actor = {
+      ...viewer,
+      source: "mcp",
+      agent: {
+        id: "ag1",
+        name: "Release Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { "sp-2": "view" },
+      },
+    };
+    queue({});
+
+    await getAgentsOverview(agentViewer, "ws-1", NOW);
+
+    const scoped = h.inArray.mock.calls.filter(
+      (c) => c[0] === effectiveTaskSpaceId
+    );
+    expect(scoped).toHaveLength(3);
+    for (const call of scoped) {
+      expect(call[1]).toEqual(["sp-2"]);
+    }
+  });
+
   it("no accessible projects: no task queries", async () => {
     authz.perms = {};
     authz.memberships = { "ws-1": "MEMBER" };
     queue({ working: [workingRow()] });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res).toEqual({ owners: [], working: [], assigned: [], done: [] });
     expect(db.select).not.toHaveBeenCalled();
@@ -171,7 +202,7 @@ describe("getAgentsOverview: project access", () => {
   it("every task read is workspace-scoped, outside the Trash, and not archived", async () => {
     queue({});
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     const [working, assigned, done] = wheres();
     for (const w of [working, assigned, done]) {
@@ -200,7 +231,7 @@ describe("getAgentsOverview: working", () => {
   it("working leaves out ended sessions and work older than 30 minutes", async () => {
     queue({});
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     const [working] = wheres();
     expect(working.sql).toContain(
@@ -224,7 +255,7 @@ describe("getAgentsOverview: working", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.working).toEqual([
       {
@@ -250,6 +281,19 @@ describe("getAgentsOverview: working", () => {
     ]);
   });
 
+  it("a claim that was never seen is not shown, like it is not live on the chips", async () => {
+    // The SQL window already needs a last_seen_at; a null one gets no fallback
+    // to the start time.
+    queue({
+      working: [workingRow({ lastSeenAt: null })],
+      owners: [],
+    });
+
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
+
+    expect(res.working).toEqual([]);
+  });
+
   it("a task with no status has a null status", async () => {
     queue({
       working: [
@@ -258,9 +302,31 @@ describe("getAgentsOverview: working", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.working[0].status).toBeNull();
+  });
+});
+
+describe("getAgentsOverview: stable order", () => {
+  const orderOf = (call: { orderBy?: unknown[] }) =>
+    (call.orderBy ?? []).map((o) => dialect.sqlToQuery(o as SQL).sql);
+
+  it("working and done break ties on the row id, so the page does not jump between refreshes", async () => {
+    queue({});
+
+    await getAgentsOverview(viewer, "ws-1", NOW);
+
+    // Started together, in this order: working, assigned tasks, done.
+    const [working, , done] = dbState.selectLog;
+    expect(orderOf(working)).toEqual([
+      '"task_agent_assignee"."working_since" desc',
+      '"task_agent_assignee"."id" asc',
+    ]);
+    expect(orderOf(done)).toEqual([
+      '"activity_log"."created_at" desc',
+      '"activity_log"."id" desc',
+    ]);
   });
 });
 
@@ -291,7 +357,7 @@ describe("getAgentsOverview: via", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     const byTask = Object.fromEntries(res.working.map((w) => [w.taskId, w]));
     expect(byTask.t1).toMatchObject({ session: true, via: "Triage bot" });
@@ -328,7 +394,7 @@ describe("getAgentsOverview: assigned", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.assigned).toHaveLength(1);
     expect(res.assigned[0].agents.map((a) => [a.agentId, a.ended])).toEqual([
@@ -357,7 +423,7 @@ describe("getAgentsOverview: assigned", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.assigned[0]).toMatchObject({
       taskId: "t1",
@@ -406,7 +472,7 @@ describe("getAgentsOverview: assigned", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.assigned.map((a) => [a.taskId, a.workingNow])).toEqual([
       ["t-live", true],
@@ -447,12 +513,36 @@ describe("getAgentsOverview: assigned", () => {
       owners: [owner("u-first", "Ann"), owner("u-second", "Bob")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.assigned.map((a) => [a.taskId, a.ownerUserId])).toEqual([
       ["t1", "u-second"],
       ["t2", "u-first"],
     ]);
+  });
+
+  it("assigned lists every distinct owner of the shown agents, lead owner first", async () => {
+    queue({
+      tasks: [taskBits({ taskId: "t1" })],
+      agents: [
+        assigneeRow({
+          agentId: "s-a",
+          agentOwnerUserId: "u-colleague",
+        }),
+        assigneeRow({ agentId: "s-b", agentOwnerUserId: "u-me" }),
+        assigneeRow({ agentId: "s-c", agentOwnerUserId: "u-colleague" }),
+      ],
+      owners: [owner("u-colleague", "Cole"), owner("u-me", "Me")],
+    });
+
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
+
+    // The lead (first live agent) stays `ownerUserId`; the page's "Only mine"
+    // filter uses the full list, so a shared task is not dropped.
+    expect(res.assigned[0]).toMatchObject({
+      ownerUserId: "u-colleague",
+      ownerUserIds: ["u-colleague", "u-me"],
+    });
   });
 
   it("assigned keeps the order of the task query (latest assignment first)", async () => {
@@ -465,7 +555,7 @@ describe("getAgentsOverview: assigned", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.assigned.map((a) => a.taskId)).toEqual(["t-new", "t-old"]);
   });
@@ -476,7 +566,7 @@ describe("getAgentsOverview: assigned", () => {
       agents: [],
     });
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     const call = h.inArray.mock.calls.find((c) =>
       (c[1] as unknown[]).includes("t1")
@@ -489,7 +579,7 @@ describe("getAgentsOverview: done", () => {
   it("done keeps only agent status changes in the last 7 days whose target is the current closed status", async () => {
     queue({});
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     const [, , done] = wheres();
     expect(done.params).toContain("status_changed");
@@ -520,7 +610,7 @@ describe("getAgentsOverview: done", () => {
       owners: [owner("u-doer", "Dana")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.done).toEqual([
       {
@@ -558,7 +648,7 @@ describe("getAgentsOverview: done", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.done[0]).toMatchObject({
       agentId: "ag-gone",
@@ -579,7 +669,7 @@ describe("getAgentsOverview: done", () => {
       owners: [owner("u-owner", "Olivia")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.done.map((d) => [d.taskId, d.agentId])).toEqual([
       ["t1", "s-new"],
@@ -635,7 +725,7 @@ describe("getAgentsOverview: caps", () => {
     queue({});
     const captured = captureSelects();
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(captured.map((c) => c.limit)).toEqual([200, 2000, 100]);
   });
@@ -644,7 +734,7 @@ describe("getAgentsOverview: caps", () => {
     queue({});
     const captured = captureSelects();
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     const orderBy = captured[1].orderBy.map((o) => render(o).sql);
     expect(orderBy).toEqual([
@@ -660,7 +750,7 @@ describe("getAgentsOverview: caps", () => {
     );
     queue({ tasks: rows, agents: [] });
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     const call = h.inArray.mock.calls.find((c) =>
       (c[1] as unknown[]).includes("t0")
@@ -679,7 +769,7 @@ describe("getAgentsOverview: agents per assigned task", () => {
     queue({ tasks: [taskBits({ taskId: "t1" })], agents: [] });
     const captured = captureSelects();
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     // The agents select has no global limit; the cap is per task.
     expect(captured[3].limit).toBeUndefined();
@@ -719,7 +809,7 @@ describe("getAgentsOverview: agents per assigned task", () => {
       owners: [owner("u-live", "Liv"), owner("u-ended", "Ed")],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.assigned).toHaveLength(1);
     expect(res.assigned[0].agents).toHaveLength(20);
@@ -749,7 +839,7 @@ describe("getAgentsOverview: owners", () => {
       ],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.owners).toEqual([
       { userId: "viewer", name: "Vera", image: null, isMe: true },
@@ -773,7 +863,7 @@ describe("getAgentsOverview: owners", () => {
       owners: [owner("u-a", "Ann"), owner("u-b", "Bob")],
     });
 
-    await getAgentsOverview("viewer", "ws-1", NOW);
+    await getAgentsOverview(viewer, "ws-1", NOW);
 
     // working + assigned tasks + done + owners
     expect(db.select).toHaveBeenCalledTimes(4);
@@ -789,7 +879,7 @@ describe("getAgentsOverview: owners", () => {
       owners: [],
     });
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res.owners).toEqual([
       { userId: "u-gone", name: null, image: null, isMe: false },
@@ -799,7 +889,7 @@ describe("getAgentsOverview: owners", () => {
   it("no rows: no owners and no owner query", async () => {
     queue({});
 
-    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+    const res = await getAgentsOverview(viewer, "ws-1", NOW);
 
     expect(res).toEqual({ owners: [], working: [], assigned: [], done: [] });
     expect(db.select).toHaveBeenCalledTimes(3);

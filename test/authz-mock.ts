@@ -240,6 +240,8 @@ type SelectCall = {
   table: unknown;
   lock: string | undefined;
   inTx: boolean;
+  // The arguments passed to .orderBy(), for order assertions.
+  orderBy?: unknown[];
 };
 
 export const dbState = {
@@ -250,12 +252,15 @@ export const dbState = {
   selectLog: [] as SelectCall[],
   // True while a db.transaction() callback runs.
   inTx: false,
+  // One entry per db.execute() call (raw SQL such as an advisory lock), in order.
+  executed: [] as unknown[],
   // Empties the queue, writes and select log and mockReset()s the db fns
   // (history and once-overrides go; the default chains stay).
   reset() {
     dbState.selectQueue = [];
     dbState.writes = [];
     dbState.selectLog = [];
+    dbState.executed = [];
     dbState.inTx = false;
     for (const fn of Object.values(db)) {
       fn.mockReset();
@@ -273,16 +278,13 @@ function selectChain() {
   };
   dbState.selectLog.push(call);
   const chain: Record<string, unknown> = {};
-  for (const m of [
-    "where",
-    "orderBy",
-    "leftJoin",
-    "innerJoin",
-    "groupBy",
-    "limit",
-  ]) {
+  for (const m of ["where", "leftJoin", "innerJoin", "groupBy", "limit"]) {
     chain[m] = () => chain;
   }
+  chain.orderBy = (...args: unknown[]) => {
+    call.orderBy = args;
+    return chain;
+  };
   chain.from = (table: unknown) => {
     call.table = table;
     return chain;
@@ -336,6 +338,10 @@ const db = {
   insert: vi.fn(writeChain("insert")),
   update: vi.fn(writeChain("update")),
   delete: vi.fn(writeChain("delete")),
+  execute: vi.fn(async (query: unknown) => {
+    dbState.executed.push(query);
+    return [];
+  }),
   transaction: vi.fn(async (cb: (tx: unknown) => unknown) => {
     dbState.inTx = true;
     try {

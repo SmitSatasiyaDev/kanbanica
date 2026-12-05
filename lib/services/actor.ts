@@ -67,10 +67,14 @@ export function actorAgentId(actor: Actor): string | undefined {
   return actor.session?.id ?? actor.agent?.id;
 }
 
-// Name used in notification titles. Agents read "<name> (agent)".
+// Name used in notification titles. A named agent reads "<name> (agent)". A
+// session reads "<session name> (agent for <owner>)": anyone with a write token
+// picks the session name, and the title is all that email, push and the digest
+// show, so it must say whose agent this is.
 export function actorDisplayName(actor: Actor): string {
   if (actor.session) {
-    return `${actor.session.name} (agent)`;
+    const owner = actor.name?.trim() || actor.email || "someone";
+    return `${actor.session.name} (agent for ${owner})`;
   }
   if (actor.agent) {
     return `${actor.agent.name} (agent)`;

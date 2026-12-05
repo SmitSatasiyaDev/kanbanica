@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   membership: vi.fn(),
   refresh: vi.fn(),
   requireMemberCapacity: vi.fn(),
+  clearOwnedAgentClaims: vi.fn(),
   consumeInviteLinkUse: vi.fn(),
   enqueueEmail: vi.fn(),
   selectQueue: [] as unknown[][],
@@ -34,6 +35,9 @@ vi.mock("@/lib/invite-link-server", () => ({
 }));
 vi.mock("@/lib/workspace-limits", () => ({
   requireMemberCapacity: h.requireMemberCapacity,
+}));
+vi.mock("@/lib/agent-owner-cleanup", () => ({
+  clearOwnedAgentClaims: h.clearOwnedAgentClaims,
 }));
 
 function selectChain() {
@@ -125,6 +129,10 @@ beforeEach(() => {
   h.requireMemberCapacity.mockReset().mockImplementation(async () => {
     h.order.push("gate");
     return null;
+  });
+  h.clearOwnedAgentClaims.mockReset().mockImplementation(async () => {
+    h.order.push("clear-claims");
+    return [];
   });
 });
 
@@ -389,6 +397,56 @@ describe("changeMemberRole", () => {
     });
     expect(h.requireMemberCapacity).not.toHaveBeenCalled();
     expect(h.txUpdate).toHaveBeenCalled();
+    // Only a move to GUEST cuts the agents off: no claim clear, no refresh.
+    expect(h.clearOwnedAgentClaims).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each(["MEMBER", "ADMIN"])(
+    "%s -> GUEST ends the person's agent claims in this workspace, in the same transaction, then refreshes",
+    async (from) => {
+      h.selectQueue.push(...target(from));
+      expect(
+        await changeMemberRole({
+          workspaceId: "ws-1",
+          memberId: "m1",
+          role: "GUEST",
+        })
+      ).toEqual({ ok: true });
+
+      expect(h.clearOwnedAgentClaims).toHaveBeenCalledTimes(1);
+      expect(h.clearOwnedAgentClaims).toHaveBeenCalledWith(
+        tx,
+        "u2",
+        expect.any(Date),
+        "ws-1"
+      );
+      // After the role write, inside the transaction (same tx handle).
+      expect(h.order).toEqual(["gate", "update", "clear-claims"]);
+      expect(h.refresh).toHaveBeenCalledWith("ws-1");
+    }
+  );
+
+  it("MEMBER -> GUEST leaves the claims alone when the guest seat is refused", async () => {
+    h.selectQueue.push(...target("MEMBER"));
+    h.requireMemberCapacity.mockResolvedValue(FULL);
+    await changeMemberRole({
+      workspaceId: "ws-1",
+      memberId: "m1",
+      role: "GUEST",
+    });
+    expect(h.clearOwnedAgentClaims).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it("an invited row with no user has no agents to cut off", async () => {
+    h.selectQueue.push([{ role: "MEMBER", userId: null }]);
+    await changeMemberRole({
+      workspaceId: "ws-1",
+      memberId: "m1",
+      role: "GUEST",
+    });
+    expect(h.clearOwnedAgentClaims).not.toHaveBeenCalled();
   });
 
   it("blocked when the destination bucket is full: role is not changed", async () => {

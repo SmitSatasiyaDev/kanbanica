@@ -188,6 +188,17 @@ describe("defaultSessionName", () => {
     expect(defaultSessionName(a, UUID)).toBe("Release Bot · 3fa2");
   });
 
+  it("cleans the base, so a token or agent name cannot carry hidden characters", () => {
+    const hidden = `Claude${String.fromCodePoint(0x20_0b)} ${RLO}Code\u0000`;
+    expect(defaultSessionName(actor({ tokenName: hidden }), UUID)).toBe(
+      "Claude Code · 3fa2"
+    );
+    // A base of only hidden characters falls back like an empty one.
+    expect(
+      defaultSessionName(actor({ tokenName: `${RLO}\u0000` }), UUID)
+    ).toBe("MCP session · 3fa2");
+  });
+
   it("falls back to MCP session and stays within 60 characters", () => {
     expect(defaultSessionName(actor({ tokenName: undefined }), UUID)).toBe(
       "MCP session · 3fa2"
@@ -557,6 +568,7 @@ describe("startNamedSession", () => {
   it("falls through to end-and-restart when a concurrent write got in first", async () => {
     // The update matches no row: first_write_at was set after the route read
     // the session, so the in-place rename is refused and history is kept.
+    returningRows("insert", [{ id: "new" }]);
     dbState.selectQueue.push(
       [sessionRow({ firstWriteAt: new Date("2026-12-05T11:59:59Z") })],
       []
@@ -611,6 +623,19 @@ describe("startNamedSession", () => {
     });
   });
 
+  it("strips zero-width characters, so a hidden one cannot make a name look like another", async () => {
+    returningRows("update", [{ id: "se1" }]);
+    const zeroWidth = [0x20_0b, 0x20_60, 0xfe_ff]
+      .map((cp) => String.fromCodePoint(cp))
+      .join("");
+    const res = await startNamedSession(
+      withSession(),
+      { name: `Al${zeroWidth}ice`, label: `${zeroWidth}Docs${zeroWidth}` },
+      NOW
+    );
+    expect(res).toMatchObject({ ok: true, name: "Alice", label: "Docs" });
+  });
+
   it("length-checks after cleaning, and a name of only control characters is refused", async () => {
     // 60 real characters hidden among control characters is fine.
     returningRows("update", [{ id: "se1" }]);
@@ -659,6 +684,7 @@ describe("startNamedSession", () => {
   });
 
   it("after a write it ends the old session and starts a new one on the same connection", async () => {
+    returningRows("insert", [{ id: "new" }]);
     dbState.selectQueue.push(
       [sessionRow({ firstWriteAt: new Date("2026-12-05T11:00:00Z") })],
       [{ workspaceId: "w1" }]
@@ -698,7 +724,71 @@ describe("startNamedSession", () => {
     });
   });
 
+  it("the restart path refreshes the agents page of every workspace whose claims it cleared", async () => {
+    returningRows("insert", [{ id: "new" }]);
+    dbState.selectQueue.push(
+      [sessionRow({ firstWriteAt: new Date("2026-12-05T11:00:00Z") })],
+      [{ workspaceId: "w1" }, { workspaceId: "w2" }, { workspaceId: "w1" }]
+    );
+    await startNamedSession(
+      withSession({ hasWritten: true }),
+      { name: "Second task" },
+      NOW
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalledTimes(2);
+    expect(h.refreshWorkspace).toHaveBeenCalledWith("w1", ["/w1/agents"]);
+    expect(h.refreshWorkspace).toHaveBeenCalledWith("w2", ["/w2/agents"]);
+  });
+
+  it("the restart path refreshes nothing when the old session had no assignments", async () => {
+    returningRows("insert", [{ id: "new" }]);
+    dbState.selectQueue.push(
+      [sessionRow({ firstWriteAt: new Date("2026-12-05T11:00:00Z") })],
+      []
+    );
+    await startNamedSession(
+      withSession({ hasWritten: true }),
+      { name: "Second task" },
+      NOW
+    );
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("two parallel start_session calls: the loser of the insert returns the winner's session", async () => {
+    // The unique index on the active (token, connection) row lets one insert
+    // win; the other gets nothing back and reads the winner instead of failing.
+    dbState.selectQueue.push(
+      [sessionRow({ firstWriteAt: new Date("2026-12-05T11:00:00Z") })],
+      [],
+      [
+        {
+          id: "winner",
+          name: "Docs pass",
+          label: "Writing docs",
+          parentAgentId: null,
+          lastSeenAt: NOW,
+          firstWriteAt: null,
+        },
+      ]
+    );
+    const res = await startNamedSession(
+      withSession({ hasWritten: true }),
+      { name: "Second task" },
+      NOW
+    );
+    expect(res).toEqual({
+      ok: true,
+      sessionId: "winner",
+      name: "Docs pass",
+      label: "Writing docs",
+      renamed: false,
+    });
+    const [insert] = writesTo("insert", agent);
+    expect(insert.args).toContain("onConflictDoNothing");
+  });
+
   it("gives the new session a default name when none is given", async () => {
+    returningRows("insert", [{ id: "new" }]);
     dbState.selectQueue.push(
       [sessionRow({ firstWriteAt: new Date("2026-12-05T11:00:00Z") })],
       []

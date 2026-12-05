@@ -35,19 +35,27 @@ export async function endIdleSessions(now: Date): Promise<number> {
         .update(agent)
         .set({ endedAt: now, updatedAt: now })
         .where(
-          inArray(
-            agent.id,
-            db
-              .select({ id: agent.id })
-              .from(agent)
-              .where(
-                and(
-                  eq(agent.kind, "session"),
-                  isNull(agent.endedAt),
-                  lt(agent.lastSeenAt, cutoff)
+          and(
+            inArray(
+              agent.id,
+              db
+                .select({ id: agent.id })
+                .from(agent)
+                .where(
+                  and(
+                    eq(agent.kind, "session"),
+                    isNull(agent.endedAt),
+                    lt(agent.lastSeenAt, cutoff)
+                  )
                 )
-              )
-              .limit(SESSION_SWEEP_BATCH)
+                .limit(SESSION_SWEEP_BATCH)
+            ),
+            // After waiting on a row lock, an UPDATE re-checks only its own
+            // WHERE, not the subquery: repeat the conditions so a session
+            // touched since the subquery ran is not ended.
+            eq(agent.kind, "session"),
+            isNull(agent.endedAt),
+            lt(agent.lastSeenAt, cutoff)
           )
         )
         .returning({ id: agent.id });
@@ -123,25 +131,31 @@ export async function purgeWritelessSessions(now: Date): Promise<number> {
     const rows = await db
       .delete(agent)
       .where(
-        inArray(
-          agent.id,
-          db
-            .select({ id: agent.id })
-            .from(agent)
-            .where(
-              and(
-                eq(agent.kind, "session"),
-                isNull(agent.firstWriteAt),
-                // Not a column, so Drizzle does not serialize a Date for us
-                // and postgres-js rejects a raw Date: bind an ISO string.
-                lt(
-                  sql`coalesce(${agent.endedAt}, ${agent.lastSeenAt})`,
-                  cutoff.toISOString()
-                ),
-                notReferenced()
+        and(
+          inArray(
+            agent.id,
+            db
+              .select({ id: agent.id })
+              .from(agent)
+              .where(
+                and(
+                  eq(agent.kind, "session"),
+                  isNull(agent.firstWriteAt),
+                  // Not a column, so Drizzle does not serialize a Date for us
+                  // and postgres-js rejects a raw Date: bind an ISO string.
+                  lt(
+                    sql`coalesce(${agent.endedAt}, ${agent.lastSeenAt})`,
+                    cutoff.toISOString()
+                  ),
+                  notReferenced()
+                )
               )
-            )
-            .limit(SESSION_SWEEP_BATCH)
+              .limit(SESSION_SWEEP_BATCH)
+          ),
+          // Repeated on the delete itself: a session that wrote since the
+          // subquery ran must not be deleted (see the endIdleSessions note).
+          eq(agent.kind, "session"),
+          isNull(agent.firstWriteAt)
         )
       )
       .returning({ id: agent.id });

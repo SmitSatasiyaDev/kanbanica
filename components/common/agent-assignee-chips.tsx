@@ -1,6 +1,7 @@
 "use client";
 
 import { RobotIcon } from "@phosphor-icons/react";
+import * as React from "react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   Tooltip,
@@ -28,22 +29,29 @@ const SIZES = {
 // An agent's initials with a robot mark in the corner, so it never reads as a
 // person. Live work is shown three ways: a green ring around the avatar, a
 // green dot, and (in the tooltip and the detail block) the word "working".
+// `stack` is the avatar's z-index: in an overlapping row earlier avatars sit on
+// top, so the next avatar never paints over their corner marks.
 export function AgentAvatar({
   name,
   initials,
   ended = false,
   live = false,
   size = "sm",
+  stack,
 }: {
   name: string;
   initials?: string;
   ended?: boolean;
   live?: boolean;
   size?: keyof typeof SIZES;
+  stack?: number;
 }) {
   const s = SIZES[size];
   return (
-    <span className="relative flex shrink-0">
+    <span
+      className="relative flex shrink-0"
+      style={stack === undefined ? undefined : { zIndex: stack }}
+    >
       <Avatar
         className={cn(
           s.avatar,
@@ -76,24 +84,40 @@ export function AgentAvatar({
   );
 }
 
+const FOCUS_RING =
+  "outline-none transition-[box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
+
+// Pressing a chip only opens its tooltip. The row, card or cell around it
+// opens something on click or Enter/Space, so neither may reach it.
+function swallowClick(e: React.MouseEvent) {
+  e.stopPropagation();
+}
+function swallowKey(e: React.KeyboardEvent) {
+  if (e.key === "Enter" || e.key === " ") {
+    e.stopPropagation();
+  }
+}
+
 // Agents on a task, shown after the people avatars. Active agents come first;
 // ended ones are dimmed. The names live in a tooltip that opens on hover and on
-// keyboard focus, and in an accessible label. `moreCount` adds people the cell
-// had no room for, so one "+N" covers everything left out.
+// keyboard focus, and in text a screen reader reads with the button.
+// `hiddenPeople` are people the cell had no room for: one "+N" bubble, with its
+// own tooltip, covers them and the agents that were left out.
 export function AgentAssigneeChips({
   agents,
   max = 2,
-  moreCount = 0,
+  hiddenPeople = [],
   size = "sm",
   className,
 }: {
   agents: AgentChipData[];
   max?: number;
-  moreCount?: number;
+  hiddenPeople?: string[];
   size?: keyof typeof SIZES;
   className?: string;
 }) {
   const nowMs = useMinuteTick();
+  const descId = React.useId();
   if (agents.length === 0) {
     return null;
   }
@@ -104,7 +128,8 @@ export function AgentAssigneeChips({
   ];
   const initials = agentInitials(ordered.map((a) => a.name));
   const shown = ordered.slice(0, max);
-  const hidden = ordered.length - shown.length + moreCount;
+  const hiddenAgents = ordered.slice(max);
+  const hidden = hiddenAgents.length + hiddenPeople.length;
   const s = SIZES[size];
   const stateOf = (a: AgentChipData): "working" | "ended" | null => {
     if (a.ended) {
@@ -112,63 +137,103 @@ export function AgentAssigneeChips({
     }
     return isAgentLive(a, nowMs) ? "working" : null;
   };
-
-  const label = `Agents: ${ordered
-    .map((a) => {
-      const state = stateOf(a);
-      return state ? `${a.name} (${state})` : a.name;
-    })
-    .join(", ")}`;
+  const describe = (a: AgentChipData) => {
+    const state = stateOf(a);
+    return state ? `${a.name}, ${state}` : a.name;
+  };
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          aria-label={label}
-          className={cn(
-            "flex shrink-0 cursor-default items-center -space-x-1.5 rounded-full outline-none transition-[box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
-            className
-          )}
-          type="button"
-        >
-          {shown.map((a, i) => (
-            <AgentAvatar
-              ended={a.ended}
-              initials={initials[i]}
-              key={a.agentId}
-              live={stateOf(a) === "working"}
-              name={a.name}
-              size={size}
-            />
-          ))}
-          {hidden > 0 ? (
-            <span
-              aria-hidden="true"
+    <span className={cn("flex shrink-0 items-center -space-x-1.5", className)}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            aria-describedby={descId}
+            aria-label="Agents on this task"
+            className={cn(
+              "relative z-10 flex cursor-default items-center -space-x-1.5 rounded-full",
+              FOCUS_RING
+            )}
+            onClick={swallowClick}
+            onKeyDown={swallowKey}
+            type="button"
+          >
+            {/* First, not last: `-space-x-*` puts a negative end margin on every
+                child but the last, and that must be an avatar, or the button
+                clips its avatar, the focus ring and the "+N" next to it. */}
+            <span className="sr-only" id={descId}>
+              {ordered.map(describe).join("; ")}
+            </span>
+            {shown.map((a, i) => (
+              <AgentAvatar
+                ended={a.ended}
+                initials={initials[i]}
+                key={a.agentId}
+                live={stateOf(a) === "working"}
+                name={a.name}
+                size={size}
+                stack={shown.length - i}
+              />
+            ))}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent className="px-2 py-1 text-2xs" side="top">
+          <div className="space-y-0.5">
+            {ordered.map((a) => {
+              const state = stateOf(a);
+              return (
+                <p className="max-w-56 truncate" key={a.agentId}>
+                  {a.name}
+                  {state ? (
+                    <span className="ml-1.5 opacity-70">{state}</span>
+                  ) : null}
+                </p>
+              );
+            })}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+      {hidden > 0 ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              aria-label={`${hidden} more: ${[
+                ...hiddenPeople,
+                ...hiddenAgents.map(describe),
+              ].join("; ")}`}
               className={cn(
                 s.more,
-                "flex items-center justify-center rounded-full border-2 border-base-100 bg-base-200 font-medium text-base-content/60"
+                "flex cursor-default items-center justify-center rounded-full border-2 border-base-100 bg-base-200 ml-1.5 font-medium text-base-content/60",
+                FOCUS_RING
               )}
+              onClick={swallowClick}
+              onKeyDown={swallowKey}
+              type="button"
             >
               +{hidden}
-            </span>
-          ) : null}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="px-2 py-1 text-2xs" side="top">
-        <div className="space-y-0.5">
-          {ordered.map((a) => {
-            const state = stateOf(a);
-            return (
-              <p className="max-w-56 truncate" key={a.agentId}>
-                {a.name}
-                {state ? (
-                  <span className="ml-1.5 opacity-70">{state}</span>
-                ) : null}
-              </p>
-            );
-          })}
-        </div>
-      </TooltipContent>
-    </Tooltip>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent className="px-2 py-1 text-2xs" side="top">
+            <div className="space-y-0.5">
+              {hiddenPeople.map((name) => (
+                <p className="max-w-56 truncate" key={`p-${name}`}>
+                  {name}
+                </p>
+              ))}
+              {hiddenAgents.map((a) => {
+                const state = stateOf(a);
+                return (
+                  <p className="max-w-56 truncate" key={a.agentId}>
+                    {a.name}
+                    <span className="ml-1.5 opacity-70">
+                      {state ? `agent, ${state}` : "agent"}
+                    </span>
+                  </p>
+                );
+              })}
+            </div>
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
+    </span>
   );
 }

@@ -33,7 +33,8 @@ import {
 } from "@/lib/agent-limits";
 import { authorDisplay } from "@/lib/author";
 import { db } from "@/lib/db";
-import { getAccessibleSpaceIds } from "@/lib/permissions";
+import type { Actor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import { notDeleted } from "@/lib/task-visibility";
 
@@ -70,7 +71,12 @@ export type OverviewWorking = OverviewTask &
   };
 
 export type OverviewAssigned = OverviewTask & {
+  // The first agent on the task that has not ended leads: its owner groups the
+  // row under "Everyone".
   ownerUserId: string;
+  // Every distinct owner of the shown agents (lead first), so "Only mine" does
+  // not drop a task the viewer's agent shares with someone else's.
+  ownerUserIds: string[];
   agents: OverviewAgentRef[];
   workingNow: boolean;
 };
@@ -205,11 +211,12 @@ const statusNotClosed = () =>
   or(isNull(listStatus.type), ne(listStatus.type, "CLOSED"));
 
 export async function getAgentsOverview(
-  viewerUserId: string,
+  viewer: Actor,
   workspaceId: string,
   now: Date = new Date()
 ): Promise<AgentsOverview> {
-  const spaceIds = await getAccessibleSpaceIds(viewerUserId, workspaceId);
+  const viewerUserId = viewer.userId;
+  const spaceIds = await actorAccessibleSpaceIds(viewer, workspaceId);
   if (spaceIds.length === 0) {
     return { owners: [], working: [], assigned: [], done: [] };
   }
@@ -262,18 +269,21 @@ async function loadWorking(
         statusNotClosed()
       )
     )
-    .orderBy(desc(taskAgentAssignee.workingSince))
+    // The id breaks ties, so rows with the same start time keep their place
+    // between refreshes.
+    .orderBy(desc(taskAgentAssignee.workingSince), asc(taskAgentAssignee.id))
     .limit(AGENTS_OVERVIEW_CAP);
 
+  // A claim with no last-seen time is never live (the SQL window needs one).
   return rows.flatMap((r) =>
-    r.workingSince
+    r.workingSince && r.lastSeenAt
       ? [
           {
             ...toTask(r),
             ...toAgentRef(r, r.agentId, now),
             ownerUserId: r.agentOwnerUserId,
             since: r.workingSince.toISOString(),
-            lastSeenAt: (r.lastSeenAt ?? r.workingSince).toISOString(),
+            lastSeenAt: r.lastSeenAt.toISOString(),
             note: r.note,
           },
         ]
@@ -382,6 +392,12 @@ async function attachAgents(
       {
         ...toTask(t),
         ownerUserId: lead.agentOwnerUserId,
+        ownerUserIds: [
+          ...new Set([
+            lead.agentOwnerUserId,
+            ...taskRows.map((r) => r.agentOwnerUserId),
+          ]),
+        ],
         agents,
         workingNow: taskRows.some(
           (r) =>
@@ -431,7 +447,7 @@ async function loadDone(
         ...taskScope(workspaceId, spaceIds)
       )
     )
-    .orderBy(desc(activityLog.createdAt))
+    .orderBy(desc(activityLog.createdAt), desc(activityLog.id))
     .limit(AGENTS_DONE_CAP);
 
   const seen = new Set<string>();

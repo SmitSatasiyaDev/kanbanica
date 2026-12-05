@@ -12,7 +12,7 @@ export type AgentChipData = {
   // A claim on the task, or null. `lastSeenAt` is an ISO string: whether the
   // claim still counts as live depends on the clock of whoever is looking, so
   // the client works it out (see `isAgentLive`), not the server.
-  working: { lastSeenAt: string } | null;
+  working: { lastSeenAt: string | null } | null;
 };
 
 // What the loader gives us: an agent assignee, or anything with the same
@@ -21,7 +21,7 @@ type ChipSource = {
   agentId: string;
   ended: boolean;
   name: string;
-  working: { lastSeenAt: Date | string } | null;
+  working: { lastSeenAt: Date | string | null } | null;
 };
 
 export function toAgentChips(
@@ -32,7 +32,11 @@ export function toAgentChips(
     name: a.name,
     ended: a.ended,
     working: a.working
-      ? { lastSeenAt: new Date(a.working.lastSeenAt).toISOString() }
+      ? {
+          lastSeenAt: a.working.lastSeenAt
+            ? new Date(a.working.lastSeenAt).toISOString()
+            : null,
+        }
       : null,
   }));
 }
@@ -44,10 +48,14 @@ export function toAgentChips(
  * while a page stays open turns off on the next tick.
  */
 export function isAgentLive(
-  agent: { ended: boolean; working: { lastSeenAt: Date | string } | null },
+  agent: {
+    ended: boolean;
+    working: { lastSeenAt: Date | string | null } | null;
+  },
   nowMs: number
 ): boolean {
-  if (agent.ended || !agent.working) {
+  // Like the server's `isWorkLive`: a claim that was never seen is not live.
+  if (agent.ended || !agent.working?.lastSeenAt) {
     return false;
   }
   const seen = new Date(agent.working.lastSeenAt).getTime();

@@ -100,6 +100,38 @@ export function withVia(
   return display.type === "agent" && via ? { ...display, via } : display;
 }
 
+/**
+ * The reporter shown on a task. `reporterAgent` is the agent that created it
+ * (with `via`, the named agent a session ran under, and the owner's name);
+ * `memberName` is the reporter's name from the members list, the fallback for
+ * the owner's name. A human reporter who left the workspace stays "Unknown".
+ */
+export function reporterDisplay(
+  reporterAgent:
+    | {
+        id: string;
+        name: string;
+        image: string | null;
+        via: string | null;
+        ownerName: string | null;
+      }
+    | null
+    | undefined,
+  memberName: string | null
+): AuthorDisplay {
+  const ownerName = reporterAgent?.ownerName ?? memberName ?? null;
+  return withVia(
+    authorDisplay({
+      agentId: reporterAgent?.id ?? null,
+      agentName: reporterAgent?.name ?? null,
+      agentImage: reporterAgent?.image ?? null,
+      userName: ownerName ?? (reporterAgent ? null : "Unknown"),
+      userImage: null,
+    }),
+    reporterAgent?.via
+  );
+}
+
 export type AuthorFilter = "all" | AuthorType;
 
 export function matchesAuthorFilter(
