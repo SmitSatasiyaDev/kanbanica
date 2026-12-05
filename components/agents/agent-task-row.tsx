@@ -7,21 +7,16 @@ import { useTimezone } from "@/components/common/timezone-provider";
 import { Badge } from "@/components/ui/badge";
 import type {
   OverviewAgentRef,
-  OverviewAssigned,
   OverviewDone,
   OverviewTask,
   OverviewWorking,
 } from "@/lib/services/agents-overview";
 import { cn } from "@/lib/utils";
-import { formatAgentTime } from "./format-agent-time";
+import type { AgentTaskRowData } from "./agents-model";
+import { formatAgentTime, formatWorkingFor } from "./format-agent-time";
 
 // Agents beyond this many on one task sit behind a "Show more" button.
 const AGENTS_SHOWN = 3;
-
-export type AgentTaskRowData =
-  | { kind: "working"; row: OverviewWorking }
-  | { kind: "assigned"; row: OverviewAssigned }
-  | { kind: "done"; row: OverviewDone };
 
 interface AgentTaskRowProps {
   data: AgentTaskRowData;
@@ -33,6 +28,7 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
   const task: OverviewTask = data.row;
   const timeZone = useTimezone();
   const [expanded, setExpanded] = React.useState(false);
+  const showAll = React.useCallback(() => setExpanded(true), []);
 
   const agents: OverviewAgentRef[] =
     data.kind === "assigned" ? data.row.agents : [data.row];
@@ -40,14 +36,14 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
   const visibleAgents = hidden > 0 ? agents.slice(0, AGENTS_SHOWN) : agents;
 
   return (
-    <li className="grid gap-x-6 gap-y-2.5 px-4 py-3 transition-colors hover:bg-base-200/30 sm:grid-cols-[minmax(0,1fr)_minmax(0,21rem)]">
+    <li className="grid gap-x-6 gap-y-2.5 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,21rem)]">
       <div className="min-w-0">
         <div className="flex min-w-0 items-baseline gap-2">
           <span className="shrink-0 text-xs text-base-content/60 tabular-nums">
             #{task.seqNumber}
           </span>
           <Link
-            className="min-w-0 truncate rounded-sm font-medium text-sm outline-none hover:underline focus-visible:underline"
+            className="line-clamp-2 min-w-0 rounded-sm font-medium text-sm outline-none transition-[box-shadow] hover:underline focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
             href={`/${workspaceId}/task/${task.taskId}`}
             title={task.title}
           >
@@ -73,7 +69,7 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
           ) : null}
           {data.kind === "assigned" && data.row.workingNow ? (
             <Badge
-              className="rounded-md bg-success px-1.5 py-0.5 font-medium text-2xs text-success-content leading-none"
+              className="rounded-md bg-success px-1.5 py-0.5 font-medium text-success-content text-xs leading-none"
               variant="default"
             >
               Working now
@@ -95,8 +91,8 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
         ))}
         {hidden > 0 && (
           <button
-            className="rounded-sm text-base-content/60 text-xs outline-none hover:text-base-content hover:underline focus-visible:text-base-content focus-visible:underline"
-            onClick={() => setExpanded(true)}
+            className="rounded-sm text-base-content/60 text-xs outline-none transition-[box-shadow] hover:text-base-content hover:underline focus-visible:text-base-content focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
+            onClick={showAll}
             type="button"
           >
             Show {hidden} more
@@ -126,7 +122,7 @@ function AgentLine({
         <AgentBadge />
         {agent.ended ? (
           <Badge
-            className="rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-2xs text-base-content/60 leading-none"
+            className="rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-base-content/60 text-xs leading-none"
             variant="outline"
           >
             Ended
@@ -161,11 +157,12 @@ function WorkingMeta({
   timeZone: string;
 }) {
   const since = formatAgentTime(row.since, now, timeZone);
+  const workingFor = formatWorkingFor(row.since, now);
   return (
     <>
       <p className="mt-1 flex items-center gap-1.5 text-xs">
         <span aria-hidden="true" className="size-2 rounded-full bg-success" />
-        <span title={since.title}>since {since.text}</span>
+        <span title={`Since ${since.title}`}>working for {workingFor}</span>
       </p>
       {row.note ? (
         <p

@@ -1,20 +1,14 @@
 import { UserAvatar } from "@/components/common/user-avatar";
 import type { OverviewOwner } from "@/lib/services/agents-overview";
-import type { AgentTaskRowData } from "./agent-task-row";
 import { AgentTaskRow } from "./agent-task-row";
+import type { AgentTaskRowData } from "./agents-model";
+import { ownerGroupTitle } from "./agents-model";
 
 interface OwnerGroupProps {
   now: Date;
   owner: OverviewOwner;
   rows: AgentTaskRowData[];
   workspaceId: string;
-}
-
-export function ownerGroupTitle(owner: OverviewOwner): string {
-  if (owner.isMe) {
-    return "Your agents";
-  }
-  return `${owner.name ?? "Deleted User"}'s agents`;
 }
 
 export function OwnerGroup({ owner, rows, now, workspaceId }: OwnerGroupProps) {

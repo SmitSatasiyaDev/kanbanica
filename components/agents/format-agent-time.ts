@@ -37,3 +37,8 @@ export function formatAgentTime(
   }).format(date);
   return { text, title };
 }
+
+// "12 minutes", "about 4 hours": how long a claim has run, for "working for <duration>".
+export function formatWorkingFor(sinceIso: string, now: Date): string {
+  return formatDistance(new Date(sinceIso), now);
+}

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authz, dbState } from "@/test/authz-mock";
 import {
   canManageListSettings,
+  requireAgentsPage,
   requireListSettingsPage,
   requireSpaceSettingsPage,
   requireWorkspaceAdminPage,
@@ -17,13 +18,17 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
+vi.mock("@/lib/integration-settings", () => ({ isMcpEnabled: vi.fn() }));
 vi.mock("@/lib/permissions", async () =>
   (await import("@/test/authz-mock")).permissionsMock()
 );
 
 import { auth } from "@/lib/auth";
+import { isMcpEnabled } from "@/lib/integration-settings";
 
 const getSession = auth.api.getSession as unknown as ReturnType<typeof vi.fn>;
+
+const mcpEnabled = isMcpEnabled as unknown as ReturnType<typeof vi.fn>;
 
 function signedIn() {
   getSession.mockResolvedValue({ user: { id: "user-1" } });
@@ -33,6 +38,8 @@ beforeEach(() => {
   authz.reset();
   dbState.reset();
   getSession.mockReset();
+  mcpEnabled.mockReset();
+  mcpEnabled.mockResolvedValue(true);
 });
 
 describe("requireWorkspaceAdminPage", () => {
@@ -177,4 +184,40 @@ describe("canManageListSettings", () => {
       true
     );
   });
+});
+
+describe("requireAgentsPage", () => {
+  it("requireAgentsPage: no session redirects to /login", async () => {
+    getSession.mockResolvedValue(null);
+    await expect(requireAgentsPage("ws-1")).rejects.toThrow("REDIRECT:/login");
+  });
+
+  it("requireAgentsPage: MCP off is not found", async () => {
+    signedIn();
+    authz.memberships = { "ws-1": "OWNER" };
+    mcpEnabled.mockResolvedValue(false);
+    await expect(requireAgentsPage("ws-1")).rejects.toThrow("NOT_FOUND");
+  });
+
+  it("requireAgentsPage: GUEST redirects to the workspace home", async () => {
+    signedIn();
+    authz.memberships = { "ws-1": "GUEST" };
+    await expect(requireAgentsPage("ws-1")).rejects.toThrow("REDIRECT:/ws-1");
+  });
+
+  it("requireAgentsPage: non-member redirects to the workspace home", async () => {
+    signedIn();
+    await expect(requireAgentsPage("ws-1")).rejects.toThrow("REDIRECT:/ws-1");
+  });
+
+  it.each(["OWNER", "ADMIN", "MEMBER"] as const)(
+    "requireAgentsPage: %s gets in",
+    async (role) => {
+      signedIn();
+      authz.memberships = { "ws-1": role };
+      await expect(requireAgentsPage("ws-1")).resolves.toEqual({
+        userId: "user-1",
+      });
+    }
+  );
 });

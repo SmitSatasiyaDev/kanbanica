@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { isMcpEnabled } from "@/lib/integration-settings";
 import {
   getSpacePermission,
   getWorkspaceMembership,
@@ -25,6 +26,28 @@ export async function requireWorkspaceAdminPage(
   }
 
   return { userId: session.user.id, role: membership.role };
+}
+
+// The Agents page: not signed in goes to /login; MCP switched off is not
+// found; guests and non-members go back to the workspace home.
+export async function requireAgentsPage(
+  workspaceId: string
+): Promise<{ userId: string }> {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) {
+    redirect("/login");
+  }
+
+  if (!(await isMcpEnabled())) {
+    notFound();
+  }
+
+  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+  if (!membership || membership.role === "GUEST") {
+    redirect(`/${workspaceId}`);
+  }
+
+  return { userId: session.user.id };
 }
 
 // Mirrors `[workspaceId]/[spaceId]/settings/layout.tsx`: not signed in goes to
