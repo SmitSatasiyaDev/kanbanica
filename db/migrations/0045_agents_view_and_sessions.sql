@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';--> statement-breakpoint
+CREATE INDEX "activity_log_agent_status_idx" ON "activity_log" USING btree ("created_at") WHERE "activity_log"."agent_id" is not null and "activity_log"."event_type" = 'status_changed';--> statement-breakpoint
 CREATE TABLE "task_agent_assignee" (
 	"id" text PRIMARY KEY NOT NULL,
 	"task_id" text NOT NULL,
@@ -28,7 +30,6 @@ CREATE UNIQUE INDEX "task_agent_assignee_task_agent_unique" ON "task_agent_assig
 CREATE INDEX "task_agent_assignee_agent_id_idx" ON "task_agent_assignee" USING btree ("agent_id");--> statement-breakpoint
 CREATE INDEX "task_agent_assignee_workspace_id_idx" ON "task_agent_assignee" USING btree ("workspace_id");--> statement-breakpoint
 CREATE INDEX "task_agent_assignee_working_idx" ON "task_agent_assignee" USING btree ("workspace_id","last_seen_at") WHERE "task_agent_assignee"."working_since" is not null;--> statement-breakpoint
-CREATE INDEX "activity_log_agent_status_idx" ON "activity_log" USING btree ("created_at") WHERE "activity_log"."agent_id" is not null and "activity_log"."event_type" = 'status_changed';--> statement-breakpoint
 CREATE INDEX "agent_session_connection_idx" ON "agent" USING btree ("token_id","connection_id") WHERE "agent"."kind" = 'session';--> statement-breakpoint
 CREATE INDEX "agent_session_idle_idx" ON "agent" USING btree ("last_seen_at") WHERE "agent"."kind" = 'session' and "agent"."ended_at" is null;--> statement-breakpoint
 CREATE INDEX "agent_session_purge_idx" ON "agent" USING btree ("last_seen_at") WHERE "agent"."kind" = 'session' and "agent"."first_write_at" is null;--> statement-breakpoint
