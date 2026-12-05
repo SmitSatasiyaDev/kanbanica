@@ -7,6 +7,7 @@ import {
   CheckCircleIcon,
   ClockIcon,
   FlagIcon,
+  HourglassMediumIcon,
   SquaresFourIcon,
   WarningIcon,
   XIcon,
@@ -15,12 +16,16 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 import {
   getMyTasks,
+  getWaitingOnMe,
   type MyTask,
   type MyTasksGroupBy,
+  type WaitingTask,
 } from "@/app/actions/my-tasks";
 import type { MyFocusKind } from "@/app/actions/workspace-overview";
+import { AgentBadge } from "@/components/common/agent-badge";
 import { SpaceIcon } from "@/components/common/space-icon";
-import { useToday } from "@/components/common/timezone-provider";
+import { useTimezone, useToday } from "@/components/common/timezone-provider";
+import { useRealtimeRefetch } from "@/components/realtime/realtime-provider";
 import {
   Popover,
   PopoverContent,
@@ -34,6 +39,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { formatDay, toDay, weekRange } from "@/lib/due-date";
+import { splitWaitingFirst, waitingSubLine } from "@/lib/my-tasks-waiting";
 import { setTaskNavContext, type TaskNavContext } from "@/lib/task-nav-context";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +54,8 @@ interface Group {
   icon?: React.ReactNode;
   key: string;
   label: string;
+  // Extra muted line under a row's breadcrumb (the Waiting group's "moved by").
+  renderSubLine?: (task: MyTask) => React.ReactNode;
   tasks: MyTask[];
 }
 
@@ -342,7 +350,15 @@ function buildGroups(
 
 // ─── Task row ─────────────────────────────────────────────────────────────────
 
-function TaskRow({ task, taskNav }: { task: MyTask; taskNav: TaskNavContext }) {
+function TaskRow({
+  task,
+  taskNav,
+  subLine,
+}: {
+  task: MyTask;
+  taskNav: TaskNavContext;
+  subLine?: React.ReactNode;
+}) {
   const router = useRouter();
   const priority = PRIORITY_CONFIG[task.priority];
   const today = useToday();
@@ -418,6 +434,7 @@ function TaskRow({ task, taskNav }: { task: MyTask; taskNav: TaskNavContext }) {
             {" › "}
             {task.space.name} › {task.list.name}
           </span>
+          {subLine}
         </div>
       </td>
 
@@ -511,9 +528,54 @@ function TaskGroup({
       </tr>
       {!collapsed &&
         group.tasks.map((t) => (
-          <TaskRow key={t.id} task={t} taskNav={taskNav} />
+          <TaskRow
+            key={t.id}
+            subLine={group.renderSubLine?.(t)}
+            task={t}
+            taskNav={taskNav}
+          />
         ))}
     </>
+  );
+}
+
+// ─── Waiting on you ───────────────────────────────────────────────────────────
+
+// "Moved here by Priya · 3 hours ago", with the Agent badge after an agent's
+// name. The full date and time sits in the tooltip, in the user's time zone.
+function WaitingSubLine({
+  waiting,
+  timezone,
+}: {
+  waiting: WaitingTask["waiting"];
+  timezone: string;
+}) {
+  const line = waitingSubLine(waiting);
+  const absolute = new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: timezone,
+  }).format(new Date(waiting.since));
+  return (
+    <span
+      className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 text-xs text-base-content/60"
+      title={absolute}
+    >
+      {line.byAgent ? (
+        <>
+          <span>{line.lead}</span>
+          <AgentBadge className="shrink-0" />
+          <span className="whitespace-nowrap">· {line.tail}</span>
+        </>
+      ) : (
+        <span>
+          {line.lead}
+          {line.tail ? (
+            <span className="whitespace-nowrap"> · {line.tail}</span>
+          ) : null}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -530,6 +592,7 @@ const GROUP_BY_OPTIONS: { value: MyTasksGroupBy; label: string }[] = [
 
 export function MyTasksView(_props: MyTasksViewProps) {
   const [tasks, setTasks] = React.useState<MyTask[]>([]);
+  const [waitingTasks, setWaitingTasks] = React.useState<WaitingTask[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [groupBy, setGroupBy] = React.useState<MyTasksGroupBy>("due_date");
   const [showCompleted, _setShowCompleted] = React.useState(false);
@@ -539,17 +602,34 @@ export function MyTasksView(_props: MyTasksViewProps) {
   const searchParams = useSearchParams();
   const focus = parseFocusParam(searchParams.get("focus"));
   const today = useToday();
+  const timezone = useTimezone();
 
+  // Only the first load shows the skeleton. Later loads (a live update from
+  // the workspace) swap the data in place, so open and collapsed groups stay
+  // as the person left them. Each failed half keeps its previous data. A
+  // counter drops a slow answer that a newer request has already replaced.
+  const requestId = React.useRef(0);
   const fetchTasks = React.useCallback(async () => {
-    setLoading(true);
+    requestId.current += 1;
+    const mine = requestId.current;
     try {
-      const res = await getMyTasks({ showCompleted });
-      if ("error" in res) {
+      const [res, waitingRes] = await Promise.all([
+        getMyTasks({ showCompleted }),
+        getWaitingOnMe(),
+      ]);
+      if (mine !== requestId.current) {
         return;
       }
-      setTasks(res.tasks);
+      if (!("error" in res)) {
+        setTasks(res.tasks);
+      }
+      if (!("error" in waitingRes)) {
+        setWaitingTasks(waitingRes.tasks);
+      }
     } finally {
-      setLoading(false);
+      if (mine === requestId.current) {
+        setLoading(false);
+      }
     }
   }, [showCompleted]);
 
@@ -557,12 +637,57 @@ export function MyTasksView(_props: MyTasksViewProps) {
     void fetchTasks();
   }, [fetchTasks]);
 
-  const filtered = search.trim()
-    ? tasks.filter((t) => t.title.toLowerCase().includes(search.toLowerCase()))
-    : tasks;
+  // Live for the open workspace; another workspace shows up on the next visit.
+  useRealtimeRefetch(() => {
+    void fetchTasks();
+  });
+
+  const matchesSearch = (t: { title: string }) =>
+    t.title.toLowerCase().includes(search.trim().toLowerCase());
+  const filtered = search.trim() ? tasks.filter(matchesSearch) : tasks;
   const focused = applyFocusFilter(filtered, focus, today);
 
-  const groups = buildGroups(focused, groupBy, today);
+  // A focus link (from the overview widget) narrows to one bucket, so the
+  // Waiting group steps aside; without it the group leads and its tasks leave
+  // the other groups.
+  const showWaiting = !focus && waitingTasks.length > 0;
+  const waitingFiltered = search.trim()
+    ? waitingTasks.filter(matchesSearch)
+    : waitingTasks;
+  const split: { waiting: WaitingTask[]; rest: MyTask[] } = showWaiting
+    ? splitWaitingFirst(waitingFiltered, focused)
+    : { waiting: [], rest: focused };
+
+  const waitingById = new Map(split.waiting.map((w) => [w.id, w.waiting]));
+  const waitingGroup: Group[] =
+    split.waiting.length > 0
+      ? [
+          {
+            key: "waiting",
+            label: "Waiting on you",
+            icon: (
+              <HourglassMediumIcon
+                aria-hidden="true"
+                className="size-3.5 text-warning"
+                weight="fill"
+              />
+            ),
+            tasks: split.waiting,
+            renderSubLine: (t) => {
+              const w = waitingById.get(t.id);
+              return w ? (
+                <WaitingSubLine timezone={timezone} waiting={w} />
+              ) : null;
+            },
+          },
+        ]
+      : [];
+  const groups = [...waitingGroup, ...buildGroups(split.rest, groupBy, today)];
+
+  // Distinct total: a waiting task that is also assigned counts once.
+  const totalCount = showWaiting
+    ? splitWaitingFirst(waitingTasks, tasks).rest.length + waitingTasks.length
+    : tasks.length;
 
   // Previous/Next Task nav context: My Tasks is cross-workspace, so each
   // task's own workspace travels alongside its id — handed to Task Detail
@@ -590,7 +715,7 @@ export function MyTasksView(_props: MyTasksViewProps) {
         <span className="text-sm text-base-content/60 tabular-nums">
           {loading
             ? "…"
-            : `${tasks.length} task${tasks.length === 1 ? "" : "s"}`}
+            : `${totalCount} task${totalCount === 1 ? "" : "s"}`}
         </span>
         {focus && (
           <button
@@ -686,14 +811,14 @@ export function MyTasksView(_props: MyTasksViewProps) {
                   ? "No tasks assigned to you"
                   : "You're all caught up!"}
           </p>
-          {!showCompleted && tasks.length === 0 && (
+          {!showCompleted && totalCount === 0 && (
             <p className="text-xs text-base-content/60">
               Tasks assigned to you will appear here
             </p>
           )}
           {!showCompleted &&
-            tasks.length > 0 &&
-            filtered.length === 0 &&
+            totalCount > 0 &&
+            groups.length === 0 &&
             search && (
               <button
                 className="text-xs text-primary hover:underline"
