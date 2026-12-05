@@ -232,7 +232,7 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
 | `external_link_added`, `external_link_updated`, `external_link_removed` | `{ kind, url, label }` | the task |
 | `dependency_added`, `dependency_removed` | as before | the dependent task |
 
-`link_added`, `link_removed`, `dependency_added` and `dependency_removed` write `target_title` and `target_number` only when the target task is in the same project as the task. Otherwise both keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop both keys when the viewer can't open the target's project.
+`link_added`, `link_removed`, `dependency_added` and `dependency_removed` write `target_title` and `target_number` only when the target task is in the same project as the task. Otherwise both keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop both keys when the viewer can't open the target's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match these two keys. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
 
 Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger can be added later as an entry in `NOTIFICATION_TRIGGERS`, with no migration.
 
