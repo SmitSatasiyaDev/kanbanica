@@ -1,0 +1,430 @@
+# Review package: 857faf8..9f5137d
+
+## Commits
+9f5137d feat(trash): the daily purge job retries kept files of deleted comments
+
+## Files changed
+ .../2026-12-05-pm-features-0.13/merge-12-report.md |  10 ++
+ docs/mcp.md                                        |   3 +-
+ docs/trash.md                                      |   2 +-
+ lib/deleted-comment-attachments.test.ts            | 110 +++++++++++++++++++++
+ lib/deleted-comment-attachments.ts                 |  41 ++++++++
+ lib/services/task-description-service.ts           |   5 +-
+ lib/worker/handlers/trash-auto-purge.test.ts       |  33 ++++++-
+ lib/worker/handlers/trash-auto-purge.ts            |  10 ++
+ 8 files changed, 209 insertions(+), 5 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md
+index 1649ab2..8a6c5b6 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md
+@@ -50,10 +50,20 @@ Also: the `lib/task-duplicate-cue.test.ts` fixture got `hiddenDuplicateOf: false
+ - `/api/files/[...key]` serves a kept file by key to anyone who can view the task; unchanged.
+ - The `edit_task_description` tool text and `docs/mcp.md` still say concurrent edits never overwrite / neither loses the other's text (see fix 5). Resolved in "Follow-ups".
+ 
+ ## Follow-ups
+ 
+ 1. `get_task` (`getTask` in `lib/services/task-service.ts`) omits the attachments of a deleted comment: left join on `comment` with `comment_id is null or comment.is_deleted = false`, the same predicate as `readAttachment` and the web attachments route. Test: `lib/services/task-service.test.ts`, "leaves out the attachments of a deleted comment, as get_attachment does" (renders the where clause; failed first on the missing `comment_id is null` guard).
+ 2. The `edit_task_description` tool description (`lib/mcp/server.ts`), `docs/mcp.md` (row-lock bullet) and `docs/task-model.md` (Safety bullet, found by grep) now use the user-guide wording: applied one after the other, two appends both keep their text, two replaces of the same section: the later one wins. No test pinned the old text.
+ 3. Ruling, no change: `/api/files/[...key]` keeps serving by key. The key is unguessable and the viewer could already open the task.
+ 
+ Checks (remote host): `pnpm typecheck`, `pnpm lint:tokens`, `pnpm docs:check` clean; `pnpm test` 217 files passed, 1 skipped; 4005 tests passed, 1 skipped. Remote copy cleaned.
++
++## Follow-ups 2 (merge review minors)
++
++1. `lib/services/task-description-service.ts` comment now says two appends both keep their text and two replaces of one section keep the later one.
++2. `docs/mcp.md` row-lock bullet reworded as the lead specified.
++3. `docs/mcp.md` §5.1 notes: new bullet "Files of a deleted comment": `get_task` does not list the kept file, `get_attachment` answers "Attachment not found", the daily job retries.
++4. The daily `trash.auto-purge` job now retries kept files of deleted comments. New `lib/deleted-comment-attachments.ts` (`sweepDeletedCommentAttachments`): selects up to 500 `task_attachment` rows (ordered by id) whose comment `is_deleted` and whose task is not trashed, runs them through `deleteAttachmentFiles` (`lib/storage-cleanup.ts`, storage first), deletes only the rows whose file is gone, returns `{ found, removed, kept }`. `handleTrashAutoPurge` calls it after the trash purge, logs the counts only, and catches a failure so it never fails the job. Tests: `lib/deleted-comment-attachments.test.ts` (where clause rendered with `PgDialect`, batch size, files before rows, kept row on a failed delete, nothing to do) and two new cases in `lib/worker/handlers/trash-auto-purge.test.ts`; both files failed first. `docs/trash.md` describes it next to the auto-purge job.
++   - Limits: a row whose file never deletes stays at the front of the id order each run, so more than 500 permanently failing rows would starve the rest. The shared helper logs the attachment id and the storage error on a failed delete (it did before); the sweep itself logs counts only.
++
++Checks (remote host): typecheck, `pnpm lint:tokens`, `pnpm docs:check` clean; `pnpm test` 218 files passed, 1 skipped; 4013 tests passed, 1 skipped. Remote copy cleaned.
+diff --git a/docs/mcp.md b/docs/mcp.md
+index c7001d6..bd1ed6f 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -266,20 +266,21 @@ Notes:
+ 
+ - **Listless tasks:**
+   - `get_task` works for them.
+   - `list_task_statuses`, `set_task_status` and `complete_task` return "This task is not in a list, so it has no statuses."
+   - `list_my_tasks` and `search_tasks` skip them, same as the web My Tasks page and search today (both inner-join the status).
+ - **MCP status rule:** stricter than the web. `statusId` must belong to the task's own list, which matches what `list_task_statuses` returns.
+ - **`listMyTasks`:** built from `getMyTasks` (`app/actions/my-tasks.ts`), plus a workspace filter and a limit in SQL. Today there is no limit, and completed tasks are filtered in JS.
+ - **`searchTasks`:** built from `globalSearch` (`app/actions/search.ts:120`). Today it has a hard-coded 25 cap, top-level tasks only, includes archived tasks, and filters by `filters.space`. The service adds `limit` and `includeArchived`.
+ - **Task numbers:** `seqNumber` is allocated per workspace under a row lock (`lib/workspace-limits.ts:76`), so it is unique in practice, but there is no DB unique index. Add an index on `(workspace_id, seq_number)` in the Phase 1 migration (non-unique, safe), so `get_task` by number is not a scan. The UI shows numbers as `#123`, and responses use the same form.
+ - **`url`:** `${env.APP_URL}/${workspaceId}/task/${taskId}`.
++- **Files of a deleted comment:** when a comment is deleted but one of its files could not be removed from storage, the attachment row is kept. `get_task` does not list that file, and `get_attachment` answers "Attachment not found" for it. The daily `trash.auto-purge` job retries the removal (`docs/trash.md`).
+ - **Phase 2 candidates:** timer tools. (`create_task` and `update_task` shipped in Phase 5.)
+ - **Never exposed:** bulk operations, the Trash and settings. Delete and archive tools exist only where they enforce exactly the matching web action's permission and safeguards (today: `delete_status`, section 12). Members are read-only through `list_members`.
+ - **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6). `set_task_tags` with `createMissing: true` also counts against `mcp:create` and `mcp:create-hour`.
+ 
+ ### 5.2 Tool descriptions and annotations
+ 
+ Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `assign_agent`, `start_work`, `stop_work`, `end_session`, `update_task`, `update_status`, `mark_notifications_read`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link`, `remove_external_link` and `update_comment` `idempotentHint: true`. `edit_task_description` is a write tool with `destructiveHint: false` and **no** `idempotentHint`: a second append adds the text again. `whoami` is a read tool (`readOnlyHint`). A write tool called with a `read` token returns `isError` "This token is read-only."
+ 
+ ### 5.3 Text format (Markdown ↔ Tiptap)
+ 
+@@ -902,21 +903,21 @@ Silencing assignee and mention notices is deliberate: `task_created` is an opt-i
+ 
+ ### 16.5 `edit_task_description`
+ 
+ `edit_task_description({ taskId, append? , section? })` changes part of a description. Exactly one of `append` or `section` is required ("Pass exactly one of append or section."). The tool converts the Markdown in `description` mode (mentions through `resolveProjectUsers`, attachments through `listDescriptionAttachments`, so `![alt](attachment:<id>)` links resolve only to this task's own inline files and any other id stays plain text; the converted document is then checked against the description allowlist by `validateTiptapDoc`), and passes the document's blocks to `updateTaskDescription`.
+ 
+ - `append` (1 to 100,000 characters): added at the end. A description that is one empty paragraph is replaced instead.
+ - `section: { heading, content, mode? }`: `heading` (1 to 200 characters) matches the first top-level heading with that text, at any level, case-insensitively, ignoring leading `#`. The section runs to the next heading of the same or a higher level; a deeper heading stays inside it. `mode` `replace` (default) swaps the blocks and keeps the heading; `append` adds to the end of the section. A leading heading in `content` with the same text is dropped, so repeating the heading does not duplicate it.
+ - **Missing section:** added at the end under a new level-2 heading, spelled as the caller wrote it. A description that is one empty paragraph has that paragraph replaced instead. With empty `content`, or content that only repeats the heading, nothing is added and the call is a no-op (`changed: false`, `outcome: "unchanged"`).
+ - **Empty `content` with `mode: "replace"`** clears the section and keeps its heading.
+ - Images and files linked only from a replaced part are deleted (after the commit, storage first); appends delete nothing.
+-- The service reads the task row `FOR UPDATE` (trashed tasks excluded) and merges inside one transaction, so two `edit_task_description` calls at the same moment are applied one after the other, so two appends both keep their text, but if both replace the same section the later one wins. The transaction also saves the previous description as the task's description snapshot, as `update_task` does. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor. The lock protects partial edits from each other only.
++- The service reads the task row `FOR UPDATE` (trashed tasks excluded) and merges inside one transaction, so two `edit_task_description` calls at the same moment are applied one after the other. Two appends both keep their text. If both replace the same section, the later one wins. The transaction also saves the previous description as the task's description snapshot, as `update_task` does. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor. The lock protects partial edits from each other only.
+ - The stored description may be an object (MCP) or a JSON string (the web editor). The service reads both and always writes an object. A stored value that is not a document reads "This description can't be edited in parts. Replace it with update_task."
+ - Needs Edit on the project. After a real change the service writes the activity row `description_updated`, sends `mention_description` to newly added mentions, and refreshes the workspace. The activity feed reads "added to the description" for `append`, `updated the "<heading>" section of the description` for a replaced or extended section, and `added a "<heading>" section to the description` for a created one. The agent's id is stamped on the row.
+ - A merge that equals the stored document writes nothing and returns `changed: false`; that check runs before the size cap. The merged document may serialize to at most 1,000,000 characters.
+ - Result: `{ changed, outcome: "appended" | "replaced" | "created" | "unchanged", url }`. `changed: false` means nothing was written, and the tool then always reports `outcome: "unchanged"`: a replace with identical text, an append that adds nothing, or a missing section with nothing to add. (The service names the outcome it would have had; the tool maps it so a no-op never reads as a change.) Not idempotent (no `idempotentHint`): a second append adds the text again.
+ 
+ ### 16.6 Gates, limits and fixed errors
+ 
+ All three tools go through `define()`. `whoami` is read-only. `update_comment` and `edit_task_description` are refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached, then counted against `mcp:write` (60 a minute) only. None of the three counts against `mcp:create` or `mcp:create-hour`. `edit_task_description` names a `taskId`, so it keeps an agent's working-now claim alive.
+ 
+ Every tool that counts against `mcp:create` (the five create tools `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` with `createMissing: true`) now also consumes `mcp:create-hour:<userId>` (300 an hour, §11.4). Rejected calls count, and the cap covers all of those calls together.
+diff --git a/docs/trash.md b/docs/trash.md
+index da30219..580aeee 100644
+--- a/docs/trash.md
++++ b/docs/trash.md
+@@ -35,21 +35,21 @@ frees capacity.
+ 
+ ## Restore / permanent delete (`app/actions/trash.ts`, Owner/Admin only)
+ - `getDeletedTasks` — top-level trashed rows (subtasks shown as a count).
+ - `restoreDeletedTasks` — `restoreTasks()` clears the flags and restores the
+   subtasks tagged with that parent. A subtask trashed on its own can't be
+   restored while its parent is still trashed.
+ - A restore clears a clashing external ref instead of refusing. If a live task takes a ref in the middle of the restore, the restore retries once. If a second conflict happens on the retry, nothing is restored and the action returns "Some tasks changed while restoring. Try again."; trying again works. See "External refs and restore" below.
+ - `permanentlyDeleteTasks` / `emptyTrash` — `purgeTasks()` deletes storage
+   files first (`deleteStorageForTasks`), then rows (FK cascade). Only rows with
+   `deletedAt` set can be purged. Writes an `audit_logs` entry.
+-- **Automatic 30-day purge:** pg-boss job `trash.auto-purge` (daily 02:30, plus one catch-up run whenever the worker boots) permanently deletes every task with `deletedAt <= now − 30 days` (`TRASH_RETENTION_DAYS`, `lib/trash-retention.ts`) — `deletedAt` is the only clock. Handler: `lib/worker/handlers/trash-auto-purge.ts`. It is stateless (re-queries each run, so downtime is caught up without relying on pg-boss backfill), batched (100 ids per query, keyset by id, 10-minute budget per run) and one failing task never stops the rest. No user notification is sent; the record is an `audit_logs` entry `trash.auto_purged`.
++- **Automatic 30-day purge:** pg-boss job `trash.auto-purge` (daily 02:30, plus one catch-up run whenever the worker boots) permanently deletes every task with `deletedAt <= now − 30 days` (`TRASH_RETENTION_DAYS`, `lib/trash-retention.ts`) — `deletedAt` is the only clock. Handler: `lib/worker/handlers/trash-auto-purge.ts`. It is stateless (re-queries each run, so downtime is caught up without relying on pg-boss backfill), batched (100 ids per query, keyset by id, 10-minute budget per run) and one failing task never stops the rest. No user notification is sent; the record is an `audit_logs` entry `trash.auto_purged`. The same daily run also retries the files of deleted comments: when a comment is deleted and a file could not be removed from storage, its attachment row is kept (and hidden), and `sweepDeletedCommentAttachments` (`lib/deleted-comment-attachments.ts`) selects up to 500 such rows on live tasks per run, deletes each file first through `deleteAttachmentFiles` (`lib/storage-cleanup.ts`), and deletes only the rows whose file is gone. A sweep failure is logged and never fails the job, and only counts (`found`, `removed`, `kept`) are logged. Kept files of trashed tasks go with the task's own permanent delete.
+ - **One shared safe purge** (`purgeTrashedTask` / `purgeTasks` in `lib/trash.ts`) is used by the job, *Delete forever* and *Empty trash*. Per top-level task, one transaction: lock the row + its trashed subtasks `FOR UPDATE SKIP LOCKED` and re-check it is still trashed (and still past the cutoff for retention) → delete all attachment files from storage → delete the rows (FK cascade). A task restored, purged or locked by someone else meanwhile is skipped, so restore/manual/auto never race. If any file fails to delete (a missing file counts as done) the transaction rolls back: the task stays in the Trash with its metadata and is retried next run.
+ - Audit entries: `trash.auto_purged` (retention, no actor) and `trash.purged` (manual, with actor), each with workspace id, task id/title, deletedAt/deletedBy, reason and subtask ids. Task activity rows cascade away with the task, so `audit_logs` is the durable record.
+ - The Trash page shows "Purges in Nd" (whole days left) or "Pending purge" once a task is past 30 days but not yet processed.
+ 
+ ## External refs and restore
+ A task's `external_ref` is unique per list among tasks that are not in the Trash
+ (`task_list_external_ref_unique`, a partial index on `deleted_at is null`). A
+ trashed task therefore gives its ref back, and a new task in the same list can
+ take it. See `docs/task-model.md`.
+ 
+diff --git a/lib/deleted-comment-attachments.test.ts b/lib/deleted-comment-attachments.test.ts
+new file mode 100644
+index 0000000..143eb43
+--- /dev/null
++++ b/lib/deleted-comment-attachments.test.ts
+@@ -0,0 +1,110 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  rows: [] as { id: string; fileUrl: string }[],
++  wheres: [] as unknown[],
++  limits: [] as number[],
++  deletedWheres: [] as unknown[],
++  storageDelete: vi.fn(),
++}));
++
++vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(() => {
++      const chain: Record<string, unknown> = {};
++      for (const m of ["from", "innerJoin", "orderBy"]) {
++        chain[m] = () => chain;
++      }
++      chain.where = (w: unknown) => {
++        h.wheres.push(w);
++        return chain;
++      };
++      chain.limit = (n: number) => {
++        h.limits.push(n);
++        return Promise.resolve(h.rows);
++      };
++      return chain;
++    }),
++    delete: vi.fn(() => ({
++      where: (w: unknown) => {
++        h.deletedWheres.push(w);
++        return Promise.resolve();
++      },
++    })),
++  },
++}));
++
++import { sweepDeletedCommentAttachments } from "@/lib/deleted-comment-attachments";
++
++const dialect = new PgDialect();
++const render = (q: unknown) =>
++  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
++
++beforeEach(() => {
++  h.rows = [
++    { id: "a1", fileUrl: "k1" },
++    { id: "a2", fileUrl: "k2" },
++  ];
++  h.wheres.length = 0;
++  h.limits.length = 0;
++  h.deletedWheres.length = 0;
++  h.storageDelete.mockReset();
++  h.storageDelete.mockResolvedValue(undefined);
++  vi.spyOn(console, "error").mockImplementation(() => {});
++});
++
++describe("sweepDeletedCommentAttachments", () => {
++  it("selects attachments of deleted comments on live tasks, 500 at a time by default", async () => {
++    await sweepDeletedCommentAttachments();
++
++    expect(h.limits).toEqual([500]);
++    const { sql } = render(h.wheres[0]);
++    expect(sql).toContain('"comment"."is_deleted" = $1');
++    expect(sql).toContain('"task"."deleted_at" is null');
++  });
++
++  it("takes the batch size from the option", async () => {
++    await sweepDeletedCommentAttachments({ limit: 7 });
++    expect(h.limits).toEqual([7]);
++  });
++
++  it("deletes the files first, then the rows whose file is gone", async () => {
++    const stats = await sweepDeletedCommentAttachments();
++
++    expect(h.storageDelete.mock.calls.map((c) => c[0])).toEqual(["k1", "k2"]);
++    expect(h.deletedWheres).toHaveLength(1);
++    const { params } = render(h.deletedWheres[0]);
++    expect(params).toEqual(["a1", "a2"]);
++    expect(stats).toEqual({ found: 2, removed: 2, kept: 0 });
++  });
++
++  it("keeps the row whose file delete failed and deletes the other", async () => {
++    h.storageDelete.mockImplementation(async (key: string) => {
++      if (key === "k1") {
++        throw new Error("down");
++      }
++    });
++
++    const stats = await sweepDeletedCommentAttachments();
++
++    expect(render(h.deletedWheres[0]).params).toEqual(["a2"]);
++    expect(stats).toEqual({ found: 2, removed: 1, kept: 1 });
++  });
++
++  it("deletes no rows when every file delete failed", async () => {
++    h.storageDelete.mockRejectedValue(new Error("down"));
++    const stats = await sweepDeletedCommentAttachments();
++    expect(h.deletedWheres).toHaveLength(0);
++    expect(stats).toEqual({ found: 2, removed: 0, kept: 2 });
++  });
++
++  it("does nothing when there is nothing to sweep", async () => {
++    h.rows = [];
++    const stats = await sweepDeletedCommentAttachments();
++    expect(h.storageDelete).not.toHaveBeenCalled();
++    expect(h.deletedWheres).toHaveLength(0);
++    expect(stats).toEqual({ found: 0, removed: 0, kept: 0 });
++  });
++});
+diff --git a/lib/deleted-comment-attachments.ts b/lib/deleted-comment-attachments.ts
+new file mode 100644
+index 0000000..3edbfb0
+--- /dev/null
++++ b/lib/deleted-comment-attachments.ts
+@@ -0,0 +1,41 @@
++import { and, asc, eq, inArray } from "drizzle-orm";
++import { comment, task, taskAttachment } from "@/db/schema";
++import { db } from "@/lib/db";
++import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
++import { notDeleted } from "@/lib/task-visibility";
++
++export const DELETED_COMMENT_SWEEP_BATCH = 500;
++
++// A deleted comment keeps its row (a tombstone) and its attachment rows when
++// the storage delete of a file failed. The files are no longer listed or
++// readable, so nobody retries them. This does: it selects those rows on live
++// tasks (trashed tasks go with their own permanent delete), deletes each file
++// first, and deletes only the rows whose file is gone. A row whose file still
++// won't delete stays for the next run. Returns counts only.
++export async function sweepDeletedCommentAttachments(
++  opts: { limit?: number } = {}
++): Promise<{ found: number; removed: number; kept: number }> {
++  const rows = await db
++    .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
++    .from(taskAttachment)
++    .innerJoin(comment, eq(taskAttachment.commentId, comment.id))
++    .innerJoin(task, eq(taskAttachment.taskId, task.id))
++    .where(and(eq(comment.isDeleted, true), notDeleted()))
++    .orderBy(asc(taskAttachment.id))
++    .limit(opts.limit ?? DELETED_COMMENT_SWEEP_BATCH);
++  if (rows.length === 0) {
++    return { found: 0, removed: 0, kept: 0 };
++  }
++
++  const removable = await deleteAttachmentFiles(rows);
++  if (removable.length > 0) {
++    await db
++      .delete(taskAttachment)
++      .where(inArray(taskAttachment.id, removable));
++  }
++  return {
++    found: rows.length,
++    removed: removable.length,
++    kept: rows.length - removable.length,
++  };
++}
+diff --git a/lib/services/task-description-service.ts b/lib/services/task-description-service.ts
+index 37c2dc5..b8a80c2 100644
+--- a/lib/services/task-description-service.ts
++++ b/lib/services/task-description-service.ts
+@@ -59,22 +59,23 @@ type Committed =
+       title: string;
+       // The edited section's heading as the document spells it ("" for an append).
+       heading: string;
+       oldDescription: unknown;
+       newDoc: Doc;
+       dropped: { id: string; fileUrl: string }[];
+     };
+ 
+ // Adds blocks to a task's description, or edits one section of it, without
+ // touching the rest. The row is read FOR UPDATE and written in the same
+-// transaction, so two concurrent edits run one after the other and neither
+-// loses the other's text. Needs Edit.
++// transaction. Two concurrent edits run one after the other, so two appends
++// both keep their text; two replaces of the same section keep the later one.
++// Needs Edit.
+ //
+ // Inline images and files are deleted only when they sat in a block this edit
+ // removed and the new document no longer links them. Appends delete nothing.
+ // They go after the commit, storage first, as `updateTask` does.
+ export async function updateTaskDescription(
+   actor: Actor,
+   taskId: string,
+   edit: DescriptionEdit
+ ): Promise<EditResult> {
+   if (actor.scope === "read") {
+diff --git a/lib/worker/handlers/trash-auto-purge.test.ts b/lib/worker/handlers/trash-auto-purge.test.ts
+index de53b20..87ae181 100644
+--- a/lib/worker/handlers/trash-auto-purge.test.ts
++++ b/lib/worker/handlers/trash-auto-purge.test.ts
+@@ -1,32 +1,38 @@
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+-const { findMock, purgeMock } = vi.hoisted(() => ({
++const { findMock, purgeMock, sweepMock } = vi.hoisted(() => ({
+   findMock: vi.fn(),
+   purgeMock: vi.fn(),
++  sweepMock: vi.fn(),
+ }));
+ 
+ vi.mock("@/lib/trash", () => ({
+   findExpiredTrashedTaskIds: findMock,
+   purgeTrashedTask: purgeMock,
+ }));
++vi.mock("@/lib/deleted-comment-attachments", () => ({
++  sweepDeletedCommentAttachments: sweepMock,
++}));
+ 
+ import {
+   handleTrashAutoPurge,
+   runTrashAutoPurge,
+ } from "@/lib/worker/handlers/trash-auto-purge";
+ 
+ const NOW = new Date("2026-10-05T12:00:00Z");
+ 
+ beforeEach(() => {
+   findMock.mockReset();
+   purgeMock.mockReset();
++  sweepMock.mockReset();
++  sweepMock.mockResolvedValue({ found: 0, removed: 0, kept: 0 });
+ });
+ 
+ describe("runTrashAutoPurge", () => {
+   it("queries by deletedAt cutoff (now − 30d) and purges with reason=retention", async () => {
+     findMock.mockResolvedValueOnce(["a"]).mockResolvedValueOnce([]);
+     purgeMock.mockResolvedValue({ status: "purged", rootId: "a", ids: ["a"] });
+ 
+     await runTrashAutoPurge({ now: NOW });
+ 
+     const cutoff = new Date("2026-09-05T12:00:00Z");
+@@ -111,11 +117,36 @@ describe("runTrashAutoPurge", () => {
+     );
+   });
+ });
+ 
+ describe("handleTrashAutoPurge", () => {
+   it("can be invoked directly (as pg-boss does)", async () => {
+     findMock.mockResolvedValueOnce([]);
+     vi.spyOn(console, "log").mockImplementation(() => undefined);
+     await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
+   });
++
++  it("also retries the kept files of deleted comments and logs counts only", async () => {
++    findMock.mockResolvedValueOnce([]);
++    sweepMock.mockResolvedValue({ found: 3, removed: 2, kept: 1 });
++    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
++
++    await handleTrashAutoPurge([]);
++
++    expect(sweepMock).toHaveBeenCalledTimes(1);
++    expect(log).toHaveBeenCalledWith("[trash-auto-purge] deleted-comment files", {
++      found: 3,
++      removed: 2,
++      kept: 1,
++    });
++  });
++
++  it("a failing sweep is logged and does not fail the job", async () => {
++    findMock.mockResolvedValueOnce([]);
++    sweepMock.mockRejectedValue(new Error("db down"));
++    vi.spyOn(console, "log").mockImplementation(() => undefined);
++    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
++
++    await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
++    expect(error).toHaveBeenCalled();
++  });
+ });
+diff --git a/lib/worker/handlers/trash-auto-purge.ts b/lib/worker/handlers/trash-auto-purge.ts
+index 1066732..e2c0a7e 100644
+--- a/lib/worker/handlers/trash-auto-purge.ts
++++ b/lib/worker/handlers/trash-auto-purge.ts
+@@ -1,11 +1,12 @@
+ import type { Job } from "pg-boss";
++import { sweepDeletedCommentAttachments } from "@/lib/deleted-comment-attachments";
+ import { findExpiredTrashedTaskIds, purgeTrashedTask } from "@/lib/trash";
+ import { trashRetentionCutoff } from "@/lib/trash-retention";
+ 
+ export interface TrashAutoPurgeStats {
+   batches: number;
+   failed: number;
+   purged: number;
+   skipped: number;
+   /** True when the time budget ran out; the next run (or startup catch-up) continues. */
+   timedOut: boolean;
+@@ -62,11 +63,20 @@ export async function runTrashAutoPurge(
+     }
+   }
+   return stats;
+ }
+ 
+ export async function handleTrashAutoPurge(
+   _jobs: Job<Record<string, never>>[]
+ ) {
+   const stats = await runTrashAutoPurge();
+   console.log("[trash-auto-purge] done", stats);
++
++  // The same daily run retries the files that a deleted comment could not
++  // delete. It never fails the job: the trash purge above has already run.
++  try {
++    const swept = await sweepDeletedCommentAttachments();
++    console.log("[trash-auto-purge] deleted-comment files", swept);
++  } catch (err) {
++    console.error("[trash-auto-purge] deleted-comment file sweep failed", err);
++  }
+ }

@@ -1,0 +1,1242 @@
+# Review package: 5495c3b..c270a74
+
+## Commits
+c270a74 feat(comments): identity markers and a shared edit service
+
+## Files changed
+ .../2026-12-05-pm-features-0.13/task-5-report.md   |  52 ++++
+ app/actions/comment-edit.test.ts                   |  84 ++++++
+ app/actions/comment.ts                             |  79 +-----
+ lib/author.test.ts                                 |  46 ++++
+ lib/author.ts                                      |  34 +++
+ lib/services/comment-service.test.ts               | 296 ++++++++++++++++++++-
+ lib/services/comment-service.ts                    | 216 ++++++++++++++-
+ lib/services/task-context.test.ts                  |  15 ++
+ lib/services/task-context.ts                       |   7 +
+ 9 files changed, 750 insertions(+), 79 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.13/task-5-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.13/task-5-report.md
+new file mode 100644
+index 0000000..aa198d8
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.13/task-5-report.md
+@@ -0,0 +1,52 @@
++# Task 5 report: comment markers and the `editComment` service
++
++Branch `wt-13-task5` (from `feat/pm-agent-workflow`). No migration.
++
++## Interfaces for Task 6 (MCP wiring)
++
++```ts
++// lib/author.ts (pure, client-safe)
++export type CommentMarkers = { isMe: boolean; isOwner: boolean; sameOwner: boolean };
++export function commentMarkers(
++  comment: { authorId: string; agentId: string | null },
++  viewer: { userId: string; agentId: string | null }
++): CommentMarkers; // Ruling 3. Viewer agentId = actorAgentId(actor) ?? null.
++
++// lib/services/comment-service.ts
++export const COMMENT_NOT_FOUND_ERROR = "Comment not found";
++export const COMMENT_EDIT_OWN_ERROR = "You can only edit your own comments";
++export type EditCommentResult =
++  | { ok: true; changed: boolean; taskId: string; workspaceId: string }
++  | { error: string };
++export function editComment(
++  actor: Actor, commentId: string, body: unknown, opts?: { keepImages?: boolean }
++): Promise<EditCommentResult>;
++
++// lib/services/task-context.ts
++CommentContext gains `agentId: string | null` and `body: unknown`
++(same single select in resolveCommentContext, no new query).
++```
++
++Task 6 must map `COMMENT_EDIT_OWN_ERROR` to the MCP text
++`"You can only edit your own comments: those with author.isMe true in get_task."`
++and add `COMMENT_NOT_FOUND_ERROR` / `"Unauthorized"` to `SAFE_ERRORS` as needed.
++
++## Behavior
++
++- Order: read-only, `resolveCommentContext(commentId, actor)` (missing or `isDeleted` -> `Comment not found`), `actorCanAccessSpace` (else `Unauthorized`), author rule, `keepImages` merge, equal-body short circuit, update, link new inline images, delete orphaned inline images (storage first), `mention_comment` diff, `revalidateTask`.
++- Author rule: web actor = `ctx.authorId === actor.userId` (so a person still edits their agents' comments); any other actor = `commentMarkers(...).isMe`.
++- Equal body compares with sorted keys (jsonb returns keys in another order), so a no-op edit really is `changed: false`.
++- `keepImages` skips an old node whose attachment id the new body already holds, so an agent that repeats the image does not get it twice.
++- Only mentions absent from the old body are notified, for web and MCP.
++- Web wrapper `editComment` in `app/actions/comment.ts` keeps its signature; returns `{ ok: true }` or `{ error }`. Web select order is unchanged (`resolveCommentContext`, then the orphan select).
++
++## Deviation to check
++
++The "link new inline images" update now also filters `taskAttachment.taskId = <comment's task>`. The old web code did not. It only narrows which unlinked rows can be claimed; now that MCP callers reach this code, an attachment id from another task can't be linked into this comment. `createComment` already scopes the same way.
++
++## Verification (Docker, local)
++
++- Red first: the four new/changed test files failed (27 failures) before the code.
++- After: `pnpm vitest run lib/author.test.ts lib/services/task-context.test.ts lib/services/comment-service.test.ts app/actions/comment-edit.test.ts` -> 101 passed.
++- `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 195 files / 3347 tests passed.
++- Biome on touched files: formatted; the remaining findings are pre-existing (`useImportType` / `useImportsFirst` in test and service imports, `noIncrementDecrement` and `noParametersOnlyUsedInRecursion` in code this task did not touch). The one finding on new code is `useImportsFirst` in `app/actions/comment-edit.test.ts` (imports after `vi.mock`), the same pattern every existing action test uses.
+diff --git a/app/actions/comment-edit.test.ts b/app/actions/comment-edit.test.ts
+new file mode 100644
+index 0000000..8bbe6ab
+--- /dev/null
++++ b/app/actions/comment-edit.test.ts
+@@ -0,0 +1,84 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The web editComment is a thin wrapper: session -> webActor -> the shared
++// service. The service's own rules are tested in comment-service.test.ts.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  editComment: vi.fn(),
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/db", () => ({ db: {} }));
++vi.mock("@/lib/storage", () => ({
++  storage: { url: vi.fn(), delete: vi.fn() },
++}));
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/permissions", () => ({
++  canAccessSpace: vi.fn(),
++  getSpacePermission: vi.fn(),
++  hasPermissionLevel: vi.fn(),
++}));
++vi.mock("@/lib/services/comment-service", () => ({
++  editComment: h.editComment,
++  createComment: vi.fn(),
++  listComments: vi.fn(),
++}));
++
++import { editComment } from "@/app/actions/comment";
++
++const body = {
++  type: "doc",
++  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
++};
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.getSession.mockResolvedValue({
++    user: { id: "u1", name: "U", email: "u@x.io" },
++  });
++  h.editComment.mockResolvedValue({
++    ok: true,
++    changed: true,
++    taskId: "t1",
++    workspaceId: "ws-1",
++  });
++});
++
++describe("editComment (web action)", () => {
++  it("Unauthorized without a session", async () => {
++    h.getSession.mockResolvedValue(null);
++    expect(await editComment("ws", "sp", null, "c1", body)).toEqual({
++      error: "Unauthorized",
++    });
++    expect(h.editComment).not.toHaveBeenCalled();
++  });
++
++  it("passes the web actor and body to the service", async () => {
++    expect(await editComment("ws", "sp", null, "c1", body)).toEqual({
++      ok: true,
++    });
++    expect(h.editComment).toHaveBeenCalledTimes(1);
++    const [actor, commentId, sentBody, opts] = h.editComment.mock.calls[0];
++    expect(actor).toMatchObject({
++      userId: "u1",
++      source: "web",
++      scope: "write",
++    });
++    expect(commentId).toBe("c1");
++    expect(sentBody).toBe(body);
++    expect(opts).toBeUndefined();
++  });
++
++  it("returns the service error as { error }", async () => {
++    h.editComment.mockResolvedValue({ error: "Comment not found" });
++    expect(await editComment("ws", "sp", null, "c1", body)).toEqual({
++      error: "Comment not found",
++    });
++  });
++});
+diff --git a/app/actions/comment.ts b/app/actions/comment.ts
+index cf41c84..2fd903c 100644
+--- a/app/actions/comment.ts
++++ b/app/actions/comment.ts
+@@ -1,31 +1,31 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
++import { and, eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { comment, commentReaction, taskAttachment } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+-import { extractInlineAttachmentIds } from "@/lib/notes";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import {
+   canAccessSpace,
+   getSpacePermission,
+   hasPermissionLevel,
+ } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { webActor } from "@/lib/services/actor";
+ import {
+   type CommentWithReplies,
+   createComment as createCommentService,
++  editComment as editCommentService,
+   listComments,
+ } from "@/lib/services/comment-service";
+ import {
+   resolveCommentContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+ import { storage } from "@/lib/storage";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+@@ -120,93 +120,24 @@ export async function editComment(
+   commentId: string,
+   body: unknown
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+   // The caller's workspace / space / list are ignored: the real location comes
+   // from the comment's task.
+-  const existing = await resolveCommentContext(commentId);
+-  if (!existing) {
+-    return { error: "Comment not found" };
+-  }
+-
+-  const err = await requireSpaceAccess(
+-    session.user.id,
+-    existing.workspaceId,
+-    existing.spaceId
+-  );
+-  if (err) {
+-    return err;
+-  }
+-
+-  if (existing.authorId !== session.user.id) {
+-    return { error: "You can only edit your own comments" };
+-  }
+-
+-  await db
+-    .update(comment)
+-    .set({ body, editedAt: new Date(), updatedAt: new Date() })
+-    .where(eq(comment.id, commentId));
+-
+-  // Reconcile inline images. Link any newly-added ones (uploaded during the
+-  // edit, still unlinked) to this comment.
+-  const newImageIds = extractInlineAttachmentIds(body);
+-  if (newImageIds.length > 0) {
+-    await db
+-      .update(taskAttachment)
+-      .set({ commentId })
+-      .where(
+-        and(
+-          eq(taskAttachment.isInline, true),
+-          isNull(taskAttachment.commentId),
+-          inArray(taskAttachment.id, newImageIds)
+-        )
+-      );
+-  }
+-
+-  // Delete inline images that were removed from the body (their storage object
+-  // + row). Scoped to THIS comment's inline images only — never touches other
+-  // images or file attachments.
+-  const orphanRows = await db
+-    .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
+-    .from(taskAttachment)
+-    .where(
+-      and(
+-        eq(taskAttachment.commentId, commentId),
+-        eq(taskAttachment.isInline, true),
+-        ...(newImageIds.length > 0
+-          ? [notInArray(taskAttachment.id, newImageIds)]
+-          : [])
+-      )
+-    );
+-  if (orphanRows.length > 0) {
+-    await Promise.all(
+-      orphanRows.map(async (a) => {
+-        try {
+-          await storage.delete(a.fileUrl);
+-        } catch {
+-          // Best-effort: a missing storage file must not block the edit.
+-        }
+-      })
+-    );
+-    await db.delete(taskAttachment).where(
+-      inArray(
+-        taskAttachment.id,
+-        orphanRows.map((a) => a.id)
+-      )
+-    );
++  const res = await editCommentService(webActor(session), commentId, body);
++  if ("error" in res) {
++    return { error: res.error };
+   }
+-
+-  revalidateTask(existing);
+   return { ok: true };
+ }
+ 
+ // ─── deleteComment ────────────────────────────────────────────────────────────
+ 
+ export async function deleteComment(
+   _workspaceId: string,
+   _spaceId: string,
+   _listId: string | null,
+   _taskId: string,
+diff --git a/lib/author.test.ts b/lib/author.test.ts
+index 2f4d106..c444abb 100644
+--- a/lib/author.test.ts
++++ b/lib/author.test.ts
+@@ -1,16 +1,17 @@
+ import { describe, expect, it } from "vitest";
+ import type { AuthorFilter } from "./author";
+ import {
+   agentByline,
+   authorDisplay,
+   authorTypeOf,
++  commentMarkers,
+   matchesAuthorFilter,
+   normalizeAgentFields,
+   reporterDisplay,
+   withVia,
+ } from "./author";
+ 
+ const noAgent = { agentId: null, agentName: null, agentImage: null };
+ 
+ describe("reporterDisplay", () => {
+   const sessionReporter = {
+@@ -292,10 +293,55 @@ describe("authorTypeOf / matchesAuthorFilter", () => {
+     ["all", null, true],
+     ["all", "ag1", true],
+     ["human", null, true],
+     ["human", "ag1", false],
+     ["agent", null, false],
+     ["agent", "ag1", true],
+   ])("filter %s with agentId %s is %s", (filter, id, expected) => {
+     expect(matchesAuthorFilter(id, filter)).toBe(expected);
+   });
+ });
++
++describe("commentMarkers", () => {
++  const session = { userId: "owner", agentId: "sess-1" };
++
++  it("an agent's own comment is isMe only", () => {
++    expect(
++      commentMarkers({ authorId: "owner", agentId: "sess-1" }, session)
++    ).toEqual({ isMe: true, isOwner: false, sameOwner: false });
++  });
++
++  it("the owner's human comment is isOwner for an agent viewer", () => {
++    expect(
++      commentMarkers({ authorId: "owner", agentId: null }, session)
++    ).toEqual({ isMe: false, isOwner: true, sameOwner: false });
++  });
++
++  it("a sibling session's comment is sameOwner", () => {
++    expect(
++      commentMarkers({ authorId: "owner", agentId: "sess-2" }, session)
++    ).toEqual({ isMe: false, isOwner: false, sameOwner: true });
++  });
++
++  it("another person's comment has all three false", () => {
++    const none = { isMe: false, isOwner: false, sameOwner: false };
++    expect(
++      commentMarkers({ authorId: "other", agentId: null }, session)
++    ).toEqual(none);
++    expect(
++      commentMarkers({ authorId: "other", agentId: "sess-9" }, session)
++    ).toEqual(none);
++  });
++
++  it("a viewer without agent identity: own human comment isMe, own agent comments sameOwner", () => {
++    const viewer = { userId: "owner", agentId: null };
++    expect(
++      commentMarkers({ authorId: "owner", agentId: null }, viewer)
++    ).toEqual({ isMe: true, isOwner: false, sameOwner: false });
++    expect(
++      commentMarkers({ authorId: "owner", agentId: "sess-1" }, viewer)
++    ).toEqual({ isMe: false, isOwner: false, sameOwner: true });
++    expect(
++      commentMarkers({ authorId: "other", agentId: null }, viewer)
++    ).toEqual({ isMe: false, isOwner: false, sameOwner: false });
++  });
++});
+diff --git a/lib/author.ts b/lib/author.ts
+index 0b21cd4..9735689 100644
+--- a/lib/author.ts
++++ b/lib/author.ts
+@@ -125,18 +125,52 @@ export function reporterDisplay(
+       agentId: reporterAgent?.id ?? null,
+       agentName: reporterAgent?.name ?? null,
+       agentImage: reporterAgent?.image ?? null,
+       userName: ownerName ?? (reporterAgent ? null : "Unknown"),
+       userImage: null,
+     }),
+     reporterAgent?.via
+   );
+ }
+ 
++// How a comment relates to whoever is looking at it. At most one is true.
++//  - isMe: the viewer's own identity wrote it.
++//  - isOwner: the viewer is an agent and its owner wrote it as a person.
++//  - sameOwner: another agent identity of the viewer's owner wrote it (for a
++//    viewer without an agent identity, any of their own agents' comments).
++// A viewer with an agent identity (an MCP session or named agent) is a new
++// identity after `start_session` or a reconnect: its earlier comments read
++// `sameOwner`.
++export type CommentMarkers = {
++  isMe: boolean;
++  isOwner: boolean;
++  sameOwner: boolean;
++};
++
++export function commentMarkers(
++  comment: { authorId: string; agentId: string | null },
++  viewer: { userId: string; agentId: string | null }
++): CommentMarkers {
++  const ownerWrote = comment.authorId === viewer.userId;
++  if (viewer.agentId) {
++    const isMe = comment.agentId === viewer.agentId;
++    return {
++      isMe,
++      isOwner: comment.agentId === null && ownerWrote,
++      sameOwner: comment.agentId !== null && ownerWrote && !isMe,
++    };
++  }
++  return {
++    isMe: comment.agentId === null && ownerWrote,
++    isOwner: false,
++    sameOwner: comment.agentId !== null && ownerWrote,
++  };
++}
++
+ export type AuthorFilter = "all" | AuthorType;
+ 
+ export function matchesAuthorFilter(
+   agentId: string | null | undefined,
+   filter: AuthorFilter
+ ): boolean {
+   return filter === "all" || authorTypeOf(agentId) === filter;
+ }
+diff --git a/lib/services/comment-service.test.ts b/lib/services/comment-service.test.ts
+index 641e40e..6d13ff9 100644
+--- a/lib/services/comment-service.test.ts
++++ b/lib/services/comment-service.test.ts
+@@ -7,20 +7,23 @@ const h = vi.hoisted(() => ({
+   inserts: [] as unknown[],
+   updateSets: [] as unknown[],
+   txInserts: [] as unknown[][],
+   txFails: false,
+   canAccess: true,
+   membership: { role: "MEMBER", status: "ACTIVE" } as {
+     role: string;
+     status: string;
+   } | null,
+   resolveTaskContext: vi.fn(),
++  resolveCommentContext: vi.fn(),
++  deletes: [] as unknown[],
++  order: [] as string[],
+   writeActivityLog: vi.fn(),
+   refreshWorkspace: vi.fn(),
+   createNotifications: vi.fn(),
+   storageDelete: vi.fn(),
+   transaction: vi.fn(),
+ }));
+ 
+ vi.mock("@/lib/activity-log", () => ({ writeActivityLog: h.writeActivityLog }));
+ vi.mock("@/lib/realtime/refresh", () => ({
+   refreshWorkspace: h.refreshWorkspace,
+@@ -38,21 +41,25 @@ vi.mock("@/lib/storage", () => ({
+   },
+ }));
+ vi.mock("@/lib/permissions", () => ({
+   canAccessSpace: vi.fn(async () => h.canAccess),
+   getWorkspaceMembership: vi.fn(async () => h.membership),
+   requireViewAccess: vi.fn(async () => null),
+ }));
+ vi.mock("@/lib/services/task-context", async (importOriginal) => {
+   const actual =
+     await importOriginal<typeof import("@/lib/services/task-context")>();
+-  return { ...actual, resolveTaskContext: h.resolveTaskContext };
++  return {
++    ...actual,
++    resolveTaskContext: h.resolveTaskContext,
++    resolveCommentContext: h.resolveCommentContext,
++  };
+ });
+ 
+ function selectChain() {
+   const rows = h.selectQueue.shift() ?? [];
+   const chain: Record<string, unknown> = {};
+   for (const m of ["from", "leftJoin", "innerJoin", "where", "orderBy"]) {
+     chain[m] = () => chain;
+   }
+   chain.limit = (n: number) => {
+     h.limits.push(n);
+@@ -79,25 +86,35 @@ function writeChain(inserts: unknown[]) {
+   chain.then = (resolve: (v: unknown) => unknown) =>
+     Promise.resolve(undefined).then(resolve);
+   return chain;
+ }
+ 
+ vi.mock("@/lib/db", () => ({
+   db: {
+     select: vi.fn(selectChain),
+     insert: vi.fn(() => writeChain(h.inserts)),
+     update: vi.fn(() => writeChain([])),
++    delete: vi.fn(() => {
++      h.order.push("db-delete");
++      return writeChain(h.deletes);
++    }),
+     transaction: h.transaction,
+   },
+ }));
+ 
+-import { createComment, listComments } from "@/lib/services/comment-service";
++import {
++  COMMENT_EDIT_OWN_ERROR,
++  COMMENT_NOT_FOUND_ERROR,
++  createComment,
++  editComment,
++  listComments,
++} from "@/lib/services/comment-service";
+ 
+ const actor = (over: Partial<Actor> = {}): Actor => ({
+   userId: "u1",
+   name: "U",
+   email: "u@x.io",
+   source: "mcp",
+   tokenId: "tok",
+   scope: "write",
+   workspaceId: null,
+   ...over,
+@@ -129,20 +146,25 @@ const body = {
+   ],
+ };
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.limits.length = 0;
+   h.inserts.length = 0;
+   h.updateSets.length = 0;
+   h.txInserts.length = 0;
++  h.deletes.length = 0;
++  h.order.length = 0;
++  h.storageDelete.mockImplementation(async () => {
++    h.order.push("storage-delete");
++  });
+   h.txFails = false;
+   h.canAccess = true;
+   h.membership = { role: "MEMBER", status: "ACTIVE" };
+   h.resolveTaskContext.mockResolvedValue(ctx);
+   h.transaction.mockImplementation(
+     async (fn: (tx: unknown) => Promise<void>) => {
+       const rows: unknown[] = [];
+       h.txInserts.push(rows);
+       const tx = { insert: vi.fn(() => writeChain(rows)) };
+       await fn(tx);
+@@ -339,20 +361,290 @@ describe("createComment", () => {
+       expect(
+         (h.inserts[0] as { agentId?: string | null }).agentId ?? null
+       ).toBeNull();
+       expect(h.createNotifications.mock.calls[0][0].actorAgentId).toBe(
+         undefined
+       );
+     });
+   });
+ });
+ 
++describe("editComment", () => {
++  const textDoc = (...nodes: unknown[]) => ({
++    type: "doc",
++    content: nodes,
++  });
++  const para = (text: string) => ({
++    type: "paragraph",
++    content: [{ type: "text", text }],
++  });
++  const mention = (id: string) => ({
++    type: "paragraph",
++    content: [{ type: "mention", attrs: { id, label: id } }],
++  });
++  const noteImage = (attachmentId: string) => ({
++    type: "noteImage",
++    attrs: { attachmentId, fileKey: `k-${attachmentId}` },
++  });
++  const noteFile = (attachmentId: string) => ({
++    type: "noteFile",
++    attrs: { attachmentId, fileKey: `k-${attachmentId}` },
++  });
++  const commentCtx = (over: Record<string, unknown> = {}) => ({
++    ...ctx,
++    commentId: "c1",
++    authorId: "u1",
++    agentId: null,
++    parentCommentId: null,
++    isDeleted: false,
++    body: textDoc(para("old")),
++    ...over,
++  });
++  const session = {
++    id: "sess-1",
++    name: "Claude · 3fa2",
++    label: null,
++    parentAgentId: null,
++    hasWritten: true,
++  };
++  const sessionActor = () => actor({ session });
++
++  beforeEach(() => {
++    h.resolveCommentContext.mockResolvedValue(commentCtx());
++  });
++
++  it("MCP session can edit its own comment", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ agentId: "sess-1" })
++    );
++    const res = await editComment(sessionActor(), "c1", textDoc(para("new")));
++
++    expect(res).toEqual({
++      ok: true,
++      changed: true,
++      taskId: "t1",
++      workspaceId: "ws-1",
++    });
++    expect(h.updateSets[0]).toMatchObject({ body: textDoc(para("new")) });
++    expect(h.updateSets[0]).toHaveProperty("editedAt");
++    expect(h.resolveCommentContext).toHaveBeenCalledWith(
++      "c1",
++      expect.objectContaining({ session })
++    );
++  });
++
++  it("MCP session can't edit the owner's comment or a sibling session's", async () => {
++    h.resolveCommentContext.mockResolvedValue(commentCtx({ agentId: null }));
++    expect(
++      await editComment(sessionActor(), "c1", textDoc(para("new")))
++    ).toEqual({ error: COMMENT_EDIT_OWN_ERROR });
++
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ agentId: "sess-2" })
++    );
++    expect(
++      await editComment(sessionActor(), "c1", textDoc(para("new")))
++    ).toEqual({ error: COMMENT_EDIT_OWN_ERROR });
++    expect(COMMENT_EDIT_OWN_ERROR).toBe("You can only edit your own comments");
++    expect(h.updateSets).toHaveLength(0);
++  });
++
++  it("an MCP token without a session edits only the owner's human comments", async () => {
++    expect(
++      await editComment(actor(), "c1", textDoc(para("new")))
++    ).toMatchObject({ ok: true, changed: true });
++    h.updateSets.length = 0;
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ agentId: "sess-1" })
++    );
++    expect(await editComment(actor(), "c1", textDoc(para("new")))).toEqual({
++      error: COMMENT_EDIT_OWN_ERROR,
++    });
++    expect(h.updateSets).toHaveLength(0);
++  });
++
++  it("web person can still edit comments their agent wrote", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ agentId: "sess-1" })
++    );
++    expect(
++      await editComment(webUser(), "c1", textDoc(para("new")))
++    ).toMatchObject({ ok: true, changed: true });
++  });
++
++  it("web person can't edit someone else's comment", async () => {
++    h.resolveCommentContext.mockResolvedValue(commentCtx({ authorId: "u9" }));
++    expect(await editComment(webUser(), "c1", textDoc(para("new")))).toEqual({
++      error: COMMENT_EDIT_OWN_ERROR,
++    });
++    expect(h.updateSets).toHaveLength(0);
++  });
++
++  it("a deleted comment reads Comment not found", async () => {
++    h.resolveCommentContext.mockResolvedValue(commentCtx({ isDeleted: true }));
++    expect(await editComment(webUser(), "c1", textDoc(para("new")))).toEqual({
++      error: COMMENT_NOT_FOUND_ERROR,
++    });
++    h.resolveCommentContext.mockResolvedValue(null);
++    expect(await editComment(webUser(), "c1", textDoc(para("new")))).toEqual({
++      error: "Comment not found",
++    });
++    expect(h.updateSets).toHaveLength(0);
++  });
++
++  it("an invisible task reads Unauthorized", async () => {
++    h.canAccess = false;
++    expect(await editComment(webUser(), "c1", textDoc(para("new")))).toEqual({
++      error: "Unauthorized",
++    });
++    expect(h.updateSets).toHaveLength(0);
++  });
++
++  it("read-only is refused", async () => {
++    expect(
++      await editComment(actor({ scope: "read" }), "c1", textDoc(para("new")))
++    ).toEqual({ error: "This token is read-only." });
++    expect(h.resolveCommentContext).not.toHaveBeenCalled();
++    expect(h.updateSets).toHaveLength(0);
++  });
++
++  it("keepImages carries the old noteImage and noteFile nodes", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({
++        body: textDoc(para("old"), noteImage("att-1"), noteFile("att-2")),
++      })
++    );
++    const res = await editComment(webUser(), "c1", textDoc(para("new")), {
++      keepImages: true,
++    });
++
++    expect(res).toMatchObject({ ok: true, changed: true });
++    expect(h.updateSets[0]).toMatchObject({
++      body: textDoc(para("new"), noteImage("att-1"), noteFile("att-2")),
++    });
++  });
++
++  it("keepImages does not duplicate an image the new body already holds", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ body: textDoc(para("old"), noteImage("att-1")) })
++    );
++    await editComment(
++      webUser(),
++      "c1",
++      textDoc(para("new"), noteImage("att-1")),
++      { keepImages: true }
++    );
++    expect(h.updateSets[0]).toMatchObject({
++      body: textDoc(para("new"), noteImage("att-1")),
++    });
++  });
++
++  it("without keepImages the new body is stored as given", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ body: textDoc(para("old"), noteImage("att-1")) })
++    );
++    await editComment(webUser(), "c1", textDoc(para("new")));
++    expect(h.updateSets[0]).toMatchObject({ body: textDoc(para("new")) });
++  });
++
++  it("the same body: changed false, no write", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({
++        // jsonb hands keys back in another order; equality must not care.
++        body: { content: [para("same")], type: "doc" },
++      })
++    );
++    const res = await editComment(webUser(), "c1", textDoc(para("same")));
++
++    expect(res).toEqual({
++      ok: true,
++      changed: false,
++      taskId: "t1",
++      workspaceId: "ws-1",
++    });
++    expect(h.updateSets).toHaveLength(0);
++    expect(h.createNotifications).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("newly mentioned users get mention_comment; existing mentions don't", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({
++        agentId: "sess-1",
++        body: textDoc(para("old"), mention("u2")),
++      })
++    );
++    await editComment(
++      sessionActor(),
++      "c1",
++      textDoc(para("new"), mention("u2"), mention("u3"))
++    );
++
++    expect(h.createNotifications).toHaveBeenCalledTimes(1);
++    expect(h.createNotifications.mock.calls[0][0]).toMatchObject({
++      workspaceId: "ws-1",
++      actorId: "u1",
++      actorAgentId: "sess-1",
++      recipientIds: ["u3"],
++      triggerType: "mention_comment",
++      entityType: "TASK",
++      entityId: "t1",
++      title: 'Claude · 3fa2 (agent for U) mentioned you in "Task"',
++    });
++  });
++
++  it("sends no notification when no new mention was added", async () => {
++    h.resolveCommentContext.mockResolvedValue(
++      commentCtx({ body: textDoc(para("old"), mention("u2")) })
++    );
++    await editComment(webUser(), "c1", textDoc(para("new"), mention("u2")));
++    expect(h.createNotifications).not.toHaveBeenCalled();
++  });
++
++  it("links new inline images to the comment", async () => {
++    await editComment(
++      webUser(),
++      "c1",
++      textDoc(para("new"), noteImage("att-9"))
++    );
++    expect(h.updateSets[1]).toEqual({ commentId: "c1" });
++  });
++
++  it("orphaned inline images are deleted storage first", async () => {
++    h.selectQueue.push([{ id: "a1", fileUrl: "attachments/ws-1/t1/a1/x.png" }]);
++    await editComment(webUser(), "c1", textDoc(para("new")));
++
++    expect(h.storageDelete).toHaveBeenCalledWith(
++      "attachments/ws-1/t1/a1/x.png"
++    );
++    expect(h.order).toEqual(["storage-delete", "db-delete"]);
++  });
++
++  it("a failed storage delete does not block the edit", async () => {
++    h.selectQueue.push([{ id: "a1", fileUrl: "k1" }]);
++    h.storageDelete.mockRejectedValue(new Error("gone"));
++    expect(
++      await editComment(webUser(), "c1", textDoc(para("new")))
++    ).toMatchObject({ ok: true, changed: true });
++    expect(h.order).toEqual(["db-delete"]);
++  });
++
++  it("refreshes the task", async () => {
++    await editComment(webUser(), "c1", textDoc(para("new")));
++    expect(h.refreshWorkspace).toHaveBeenCalledWith(
++      "ws-1",
++      ["/ws-1/sp-1/list/l1"],
++      { taskId: "t1" }
++    );
++  });
++});
++
+ describe("listComments", () => {
+   const row = (id: string, parentCommentId: string | null = null) => ({
+     id,
+     taskId: "t1",
+     parentCommentId,
+     authorId: "u2",
+     authorName: "Two",
+     authorEmail: "two@x.io",
+     authorImage: null,
+     body: {},
+diff --git a/lib/services/comment-service.ts b/lib/services/comment-service.ts
+index 5b8a679..2282b28 100644
+--- a/lib/services/comment-service.ts
++++ b/lib/services/comment-service.ts
+@@ -1,38 +1,52 @@
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
++import {
++  and,
++  asc,
++  desc,
++  eq,
++  inArray,
++  isNull,
++  notInArray,
++  sql,
++} from "drizzle-orm";
+ import { alias } from "drizzle-orm/pg-core";
+ import {
+   agent,
+   comment,
+   commentReaction,
+   taskAttachment,
+   taskWatcher,
+   user,
+ } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+-import { normalizeAgentFields } from "@/lib/author";
++import { commentMarkers, normalizeAgentFields } from "@/lib/author";
+ import { db } from "@/lib/db";
+-import { extractInlineAttachmentIds, extractMentionIds } from "@/lib/notes";
++import {
++  extractInlineAttachmentIds,
++  extractMentionIds,
++  toTiptapDoc,
++} from "@/lib/notes";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   type Actor,
+   actorAgentId,
+   actorDisplayName,
+   READ_ONLY_ERROR,
+   withActorSource,
+ } from "@/lib/services/actor";
+ import { actorCanAccessSpace } from "@/lib/services/actor-access";
+ import { deleteStoredFiles } from "@/lib/services/attachment-service";
+ import {
++  resolveCommentContext,
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+ import { storage } from "@/lib/storage";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ export interface CommentAttachment {
+   fileName: string;
+@@ -623,10 +637,206 @@ async function createCommentInner(
+       pushTitle: taskTitle,
+       pushBody,
+       pushUrl,
+     });
+   }
+ 
+   revalidateTask(ctx);
+ 
+   return { ok: true, commentId: id };
+ }
++
++// ─── editComment ──────────────────────────────────────────────────────────────
++
++export const COMMENT_NOT_FOUND_ERROR = "Comment not found";
++export const COMMENT_EDIT_OWN_ERROR = "You can only edit your own comments";
++
++// Key order is not stable across a jsonb round trip, so compare with sorted
++// keys. Undefined values are skipped, as JSON drops them.
++function canonicalJson(value: unknown): string {
++  if (Array.isArray(value)) {
++    return `[${value.map(canonicalJson).join(",")}]`;
++  }
++  if (value && typeof value === "object") {
++    const obj = value as Record<string, unknown>;
++    return `{${Object.keys(obj)
++      .filter((k) => obj[k] !== undefined)
++      .sort()
++      .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
++      .join(",")}}`;
++  }
++  return value === undefined ? "null" : JSON.stringify(value);
++}
++
++// Appends the old body's top-level image and file nodes after the new content,
++// so a text edit never drops what `add_comment` attached. A node the new body
++// already holds (same attachment id) is not added twice.
++function withKeptImages(oldBody: unknown, newBody: unknown): unknown {
++  const next = newBody as { type?: unknown; content?: unknown } | null;
++  const old = toTiptapDoc(oldBody) as { content?: unknown } | null;
++  if (
++    !next ||
++    typeof next !== "object" ||
++    next.type !== "doc" ||
++    !Array.isArray(next.content) ||
++    !old ||
++    typeof old !== "object" ||
++    !Array.isArray(old.content)
++  ) {
++    return newBody;
++  }
++  const present = new Set(extractInlineAttachmentIds(newBody));
++  const kept = old.content.filter((node) => {
++    const n = node as {
++      type?: string;
++      attrs?: { attachmentId?: unknown };
++    } | null;
++    const type = n?.type;
++    const attachmentId = n?.attrs?.attachmentId;
++    return (
++      (type === "noteImage" || type === "noteFile") &&
++      !(typeof attachmentId === "string" && present.has(attachmentId))
++    );
++  });
++  if (kept.length === 0) {
++    return newBody;
++  }
++  return { ...next, content: [...next.content, ...kept] };
++}
++
++export type EditCommentResult =
++  | { ok: true; changed: boolean; taskId: string; workspaceId: string }
++  | CommentServiceError;
++
++// Replaces a comment's body. A web actor may edit comments written by their own
++// agents (author id match); an MCP actor only the ones its own identity wrote
++// (`commentMarkers(...).isMe`). A deleted or missing comment is "not found" for
++// everyone. Only newly added @mentions are notified. `keepImages` carries the
++// old body's image and file nodes over (MCP text edits).
++export async function editComment(
++  actor: Actor,
++  commentId: string,
++  body: unknown,
++  opts: { keepImages?: boolean } = {}
++): Promise<EditCommentResult> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++
++  // The location comes from the comment's own task, never from the caller.
++  const existing = await resolveCommentContext(commentId, actor);
++  if (!existing || existing.isDeleted) {
++    return { error: COMMENT_NOT_FOUND_ERROR };
++  }
++
++  const err = await requireSpaceAccess(
++    actor,
++    existing.workspaceId,
++    existing.spaceId
++  );
++  if (err) {
++    return err;
++  }
++
++  const mine =
++    actor.source === "web"
++      ? existing.authorId === actor.userId
++      : commentMarkers(
++          { authorId: existing.authorId, agentId: existing.agentId },
++          { userId: actor.userId, agentId: actorAgentId(actor) ?? null }
++        ).isMe;
++  if (!mine) {
++    return { error: COMMENT_EDIT_OWN_ERROR };
++  }
++
++  const nextBody = opts.keepImages ? withKeptImages(existing.body, body) : body;
++  const { taskId, workspaceId } = existing;
++
++  if (canonicalJson(nextBody) === canonicalJson(existing.body)) {
++    return { ok: true, changed: false, taskId, workspaceId };
++  }
++
++  await db
++    .update(comment)
++    .set({ body: nextBody, editedAt: new Date(), updatedAt: new Date() })
++    .where(eq(comment.id, commentId));
++
++  // Reconcile inline images. Link any newly-added ones (uploaded during the
++  // edit, still unlinked) to this comment.
++  const newImageIds = extractInlineAttachmentIds(nextBody);
++  if (newImageIds.length > 0) {
++    await db
++      .update(taskAttachment)
++      .set({ commentId })
++      .where(
++        and(
++          eq(taskAttachment.taskId, taskId),
++          eq(taskAttachment.isInline, true),
++          isNull(taskAttachment.commentId),
++          inArray(taskAttachment.id, newImageIds)
++        )
++      );
++  }
++
++  // Delete inline images that were removed from the body (their storage object
++  // + row). Scoped to THIS comment's inline images only: never touches other
++  // images or file attachments.
++  const orphanRows = await db
++    .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
++    .from(taskAttachment)
++    .where(
++      and(
++        eq(taskAttachment.commentId, commentId),
++        eq(taskAttachment.isInline, true),
++        ...(newImageIds.length > 0
++          ? [notInArray(taskAttachment.id, newImageIds)]
++          : [])
++      )
++    );
++  if (orphanRows.length > 0) {
++    await Promise.all(
++      orphanRows.map(async (a) => {
++        try {
++          await storage.delete(a.fileUrl);
++        } catch {
++          // Best-effort: a missing storage file must not block the edit.
++        }
++      })
++    );
++    await db.delete(taskAttachment).where(
++      inArray(
++        taskAttachment.id,
++        orphanRows.map((a) => a.id)
++      )
++    );
++  }
++
++  // Notify only mentions the old body did not have.
++  const before = new Set(extractMentionIds(existing.body));
++  const addedMentions = extractMentionIds(nextBody).filter(
++    (id) => !before.has(id)
++  );
++  if (addedMentions.length > 0) {
++    const actorName = actorDisplayName(actor);
++    const commentText = tiptapToPlainText(nextBody).trim();
++    createNotifications({
++      workspaceId,
++      actorId: actor.userId,
++      actorAgentId: actorAgentId(actor),
++      recipientIds: addedMentions,
++      triggerType: "mention_comment",
++      entityType: "TASK",
++      entityId: taskId,
++      title: `${actorName} mentioned you in "${existing.title}"`,
++      body: commentText ? commentText.slice(0, 160) : undefined,
++      muteCheckEntityIds: [taskId],
++      pushTitle: existing.title,
++      pushBody: commentText
++        ? `${actorName}: ${commentText.slice(0, 120)}${commentText.length > 120 ? "…" : ""}`
++        : actorName,
++      pushUrl: `/${workspaceId}/task/${taskId}`,
++    });
++  }
++
++  revalidateTask(existing);
++  return { ok: true, changed: true, taskId, workspaceId };
++}
+diff --git a/lib/services/task-context.test.ts b/lib/services/task-context.test.ts
+index b4294f0..37deb46 100644
+--- a/lib/services/task-context.test.ts
++++ b/lib/services/task-context.test.ts
+@@ -107,39 +107,54 @@ describe("resolveTaskContext", () => {
+   });
+ });
+ 
+ describe("resolveCommentContext", () => {
+   const commentRow = {
+     commentId: "c1",
+     taskId: "t1",
+     authorId: "u9",
+     parentCommentId: "c0",
+     isDeleted: false,
++    agentId: null,
++    body: { type: "doc", content: [] },
+   };
+ 
+   it("adds the comment fields to the task context", async () => {
+     h.selectQueue.push([commentRow], [row()]);
+     expect(await resolveCommentContext("c1")).toEqual({
+       taskId: "t1",
+       workspaceId: "ws-1",
+       spaceId: "sp-list",
+       listId: "l1",
+       statusId: "s1",
+       title: "Title",
+       externalRef: null,
+       commentId: "c1",
+       authorId: "u9",
+       parentCommentId: "c0",
+       isDeleted: false,
++      agentId: null,
++      body: { type: "doc", content: [] },
+     });
+   });
+ 
++  it("resolveCommentContext returns agentId and body from the same select", async () => {
++    const body = { type: "doc", content: [] };
++    h.selectQueue.push([{ ...commentRow, agentId: "sess-1", body }], [row()]);
++    expect(await resolveCommentContext("c1")).toMatchObject({
++      commentId: "c1",
++      agentId: "sess-1",
++      body,
++    });
++    expect(h.selectQueue).toHaveLength(0);
++  });
++
+   it("returns null when the comment does not exist", async () => {
+     h.selectQueue.push([]);
+     expect(await resolveCommentContext("nope")).toBeNull();
+   });
+ 
+   it("returns null when the comment's task cannot be resolved", async () => {
+     h.selectQueue.push([commentRow], []);
+     expect(await resolveCommentContext("c1")).toBeNull();
+   });
+ });
+diff --git a/lib/services/task-context.ts b/lib/services/task-context.ts
+index 960c972..4abb01b 100644
+--- a/lib/services/task-context.ts
++++ b/lib/services/task-context.ts
+@@ -18,20 +18,23 @@ export type TaskContext = {
+   title: string;
+   // The caller's own stable key for the task, unique per list among live tasks.
+   externalRef: string | null;
+ };
+ 
+ export type CommentContext = TaskContext & {
+   commentId: string;
+   authorId: string;
+   parentCommentId: string | null;
+   isDeleted: boolean;
++  // Set when an agent wrote the comment; `authorId` is then its owner.
++  agentId: string | null;
++  body: unknown;
+ };
+ 
+ // SQL for "the space this task lives in": the list's space when it has a list,
+ // otherwise `task.spaceId`. Use it in queries that LEFT JOIN `list` on
+ // `task.listId` and need to scope tasks to a space. Comparing `task.spaceId`
+ // alone misses tasks whose own space column is null (subtasks) and trusts a
+ // stale value on tasks moved to a list in another project.
+ export const effectiveTaskSpaceId = sql<
+   string | null
+ >`coalesce(${list.spaceId}, ${task.spaceId})`;
+@@ -130,38 +133,42 @@ export async function resolveCommentContext(
+   commentId: string,
+   actor?: Actor
+ ): Promise<CommentContext | null> {
+   const [row] = await db
+     .select({
+       commentId: comment.id,
+       taskId: comment.taskId,
+       authorId: comment.authorId,
+       parentCommentId: comment.parentCommentId,
+       isDeleted: comment.isDeleted,
++      agentId: comment.agentId,
++      body: comment.body,
+     })
+     .from(comment)
+     .where(eq(comment.id, commentId))
+     .limit(1);
+   if (!row) {
+     return null;
+   }
+ 
+   const ctx = await resolveTaskContext(row.taskId, actor);
+   if (!ctx) {
+     return null;
+   }
+   return {
+     ...ctx,
+     commentId: row.commentId,
+     authorId: row.authorId,
+     parentCommentId: row.parentCommentId,
+     isDeleted: row.isDeleted,
++    agentId: row.agentId,
++    body: row.body,
+   };
+ }
+ 
+ // Pages to revalidate after a change to this task: its list page, or the
+ // project and workspace home for a task that has no list.
+ export function taskRevalidatePaths(
+   ctx: Pick<TaskContext, "workspaceId" | "spaceId" | "listId">
+ ): string[] {
+   return ctx.listId
+     ? [`/${ctx.workspaceId}/${ctx.spaceId}/list/${ctx.listId}`]

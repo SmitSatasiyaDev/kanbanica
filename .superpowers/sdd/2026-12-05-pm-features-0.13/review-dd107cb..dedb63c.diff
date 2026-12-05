@@ -1,0 +1,960 @@
+# Review package: dd107cb..dedb63c
+
+## Commits
+dedb63c fix(0.13.0): final wave round 2 from the re-review
+
+## Files changed
+ .github/workflows/ci.yml                           |  13 +-
+ .../final-fix-wave-report.md                       |  20 +++
+ app/actions/comment-delete.test.ts                 | 171 +++++++++++++++++++++
+ app/actions/comment.ts                             |  31 ++--
+ app/actions/task-bulk-waiting.test.ts              |  24 +++
+ app/actions/task.ts                                |  17 +-
+ components/task/task-activity-feed.tsx             |  41 ++++-
+ docs/mcp-user-guide.md                             |   2 +-
+ lib/services/comment-service.test.ts               |  15 ++
+ lib/services/comment-service.ts                    |  17 +-
+ lib/services/task-description-service.ts           |   8 +-
+ lib/services/task-service-write.test.ts            |  20 +++
+ lib/services/task-service.ts                       |  18 ++-
+ lib/storage-cleanup.test.ts                        |  52 +++++++
+ lib/storage-cleanup.ts                             |   4 +-
+ 15 files changed, 407 insertions(+), 46 deletions(-)
+
+## Diff
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 113e0c0..a93ffd8 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -100,22 +100,33 @@ jobs:
+       - name: Install dependencies
+         run: pnpm install --frozen-lockfile
+ 
+       - name: Run migrations against a fresh database
+         run: pnpm db:migrate
+         env:
+           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+ 
+       # The waiting queue is decided by SQL that the mocked unit tests can only
+       # read. This runs it on the migrated database; it cleans up its own rows.
++      # The test skips itself when its flag or DATABASE_URL is missing, and a
++      # skipped run exits 0, so the JSON report must show it really passed.
+       - name: Run the waiting-queue test against the migrated database
+-        run: WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts
++        run: |
++          WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts --reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"
++          node -e '
++            const r = require(process.argv[1]);
++            console.log(`waiting-queue pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
++            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
++              console.error("::error::The waiting-queue pg test did not run to a pass (skipped or failed).");
++              process.exit(1);
++            }
++          ' "$RUNNER_TEMP/waiting-queue-pg.json"
+         env:
+           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+ 
+       - name: Fail if the schema has uncommitted migrations
+         run: |
+           pnpm db:generate
+           if ! git diff --quiet --exit-code db/migrations; then
+             echo "::error::db/schema changed without a generated migration."
+             echo "Run 'pnpm db:generate' and commit the result in db/migrations/."
+             git diff --stat db/migrations
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.13/final-fix-wave-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.13/final-fix-wave-report.md
+index 281240b..03b031c 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.13/final-fix-wave-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.13/final-fix-wave-report.md
+@@ -52,10 +52,30 @@ Branch `wt-13-final`, from `19dfda9` (feat/pm-agent-workflow tip). No migration.
+ - `components/my-tasks/my-tasks-view.tsx`: the "Clear search" condition is on one line and the button is re-indented.
+ - `.superpowers/sdd/.../task-3-report.md`: the "Known drift (F2)" bullet is struck through and marked superseded. `task-6-report.md`: the "Manual check not run" bullet is struck through and marked superseded. `task-8-report.md`: the "My Tasks (global)" CLAUDE.md block now says a task in the Waiting group leaves the other groups, so no card shows twice.
+ 
+ ## Verification (Docker, `node:26-bookworm-slim`, own node_modules volume)
+ 
+ - `pnpm typecheck && pnpm lint:tokens && pnpm test && pnpm docs:check`: exit 0. 207 test files passed, 1 skipped (the pg test, off without its env var); 3887 tests passed, 1 skipped.
+ - Real Postgres: `postgres:17-alpine` scratch container, `pnpm db:migrate` applied, then `WAITING_QUEUE_PG_TEST=1 DATABASE_URL=... pnpm vitest run lib/services/waiting-queue.pg.test.ts`: 1 test passed.
+ - `pnpm build` with placeholder `DATABASE_URL`, `APP_SECRET` and `NEXT_TELEMETRY_DISABLED`, as in ci.yml: container exit 0 and Next printed its full route table (only done after a successful build). The command piped through `tail`, so the exit code alone was not trusted.
+ - `pnpm exec biome check` on the touched files: 151 findings, all in lines this wave did not change (baseline noise: `useImportsFirst`, `useImportType`, `noJsxPropsBind`, the `organizeImports` finding on `task-service.ts` line 1 predates this wave, and others). No finding in a changed hunk and no format finding.
+ - Cleanup: the scratch Postgres container, its network and the `kanbanica-13final-node-modules` volume were removed after the runs.
++
++## Fix round 2
++
++Source: `final-rereview-1.md`. Same branch `wt-13-final`, on top of `dd107cb`. Tests were written first and watched fail, except where noted.
++
++1. **Editor keeps the text on a failed save (Important).** In `components/task/task-activity-feed.tsx`, `CommentEditor`'s `onSubmit` now returns `Promise<boolean>`. `handleSubmit` clears the editor and pending files only when it resolves `true`. `handleEdit`, `handleReply` and `handleNewComment` toast the `{ error }` of `editComment` / `createComment` and return `false`; on success they return `true` (`handleEdit` and `handleReply` still close the editor, `handleNewComment` still uploads files and reloads). The three over-80-character lines are wrapped. No test: there is still no component harness (vitest is node-only, `**/*.test.ts`).
++2. **Post-commit row deletes are guarded.** `editComment` (`comment-service.ts`) and `updateTask` (`task-service.ts`) wrap `deleteAttachmentFiles` plus the row delete in try/catch with `console.error`, as `updateTaskDescription` does. A DB throw no longer fails the committed edit or skips the activity logs. Tests: `comment-service.test.ts` "a failing row delete after the commit is logged and the edit still succeeds" and `task-service-write.test.ts` "a failing row delete after the update is logged; the activity logs still run". Both failed before.
++3. **`bulkUpdateStatus` per-task activity rows.** Each `writeActivityLog` call has its own try/catch with a log, so one failure no longer stops the other tasks or the two fan-outs. Test: `task-bulk-waiting.test.ts` "one failing activity row does not stop the other tasks or the fan-outs" (failed before: only one log call happened).
++4. **`lib/storage-cleanup.ts`.** `rows.map(async (row) => storage.delete(...))`, so a synchronous throw is a per-row rejection. New `lib/storage-cleanup.test.ts` covers all-ok, a rejected row, a synchronous throw and `NotFound`. The synchronous-throw case was shown failing against the old `map` and passing now (the old line was put back temporarily to check).
++5. **CI pg step cannot pass green when skipped.** The step now runs vitest with `--reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"` and a short `node -e` check that fails unless at least one test passed and none failed or were skipped. Checked locally against a scratch Postgres 17 with the same lines: flag set gives "1 passed, 0 failed, 0 skipped" and exit 0; flag unset gives vitest exit 0 (skipped) but "0 passed, 0 failed, 1 skipped" and the guard exits 1.
++6. **`task-description-service.ts` comment.** It now says this function only sweeps the images its own edit dropped, and that the next full description save (`updateTask`) is what picks up a kept row. The same accuracy applies to the new comments in `editComment` (the next edit of that comment) and `updateTask`.
++7. **`docs/mcp-user-guide.md:104`.** "Two `edit_task_description` calls made at the same time never overwrite each other. A full `update_task` or an open web editor can still replace the text." This matches the tool text. A grep finds no other copy of the overclaim in `docs/` or `lib/mcp/`.
++8. **`deleteComment` storage-first (`app/actions/comment.ts`).** It uses `deleteAttachmentFiles` and deletes only the attachment rows whose file is gone (`inArray` on ids, not by `commentId`). A row that stays after a failed file delete still references the comment through a foreign key with no ON DELETE rule, so the hard delete would fail. In that case the comment becomes a tombstone (the same soft delete used when it has replies). New `app/actions/comment-delete.test.ts`: order (files, rows, comment), partial failure (kept row, tombstone, logged), all fail (no row deleted, tombstone), `NotFound` (counts as removed, hard delete). Design note for the lead: a tombstoned comment can keep an attachment row that points at it until a later cleanup; nothing sweeps those rows today.
++9. **Final-review items M3 and M5.** The final review text is not on disk (only the ledger lines in `progress.md`), so I cannot map the numbers with certainty. Round 1 named M1, M2, M4 and M6. The ledger's "3 already done" items, which I re-checked in the code, are the likely M3 and M5:
++   - `waiting_on_you` trigger defaults: already present in `lib/notifications/types.ts` (trigger constant line 33; listed at line 58 for the email default; not in `OPT_IN_TRIGGERS`, so in-app and push are on).
++   - My Tasks group header focus ring: already present at `components/my-tasks/my-tasks-view.tsx:515` (`focus-visible:ring-2 focus-visible:ring-base-content ...`).
++   - Refuse a non-document body before `editComment` with `keepImages`: already done at `lib/mcp/server.ts:2013-2025` (`COMMENT_TEXT_ERROR` before the call).
++   If the lead's M3 and M5 are other items, tell me which and I will fix them.
++
++Verification (Docker, own node_modules volume, removed afterwards): `pnpm typecheck && pnpm lint:tokens && pnpm test && pnpm docs:check` exit 0; 209 test files passed and 1 skipped, 3898 tests passed and 1 skipped (the pg test). The pg test passes on a real Postgres 17 after `pnpm db:migrate` (see item 5). Biome on the touched files: no finding in a changed hunk; the new test files carry only the repo's usual `useImportsFirst` baseline pattern. `pnpm build` was not re-run: this round changed no build-affecting config, and the production edits are typechecked.
+diff --git a/app/actions/comment-delete.test.ts b/app/actions/comment-delete.test.ts
+new file mode 100644
+index 0000000..3b536cc
+--- /dev/null
++++ b/app/actions/comment-delete.test.ts
+@@ -0,0 +1,171 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// deleteComment removes the comment's attachment files first and deletes only
++// the attachment rows whose file is gone. A row kept after a failed file delete
++// still points at the comment (the FK has no ON DELETE rule), so the comment
++// becomes a tombstone instead of being hard-deleted.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  selectQueue: [] as unknown[][],
++  deletes: [] as { table: unknown; where: unknown }[],
++  updates: [] as { table: unknown; set: unknown }[],
++  order: [] as string[],
++  storageDelete: vi.fn(),
++  resolveCommentContext: vi.fn(),
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/storage", () => ({
++  storage: { url: vi.fn(), delete: h.storageDelete },
++}));
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/permissions", () => ({
++  canAccessSpace: vi.fn(),
++  getSpacePermission: vi.fn(async () => "full_access"),
++  hasPermissionLevel: vi.fn(() => true),
++}));
++vi.mock("@/lib/services/task-context", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-context")>();
++  return { ...actual, resolveCommentContext: h.resolveCommentContext };
++});
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(() => {
++      const rows = h.selectQueue.shift() ?? [];
++      const chain: Record<string, unknown> = {};
++      for (const m of ["from", "where", "limit"]) {
++        chain[m] = () => chain;
++      }
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        Promise.resolve(rows).then(resolve);
++      return chain;
++    }),
++    delete: vi.fn((table: unknown) => ({
++      where: (where: unknown) => {
++        h.order.push("db-delete");
++        h.deletes.push({ table, where });
++        return Promise.resolve();
++      },
++    })),
++    update: vi.fn((table: unknown) => ({
++      set: (set: unknown) => ({
++        where: () => {
++          h.updates.push({ table, set });
++          return Promise.resolve();
++        },
++      }),
++    })),
++  },
++}));
++
++import { deleteComment } from "@/app/actions/comment";
++import { comment, taskAttachment } from "@/db/schema";
++
++const dialect = new PgDialect();
++const render = (q: unknown) =>
++  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
++
++const attachments = [
++  { id: "a1", fileUrl: "attachments/ws/t1/a1/x.png" },
++  { id: "a2", fileUrl: "attachments/ws/t1/a2/y.png" },
++];
++
++const run = () => deleteComment("ws", "sp", null, "t1", "c1");
++const rowDeletes = () => h.deletes.filter((d) => d.table === taskAttachment);
++const commentDeletes = () => h.deletes.filter((d) => d.table === comment);
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.selectQueue.length = 0;
++  h.deletes.length = 0;
++  h.updates.length = 0;
++  h.order.length = 0;
++  h.getSession.mockResolvedValue({
++    user: { id: "u1", name: "U", email: "u@x.io" },
++  });
++  h.resolveCommentContext.mockResolvedValue({
++    commentId: "c1",
++    taskId: "t1",
++    workspaceId: "ws",
++    spaceId: "sp",
++    listId: "l1",
++    authorId: "u1",
++    isDeleted: false,
++  });
++  h.storageDelete.mockImplementation(async () => {
++    h.order.push("storage-delete");
++  });
++});
++
++describe("deleteComment attachments", () => {
++  it("deletes the files first, then every attachment row, then the comment", async () => {
++    // attachments, then the reply look-up (none)
++    h.selectQueue.push(attachments, []);
++    expect(await run()).toEqual({ ok: true });
++
++    expect(h.order).toEqual([
++      "storage-delete",
++      "storage-delete",
++      "db-delete",
++      "db-delete",
++    ]);
++    expect(render(rowDeletes()[0].where).params).toEqual(
++      expect.arrayContaining(["a1", "a2"])
++    );
++    expect(commentDeletes()).toHaveLength(1);
++    expect(h.updates).toHaveLength(0);
++  });
++
++  it("keeps the row whose file delete failed and tombstones the comment", async () => {
++    h.selectQueue.push(attachments, []);
++    h.storageDelete.mockImplementation(async (key: string) => {
++      if (key.includes("/a1/")) {
++        throw new Error("storage down");
++      }
++    });
++    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
++
++    expect(await run()).toEqual({ ok: true });
++
++    const { params } = render(rowDeletes()[0].where);
++    expect(params).toContain("a2");
++    expect(params).not.toContain("a1");
++    // The kept row still references the comment, so it is not hard-deleted.
++    expect(commentDeletes()).toHaveLength(0);
++    expect(h.updates).toHaveLength(1);
++    expect(h.updates[0].set).toMatchObject({ isDeleted: true });
++    expect(errorSpy).toHaveBeenCalled();
++    errorSpy.mockRestore();
++  });
++
++  it("deletes no attachment row when every file delete fails", async () => {
++    h.selectQueue.push(attachments, []);
++    h.storageDelete.mockRejectedValue(new Error("storage down"));
++    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
++
++    expect(await run()).toEqual({ ok: true });
++
++    expect(rowDeletes()).toHaveLength(0);
++    expect(h.updates).toHaveLength(1);
++    errorSpy.mockRestore();
++  });
++
++  it("counts an already-missing file as removed", async () => {
++    h.selectQueue.push([attachments[0]], []);
++    h.storageDelete.mockRejectedValue(
++      Object.assign(new Error("nf"), { code: "NotFound" })
++    );
++    expect(await run()).toEqual({ ok: true });
++    expect(render(rowDeletes()[0].where).params).toContain("a1");
++    expect(commentDeletes()).toHaveLength(1);
++  });
++});
+diff --git a/app/actions/comment.ts b/app/actions/comment.ts
+index 2fd903c..18e10e6 100644
+--- a/app/actions/comment.ts
++++ b/app/actions/comment.ts
+@@ -1,14 +1,14 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, eq } from "drizzle-orm";
++import { and, eq, inArray } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { comment, commentReaction, taskAttachment } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import {
+   canAccessSpace,
+   getSpacePermission,
+   hasPermissionLevel,
+@@ -18,21 +18,21 @@ import { webActor } from "@/lib/services/actor";
+ import {
+   type CommentWithReplies,
+   createComment as createCommentService,
+   editComment as editCommentService,
+   listComments,
+ } from "@/lib/services/comment-service";
+ import {
+   resolveCommentContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+-import { storage } from "@/lib/storage";
++import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ // Defined in the comment service (shared with the MCP endpoint); re-exported so
+ // existing imports from this module keep working.
+ export type {
+   CommentAttachment,
+   CommentWithReplies,
+ } from "@/lib/services/comment-service";
+ 
+@@ -174,45 +174,44 @@ export async function deleteComment(
+ 
+   // Remove any attachments belonging to this comment first. The
+   // task_attachment.commentId FK has no ON DELETE rule, so leaving these rows
+   // would block the hard delete below. Delete the storage files before the DB
+   // rows (orphaned files are unrecoverable — see CLAUDE.md).
+   const attachments = await db
+     .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
+     .from(taskAttachment)
+     .where(eq(taskAttachment.commentId, commentId));
+ 
++  // Only rows whose file is gone are deleted. A row kept after a failed file
++  // delete still references the comment, so the comment turns into a tombstone
++  // below instead of being hard-deleted.
++  let keptAttachments = 0;
+   if (attachments.length > 0) {
+-    await Promise.all(
+-      attachments.map(async (a) => {
+-        try {
+-          await storage.delete(a.fileUrl);
+-        } catch {
+-          // Best-effort: a missing storage file must not block comment deletion.
+-        }
+-      })
+-    );
+-    await db
+-      .delete(taskAttachment)
+-      .where(eq(taskAttachment.commentId, commentId));
++    const removable = await deleteAttachmentFiles(attachments);
++    keptAttachments = attachments.length - removable.length;
++    if (removable.length > 0) {
++      await db
++        .delete(taskAttachment)
++        .where(inArray(taskAttachment.id, removable));
++    }
+   }
+ 
+-  // Check if has replies
++  // Check if has replies (a comment that still has attachment rows is kept too)
+   const [replyRow] = await db
+     .select({ id: comment.id })
+     .from(comment)
+     .where(
+       and(eq(comment.parentCommentId, commentId), eq(comment.isDeleted, false))
+     )
+     .limit(1);
+ 
+-  if (replyRow) {
++  if (replyRow || keptAttachments > 0) {
+     // Soft delete — keep a tombstone row. `body` is NOT NULL, so clear it to an
+     // empty doc (the UI shows "[Comment deleted]" based on isDeleted, not body).
+     await db
+       .update(comment)
+       .set({
+         body: { type: "doc", content: [] },
+         isDeleted: true,
+         updatedAt: new Date(),
+       })
+       .where(eq(comment.id, commentId));
+diff --git a/app/actions/task-bulk-waiting.test.ts b/app/actions/task-bulk-waiting.test.ts
+index 28cf17a..e8ee565 100644
+--- a/app/actions/task-bulk-waiting.test.ts
++++ b/app/actions/task-bulk-waiting.test.ts
+@@ -208,20 +208,44 @@ describe("bulkUpdateStatus into a waiting_on_owner status", () => {
+       }) as never);
+     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+ 
+     expect(await run(["t1"])).toEqual({ ok: true });
+ 
+     expect(errorSpy).toHaveBeenCalled();
+     expect(h.refreshWorkspace).toHaveBeenCalled();
+     errorSpy.mockRestore();
+   });
+ 
++  it("one failing activity row does not stop the other tasks or the fan-outs", async () => {
++    dbState.selectQueue = [
++      [waitingStatus()],
++      [affectedRow("t1", "First"), affectedRow("t2", "Second")],
++      [{ taskId: "t1", userId: "w1" }],
++      [{ taskId: "t2", userId: "a1" }],
++    ];
++    h.writeActivityLog.mockRejectedValueOnce(new Error("log failed"));
++    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
++
++    expect(await run(["t1", "t2"])).toEqual({ ok: true });
++
++    // Both tasks were tried, and both notification groups still went out.
++    expect(h.writeActivityLog).toHaveBeenCalledTimes(2);
++    expect(bulkCall("task_status_changed")?.tasks).toEqual([
++      { taskId: "t1", recipientIds: ["w1"], data: { title: "First" } },
++    ]);
++    expect(bulkCall("waiting_on_you")?.tasks).toEqual([
++      { taskId: "t2", recipientIds: ["a1"], data: { title: "Second" } },
++    ]);
++    expect(errorSpy).toHaveBeenCalled();
++    errorSpy.mockRestore();
++  });
++
+   it("through the real notification fan-out, a web mover who is an assignee gets no waiting_on_you", async () => {
+     const bulk = await vi.importActual<
+       typeof import("@/lib/notifications/create-bulk-notifications")
+     >("@/lib/notifications/create-bulk-notifications");
+     const create = await vi.importActual<
+       typeof import("@/lib/notifications/create-notification")
+     >("@/lib/notifications/create-notification");
+     h.createBulkNotifications.mockImplementation(bulk.createBulkNotifications);
+     h.createNotifications.mockImplementation(create.createNotifications);
+     dbState.selectQueue = [
+diff --git a/app/actions/task.ts b/app/actions/task.ts
+index b6d4b0b..e42e7ee 100644
+--- a/app/actions/task.ts
++++ b/app/actions/task.ts
+@@ -1296,26 +1296,31 @@ export async function bulkUpdateStatus(
+         for (const row of assigneeRows) {
+           const ids = assigneesByTask.get(row.taskId) ?? [];
+           ids.push(row.userId);
+           assigneesByTask.set(row.taskId, ids);
+         }
+       }
+ 
+       const bulkTasks: BulkNotifyTaskInfo<{ title: string }>[] = [];
+       const waitingTasks: BulkNotifyTaskInfo<{ title: string }>[] = [];
+       for (const t of changed) {
+-        await writeActivityLog(t.id, session.user.id, "status_changed", {
+-          from: t.oldStatusId,
+-          to: statusId,
+-          from_status_name: t.oldStatusName ?? null,
+-          to_status_name: statusRow.name,
+-        });
++        // One failed activity row must not stop the other tasks or the fan-outs.
++        try {
++          await writeActivityLog(t.id, session.user.id, "status_changed", {
++            from: t.oldStatusId,
++            to: statusId,
++            from_status_name: t.oldStatusName ?? null,
++            to_status_name: statusRow.name,
++          });
++        } catch (error) {
++          console.error("[task-status] activity log failed", t.id, error);
++        }
+ 
+         const waitingIds = assigneesByTask.get(t.id) ?? [];
+         if (waitingIds.length > 0) {
+           waitingTasks.push({
+             taskId: t.id,
+             recipientIds: waitingIds,
+             data: { title: t.title },
+           });
+         }
+         const watcherIds = (watchersByTask.get(t.id) ?? []).filter(
+diff --git a/components/task/task-activity-feed.tsx b/components/task/task-activity-feed.tsx
+index 29baeb8..993dcb8 100644
+--- a/components/task/task-activity-feed.tsx
++++ b/components/task/task-activity-feed.tsx
+@@ -287,21 +287,23 @@ function CommentEditor({
+   onSubmit,
+   onCancel,
+   initialContent,
+   autoFocus,
+   enableAttachments,
+   compact,
+   members,
+   taskId,
+ }: {
+   placeholder?: string;
+-  onSubmit: (content: unknown, files: File[]) => Promise<void>;
++  // Resolves false when the save failed (the caller already showed the error),
++  // so the editor keeps what the person typed.
++  onSubmit: (content: unknown, files: File[]) => Promise<boolean>;
+   onCancel?: () => void;
+   initialContent?: unknown;
+   autoFocus?: boolean;
+   enableAttachments?: boolean;
+   compact?: boolean;
+   members?: MentionMember[];
+   taskId?: string;
+ }) {
+   const [submitting, setSubmitting] = React.useState(false);
+   const [pendingFiles, setPendingFiles] = React.useState<File[]>([]);
+@@ -444,21 +446,24 @@ function CommentEditor({
+     }
+     if (editorEmpty && pendingFiles.length === 0) {
+       return;
+     }
+     setSubmitting(true);
+     try {
+       // Deep-clone through JSON.parse/stringify to convert ProseMirror's
+       // null-prototype attrs objects into plain objects — React Flight (server
+       // action transport) drops null-prototype object properties silently.
+       const body = JSON.parse(JSON.stringify(editor.getJSON())) as unknown;
+-      await onSubmit(body, pendingFiles);
++      const saved = await onSubmit(body, pendingFiles);
++      if (!saved) {
++        return;
++      }
+       editor.commands.clearContent();
+       setPendingFiles([]);
+       setEditorEmpty(true);
+     } finally {
+       setSubmitting(false);
+     }
+   }
+ 
+   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+     const files = Array.from(e.target.files ?? []);
+@@ -877,33 +882,52 @@ function CommentItem({
+     userEmail: comment.authorEmail,
+     userImage: comment.authorImage,
+   });
+ 
+   async function handleDelete() {
+     await deleteComment(workspaceId, spaceId, listId, taskId, comment.id);
+     onRefresh();
+   }
+ 
+   async function handleReply(body: unknown, _files: File[]) {
+-    await createComment(workspaceId, spaceId, listId, taskId, body, comment.id);
++    const res = await createComment(
++      workspaceId,
++      spaceId,
++      listId,
++      taskId,
++      body,
++      comment.id
++    );
++    if ("error" in res) {
++      toast.error(res.error);
++      return false;
++    }
+     setReplying(false);
+     onRefresh();
++    return true;
+   }
+ 
+   async function handleEdit(body: unknown, _files: File[]) {
+-    const res = await editComment(workspaceId, spaceId, listId, comment.id, body);
++    const res = await editComment(
++      workspaceId,
++      spaceId,
++      listId,
++      comment.id,
++      body
++    );
+     if ("error" in res) {
+       toast.error(res.error);
+-      return;
++      return false;
+     }
+     setEditing(false);
+     onRefresh();
++    return true;
+   }
+ 
+   async function handleResolve() {
+     if (comment.isResolved) {
+       await unresolveComment(workspaceId, spaceId, listId, comment.id);
+     } else {
+       await resolveComment(workspaceId, spaceId, listId, comment.id);
+     }
+     onRefresh();
+   }
+@@ -1466,34 +1490,39 @@ export const TaskActivityFeed = function TaskActivityFeed({
+   const visibleFeed = React.useMemo(
+     () =>
+       feed.filter((item) =>
+         matchesAuthorFilter(feedItemAgentId(item), activeFilter)
+       ),
+     [feed, activeFilter]
+   );
+ 
+   async function handleNewComment(body: unknown, files: File[]) {
+     const res = await createComment(workspaceId, spaceId, listId, taskId, body);
+-    if (files.length > 0 && "commentId" in res) {
++    if ("error" in res) {
++      toast.error(res.error);
++      return false;
++    }
++    if (files.length > 0) {
+       await Promise.all(
+         files.map((file) => {
+           const fd = new FormData();
+           fd.append("file", file);
+           fd.append("commentId", res.commentId);
+           return fetch(`/api/tasks/${taskId}/attachments`, {
+             method: "POST",
+             body: fd,
+           });
+         })
+       );
+     }
+     void load();
++    return true;
+   }
+ 
+   const header = hideHeader ? null : (
+     <p className="text-xs font-semibold text-base-content/60 uppercase tracking-wide">
+       Activity
+     </p>
+   );
+ 
+   const body = loading ? (
+     <div className="space-y-3 animate-pulse">
+diff --git a/docs/mcp-user-guide.md b/docs/mcp-user-guide.md
+index 1c8c3ea..b50abae 100644
+--- a/docs/mcp-user-guide.md
++++ b/docs/mcp-user-guide.md
+@@ -94,21 +94,21 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
+ | `stop_work` | Say you stopped working on a task. The assignment stays | write |
+ | `assign_agent` | Assign this session to a task, or remove it | write |
+ | `list_agent_tasks` | The tasks assigned to this session | read |
+ 
+ **Paging.** Every tool that returns a list gives `{ items, nextCursor }`. When `nextCursor` is not null, the agent calls the tool again with `cursor` set to it to get the next page. `get_task` pages older comments the same way with `commentsCursor`.
+ 
+ **Mentions.** To mention a teammate the agent writes `<@userId>` (the id comes from `list_members`) in a comment or description. The person is notified only if they are an active member of the workspace and can see the task's project; otherwise the text stays plain. A plain `@name` mentions nobody.
+ 
+ **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
+ 
+-To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two edits made at the same time never overwrite each other. A second `append` adds the text again, so the agent should not repeat one. When an edit would change nothing (the same text again, or an empty `content` for a missing section), the reply says `changed: false` and `outcome: "unchanged"`.
++To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two `edit_task_description` calls made at the same time never overwrite each other. A full `update_task` or an open web editor can still replace the text. A second `append` adds the text again, so the agent should not repeat one. When an edit would change nothing (the same text again, or an empty `content` for a missing section), the reply says `changed: false` and `outcome: "unchanged"`.
+ 
+ The sections "Descriptions" above and [Working with your owner](#working-with-your-owner) below cover editing comments and descriptions, the waiting list and quiet creates.
+ 
+ **Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, subtasks, projects, lists or statuses (or new tags, with `set_task_tags` and `createMissing: true`), and 300 requests a minute in total across all their tokens. Creating is also capped at 300 an hour, across the same calls. A call that is refused still counts, so an agent that is told to wait should wait that long before it tries again. The agent is told how many seconds to wait. A large import, such as 500 cards and subtasks, has to be spread over more than one hour. Creating a task is also refused when the workspace has reached its task limit.
+ 
+ Statuses belong to a list, and a list shows them in board order: the Todo-type statuses first, then the in-progress ones, then the done ones. A new status goes at the end of its type group (a new done status goes last), unless the agent passes a `position`. Changing a status's type moves it to the end of its new group the same way. `reorder_statuses` takes every status id of the list exactly once, in the order you want; it is refused if an id is missing, extra or repeated. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+ 
+ **Status roles and templates.** A status can have a role that says what it means, whatever its name. Not started: `backlog`, `todo`, `on_hold`. Under way: `in_progress`, `in_review`, `waiting_on_owner`, `blocked`. Finished: `done`, `cancelled`. A role fits one status type only, and changing a status's type clears a role that no longer fits (the result says `roleCleared: true`). The agent should pick a status by its role instead of matching names.
+ 
+ `create_project` and `create_list` take `statusTemplate`: `default` (Todo, In Progress, Review, Done) or `full_workflow` (Plans, Todo, On Hold, In Progress, In Review, Waiting on You, Blocked, Done, Cancelled). `create_list` can also copy the statuses of another project's first list with `copyStatusesFrom`. A task created without a status lands in the list's Todo-role status. `complete_task` moves a task to the Done-role status, never to Cancelled.
+diff --git a/lib/services/comment-service.test.ts b/lib/services/comment-service.test.ts
+index ee484be..4c8ddee 100644
+--- a/lib/services/comment-service.test.ts
++++ b/lib/services/comment-service.test.ts
+@@ -105,20 +105,21 @@ vi.mock("@/lib/db", () => ({
+     insert: vi.fn(() => writeChain(h.inserts)),
+     update: vi.fn(() => writeChain([])),
+     delete: vi.fn(() => {
+       h.order.push("db-delete");
+       return writeChain(h.deletes);
+     }),
+     transaction: h.transaction,
+   },
+ }));
+ 
++import { db } from "@/lib/db";
+ import {
+   COMMENT_EDIT_OWN_ERROR,
+   COMMENT_NOT_FOUND_ERROR,
+   createComment,
+   editComment,
+   listComments,
+ } from "@/lib/services/comment-service";
+ 
+ const dialect = new PgDialect();
+ 
+@@ -662,20 +663,34 @@ describe("editComment", () => {
+         throw new Error("gone");
+       }
+     });
+     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+     await editComment(webUser(), "c1", textDoc(para("new")));
+     // The row delete's where is a bare inArray over the ids that worked.
+     expect(h.inArray).toHaveBeenCalledWith(expect.anything(), ["a2"]);
+     errorSpy.mockRestore();
+   });
+ 
++  it("a failing row delete after the commit is logged and the edit still succeeds", async () => {
++    h.selectQueue.push([{ id: "a1", fileUrl: "k1" }]);
++    vi.mocked(db.delete).mockImplementationOnce(() => {
++      throw new Error("db down");
++    });
++    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
++    expect(
++      await editComment(webUser(), "c1", textDoc(para("new")))
++    ).toMatchObject({ ok: true, changed: true });
++    expect(errorSpy).toHaveBeenCalled();
++    expect(h.refreshWorkspace).toHaveBeenCalled();
++    errorSpy.mockRestore();
++  });
++
+   it("an already-missing storage object counts as removed", async () => {
+     h.selectQueue.push([{ id: "a1", fileUrl: "k1" }]);
+     h.storageDelete.mockRejectedValue(
+       Object.assign(new Error("nf"), { code: "NotFound" })
+     );
+     await editComment(webUser(), "c1", textDoc(para("new")));
+     expect(h.order).toEqual(["db-delete"]);
+   });
+ 
+   it("refreshes the task", async () => {
+diff --git a/lib/services/comment-service.ts b/lib/services/comment-service.ts
+index 95817d3..bdaf01b 100644
+--- a/lib/services/comment-service.ts
++++ b/lib/services/comment-service.ts
+@@ -811,27 +811,32 @@ export async function editComment(
+     .where(
+       and(
+         eq(taskAttachment.commentId, commentId),
+         eq(taskAttachment.isInline, true),
+         ...(newImageIds.length > 0
+           ? [notInArray(taskAttachment.id, newImageIds)]
+           : [])
+       )
+     );
+   // A row goes only once its storage object is gone; a failed storage delete
+-  // keeps the row (and is logged) without failing the edit.
++  // keeps the row (the next edit of this comment sweeps it again). The edit is
++  // committed, so any failure here is logged and must not fail it.
+   if (orphanRows.length > 0) {
+-    const removable = await deleteAttachmentFiles(orphanRows);
+-    if (removable.length > 0) {
+-      await db
+-        .delete(taskAttachment)
+-        .where(inArray(taskAttachment.id, removable));
++    try {
++      const removable = await deleteAttachmentFiles(orphanRows);
++      if (removable.length > 0) {
++        await db
++          .delete(taskAttachment)
++          .where(inArray(taskAttachment.id, removable));
++      }
++    } catch (error) {
++      console.error("[comment] inline image cleanup failed", error);
+     }
+   }
+ 
+   // Notify only mentions the old body did not have.
+   const before = new Set(extractMentionIds(existing.body));
+   const addedMentions = extractMentionIds(nextBody).filter(
+     (id) => !before.has(id)
+   );
+   notifyCommentMentions({
+     actor,
+diff --git a/lib/services/task-description-service.ts b/lib/services/task-description-service.ts
+index 3b2cdb2..37c2dc5 100644
+--- a/lib/services/task-description-service.ts
++++ b/lib/services/task-description-service.ts
+@@ -203,23 +203,25 @@ export async function updateTaskDescription(
+ 
+   if ("error" in committed) {
+     return committed;
+   }
+   if (!committed.changed) {
+     return { ok: true, changed: false, outcome: committed.outcome };
+   }
+ 
+   // The write is committed: delete the storage object, then the row, of each
+   // inline attachment the edit dropped. A row goes only once its storage object
+-  // is gone, so a failed storage delete leaves the row for a later cleanup. Any
+-  // failure here is logged: the edit is committed and must not look failed, or
+-  // skip the activity row, mentions and refresh below.
++  // is gone, so a failed storage delete keeps the row. This function only ever
++  // sweeps the images its own edit dropped, so the next full description save
++  // (`updateTask`) is what picks a kept row up. Any failure here is logged: the
++  // edit is committed and must not look failed, or skip the activity row,
++  // mentions and refresh below.
+   if (committed.dropped.length > 0) {
+     try {
+       const removable = await deleteAttachmentFiles(committed.dropped);
+       if (removable.length > 0) {
+         await db
+           .delete(taskAttachment)
+           .where(inArray(taskAttachment.id, removable));
+       }
+     } catch (error) {
+       console.error("[task-description] inline image cleanup failed", error);
+diff --git a/lib/services/task-service-write.test.ts b/lib/services/task-service-write.test.ts
+index ba65986..b822b1d 100644
+--- a/lib/services/task-service-write.test.ts
++++ b/lib/services/task-service-write.test.ts
+@@ -653,20 +653,40 @@ describe("updateTask", () => {
+       ]);
+       h.storageDelete.mockRejectedValue(new Error("storage down"));
+       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+ 
+       await updateTask(actor(), "t1", { description: kept });
+ 
+       expect(db.delete).not.toHaveBeenCalled();
+       errorSpy.mockRestore();
+     });
+ 
++    it("a failing row delete after the update is logged; the activity logs still run", async () => {
++      h.selectQueue.push(existing(), [
++        { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
++      ]);
++      vi.mocked(db.delete).mockImplementationOnce(() => {
++        throw new Error("db down");
++      });
++      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
++
++      const res = await updateTask(actor(), "t1", {
++        description: kept,
++        title: "Renamed",
++      });
++
++      expect(res).not.toHaveProperty("error");
++      expect(errorSpy).toHaveBeenCalled();
++      expect(h.writeActivityLog).toHaveBeenCalled();
++      errorSpy.mockRestore();
++    });
++
+     it("treats an already-missing object as removed", async () => {
+       h.selectQueue.push(existing(), [
+         { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
+       ]);
+       h.storageDelete.mockRejectedValue(
+         Object.assign(new Error("nf"), { code: "NotFound" })
+       );
+ 
+       await updateTask(actor(), "t1", { description: kept });
+ 
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index d05329d..27077fe 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -2585,27 +2585,33 @@ export async function updateTask(
+       // Another task took the ref between the look-up and this write.
+       if (refChanged && isExternalRefConflict(error)) {
+         return { error: EXTERNAL_REF_TAKEN_ERROR };
+       }
+       throw error;
+     }
+   }
+ 
+   // The update went through: now delete the storage object + row of each
+   // inline image the new description dropped. A row goes only once its storage
+-  // object is gone; a failed storage delete keeps the row and is logged.
++  // object is gone; a failed storage delete keeps the row (the next full
++  // description save sweeps it again). The update is committed, so any failure
++  // here is logged and must not fail it or skip the activity logs below.
+   if (unreferencedInline.length > 0) {
+-    const removable = await deleteAttachmentFiles(unreferencedInline);
+-    if (removable.length > 0) {
+-      await db
+-        .delete(taskAttachment)
+-        .where(inArray(taskAttachment.id, removable));
++    try {
++      const removable = await deleteAttachmentFiles(unreferencedInline);
++      if (removable.length > 0) {
++        await db
++          .delete(taskAttachment)
++          .where(inArray(taskAttachment.id, removable));
++      }
++    } catch (error) {
++      console.error("[task] inline image cleanup failed", error);
+     }
+   }
+ 
+   await Promise.all(logs.map((fn) => fn()));
+ 
+   const actorName = actorDisplayName(actor);
+ 
+   // Only when the due day actually changed (null-safe), so re-saving the same
+   // date sends nothing.
+   const dueDateEndChanged =
+diff --git a/lib/storage-cleanup.test.ts b/lib/storage-cleanup.test.ts
+new file mode 100644
+index 0000000..8a90ce9
+--- /dev/null
++++ b/lib/storage-cleanup.test.ts
+@@ -0,0 +1,52 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({ storageDelete: vi.fn() }));
++
++vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
++
++import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
++
++const rows = [
++  { id: "a1", fileUrl: "k1" },
++  { id: "a2", fileUrl: "k2" },
++];
++
++beforeEach(() => {
++  h.storageDelete.mockReset();
++  h.storageDelete.mockResolvedValue(undefined);
++  vi.spyOn(console, "error").mockImplementation(() => {});
++});
++
++describe("deleteAttachmentFiles", () => {
++  it("returns every id when each storage delete works", async () => {
++    expect(await deleteAttachmentFiles(rows)).toEqual(["a1", "a2"]);
++  });
++
++  it("keeps the row whose storage delete rejected, and logs it", async () => {
++    h.storageDelete.mockImplementation(async (key: string) => {
++      if (key === "k1") {
++        throw new Error("down");
++      }
++    });
++    expect(await deleteAttachmentFiles(rows)).toEqual(["a2"]);
++    expect(console.error).toHaveBeenCalled();
++  });
++
++  it("handles a storage delete that throws synchronously, per row", () => {
++    h.storageDelete.mockImplementation((key: string) => {
++      if (key === "k1") {
++        throw new Error("sync boom");
++      }
++      return Promise.resolve();
++    });
++    return expect(deleteAttachmentFiles(rows)).resolves.toEqual(["a2"]);
++  });
++
++  it("counts an already-missing object (NotFound) as removed", async () => {
++    h.storageDelete.mockRejectedValue(
++      Object.assign(new Error("nf"), { code: "NotFound" })
++    );
++    expect(await deleteAttachmentFiles(rows)).toEqual(["a1", "a2"]);
++    expect(console.error).not.toHaveBeenCalled();
++  });
++});
+diff --git a/lib/storage-cleanup.ts b/lib/storage-cleanup.ts
+index a8ec66c..1aeb391 100644
+--- a/lib/storage-cleanup.ts
++++ b/lib/storage-cleanup.ts
+@@ -13,21 +13,23 @@ export function isMissingFileError(err: unknown): boolean {
+ 
+ // Storage-first sweep of attachment rows. Deletes each row's storage object and
+ // returns the ids whose object is gone (deleted, or already missing): only
+ // those rows may be deleted. A row whose storage delete failed stays, so the
+ // object is not orphaned with no row left to find it. The failure is logged and
+ // never thrown: a storage outage must not fail an edit that already committed.
+ export async function deleteAttachmentFiles(
+   rows: { id: string; fileUrl: string }[]
+ ): Promise<string[]> {
+   const results = await Promise.allSettled(
+-    rows.map((row) => storage.delete(row.fileUrl))
++    // An async callback turns a synchronous throw into a rejection for that row.
++    // An async callback turns a synchronous throw into a rejection for that row.
++    rows.map(async (row) => storage.delete(row.fileUrl))
+   );
+   const removable: string[] = [];
+   results.forEach((result, i) => {
+     if (result.status === "fulfilled" || isMissingFileError(result.reason)) {
+       removable.push(rows[i].id);
+       return;
+     }
+     console.error(
+       `[storage] could not delete inline image ${rows[i].id}; keeping its row`,
+       result.reason
