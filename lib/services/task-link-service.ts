@@ -1216,20 +1216,48 @@ export async function loadLinkSummaries(
     return s;
   };
 
-  const prRows = await db
-    .select({
-      taskId: taskExternalLink.taskId,
-      state: taskExternalLink.state,
-      n: count(),
-    })
-    .from(taskExternalLink)
-    .where(
-      and(
-        inArray(taskExternalLink.taskId, taskIds),
-        eq(taskExternalLink.kind, "pull_request")
+  // The three reads don't depend on each other, so they run together. Links
+  // where the card is the source, then where it is the target: each joins the
+  // other end's task row, so the Trash filter and the real project apply to it.
+  const [prRows, asSource, asTarget] = await Promise.all([
+    db
+      .select({
+        taskId: taskExternalLink.taskId,
+        state: taskExternalLink.state,
+        n: count(),
+      })
+      .from(taskExternalLink)
+      .where(
+        and(
+          inArray(taskExternalLink.taskId, taskIds),
+          eq(taskExternalLink.kind, "pull_request")
+        )
       )
-    )
-    .groupBy(taskExternalLink.taskId, taskExternalLink.state);
+      .groupBy(taskExternalLink.taskId, taskExternalLink.state),
+    db
+      .select({
+        owner: taskLink.taskId,
+        kind: taskLink.kind,
+        seqNumber: task.seqNumber,
+        projectId: effectiveTaskSpaceId,
+      })
+      .from(taskLink)
+      .innerJoin(task, eq(task.id, taskLink.targetTaskId))
+      .leftJoin(list, eq(list.id, task.listId))
+      .where(and(inArray(taskLink.taskId, taskIds), notDeleted())),
+    db
+      .select({
+        owner: taskLink.targetTaskId,
+        kind: taskLink.kind,
+        seqNumber: task.seqNumber,
+        projectId: effectiveTaskSpaceId,
+      })
+      .from(taskLink)
+      .innerJoin(task, eq(task.id, taskLink.taskId))
+      .leftJoin(list, eq(list.id, task.listId))
+      .where(and(inArray(taskLink.targetTaskId, taskIds), notDeleted())),
+  ]);
+
   for (const row of prRows) {
     const s = summaryOf(row.taskId);
     s.pullRequests += row.n;
@@ -1241,32 +1269,6 @@ export async function loadLinkSummaries(
       s.prState = row.state;
     }
   }
-
-  // Links where the card is the source, then where it is the target. Each
-  // joins the other end's task row, so the Trash filter and the real project
-  // apply to it.
-  const asSource = await db
-    .select({
-      owner: taskLink.taskId,
-      kind: taskLink.kind,
-      seqNumber: task.seqNumber,
-      projectId: effectiveTaskSpaceId,
-    })
-    .from(taskLink)
-    .innerJoin(task, eq(task.id, taskLink.targetTaskId))
-    .leftJoin(list, eq(list.id, task.listId))
-    .where(and(inArray(taskLink.taskId, taskIds), notDeleted()));
-  const asTarget = await db
-    .select({
-      owner: taskLink.targetTaskId,
-      kind: taskLink.kind,
-      seqNumber: task.seqNumber,
-      projectId: effectiveTaskSpaceId,
-    })
-    .from(taskLink)
-    .innerJoin(task, eq(task.id, taskLink.taskId))
-    .leftJoin(list, eq(list.id, task.listId))
-    .where(and(inArray(taskLink.targetTaskId, taskIds), notDeleted()));
 
   for (const row of asSource) {
     const canSee = row.projectId !== null && accessible.has(row.projectId);

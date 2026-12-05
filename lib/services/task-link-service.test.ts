@@ -2112,6 +2112,22 @@ describe("loadTaskLinks", () => {
 });
 
 describe("loadLinkSummaries", () => {
+  it("starts its three independent queries together, not one after another", async () => {
+    h.selectQueue.push(
+      [{ taskId: "a", state: "open", n: 1 }],
+      [{ owner: "a", kind: "relates_to", seqNumber: 5, projectId: "sp-1" }],
+      [{ owner: "a", kind: "relates_to", seqNumber: 6, projectId: "sp-1" }]
+    );
+
+    const pending = loadLinkSummaries(["a"], ["sp-1"]);
+
+    // Nothing has been awaited yet: a sequential version would have started
+    // one select by now.
+    expect(db.select).toHaveBeenCalledTimes(3);
+    const res = await pending;
+    expect(res.get("a")).toMatchObject({ pullRequests: 1, linkedTasks: 2 });
+  });
+
   it("loadLinkSummaries makes no query for an empty list and picks the best PR state", async () => {
     expect(await loadLinkSummaries([], ["sp-1"])).toEqual(new Map());
     expect(db.select).not.toHaveBeenCalled();
