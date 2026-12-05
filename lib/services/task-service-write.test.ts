@@ -1666,6 +1666,22 @@ describe("createTask with a type and an external ref", () => {
     expect(h.txInserts).toHaveLength(0);
   });
 
+  // A crafted web call can send any JSON value where the type says string.
+  it.each([
+    ["a number", 5],
+    ["an object", { ref: "x" }],
+    ["a boolean", true],
+  ])("a ref that is %s is refused, not thrown on", async (_n, ref) => {
+    const res = await createTask(web(), {
+      ...withList,
+      externalRef: ref as never,
+    });
+    expect(res).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+    expect(h.txInserts).toHaveLength(0);
+  });
+
   it("a ref without a list is refused", async () => {
     const res = await createTask(actor(), { ...base, externalRef: "R-1" });
     expect(res).toEqual({ error: EXTERNAL_REF_NEEDS_LIST_ERROR });
@@ -1877,6 +1893,13 @@ describe("createSubtask with a status, type and ref", () => {
     ).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
     expect(db.select).not.toHaveBeenCalled();
   });
+
+  it("a ref that is not a string is refused, not thrown on", async () => {
+    expect(
+      await createSubtask(web(), { ...sub, externalRef: 5 as never })
+    ).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+  });
 });
 
 describe("updateTask with a type and an external ref", () => {
@@ -2041,6 +2064,18 @@ describe("updateTask with a type and an external ref", () => {
       error: INVALID_TYPE_ERROR,
     });
     expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a number", 5],
+    ["an object", { ref: "x" }],
+    ["a boolean", false],
+  ])("a ref that is %s is refused, not thrown on", async (_n, ref) => {
+    expect(
+      await updateTask(web(), "t1", { externalRef: ref as never })
+    ).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
   });
 
   it("a subtask can't become an epic", async () => {
