@@ -95,9 +95,10 @@ function withoutNames(
 }
 
 /**
- * Returns the rows with `target_title` / `target_number` (link events) and
- * `depends_on_task_title` (dependency events) removed from the meta of every
- * row whose other task the viewer can't open. A task that no longer resolves
+ * Returns the rows with `target_title` / `target_number` (`link_*` and
+ * `marked_duplicate` events) and `depends_on_task_title` (`dependency_*`
+ * events) removed from the meta of every row whose other task the viewer can't
+ * open. A task that no longer resolves
  * (purged, or in the Trash) or a row with no task id to check also loses the
  * names: failing closed is the safe side. The input rows are not changed.
  *

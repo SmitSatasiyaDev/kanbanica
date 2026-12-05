@@ -1,6 +1,6 @@
 # Integrations (service configuration)
 
-Optional services, and a few platform switches, are configured from the browser instead of `.env`: SMTP, Google OAuth, file storage, Web Push, the password sign-up switch, the notification email master switch and the MCP switch. Only `DATABASE_URL`, `APP_SECRET` and `APP_URL` are required in `.env`.
+Optional services, and a few platform switches, are configured from the browser instead of `.env`: SMTP, Google OAuth, file storage, Web Push, the password sign-up switch, the notification email master switch, the MCP switch and the GitHub webhooks switch. Only `DATABASE_URL`, `APP_SECRET` and `APP_URL` are required in `.env`.
 
 This page describes the code as it is today. For sign-in behaviour see [`authentication.md`](./authentication.md). For provisioning, backups and the proxy see [`DEPLOYMENT.md`](../DEPLOYMENT.md).
 
@@ -34,9 +34,10 @@ All settings live in one row of the `integration_settings` table (`db/schema/int
 | `areNotificationEmailsEnabled()` | boolean | `true` when the row was never written |
 | `isMcpEnabled()` | boolean | `true` when the row was never written |
 | `isPasswordSignupEnabled()` | boolean | database value, else `ALLOW_PASSWORD_SIGNUP`, else `false` |
+| `isGithubWebhooksEnabled()` | boolean | database value, else `GITHUB_WEBHOOKS_ENABLED`, else `false` |
 | `getIntegrationSettingsSummary()` | A client-safe view for the settings forms | see below |
 
-`getIntegrationSettingsSummary()` is **database-only** for the service fields (SMTP, Google, storage, Web Push). It shows what an admin typed and saved, not what is in force. An `.env`-configured field therefore shows blank in the form instead of leaking its value into a form that would treat it as database-authoritative on the next save. The pages use the separate `is...Configured()` checks to show "Connected, using `.env`". The one exception is `auth.passwordSignupEnabled`, which returns the **effective** value (database, then `.env`) so the admin sees what is really in force. Secrets appear only as `has<Field>: boolean` (`hasPassword`, `hasClientSecret`, `hasSecretAccessKey`, `hasPrivateKey`).
+`getIntegrationSettingsSummary()` is **database-only** for the service fields (SMTP, Google, storage, Web Push). It shows what an admin typed and saved, not what is in force. An `.env`-configured field therefore shows blank in the form instead of leaking its value into a form that would treat it as database-authoritative on the next save. The pages use the separate `is...Configured()` checks to show "Connected, using `.env`". The exceptions are `auth.passwordSignupEnabled` and `github.enabled`, which return the **effective** value (database, then `.env`) so the admin sees what is really in force. Secrets appear only as `has<Field>: boolean` (`hasPassword`, `hasClientSecret`, `hasSecretAccessKey`, `hasPrivateKey`).
 
 ---
 
@@ -48,6 +49,7 @@ All settings live in one row of the `integration_settings` table (`db/schema/int
 | Orbit > Settings > Authentication | `/orbit/settings/authentication` | The password sign-up switch |
 | Orbit > Settings > Notifications | `/orbit/settings/notifications` | The notification email master switch |
 | Orbit > Settings > API access (MCP) | `/orbit/settings/mcp` | The MCP switch |
+| Orbit > Settings > GitHub webhooks | `/orbit/settings/github` | The GitHub webhooks switch |
 | First-run wizard | `/setup`, step "Configure services" | SMTP, Google OAuth, file storage and Web Push cards, with "Skip for now" |
 
 Every page and action checks for a platform admin with `requireAdmin()` (`lib/authz.ts`). The setup wizard reaches that step after creating the first admin and signing them in. Its forms are the same components as in Orbit (`components/orbit/integrations/`, all built on `IntegrationCard`), always seeded with the empty-row shape because nothing has been saved yet.
@@ -60,7 +62,7 @@ Each card shows a status badge: not configured, configured, or **Restart require
 
 ### `saveIntegrationSettingsAction`
 
-`app/actions/integrations.ts`. One server action, taking a partial body keyed by section: `smtp`, `google`, `storage`, `webPush`, `auth`, `mcp`, `notifications`. You can send one section or several.
+`app/actions/integrations.ts`. One server action, taking a partial body keyed by section: `smtp`, `google`, `storage`, `webPush`, `auth`, `mcp`, `notifications`, `github`. You can send one section or several.
 
 Within a service section, each field follows three rules:
 
@@ -76,10 +78,10 @@ Validation and behaviour:
 - SMTP port must be a number from 1 to 65535, else "Invalid SMTP port."
 - Storage driver must be `local`, `s3` or `r2`, else "Invalid storage driver."
 - A non-empty Web Push subject is normalized by `normalizeVapidSubject`: an `https://` URL or a `mailto:` address is kept, a bare email gets `mailto:`, anything else is rejected with "Subject must be an email address, mailto: address or https:// URL."
-- `auth.passwordSignupEnabled`, `mcp.enabled` and `notifications.emailsEnabled` must be booleans. They are plain switches, not clearable: the action has no way to set `passwordSignupEnabled` back to `null` (see below).
+- `auth.passwordSignupEnabled`, `mcp.enabled`, `notifications.emailsEnabled` and `github.enabled` must be booleans. A bad `github.enabled` reads "Invalid GitHub webhooks setting." They are plain switches, not clearable: the action has no way to set `passwordSignupEnabled` or `github.enabled` back to `null` (see below).
 - A body with no recognized section returns "No settings provided."
 - The write is one `INSERT ... ON CONFLICT (id) DO UPDATE`, so the first save creates the row. `updatedAt` is set.
-- The action writes an `audit_logs` entry `integration_settings.updated` listing the sections touched. The three switch sections also record their on/off value, for example `auth (password sign-up off)`. Field values and secrets are never recorded. It then calls `revalidatePath("/orbit/integrations")`.
+- The action writes an `audit_logs` entry `integration_settings.updated` listing the sections touched. The four switch sections also record their on/off value, for example `auth (password sign-up off)` or `github (webhooks on)`. Field values and secrets are never recorded. It then calls `revalidatePath("/orbit/integrations")`.
 
 ### Other actions in the same file
 
@@ -194,11 +196,22 @@ Browser and desktop push notifications. Uses the `web-push` package (v4).
 - Read per request by `isMcpEnabled()`. When off, `POST /api/mcp` answers 404 `{ "error": "Not found" }`, creating tokens is refused (`app/actions/api-token.ts`), and the user menu entry and the **API tokens and MCP** page are hidden. **No restart.**
 - See [`mcp.md`](./mcp.md) and [`mcp-user-guide.md`](./mcp-user-guide.md).
 
+### GitHub webhooks switch
+
+| Setting | Column | Env fallback | Default |
+|---|---|---|---|
+| GitHub webhooks (link pull requests and branches to cards) | `github_webhooks_enabled` (nullable boolean) | `GITHUB_WEBHOOKS_ENABLED` (`true` or `1`) | off |
+
+- `null` means never set from the app, so `.env` decides. `true` or `false` overrides `.env`. With neither, it is off. Saved with `saveIntegrationSettingsAction({ github: { enabled } })`, from Orbit → Settings → GitHub webhooks. Like the password sign-up switch, saving always writes a boolean, so the UI cannot return the column to `null`.
+- Resolved on every request by `isGithubWebhooksEnabled()` (`resolveGithubWebhooks` is the pure part: database, then `.env`, then `false`). `getIntegrationSettingsSummary().github` returns the effective value. **No restart.**
+- While it is off, `POST /api/integrations/github/<id>/webhook` answers 404, workspace Settings → Integrations is hidden, and connecting a repository or regenerating its secret is refused with "GitHub webhooks are turned off for this instance." Saved repositories and their secrets are kept.
+- This is a switch only. The webhook secrets are per repository and live in `git_repository_link`, not in `integration_settings`. See [`git-integration.md`](./git-integration.md).
+
 ---
 
 ## 5. Secrets and `APP_SECRET`
 
-Four values are secrets: the SMTP password, the Google client secret, the storage secret access key and the VAPID private key. Every other field is plain text. Each secret has a matching `*_encrypted` column.
+Four values in `integration_settings` are secrets: the SMTP password, the Google client secret, the storage secret access key and the VAPID private key. Every other field in that table is plain text. Each secret has a matching `*_encrypted` column. A fifth kind lives elsewhere: the webhook secret of each connected GitHub repository, in `git_repository_link` (see below).
 
 **Encryption** (`lib/crypto.ts`): `encryptSecret()` and `decryptSecret()`, AES-256-GCM.
 
@@ -235,6 +248,13 @@ WHERE id = 'default';
 
 Until you re-enter them, a section whose secret is cleared falls back to the matching `.env` variable, if there is one, otherwise it is unconfigured. For S3/R2 this is a trap: `S3_SECRET_ACCESS_KEY` defaults to `minioadmin` (`lib/env.ts`), so until you re-enter the secret an s3/r2 deployment silently uses that default and uploads fail. The other columns of the row stay as they were.
 
+**Webhook secrets are encrypted with the same key and break the same way, but they are recovered differently.** Each GitHub repository binding stores its own webhook secret in `git_repository_link.webhook_secret_encrypted` (and, during the 24-hour grace period of a rotation, `previous_secret_encrypted`), using the same `encryptSecret()`. After `APP_SECRET` changes:
+
+- No page fails. Workspace Settings → Integrations shows "Secret unreadable: regenerate it." on each repository, because the listing catches the decryption error.
+- The webhook route answers 503 for that repository and logs `[github] secret unreadable binding=<id>`. GitHub shows the delivery as failed.
+- The SQL above does not touch these columns, and you don't need it. Restoring the old `APP_SECRET` also works. Otherwise, use "Regenerate secret" on each repository (it needs the GitHub webhooks switch on), then paste the new secret into the repository's webhook in GitHub. The unreadable current secret is not kept as a grace-period secret.
+- "Remove" works on an unreadable binding, and deleting the binding deletes its delivery log.
+
 Plan rotations accordingly, and keep `APP_SECRET` stable across restarts, replicas and the worker (all processes must share it).
 
 **Short-secret warning.** `lib/app-secret.ts` defines `APP_SECRET_MIN_LENGTH` (32) and `APP_SECRET_SHORT_WARNING`. `lib/env.ts` logs the warning in production, outside the build phase, when `isAppSecretTooShort(env.APP_SECRET)` is true. It is a warning only: nothing refuses to start, so existing deployments are not broken by an upgrade. The message points to `openssl rand -hex 32` and ends with "re-enter them afterwards". That advice is incomplete: re-entering does not work through the UI once the secret has changed, so follow the recovery steps above.
@@ -260,6 +280,7 @@ Plan rotations accordingly, and keep `APP_SECRET` stable across restarts, replic
 | Password sign-up switch | No | Read per request |
 | Notification email switch | No | Read per call |
 | MCP switch | No | Read per request |
+| GitHub webhooks switch | No | Read per request |
 
 Changes to `.env` itself always need the process restarted, as with any environment variable. The "no restart" column is about values saved in Orbit.
 
