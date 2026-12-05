@@ -1,6 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, isNotNull, ne, or, sql } from "drizzle-orm";
-import { list, listStatus, task } from "@/db/schema";
+import { list, listStatus, space, task } from "@/db/schema";
 import { db } from "@/lib/db";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
@@ -128,19 +128,32 @@ type StatusDb = Pick<typeof db, "select">;
 // statuses (unique name, next order index, at least one CLOSED status, no
 // task still using the status); the lock makes parallel changes on one list
 // take turns, so each one checks against the result of the one before it.
-// Returns false when the list is gone.
+// Returns null when the list is gone, and otherwise whether the list or its
+// project is archived. The context lookup that ran before the lock may be
+// stale by now, so each change refuses on this answer: a list archived while
+// the call waited gets no further change.
 //
 // FOR NO KEY UPDATE, not FOR UPDATE: these changes never touch the list row's
 // key, and FOR UPDATE would also block the FOR KEY SHARE lock that every task
 // or status insert into the list takes for its foreign key, stalling task
 // creation for the length of a status change.
-async function lockList(tx: StatusDb, listId: string): Promise<boolean> {
+async function lockList(
+  tx: StatusDb,
+  listId: string
+): Promise<{ archived: boolean } | null> {
+  // The lock is on the list row only (of: list); the project row is read, not
+  // locked.
   const [row] = await tx
-    .select({ id: list.id })
+    .select({
+      id: list.id,
+      isArchived: list.isArchived,
+      spaceIsArchived: space.isArchived,
+    })
     .from(list)
+    .innerJoin(space, eq(space.id, list.spaceId))
     .where(eq(list.id, listId))
-    .for("no key update");
-  return !!row;
+    .for("no key update", { of: list });
+  return row ? { archived: row.isArchived || row.spaceIsArchived } : null;
 }
 
 // True when a type and a category, if given, are values of the database enums
@@ -440,7 +453,8 @@ export async function createStatus(
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: LIST_NOT_FOUND };
       }
       if (await statusNameTaken(tx, ctx.listId, name)) {
@@ -533,7 +547,8 @@ export async function updateStatus(
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
       const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
@@ -561,6 +576,10 @@ export async function updateStatus(
         }
         updates.color = color;
       }
+      // The type counts as changed against the one read under the lock, not
+      // the one the caller last saw.
+      const typeChanged =
+        patch.type !== undefined && patch.type !== currentType;
       if (patch.type !== undefined) {
         if (
           currentType === "CLOSED" &&
@@ -570,12 +589,15 @@ export async function updateStatus(
           return { error: LAST_CLOSED_STATUS_ERROR };
         }
         updates.type = patch.type;
-        // A new type brings the category it implies, unless the caller named
-        // one: otherwise a CLOSED status could keep counting as Todo.
-        updates.dashboardCategory =
-          patch.dashboardCategory ?? DASHBOARD_CATEGORY_BY_TYPE[patch.type];
-      } else if (patch.dashboardCategory !== undefined) {
+      }
+      if (patch.dashboardCategory !== undefined) {
         updates.dashboardCategory = patch.dashboardCategory;
+      } else if (typeChanged && patch.type !== undefined) {
+        // A new type brings the category it implies, unless the caller named
+        // one: otherwise a CLOSED status could keep counting as Todo. A type
+        // sent unchanged leaves the category alone, so a REVIEW status of
+        // type ACTIVE stays REVIEW.
+        updates.dashboardCategory = DASHBOARD_CATEGORY_BY_TYPE[patch.type];
       }
 
       const bound = and(
@@ -586,8 +608,6 @@ export async function updateStatus(
 
       // A named position moves the status there. A type change without one
       // moves it to the end of its new type group, as a new status goes.
-      const typeChanged =
-        patch.type !== undefined && patch.type !== currentType;
       if (patch.position !== undefined || typeChanged) {
         // Take the status out of board order, put it back and renumber the
         // rows whose index changes.
@@ -660,7 +680,8 @@ export async function deleteStatus(
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | null> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
       const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
@@ -769,7 +790,8 @@ export async function reorderStatuses(
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | { statuses: StatusView[] }> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: LIST_NOT_FOUND };
       }
       const current = await statusesInBoardOrder(tx, ctx.listId);

@@ -78,7 +78,9 @@ const viewRow = (o: Record<string, unknown> = {}) => ({
 });
 
 // The row the list-row lock select returns while the list exists.
-const lockedList = () => [{ id: "list-A" }];
+const lockedList = () => [
+  { id: "list-A", isArchived: false, spaceIsArchived: false },
+];
 
 // The status's row as read under the lock (its current type, not the one the
 // context lookup saw before the lock).
@@ -729,7 +731,6 @@ describe("updateStatus type change recomputes the dashboard category", () => {
   };
 
   it.each([
-    ["OPEN", "OPEN"],
     ["ACTIVE", "WORKING"],
     ["CLOSED", "COMPLETED"],
   ] as const)("type %s without a category sets %s", async (type, category) => {
@@ -738,7 +739,7 @@ describe("updateStatus type change recomputes the dashboard category", () => {
       lockedList(),
       currentStatus("OPEN"),
       // A changed type also reads the board to move the status to its group.
-      ...(type === "OPEN" ? [] : [board()]),
+      board(),
       [viewRow({ type, dashboardCategory: category })]
     );
 
@@ -746,6 +747,43 @@ describe("updateStatus type change recomputes the dashboard category", () => {
 
     expect(setOf()).toMatchObject({ type, dashboardCategory: category });
     expect(DASHBOARD_CATEGORY_BY_TYPE[type]).toBe(category);
+  });
+
+  it.each(["OPEN", "ACTIVE", "CLOSED"] as const)(
+    "the type %s it already has leaves the category alone",
+    async (type) => {
+      // A REVIEW status of type ACTIVE must stay REVIEW when a client resends
+      // its current type with another change.
+      dbState.selectQueue.push(
+        [ownStatus(type)],
+        lockedList(),
+        currentStatus(type),
+        // No other status has the name.
+        [],
+        [viewRow({ type, name: "QA", dashboardCategory: "REVIEW" })]
+      );
+
+      await updateStatus(web, "st-A", { name: "QA", type });
+
+      expect(setOf()).toMatchObject({ name: "QA", type });
+      expect(setOf()).not.toHaveProperty("dashboardCategory");
+    }
+  );
+
+  it("the type it already has still honors an explicit category", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("ACTIVE")],
+      lockedList(),
+      currentStatus("ACTIVE"),
+      [viewRow({ type: "ACTIVE", dashboardCategory: "REVIEW" })]
+    );
+
+    await updateStatus(web, "st-A", {
+      type: "ACTIVE",
+      dashboardCategory: "REVIEW",
+    });
+
+    expect(setOf()).toMatchObject({ dashboardCategory: "REVIEW" });
   });
 
   it("an explicit category wins over the one the type implies", async () => {
@@ -841,6 +879,84 @@ describe("archived lists and projects refuse status changes", () => {
     expect(await createStatus(web, "list-A", input)).toEqual({
       error: "You need Full Access to manage statuses",
     });
+  });
+
+  // The context lookup runs before the call waits for the list lock. A list
+  // archived during that wait must get no further change, so the lock select
+  // reports the flags again and the refusal repeats there.
+  describe("a list archived while the call waits for the lock", () => {
+    const lockedArchivedList = () => [
+      { id: "list-A", isArchived: true, spaceIsArchived: false },
+    ];
+    const lockedArchivedProject = () => [
+      { id: "list-A", isArchived: false, spaceIsArchived: true },
+    ];
+
+    it.each([
+      ["list", lockedArchivedList],
+      ["project", lockedArchivedProject],
+    ])("createStatus refuses when the %s was archived", async (_l, locked) => {
+      dbState.selectQueue.push([ownList()], locked());
+      expect(await createStatus(web, "list-A", input)).toEqual({
+        error: "List not found",
+      });
+      expect(dbState.writes).toEqual([]);
+      expect(refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["list", lockedArchivedList],
+      ["project", lockedArchivedProject],
+    ])("updateStatus refuses when the %s was archived", async (_l, locked) => {
+      // The rows after the lock would let the change through if the lock
+      // select did not refuse it.
+      dbState.selectQueue.push(
+        [ownStatus("OPEN")],
+        locked(),
+        currentStatus("OPEN"),
+        [viewRow({ color: "#000000" })]
+      );
+      expect(await updateStatus(web, "st-A", { color: "#000000" })).toEqual({
+        error: "Status not found",
+      });
+      expect(dbState.writes).toEqual([]);
+      expect(refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["list", lockedArchivedList],
+      ["project", lockedArchivedProject],
+    ])("deleteStatus refuses when the %s was archived", async (_l, locked) => {
+      dbState.selectQueue.push(
+        [ownStatus("OPEN")],
+        locked(),
+        currentStatus("OPEN"),
+        [{ n: 0 }]
+      );
+      expect(await deleteStatus(web, "st-A")).toEqual({
+        error: "Status not found",
+      });
+      expect(dbState.writes).toEqual([]);
+      expect(refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["list", lockedArchivedList],
+      ["project", lockedArchivedProject],
+    ])(
+      "reorderStatuses refuses when the %s was archived",
+      async (_l, locked) => {
+        dbState.selectQueue.push([ownList()], locked());
+        expect(
+          await reorderStatuses(web, {
+            listId: "list-A",
+            statusIds: ["st-A", "st-B", "st-C"],
+          })
+        ).toEqual({ error: "List not found" });
+        expect(dbState.writes).toEqual([]);
+        expect(refreshWorkspace).not.toHaveBeenCalled();
+      }
+    );
   });
 });
 
