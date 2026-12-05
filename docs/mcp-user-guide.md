@@ -9,9 +9,10 @@ Kanbanica has an MCP server. MCP is the protocol tools like Claude Code and Curs
 - assign a task to you, change its status, or mark it done
 - post a comment, with up to 5 images (screenshots work well), and mention teammates
 - attach a file to a task
+- create projects, lists and statuses, and rename, recolor or retype statuses. With a **Read & write** token it can also permanently delete a status, but only when no task uses it
 - read your notifications and mark them as read
 
-The agent acts **as you**. It can only see and do what you can in the web app. Every change shows in the activity feed, notifies watchers, and updates open boards live, the same as when you do it yourself.
+The agent acts **as you**. It can only see and do what you can in the web app. Task changes show in the activity feed and notify watchers, the same as when you do them yourself. Changes to projects, lists and statuses write no activity entries and send no notifications, the same as in the web app. All changes update open boards live.
 
 ## 1. Create a token
 
@@ -80,9 +81,7 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
 
-`create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`).
-
-Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
 
 ## Safety
 

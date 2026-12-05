@@ -171,6 +171,12 @@ async function hasOtherClosedStatus(
 // Seeds for a new list taken from the source project's first active list (the
 // sidebar order), renumbered 1000, 2000, ... The caller needs View on the
 // source (canAccessSpace: same workspace, not archived, visible to them).
+//
+// Precondition: the caller has already gated `workspaceId` for this actor (the
+// token's workspace restriction and the GUEST rule for MCP actors, the role
+// check for web actors), as createProject does. This function checks only the
+// source project against that workspace; it does not check the actor's access
+// to the workspace itself.
 export async function statusSeedsFromProject(
   actor: Actor,
   workspaceId: string,
