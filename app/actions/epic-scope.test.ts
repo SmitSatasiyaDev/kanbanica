@@ -85,6 +85,30 @@ describe("searchEpicsAction", () => {
     await searchEpicsAction("ws-1", 5 as unknown as string);
     expect(h.searchEpics).toHaveBeenCalledWith(expect.anything(), "ws-1", "");
   });
+
+  it("a long query is cut to 200 characters, never in the middle of a character", async () => {
+    h.searchEpics.mockResolvedValue([]);
+    await searchEpicsAction("ws-1", "a".repeat(5000));
+    expect(h.searchEpics).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "ws-1",
+      "a".repeat(200)
+    );
+
+    await searchEpicsAction("ws-1", "😀".repeat(250));
+    expect(h.searchEpics).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "ws-1",
+      "😀".repeat(200)
+    );
+
+    await searchEpicsAction("ws-1", "check");
+    expect(h.searchEpics).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "ws-1",
+      "check"
+    );
+  });
 });
 
 describe("duplicateTask and epics", () => {

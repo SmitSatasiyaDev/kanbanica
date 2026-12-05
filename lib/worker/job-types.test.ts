@@ -80,7 +80,7 @@ describe("git delivery prune job registration", () => {
       retryLimit: 0,
     });
     expect(JOB_DESCRIPTIONS[JOB_NAMES.GIT_DELIVERY_PRUNE]).toBe(
-      "Deletes GitHub webhook delivery ids older than 8 days. Repeats inside that window are ignored; older events are ignored as stale."
+      "Deletes GitHub webhook delivery ids older than 8 days. Repeats inside that window are ignored; older pull request events are ignored as stale."
     );
     expect(GIT_DELIVERY_PRUNE_CRON).toBe("45 3 * * *");
 

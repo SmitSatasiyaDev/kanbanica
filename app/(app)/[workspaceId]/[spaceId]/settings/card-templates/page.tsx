@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { CardTemplatesSettings } from "@/components/space/card-templates-settings";
-import { auth } from "@/lib/auth";
 import { requireSpaceSettingsPage } from "@/lib/page-guards";
 import { spaceSettingsTitle } from "@/lib/page-metadata";
 import { webActor } from "@/lib/services/actor";
@@ -23,12 +21,7 @@ export async function generateMetadata({
 
 export default async function CardTemplatesSettingsPage({ params }: PageProps) {
   const { workspaceId, spaceId } = await params;
-  await requireSpaceSettingsPage(workspaceId, spaceId);
-
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
+  const { session } = await requireSpaceSettingsPage(workspaceId, spaceId);
 
   // A project template can require a workspace-wide or this project's field.
   const [result, fields] = await Promise.all([

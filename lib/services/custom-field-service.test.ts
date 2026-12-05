@@ -774,6 +774,42 @@ describe("prepareCustomFieldValues", () => {
     expect(h.upserts).toHaveLength(0);
   });
 
+  it("a web actor's values skip the MCP coercion: ISO instants and option ids pass as they are", async () => {
+    h.selectQueue.push([
+      field({ id: "f1" }),
+      field({ id: "f2", slug: "due", type: "DATE", config: {} }),
+    ]);
+
+    const res = await prepareCustomFieldValues(
+      webActor({ user: { id: "u1", email: "u@x.io" } }),
+      where,
+      [
+        { field: "f1", value: "o2" },
+        { field: "f2", value: "2026-12-31T09:30:00.000Z" },
+      ]
+    );
+
+    expect(res).toEqual({
+      ok: true,
+      values: [
+        { fieldId: "f1", value: "o2" },
+        { fieldId: "f2", value: "2026-12-31T09:30:00.000Z" },
+      ],
+    });
+  });
+
+  it("a web actor does not get labels coerced to option ids", async () => {
+    h.selectQueue.push([field({ id: "f1" })]);
+
+    const res = await prepareCustomFieldValues(
+      webActor({ user: { id: "u1", email: "u@x.io" } }),
+      where,
+      [{ field: "f1", value: "low" }]
+    );
+
+    expect(res).toMatchObject({ code: INVALID_FIELD_VALUE_CODE });
+  });
+
   it("reads the fields that apply at the given location, archived ones included", async () => {
     h.selectQueue.push([field()]);
 

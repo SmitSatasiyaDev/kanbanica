@@ -597,9 +597,16 @@ export async function prepareCustomFieldValues(
   }
 
   // Every value is coerced and validated before anything is returned, and the
-  // first failure in the caller's order is the one reported.
+  // first failure in the caller's order is the one reported. Only an MCP actor
+  // writes labels, YYYY-MM-DD and "me"; the web create modal sends ids and ISO
+  // instants, which go to the validator as they are (as setCustomFieldValue
+  // does for a web actor).
   const coercedValues: { field: FieldRow; value: unknown }[] = [];
   for (const { field, value } of resolved) {
+    if (actor.source !== "mcp") {
+      coercedValues.push({ field, value });
+      continue;
+    }
     const coerced = coerceMcpValue(field, value, actor.userId);
     if ("error" in coerced) {
       return { error: coerced.error, code: INVALID_FIELD_VALUE_CODE };

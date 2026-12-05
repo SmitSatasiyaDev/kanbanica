@@ -135,6 +135,32 @@ describe("workspace Integrations page", () => {
   });
 });
 
+// The guard reads the session and hands it back; a page that needs the session
+// takes it from there instead of reading it a second time.
+describe("pages reuse the guard's session", () => {
+  it.each([
+    [
+      `${WORKSPACE_SETTINGS}/integrations/page.tsx`,
+      "requireWorkspaceAdminPage(",
+    ],
+    [
+      `${WORKSPACE_SETTINGS}/card-templates/page.tsx`,
+      "requireWorkspaceAdminPage(",
+    ],
+    [`${SPACE_SETTINGS}/card-templates/page.tsx`, "requireSpaceSettingsPage("],
+  ])("%s takes the session from %s", (file, guard) => {
+    const source = readFileSync(join(process.cwd(), file), "utf8");
+    const body = source.slice(source.indexOf("export default async function"));
+    expect(source).not.toContain("getSession(");
+    expect(source).not.toContain("next/headers");
+    expect(source).not.toContain('from "@/lib/auth"');
+    expect(body).toMatch(
+      new RegExp(`const \\{ session \\} = await ${guard.replace("(", "\\(")}`)
+    );
+    expect(body).toContain("webActor(session)");
+  });
+});
+
 // Page-level query rules that no unit test reaches (the pages render on the
 // server and have no harness), pinned by what the source says.
 describe("workspace layout and list page queries", () => {

@@ -709,14 +709,16 @@ describe("redactEpicActivity", () => {
     expect(render(calls()[0].where).params).toEqual(
       expect.arrayContaining(["e1", "e2", "sp-B"])
     );
-    // e1 is hidden: its title and number are gone; e2 stays.
+    // e1 is hidden: its id, title and number are gone ("hidden" keeps the
+    // side truthy so the feed still reads "moved this ... to epic ..."); e2
+    // stays whole. An empty side stays empty.
     expect(out[0].meta).toEqual({
-      from: "e1",
+      from: "hidden",
       to: "e2",
       to_title: "Payments",
       to_number: 13,
     });
-    expect(out[1].meta).toEqual({ from: null, to: "e1" });
+    expect(out[1].meta).toEqual({ from: null, to: "hidden" });
     // The rows that came in are not changed.
     expect(first.meta).toEqual(meta);
   });
@@ -724,7 +726,7 @@ describe("redactEpicActivity", () => {
   it("an epic that moved to a private project loses its title everywhere", async () => {
     h.queue = [[]];
     const [row] = await redactEpicActivity([changed(meta)], ["sp-old"]);
-    expect(row.meta).toEqual({ from: "e1", to: "e2" });
+    expect(row.meta).toEqual({ from: "hidden", to: "hidden" });
     // The lookup is the live-epic reader, limited to the viewer's projects.
     expect(render(calls()[0].where).sql).toContain(
       'coalesce("list"."space_id", "task"."space_id") in ($'
@@ -733,7 +735,7 @@ describe("redactEpicActivity", () => {
 
   it("no accessible project hides every title without a query", async () => {
     const [row] = await redactEpicActivity([changed(meta)], []);
-    expect(row.meta).toEqual({ from: "e1", to: "e2" });
+    expect(row.meta).toEqual({ from: "hidden", to: "hidden" });
     expect(h.calls).toHaveLength(0);
   });
 });

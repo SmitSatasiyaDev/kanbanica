@@ -271,6 +271,87 @@ describe.skipIf(!enabled)("git effects on a real Postgres", () => {
     expect(await statusOf()).toBe("gepg-done");
   });
 
+  it("a card in an archived project or list is linked but not moved; live again it moves", async () => {
+    await db
+      .update(task)
+      .set({ statusId: "gepg-todo" })
+      .where(eq(task.id, "gepg-t3"));
+    const notified = h.notify.mock.calls.length;
+
+    await db
+      .update(space)
+      .set({ isArchived: true })
+      .where(eq(space.id, "gepg-sp"));
+    const inArchivedProject = await applyGithubEvent(
+      BINDING,
+      pr({ number: 15, title: "KAN-3 archived project" }),
+      "d-8"
+    );
+    expect(inArchivedProject.changedTaskIds).toEqual(["gepg-t3"]);
+    expect(await statusOf()).toBe("gepg-todo");
+    await db
+      .update(space)
+      .set({ isArchived: false })
+      .where(eq(space.id, "gepg-sp"));
+
+    await db
+      .update(list)
+      .set({ isArchived: true })
+      .where(eq(list.id, "gepg-l"));
+    await applyGithubEvent(
+      BINDING,
+      pr({ number: 16, title: "KAN-3 archived list" }),
+      "d-9"
+    );
+    expect(await statusOf()).toBe("gepg-todo");
+    expect(h.notify.mock.calls.length).toBe(notified);
+    await db
+      .update(list)
+      .set({ isArchived: false })
+      .where(eq(list.id, "gepg-l"));
+
+    await applyGithubEvent(
+      BINDING,
+      pr({ number: 17, title: "KAN-3 live again" }),
+      "d-10"
+    );
+    expect(await statusOf()).toBe("gepg-rev");
+  });
+
+  it("a merge with no done role files the card in the first CLOSED status that is not cancelled", async () => {
+    await db
+      .update(listStatus)
+      .set({ role: "cancelled" })
+      .where(eq(listStatus.id, "gepg-done"));
+    await db.insert(listStatus).values({
+      id: "gepg-shipped",
+      listId: "gepg-l",
+      name: "Shipped",
+      color: "#888",
+      type: "CLOSED",
+      role: null,
+      orderIndex: 5000,
+    });
+    await db
+      .update(task)
+      .set({ statusId: "gepg-rev" })
+      .where(eq(task.id, "gepg-t3"));
+
+    await applyGithubEvent(
+      BINDING,
+      pr({
+        number: 18,
+        title: "KAN-3 merge",
+        action: "closed",
+        closed: true,
+        merged: true,
+        body: "Fixes KAN-3",
+      }),
+      "d-11"
+    );
+    expect(await statusOf()).toBe("gepg-shipped");
+  });
+
   it("prune deletes only deliveries older than 8 days", async () => {
     await db.insert(gitRepositoryLink).values({
       id: "gepg-b1",

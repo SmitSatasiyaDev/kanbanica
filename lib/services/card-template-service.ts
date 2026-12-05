@@ -4,12 +4,12 @@ import { customFieldDefinition, taskTemplate } from "@/db/schema";
 import type { CardTemplateView, TemplateMissing } from "@/lib/card-templates";
 import {
   CUSTOM_FIELD_KEY_PREFIX,
+  cleanTemplateBody,
   headingTexts,
   isEmptyDoc,
   MAX_REQUIRED_SECTIONS,
   missingRequirements,
   REQUIRED_FIELD_KEYS,
-  cleanTemplateBody,
   SECTION_NAME_MAX,
   TEMPLATE_BODY_MAX_JSON,
   TEMPLATE_NAME_MAX,
@@ -245,6 +245,14 @@ function toView(row: TemplateRow, stale: boolean): CardTemplateView {
   };
 }
 
+// ─── Input guards ─────────────────────────────────────────────────────────────
+
+// A server action is callable with any JSON, so the entry points check what
+// their types promise before reading it: a plain object, string ids.
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // ─── Access ───────────────────────────────────────────────────────────────────
 
 async function requireWorkspaceAdmin(
@@ -307,6 +315,16 @@ export async function listCardTemplates(
 > {
   let workspaceId: string;
   let rows: TemplateRow[];
+
+  if (!isPlainObject(where)) {
+    return { error: WORKSPACE_NOT_FOUND_ERROR };
+  }
+  if ("projectId" in where && typeof where.projectId !== "string") {
+    return { error: PROJECT_NOT_FOUND_ERROR };
+  }
+  if (!("projectId" in where) && typeof where.workspaceId !== "string") {
+    return { error: WORKSPACE_NOT_FOUND_ERROR };
+  }
 
   if ("projectId" in where) {
     const access = await requireProjectAccess(
@@ -509,7 +527,13 @@ export async function saveCardTemplate(
   if (actor.source !== "web") {
     return { error: FORBIDDEN_ERROR };
   }
+  if (!isPlainObject(input) || typeof input.workspaceId !== "string") {
+    return { error: WORKSPACE_NOT_FOUND_ERROR };
+  }
   const { workspaceId, projectId } = input;
+  if (projectId !== null && typeof projectId !== "string") {
+    return { error: PROJECT_NOT_FOUND_ERROR };
+  }
   const denied = projectId
     ? await requireProjectAccess(actor, workspaceId, projectId, "full_access")
     : await requireWorkspaceAdmin(actor, workspaceId);
@@ -612,6 +636,9 @@ export async function deleteCardTemplate(
 ): Promise<{ ok: true } | TaskServiceError> {
   if (actor.source !== "web") {
     return { error: FORBIDDEN_ERROR };
+  }
+  if (typeof templateId !== "string") {
+    return { error: TEMPLATE_NOT_FOUND_ERROR };
   }
   const [row] = await db
     .select({

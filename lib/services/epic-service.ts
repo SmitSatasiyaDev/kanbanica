@@ -127,10 +127,13 @@ export async function loadEpicSummaries(
 
 type ActivityRow = { eventType: string; meta: unknown };
 
+// Stands in for the id of an epic the viewer can't open (see redactEpicActivity).
+const HIDDEN_EPIC_ID = "hidden";
+
 // An `epic_changed` row stores the epic's number and title when it is written.
-// Readers drop them again for an epic the viewer cannot see now (a private
-// project, a trashed epic, or one that moved to a private project), so the feed
-// reads "added this to an epic". One lookup for the whole page, none when no
+// Readers drop them again, and replace the epic id with "hidden", for an epic
+// the viewer cannot see now (a private project, a trashed epic, or one that
+// moved to a private project), so the feed reads "added this to an epic". One lookup for the whole page, none when no
 // row is an epic change. `accessible` is the viewer's project ids, or a
 // function that reads them only when needed. Returns copies; the rows that
 // came in are not changed.
@@ -165,6 +168,11 @@ export async function redactEpicActivity<T extends ActivityRow>(
       if (typeof id !== "string" || !visible.has(id)) {
         delete redacted[`${side}_title`];
         delete redacted[`${side}_number`];
+        // The id of an epic the viewer can't open goes too. The placeholder
+        // stays truthy: the feed text only tests whether a side is set.
+        if (typeof id === "string") {
+          redacted[side] = HIDDEN_EPIC_ID;
+        }
       }
     }
     return { ...row, meta: redacted };

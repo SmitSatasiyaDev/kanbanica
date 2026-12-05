@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { listStatus } from "@/db/schema";
 import type { db } from "@/lib/db";
 import type { StatusRole } from "@/lib/status-templates";
@@ -61,15 +61,26 @@ export async function doneStatusId(
 
 // The same pick, with the status's name (for an activity row) and role: a list
 // with no `done` status falls back to its first CLOSED one, which may be
-// `cancelled`.
+// `cancelled`. With `excludeCancelled` the fallback is the first CLOSED status
+// whose role is not `cancelled` (a CLOSED status with no role counts); a list
+// with none answers null.
 export async function doneStatus(
   database: StatusDb,
-  listId: string
+  listId: string,
+  options?: { excludeCancelled?: boolean }
 ): Promise<{ id: string; name: string; role: StatusRole | null } | null> {
   const [row] = await database
     .select({ id: listStatus.id, name: listStatus.name, role: listStatus.role })
     .from(listStatus)
-    .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "CLOSED")))
+    .where(
+      and(
+        eq(listStatus.listId, listId),
+        eq(listStatus.type, "CLOSED"),
+        options?.excludeCancelled
+          ? or(isNull(listStatus.role), ne(listStatus.role, "cancelled"))
+          : undefined
+      )
+    )
     .orderBy(
       sql`case when ${listStatus.role} = 'done' then 0 else 1 end`,
       asc(listStatus.orderIndex),

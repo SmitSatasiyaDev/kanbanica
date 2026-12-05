@@ -164,16 +164,16 @@ describe.each(readers)("$name hides epic titles", ({ run }) => {
   it("keeps the title of an epic the viewer can open and drops the rest", async () => {
     const [row] = await run([visibleEpic]);
     expect(row.meta).toEqual({
-      from: "e1",
+      from: "hidden",
       to: "e2",
       to_title: "Payments",
       to_number: 13,
     });
   });
 
-  it("an epic that moved to a private project loses its title", async () => {
+  it("an epic that moved to a private project loses its title and id", async () => {
     const [row] = await run([]);
-    expect(row.meta).toEqual({ from: "e1", to: "e2" });
+    expect(row.meta).toEqual({ from: "hidden", to: "hidden" });
   });
 
   it("also applies the 0.12 link redaction to the same page", async () => {
@@ -182,7 +182,7 @@ describe.each(readers)("$name hides epic titles", ({ run }) => {
     const link = rows.find((r) => r.eventType === "link_added");
     expect(link?.meta).toEqual({ targetTaskId: "t9" });
     expect(epicRow?.meta).toEqual({
-      from: "e1",
+      from: "hidden",
       to: "e2",
       to_title: "Payments",
       to_number: 13,

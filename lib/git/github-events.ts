@@ -5,7 +5,8 @@
 
 // A pull request whose own `updated_at` is older than this is a replay of an
 // old delivery. The delivery log keeps ids for 8 days, one more than this, so a
-// replay after the purge is always stale.
+// pull request event replayed after the purge is stale. A branch `create` event
+// carries no event time, so it is never stale; its effect is idempotent.
 export const STALE_EVENT_MS = 7 * 86_400_000;
 
 const MAX_TITLE_LENGTH = 500;

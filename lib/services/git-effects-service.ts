@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { list, listStatus, task } from "@/db/schema";
+import { list, listStatus, space, task } from "@/db/schema";
 import { db } from "@/lib/db";
 import { extractCardKeys, extractClosingKeys } from "@/lib/git/card-keys";
 import type {
@@ -26,7 +26,8 @@ import { notDeleted } from "@/lib/task-visibility";
 // card key (KAN-12) in the branch, the title and the body, only inside the
 // binding's own workspace. A matched card always gets its links, even when it is
 // archived. It moves by status role only when the binding has auto_status on, the
-// card is live, and its current status still allows the move.
+// card is live (not archived, and not in an archived list or project), and its
+// current status still allows the move.
 //
 // Everything here is idempotent. A link is an upsert and a move is guarded by
 // the status rule, so an event applied twice (a redelivery after a failed
@@ -163,12 +164,11 @@ function moveFor(event: Event, closing: boolean): Move | null {
       return {
         rule: canFinishFrom,
         trigger: "pull_request_merged",
-        // The first CLOSED status is the fallback of a list with no `done`;
-        // a merge never files a card as cancelled.
-        target: async (listId) => {
-          const done = await doneStatus(db, listId);
-          return done && done.role !== "cancelled" ? done.id : null;
-        },
+        // `done`, else the first CLOSED status that is not `cancelled`: a merge
+        // never files a card as cancelled, and a list with only that gets no move.
+        target: async (listId) =>
+          (await doneStatus(db, listId, { excludeCancelled: true }))?.id ??
+          null,
       };
     default:
       // edited and converted_to_draft change a link, never a status.
@@ -185,6 +185,9 @@ type Card = {
   spaceId: string | null;
   statusId: string | null;
   isArchived: boolean;
+  // Null when the card has no list or no project row to read.
+  listArchived: boolean | null;
+  spaceArchived: boolean | null;
   statusType: StatusType | null;
   statusRole: StatusRole | null;
 };
@@ -200,11 +203,14 @@ async function findCards(workspaceId: string, keys: number[]): Promise<Card[]> {
       spaceId: effectiveTaskSpaceId,
       statusId: task.statusId,
       isArchived: task.isArchived,
+      listArchived: list.isArchived,
+      spaceArchived: space.isArchived,
       statusType: listStatus.type,
       statusRole: listStatus.role,
     })
     .from(task)
     .leftJoin(list, eq(task.listId, list.id))
+    .leftJoin(space, eq(space.id, effectiveTaskSpaceId))
     .leftJoin(listStatus, eq(listStatus.id, task.statusId))
     .where(
       and(
@@ -234,7 +240,11 @@ async function moveCard(
 ): Promise<boolean> {
   if (
     !binding.autoStatus ||
+    // Web writes into an archived list or project are refused, so a merged pull
+    // request leaves such a card where it is (its links are still recorded).
     card.isArchived ||
+    card.listArchived ||
+    card.spaceArchived ||
     !card.listId ||
     !card.statusId ||
     !card.statusType ||

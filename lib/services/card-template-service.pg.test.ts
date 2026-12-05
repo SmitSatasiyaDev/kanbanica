@@ -21,8 +21,12 @@ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 // the target. The mocked tests only read the arguments; this runs the upsert on
 // a real Postgres with the migrations applied. Off by default: set
 // CARD_TEMPLATE_PG_TEST=1 and DATABASE_URL to a scratch database. It writes
-// rows under the "ctpg-" id prefix and deletes them afterwards.
-const enabled = process.env.CARD_TEMPLATE_PG_TEST === "1";
+// rows under the "ctpg-" id prefix and deletes them afterwards. DATABASE_URL
+// must be set explicitly: lib/env.ts falls back to the developer's dev database
+// when it is unset, and this test must never write there.
+const enabled =
+  process.env.CARD_TEMPLATE_PG_TEST === "1" &&
+  Boolean(process.env.DATABASE_URL);
 
 const web: Actor = {
   userId: "ctpg-u1",

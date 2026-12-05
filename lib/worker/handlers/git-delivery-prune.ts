@@ -5,7 +5,8 @@ import { db } from "@/lib/db";
 
 // Webhook delivery ids are kept for 8 days. The receiver ignores a pull request
 // whose own update time is older than 7 days, so by the time a delivery id is
-// purged a replay of it is already stale.
+// purged a replay of a pull request event is already stale. A branch `create`
+// event has no event time and is not covered; its effect is idempotent.
 const RETENTION_MS = 8 * 86_400_000;
 const BATCH = 5000;
 const MAX_BATCHES = 20;

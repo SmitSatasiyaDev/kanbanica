@@ -216,6 +216,25 @@ describe("listCardTemplates", () => {
     });
   });
 
+  it("a scope that is not an object, or an id that is not a string, gets a clean error before any lookup", async () => {
+    for (const bad of [null, undefined, "ws-1", 7, [], {}]) {
+      expect(await listCardTemplates(web, bad as never)).toEqual({
+        error: "Workspace not found",
+      });
+    }
+    expect(await listCardTemplates(web, { workspaceId: 7 } as never)).toEqual({
+      error: "Workspace not found",
+    });
+    for (const bad of [null, 7, {}]) {
+      expect(await listCardTemplates(web, { projectId: bad } as never)).toEqual(
+        { error: "Project not found" }
+      );
+    }
+    expect(h.resolveSpaceContext).not.toHaveBeenCalled();
+    expect(h.actorWorkspaceRole).not.toHaveBeenCalled();
+    expect(h.fromTables).toHaveLength(0);
+  });
+
   it("a project the actor can't see is not found", async () => {
     h.actorCheckSpaceAccess.mockResolvedValue("not_found");
     expect(await listCardTemplates(web, { projectId: "sp-1" })).toEqual({
@@ -621,6 +640,27 @@ describe("saveCardTemplate", () => {
     expect(h.insertValues).toHaveLength(0);
   });
 
+  it("input that is not an object, or ids that are not strings, get a clean error before any lookup", async () => {
+    for (const bad of [null, undefined, "x", 7, []]) {
+      expect(await saveCardTemplate(web, bad as never)).toEqual({
+        error: "Workspace not found",
+      });
+    }
+    for (const bad of [null, undefined, 7, {}, ["ws-1"]]) {
+      expect(
+        await saveCardTemplate(web, { ...baseSave, workspaceId: bad } as never)
+      ).toEqual({ error: "Workspace not found" });
+    }
+    for (const bad of [undefined, 7, {}, ["sp-1"]]) {
+      expect(
+        await saveCardTemplate(web, { ...baseSave, projectId: bad } as never)
+      ).toEqual({ error: "Project not found" });
+    }
+    expect(h.resolveSpaceContext).not.toHaveBeenCalled();
+    expect(h.actorWorkspaceRole).not.toHaveBeenCalled();
+    expect(h.insertValues).toHaveLength(0);
+  });
+
   it("checks the name, the sections list, the type and the field keys", async () => {
     expect(await saveCardTemplate(web, { ...baseSave, name: "  " })).toEqual({
       error: "Template names are 1 to 80 characters.",
@@ -745,6 +785,16 @@ describe("deleteCardTemplate", () => {
     expect(h.refreshWorkspace).toHaveBeenLastCalledWith("ws-1", [
       "/ws-1/settings/card-templates",
     ]);
+  });
+
+  it("a template id that is not a string reads as a missing template, without a query", async () => {
+    for (const bad of [null, undefined, 7, {}, ["tpl-1"]]) {
+      expect(await deleteCardTemplate(web, bad as never)).toEqual({
+        error: "Template not found",
+      });
+    }
+    expect(h.fromTables).toHaveLength(0);
+    expect(h.deletes).toHaveLength(0);
   });
 
   it("a workspace the actor can't use reads as a missing template", async () => {

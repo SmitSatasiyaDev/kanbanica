@@ -124,20 +124,21 @@ For each card whose key is found, the receiver adds or updates links. This happe
 
 ### 3.2 Auto-status
 
-A card moves only when all of these hold: the binding's auto-status is on, the card is not archived, it is in a list and has a status, and the target status exists in the card's own list. Statuses are found by role (`docs/task-model.md`), never by name.
+A card moves only when all of these hold: the binding's auto-status is on, the card is not archived and is not in an archived list or project (a web edit is refused there too), it is in a list and has a status, and the target status exists in the card's own list. Statuses are found by role (`docs/task-model.md`), never by name.
 
 | Trigger | Moves to | Only from |
 |---|---|---|
 | A branch is created (`create`) | the first status with role `in_progress` | role `backlog`, `todo` or `on_hold`, or an OPEN status with no role |
 | A pull request is `opened`, `reopened` or `ready_for_review`, and is not a draft and not closed | the first status with role `in_review` | role `backlog`, `todo`, `on_hold`, `in_progress` or `blocked`, or an OPEN status with no role |
-| A pull request is merged (`closed` with `merged`) into the repository's default branch, and the card's key follows a closing keyword in the body | the first status with role `done`, else the first CLOSED status | any status that is not CLOSED and does not have the role `waiting_on_owner` |
+| A pull request is merged (`closed` with `merged`) into the repository's default branch, and the card's key follows a closing keyword in the body | the first status with role `done`, else the first CLOSED status whose role is not `cancelled` | any status that is not CLOSED and does not have the role `waiting_on_owner` |
 | `edited`, `converted_to_draft`, or closed without a merge | no move | |
 
 The move rules in more words:
 
 - A card never leaves a CLOSED status or `waiting_on_owner`.
 - An OPEN status with no role counts as "not started". An ACTIVE status with no role (a custom "QA") is never moved, except by a merge that finishes the card.
-- A merge never moves a card to a status with the role `cancelled`. A list whose only CLOSED status is Cancelled gets no move.
+- A merge never moves a card to a status with the role `cancelled`. With no `done` status it picks the first CLOSED status that is not Cancelled, even when a Cancelled one comes earlier on the board. A list whose only CLOSED status is Cancelled gets no move.
+- A card in an archived list or project keeps its status, gets no status notification, and still gets its links.
 - A merge into any branch other than the repository's default branch moves nothing, as GitHub itself closes issues only for the default branch.
 - The decision is made again under a row lock on the task, so a person who moved the card a moment earlier is not overridden, and two events for one card at once do not fight.
 - Applying the same event twice changes nothing the second time.
@@ -266,7 +267,7 @@ When a delivery is accepted and the card does not change:
 - The workspace has no card key prefix. Every event is ignored until one is set (Settings → General). The Integrations page warns about it.
 - The key is not in the branch name, title or body, or its number is not a card of this workspace (a trashed card is not found).
 - Auto-status is off for the repository ("Move cards automatically"). Links are still added.
-- The card is archived, has no list or no status, or its list has no status with the target role. Give a status the role (list status settings).
+- The card is archived or is in an archived list or project, has no list or no status, or its list has no status with the target role. Give a status the role (list status settings).
 - The card's current status doesn't allow the move (section 3.2): it is CLOSED, `waiting_on_owner`, or an unlabeled ACTIVE status.
 - The pull request is a draft, or was closed without a merge.
 - A merge moved nothing because the key doesn't follow a closing keyword in the body, the merge was not into the default branch, or the list's only CLOSED status has the role `cancelled`.

@@ -1471,6 +1471,7 @@ export async function applySystemStatusChange(input: {
   // The status is committed. A failure of the activity row or the
   // notifications must not fail the delivery: a redelivery would find the card
   // already moved and never write them, so the failure only costs the log line.
+  // The two are separate: a failed activity row does not skip the notification.
   try {
     await writeActivityLog(taskId, writer.userId, "status_changed", {
       from: moved.from.id,
@@ -1480,7 +1481,11 @@ export async function applySystemStatusChange(input: {
       ...writer.meta,
       ...input.extraMeta,
     });
+  } catch (error) {
+    logFollowUpFailure(error);
+  }
 
+  try {
     const watchers = await db
       .select({ userId: taskWatcher.userId })
       .from(taskWatcher)
@@ -1501,12 +1506,17 @@ export async function applySystemStatusChange(input: {
       });
     }
   } catch (error) {
-    console.error(
-      "[github] status change follow-up failed:",
-      error instanceof Error ? error.name : "unknown"
-    );
+    logFollowUpFailure(error);
   }
   return { changed: true };
+}
+
+// Names the error and nothing else: a message can carry a title or an id.
+function logFollowUpFailure(error: unknown): void {
+  console.error(
+    "[task-status] system status change follow-up failed:",
+    error instanceof Error ? error.name : "unknown"
+  );
 }
 
 // The name in a waiting_on_you title. Web actors and actors with an agent

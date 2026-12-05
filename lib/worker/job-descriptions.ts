@@ -36,7 +36,7 @@ export const JOB_DESCRIPTIONS: Record<string, string> = {
   [JOB_NAMES.AGENT_SESSION_SWEEP]:
     "Ends agent sessions that have been idle for 8+ hours (clearing their 'working now' state) and deletes sessions that never wrote anything 24 hours after they were last seen or ended. Sessions that wrote are kept. Also runs once on worker boot.",
   [JOB_NAMES.GIT_DELIVERY_PRUNE]:
-    "Deletes GitHub webhook delivery ids older than 8 days. Repeats inside that window are ignored; older events are ignored as stale.",
+    "Deletes GitHub webhook delivery ids older than 8 days. Repeats inside that window are ignored; older pull request events are ignored as stale.",
   "__pgboss__send-it":
     "Internal pg-boss queue. The scheduler uses it to deliver each cron tick into the target queue.",
 };

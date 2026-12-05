@@ -205,25 +205,38 @@ describe("applySystemStatusChange", () => {
     expect(h.createNotifications).not.toHaveBeenCalled();
   });
 
-  it("an activity log that fails after the commit is logged by name and does not fail the move", async () => {
-    h.selectQueue.push([taskRow()], [TODO, REVIEW], []);
+  it("an activity log that fails after the commit is logged by name, does not fail the move and does not skip the notification", async () => {
+    h.selectQueue.push([taskRow()], [TODO, REVIEW], [{ userId: "w1" }]);
     h.writeActivityLog.mockRejectedValueOnce(new RangeError("secret detail"));
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect(await run()).toEqual({ changed: true });
     expect(h.updates).toHaveLength(1);
+    expect(h.createNotifications).toHaveBeenCalledTimes(1);
     const logged = spy.mock.calls.flat().join(" ");
+    expect(logged).toContain(
+      "[task-status] system status change follow-up failed:"
+    );
     expect(logged).toContain("RangeError");
     expect(logged).not.toContain("secret detail");
+    expect(logged).not.toContain("[github]");
     spy.mockRestore();
   });
 
-  it("a notification that throws after the commit does not fail the move", async () => {
+  it("a notification that throws after the commit is logged by name and does not fail the move", async () => {
     h.selectQueue.push([taskRow()], [TODO, REVIEW], [{ userId: "u1" }]);
     h.createNotifications.mockImplementationOnce(() => {
       throw new TypeError("notify down");
     });
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect(await run()).toEqual({ changed: true });
+    // The activity row was written before the notification threw.
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    const logged = spy.mock.calls.flat().join(" ");
+    expect(logged).toContain(
+      "[task-status] system status change follow-up failed:"
+    );
+    expect(logged).toContain("TypeError");
+    expect(logged).not.toContain("notify down");
     spy.mockRestore();
   });
 

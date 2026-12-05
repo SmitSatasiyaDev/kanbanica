@@ -1,8 +1,6 @@
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { CardTemplatesSettings } from "@/components/workspace/card-templates-settings";
 import { PRODUCT_NAME } from "@/config/platform";
-import { auth } from "@/lib/auth";
 import { requireWorkspaceAdminPage } from "@/lib/page-guards";
 import { webActor } from "@/lib/services/actor";
 import { listCardTemplates } from "@/lib/services/card-template-service";
@@ -18,12 +16,7 @@ export default async function CardTemplatesSettingsPage({
   params,
 }: CardTemplatesSettingsPageProps) {
   const { workspaceId } = await params;
-  await requireWorkspaceAdminPage(workspaceId);
-
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
+  const { session } = await requireWorkspaceAdminPage(workspaceId);
 
   // Workspace templates can require workspace-wide custom fields only.
   const [result, fields] = await Promise.all([

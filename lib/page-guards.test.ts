@@ -30,8 +30,10 @@ const getSession = auth.api.getSession as unknown as ReturnType<typeof vi.fn>;
 
 const mcpEnabled = isMcpEnabled as unknown as ReturnType<typeof vi.fn>;
 
+const SESSION = { user: { id: "user-1" } };
+
 function signedIn() {
-  getSession.mockResolvedValue({ user: { id: "user-1" } });
+  getSession.mockResolvedValue(SESSION);
 }
 
 beforeEach(() => {
@@ -71,7 +73,16 @@ describe("requireWorkspaceAdminPage", () => {
     await expect(requireWorkspaceAdminPage("ws-1")).resolves.toEqual({
       userId: "user-1",
       role: "ADMIN",
+      session: SESSION,
     });
+  });
+
+  it("requireWorkspaceAdminPage: reads the session once and hands it back", async () => {
+    signedIn();
+    authz.memberships = { "ws-1": "OWNER" };
+    const result = await requireWorkspaceAdminPage("ws-1");
+    expect(result.session).toBe(SESSION);
+    expect(getSession).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -158,18 +169,29 @@ describe("requireSpaceSettingsPage", () => {
     signedIn();
     authz.memberships = { "ws-1": "MEMBER" };
     authz.perms = { "ws-1/space-A": "full_access" };
-    await expect(
-      requireSpaceSettingsPage("ws-1", "space-A")
-    ).resolves.toEqual({ userId: "user-1" });
+    await expect(requireSpaceSettingsPage("ws-1", "space-A")).resolves.toEqual({
+      userId: "user-1",
+      session: SESSION,
+    });
   });
 
   it("requireSpaceSettingsPage: OWNER of the space's workspace passes", async () => {
     signedIn();
     authz.memberships = { "ws-1": "OWNER" };
     authz.spaces = { "space-A": "ws-1" };
-    await expect(
-      requireSpaceSettingsPage("ws-1", "space-A")
-    ).resolves.toEqual({ userId: "user-1" });
+    await expect(requireSpaceSettingsPage("ws-1", "space-A")).resolves.toEqual({
+      userId: "user-1",
+      session: SESSION,
+    });
+  });
+
+  it("requireSpaceSettingsPage: reads the session once and hands it back", async () => {
+    signedIn();
+    authz.memberships = { "ws-1": "OWNER" };
+    authz.spaces = { "space-A": "ws-1" };
+    const result = await requireSpaceSettingsPage("ws-1", "space-A");
+    expect(result.session).toBe(SESSION);
+    expect(getSession).toHaveBeenCalledTimes(1);
   });
 });
 

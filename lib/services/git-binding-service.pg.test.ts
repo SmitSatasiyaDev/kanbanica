@@ -1,4 +1,4 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 // The binding cap, the delivery claims and the secret rotation are decided by
@@ -58,7 +58,12 @@ async function backdate(bindingId: string, deliveryId: string, ms: number) {
   await db
     .update(gitWebhookDelivery)
     .set({ receivedAt: new Date(Date.now() - ms) })
-    .where(eq(gitWebhookDelivery.deliveryId, deliveryId));
+    .where(
+      and(
+        eq(gitWebhookDelivery.deliveryId, deliveryId),
+        eq(gitWebhookDelivery.repoLinkId, bindingId)
+      )
+    );
   return bindingId;
 }
 

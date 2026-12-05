@@ -1,10 +1,8 @@
 import { eq } from "drizzle-orm";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { GithubIntegrationSettings } from "@/components/workspace/github-integration-settings";
 import { PRODUCT_NAME } from "@/config/platform";
 import { workspace } from "@/db/schema";
-import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { isGithubWebhooksEnabled } from "@/lib/integration-settings";
 import { requireWorkspaceAdminPage } from "@/lib/page-guards";
@@ -21,7 +19,7 @@ export default async function IntegrationsSettingsPage({
   params,
 }: IntegrationsSettingsPageProps) {
   const { workspaceId } = await params;
-  await requireWorkspaceAdminPage(workspaceId);
+  const { session } = await requireWorkspaceAdminPage(workspaceId);
 
   // The page is hidden, not forbidden, while the platform switch is off.
   if (!(await isGithubWebhooksEnabled())) {
@@ -29,11 +27,6 @@ export default async function IntegrationsSettingsPage({
   }
 
   // The service, not the server action: an action is for client calls.
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
-
   const [result, [ws]] = await Promise.all([
     listRepoBindings(webActor(session), workspaceId),
     db

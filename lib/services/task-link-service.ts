@@ -903,6 +903,13 @@ export async function addExternalLink(
 // external links gets no new one (`skipped`), not an error. The activity row
 // names the writer and its delivery; the caller refreshes the workspace once
 // per changed task.
+//
+// `stateKept`: a merged or closed pull request keeps its state against a late
+// open or draft event (see `keepTerminalState`), and the result says so, so the
+// caller can treat the whole event as a no-op on this card.
+//
+// A null title or null state is "nothing to say", not "clear it": it never
+// removes a title a person gave the link or a state already stored.
 export async function upsertExternalLinkRow(
   input: {
     taskId: string;

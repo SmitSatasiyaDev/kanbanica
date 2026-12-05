@@ -118,6 +118,8 @@ const card = (over: Record<string, unknown> = {}) => ({
   spaceId: "sp-1",
   statusId: "s-todo",
   isArchived: false,
+  listArchived: false,
+  spaceArchived: false,
   statusType: "OPEN",
   statusRole: "todo",
   ...over,
@@ -314,7 +316,11 @@ describe("pull request links", () => {
     expect(
       linkCalls().find(([i]) => i.kind === "pull_request")?.[0].state
     ).toBe("merged");
-    expect(h.doneStatus).toHaveBeenCalledWith(expect.anything(), "l1");
+    // A merge never files a card as cancelled, so the pick leaves cancelled out
+    // and a later plain CLOSED status can be the target.
+    expect(h.doneStatus).toHaveBeenCalledWith(expect.anything(), "l1", {
+      excludeCancelled: true,
+    });
     expect(moveCalls()).toHaveLength(1);
     expect(moveCalls()[0][0]).toMatchObject({ statusId: "s-done" });
   });
@@ -605,6 +611,39 @@ describe("moves by status role", () => {
     expect(moveCalls()).toHaveLength(0);
   });
 
+  it.each([
+    ["list", { listArchived: true }],
+    ["project", { spaceArchived: true }],
+  ])(
+    "a card in an archived %s is linked, not moved or notified",
+    async (_place, flags) => {
+      h.selectQueue.push([card(flags)]);
+      const res = await applyGithubEvent(binding(), pr(), "d-1");
+      expect(linkCalls().length).toBeGreaterThan(0);
+      expect(res).toEqual({ changedTaskIds: ["t3"] });
+      expect(h.statusIdByRole).not.toHaveBeenCalled();
+      expect(moveCalls()).toHaveLength(0);
+    }
+  );
+
+  it("a merge in an archived project links the pull request and moves nothing", async () => {
+    h.selectQueue.push([
+      card({
+        statusType: "ACTIVE",
+        statusRole: "in_review",
+        spaceArchived: true,
+      }),
+    ]);
+    await applyGithubEvent(
+      binding(),
+      pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
+      "d-1"
+    );
+    expect(linkCalls().length).toBeGreaterThan(0);
+    expect(h.doneStatus).not.toHaveBeenCalled();
+    expect(moveCalls()).toHaveLength(0);
+  });
+
   it("a task with no list or no status is linked, not moved", async () => {
     h.selectQueue.push([card({ listId: null })]);
     await applyGithubEvent(binding(), pr(), "d-1");
@@ -640,7 +679,8 @@ describe("moves by status role", () => {
     h.selectQueue.push([
       card({ statusType: "ACTIVE", statusRole: "in_review" }),
     ]);
-    h.doneStatus.mockResolvedValue({ id: "s-cancelled", role: "cancelled" });
+    // The pick leaves cancelled out, so such a list answers null.
+    h.doneStatus.mockResolvedValue(null);
     await applyGithubEvent(
       binding(),
       pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),

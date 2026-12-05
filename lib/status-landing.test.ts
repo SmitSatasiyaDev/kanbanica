@@ -163,6 +163,32 @@ describe("doneStatus", () => {
     const { database } = fakeDb([]);
     expect(await doneStatus(database, "list-1")).toBeNull();
   });
+
+  it("by default the CLOSED fallback may be a cancelled status", async () => {
+    const { database, calls } = fakeDb([]);
+    await doneStatus(database, "list-1");
+    expect(render(calls.where.mock.calls[0][0]).sql).not.toContain("cancelled");
+  });
+
+  it("with excludeCancelled, a cancelled status is not a candidate; one without a role still is", async () => {
+    const { database, calls } = fakeDb([
+      { id: "st-z", name: "Shipped", role: null },
+    ]);
+
+    expect(
+      await doneStatus(database, "list-1", { excludeCancelled: true })
+    ).toEqual({ id: "st-z", name: "Shipped", role: null });
+
+    const where = render(calls.where.mock.calls[0][0]);
+    expect(where.sql).toContain(
+      `("list_status"."role" is null or "list_status"."role" <> $`
+    );
+    expect(where.params).toEqual(["list-1", "CLOSED", "cancelled"]);
+    // The done role still wins the order.
+    expect(renderedOrder(calls)[0]).toBe(
+      `case when "list_status"."role" = 'done' then 0 else 1 end`
+    );
+  });
 });
 
 describe("statusIdByRole", () => {
