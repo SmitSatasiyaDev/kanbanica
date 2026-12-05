@@ -1,0 +1,783 @@
+# Review package: e4955e0..b30d08d
+
+## Commits
+b30d08d fix(tasks): task 3 review round 1
+
+## Files changed
+ .../sdd/2026-12-05-pm-features/task-3-report.md    | 12 +++
+ lib/external-ref.ts                                | 21 +++++
+ lib/services/task-service-write.test.ts            | 61 ++++++++++++++
+ lib/services/task-service.ts                       | 91 +++++++++-----------
+ lib/trash.test.ts                                  | 98 +++++++++++++++++++++-
+ lib/trash.ts                                       | 21 +++++
+ 6 files changed, 247 insertions(+), 57 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features/task-3-report.md b/.superpowers/sdd/2026-12-05-pm-features/task-3-report.md
+index def3936..5cf2cbc 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features/task-3-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features/task-3-report.md
+@@ -86,10 +86,22 @@ export function isExternalRefConflict(error: unknown): boolean;
+ 
+ ## Concerns for the lead
+ 
+ - Deviation 4: the select order of `bulkMoveTasks` for several tasks. If a later task adds a queue-fed test for it, feed it in the new order (all task rows, the clash select if any ref, status names, then the move, sprints, recipients).
+ - `createTask` with a ref held by a subtask returns the subtask as the "existing task" (Deviation 8). Task 6 may want `create_task` to refuse a holder with a `parentTaskId`; say so if you want that in the service instead.
+ - Biome `noAwaitInLoops` on the new `bulkMoveTasks` loops (advisory).
+ 
+ ## Worth remembering (project map)
+ 
+ No project map file exists in the worktree (`.claude/memory/reference-project-map.md`: the folder `.claude/memory` is missing), so there is no line to edit. Suggested map line: "External ref rules live in `lib/services/task-service.ts` (`findTaskIdByRef`, `findRefClash`, `isExternalRefConflict`); every path that changes `task.list_id` (`moveTask`, `bulkMoveTasks`, `bulkUpdateStatus` in `app/actions/task.ts`) and `restoreTasks` in `lib/trash.ts` must keep a ref unique per list."
++
++## Fix round 1
++
++`feat/pm-card-model` (e4955e0) was merged into `wt-pm-task3` first (fast-forward).
++
++1. **A ref held by a subtask is refused on `create_task`** (lead ruling; replaces Deviation 8). `heldRefResult(held, expectedParentId: string | null)` and `refRaceResult(listId, ref, expectedParentId)` now take a required, nullable parent. `createTask` passes `null` at all three sites (pre-check, in-transaction sentinel, 23505 race), so any holder with a parent returns `EXTERNAL_REF_TAKEN_ERROR` and nothing is created or self-assigned. `createSubtask` passes `parentTaskId` as before. Tests (`lib/services/task-service-write.test.ts`, "a ref held by a subtask is a clash, not a repeat"): found before the transaction, found inside the transaction (rolls back the reserved task number), found after a unique violation. Turning the parent check off makes these three fail (and the createSubtask ones for another parent's subtask or a top-level holder).
++2. **`updateTask` deletes unreferenced inline description files after the update succeeds.** The description block only collects them (`unreferencedInline`); the storage delete and the attachment rows delete run after the `db.update` try/catch. A refused update (23505 race) deletes nothing. Test: "no file is deleted when the update is refused...".
++3. **`restoreTasks` never fails on a ref.** I picked savepoint plus one retry (simpler than a CASE / NOT EXISTS in the UPDATE, which would also need the smaller-id rule between tasks restored together, the subtasks, and returning the cleared refs). `restoreTasks` runs the clearing CTE and the restore in a savepoint (`tx.transaction`); on a unique violation on `task_list_external_ref_unique` (`isExternalRefConflict`) the savepoint is undone and it runs once more, so the clearing step sees the task that took the ref. A second conflict, or any other error, is thrown. `isExternalRefConflict` moved to the pure `lib/external-ref.ts` (re-exported from `task-service.ts`) so `lib/trash.ts` does not import the task service. Tests (`lib/trash.test.ts`): retry clears the new holder's ref and returns it; a drizzle-wrapped (`cause`) error is recognized; only one retry; other errors and other unique constraints are not retried.
++
++Deviation 8 and the matching concern are closed by item 1.
++
++Checks (Docker, `kanbanica-test-agent-acd90fe1405cae4c6`): `pnpm exec tsc --noEmit` clean; `pnpm lint:tokens` clean; `pnpm test`: 187 files, 3127 tests passed. Biome format clean on `lib/trash.ts`, `lib/trash.test.ts`, `lib/external-ref.ts`; other Biome findings on `task-service.ts` and its test are the pre-existing, advisory ones.
+diff --git a/lib/external-ref.ts b/lib/external-ref.ts
+index db235f2..0ff98b9 100644
+--- a/lib/external-ref.ts
++++ b/lib/external-ref.ts
+@@ -2,20 +2,41 @@
+ // tasks not in the Trash. Pure and client-safe: no database import.
+ export const EXTERNAL_REF_MAX_LENGTH = 200;
+ 
+ export const EXTERNAL_REF_INVALID_ERROR =
+   "externalRef must be 1 to 200 characters, with no line breaks or control characters.";
+ export const EXTERNAL_REF_TAKEN_ERROR =
+   "Another task in this list already uses that external ref.";
+ export const EXTERNAL_REF_NEEDS_LIST_ERROR =
+   "externalRef needs a task that is in a list.";
+ 
++const REF_UNIQUE_CONSTRAINT = "task_list_external_ref_unique";
++
++// A Postgres unique violation on the ref index. Drizzle wraps driver errors
++// and keeps the original in `cause`.
++export function isExternalRefConflict(error: unknown): boolean {
++  let current: unknown = error;
++  for (let depth = 0; current && depth < 3; depth += 1) {
++    const e = current as {
++      code?: unknown;
++      constraint?: unknown;
++      constraint_name?: unknown;
++      cause?: unknown;
++    };
++    if (e.code === "23505") {
++      return (e.constraint ?? e.constraint_name) === REF_UNIQUE_CONSTRAINT;
++    }
++    current = e.cause;
++  }
++  return false;
++}
++
+ // The ref trimmed, or null when it is empty after trimming, longer than 200
+ // characters (counted as code points, as Postgres counts them) or holds a
+ // character below U+0020 or U+007F. The case is kept: refs match exactly.
+ export function normalizeExternalRef(raw: string): string | null {
+   const ref = raw.trim();
+   if (ref.length === 0) {
+     return null;
+   }
+   let length = 0;
+   for (const char of ref) {
+diff --git a/lib/services/task-service-write.test.ts b/lib/services/task-service-write.test.ts
+index c58e6a4..bd9b562 100644
+--- a/lib/services/task-service-write.test.ts
++++ b/lib/services/task-service-write.test.ts
+@@ -1540,20 +1540,52 @@ describe("createTask with a type and an external ref", () => {
+     // Both lookups miss; the insert loses the race; the re-lookup finds it.
+     arrange([], [], [heldBy({ id: "t-won" })]);
+     tx.insert.mockImplementationOnce((() => ({
+       values: () => Promise.reject(refConflict()),
+     })) as never);
+     const res = await createTask(actor(), { ...withList, externalRef: "R-1" });
+     expect(res).toEqual({ taskId: "t-won", created: false });
+     expectNothingSent();
+   });
+ 
++  describe("a ref held by a subtask is a clash, not a repeat", () => {
++    const subtask = heldBy({ id: "t-sub", parentTaskId: "p9" });
++
++    it("found before the transaction", async () => {
++      arrange([subtask]);
++      const res = await createTask(actor(), { ...withList, externalRef: "R" });
++      expect(res).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
++      expect(h.requireTaskCapacity).not.toHaveBeenCalled();
++      expectNothingSent();
++    });
++
++    it("found inside the transaction, which rolls back", async () => {
++      arrange([], [subtask]);
++      const seen = watchRollback();
++      const res = await createTask(actor(), { ...withList, externalRef: "R" });
++      expect(res).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
++      expect(seen.rolledBack).toBe(true);
++      expect(h.txInserts).toHaveLength(0);
++      expectNothingSent();
++    });
++
++    it("found after a unique violation", async () => {
++      arrange([], [], [subtask]);
++      tx.insert.mockImplementationOnce((() => ({
++        values: () => Promise.reject(refConflict()),
++      })) as never);
++      const res = await createTask(actor(), { ...withList, externalRef: "R" });
++      expect(res).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
++      expectNothingSent();
++    });
++  });
++
+   it("any other database error on the insert is not swallowed", async () => {
+     arrange([], []);
+     tx.insert.mockImplementationOnce((() => ({
+       values: () => Promise.reject(new Error("boom")),
+     })) as never);
+     await expect(
+       createTask(actor(), { ...withList, externalRef: "R-1" })
+     ).rejects.toThrow("boom");
+   });
+ 
+@@ -1886,20 +1918,49 @@ describe("updateTask with a type and an external ref", () => {
+     h.selectQueue.push(existing(), []);
+     vi.mocked(db.update).mockImplementationOnce((() => ({
+       set: () => ({ where: () => Promise.reject(refConflict()) }),
+     })) as never);
+     expect(await updateTask(actor(), "t1", { externalRef: "RACE" })).toEqual({
+       error: EXTERNAL_REF_TAKEN_ERROR,
+     });
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
+ 
++  it("no file is deleted when the update is refused, and they go once it succeeds", async () => {
++    const kept = {
++      type: "doc",
++      content: [
++        { type: "noteImage", attrs: { attachmentId: "kept", fileKey: "k" } },
++      ],
++    };
++    const gone = [{ id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" }];
++
++    // A ref race refuses the update: the unreferenced image stays.
++    h.selectQueue.push(existing(), [], gone);
++    vi.mocked(db.update).mockImplementationOnce((() => ({
++      set: () => ({ where: () => Promise.reject(refConflict()) }),
++    })) as never);
++    expect(
++      await updateTask(actor(), "t1", { description: kept, externalRef: "RACE" })
++    ).toEqual({ error: EXTERNAL_REF_TAKEN_ERROR });
++    expect(h.storageDelete).not.toHaveBeenCalled();
++    expect(db.delete).not.toHaveBeenCalled();
++
++    // The same save without a race deletes the file and its row.
++    h.selectQueue.push(existing(), [], gone);
++    await updateTask(actor(), "t1", { description: kept, externalRef: "OK" });
++    expect(h.storageDelete).toHaveBeenCalledWith(
++      "attachments/ws-1/t1/gone/a.png"
++    );
++    expect(db.delete).toHaveBeenCalledTimes(1);
++  });
++
+   it("updateTask makes no ref lookup when externalRef is absent", async () => {
+     h.selectQueue.push(existing());
+     await updateTask(web(), "t1", { title: "New" });
+     // Only the existing-row select, as before.
+     expect(db.select).toHaveBeenCalledTimes(1);
+   });
+ 
+   it("an unchanged ref makes no lookup and no event", async () => {
+     h.selectQueue.push(existing());
+     await updateTask(actor(), "t1", { externalRef: "OLD-1", type: "task" });
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index a2ded21..aeb9199 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -35,20 +35,21 @@ import {
+   workspaceMember,
+ } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { DELETED_AGENT_LABEL } from "@/lib/author";
+ import { db } from "@/lib/db";
+ import { isOptionalDay } from "@/lib/due-date";
+ import {
+   EXTERNAL_REF_INVALID_ERROR,
+   EXTERNAL_REF_NEEDS_LIST_ERROR,
+   EXTERNAL_REF_TAKEN_ERROR,
++  isExternalRefConflict,
+   normalizeExternalRef,
+ } from "@/lib/external-ref";
+ import {
+   extractInlineAttachmentIds,
+   extractMentionIds,
+   toTiptapDoc,
+ } from "@/lib/notes";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import {
+   canAccessSpace,
+@@ -1420,22 +1421,20 @@ export async function assigneeAndWatcherIds(taskId: string): Promise<string[]> {
+     db
+       .select({ userId: taskWatcher.userId })
+       .from(taskWatcher)
+       .where(eq(taskWatcher.taskId, taskId)),
+   ]);
+   return [...new Set([...a, ...w].map((r) => r.userId))];
+ }
+ 
+ // ─── External refs ────────────────────────────────────────────────────────────
+ 
+-const REF_UNIQUE_CONSTRAINT = "task_list_external_ref_unique";
+-
+ type RefHolder = {
+   id: string;
+   isArchived: boolean;
+   parentTaskId: string | null;
+ };
+ 
+ // The live task of a list that holds `ref`. The match is exact and case
+ // sensitive. A task in the Trash gives its ref back; an archived one keeps it.
+ export async function findTaskIdByRef(
+   database: Pick<typeof db, "select">,
+@@ -1476,77 +1475,58 @@ export async function findRefClash(
+         eq(task.listId, listId),
+         inArray(task.externalRef, refs),
+         excludeIds.length > 0 ? notInArray(task.id, excludeIds) : undefined,
+         notDeleted()
+       )
+     )
+     .limit(1);
+   return row ?? null;
+ }
+ 
+-// A Postgres unique violation on the ref index. Drizzle wraps driver errors
+-// and keeps the original in `cause`.
+-export function isExternalRefConflict(error: unknown): boolean {
+-  let current: unknown = error;
+-  for (let depth = 0; current && depth < 3; depth += 1) {
+-    const e = current as {
+-      code?: unknown;
+-      constraint?: unknown;
+-      constraint_name?: unknown;
+-      cause?: unknown;
+-    };
+-    if (e.code === "23505") {
+-      return (e.constraint ?? e.constraint_name) === REF_UNIQUE_CONSTRAINT;
+-    }
+-    current = e.cause;
+-  }
+-  return false;
+-}
++export { isExternalRefConflict };
+ 
+ // The gate's refusal (the task limit is reached).
+ type CapacityRefusal = Extract<
+   Awaited<ReturnType<typeof requireTaskCapacity>>,
+   { error: string }
+ >;
+ 
+ // Thrown inside a create transaction when the ref turns out to be held
+ // already. The throw rolls the transaction back, so the task number the gate
+ // reserved is not burned and nothing is written.
+ class RefShortCircuit extends Error {
+   readonly result: CreateResult;
+   constructor(result: CreateResult) {
+     super("external ref already in use");
+     this.result = result;
+   }
+ }
+ 
+ // What a create call answers when a live task already holds its ref: that
+-// task, with `created: false`. A subtask create only accepts a holder that is
+-// a subtask of the same parent; any other holder is a real clash.
++// task, with `created: false`. The holder must have the parent the caller is
++// creating under: `null` for a top-level task (a holder that is a subtask is a
++// real clash), the parent's id for a subtask.
+ function heldRefResult(
+   held: RefHolder,
+-  expectedParentId?: string
++  expectedParentId: string | null
+ ): CreateResult {
+-  if (
+-    expectedParentId !== undefined &&
+-    held.parentTaskId !== expectedParentId
+-  ) {
++  if (held.parentTaskId !== expectedParentId) {
+     return { error: EXTERNAL_REF_TAKEN_ERROR };
+   }
+   return { taskId: held.id, created: false };
+ }
+ 
+ // After a unique violation on the ref index: the task that won the race.
+ async function refRaceResult(
+   listId: string,
+   ref: string,
+-  expectedParentId?: string
++  expectedParentId: string | null
+ ): Promise<CreateResult> {
+   const held = await findTaskIdByRef(db, listId, ref);
+   return held
+     ? heldRefResult(held, expectedParentId)
+     : { error: EXTERNAL_REF_TAKEN_ERROR };
+ }
+ 
+ function typeError(type: unknown): string | null {
+   return type === undefined || isTaskType(type) ? null : INVALID_TYPE_ERROR;
+ }
+@@ -1809,21 +1789,21 @@ export async function createTask(
+       if (!landing) {
+         return { error: "List has no statuses" };
+       }
+       statusId = landing;
+     }
+ 
+     // A repeat of an earlier create: answer with that task, write nothing.
+     if (externalRef) {
+       const held = await findTaskIdByRef(db, effectiveListId, externalRef);
+       if (held) {
+-        return heldRefResult(held);
++        return heldRefResult(held, null);
+       }
+     }
+   }
+ 
+   const assigneeIds = [...new Set(data.assigneeIds ?? [])];
+   const tagIds = [...new Set(data.tagIds ?? [])];
+   const bad = await checkAssignees(workspaceId, spaceId, assigneeIds);
+   if (bad) {
+     return bad;
+   }
+@@ -1848,21 +1828,21 @@ export async function createTask(
+       // Workspace task-limit gate + seq reservation (locks the workspace row).
+       const capacity = await requireTaskCapacity(tx, workspaceId, 1);
+       if ("error" in capacity) {
+         return capacity;
+       }
+       // The gate's lock serializes creates per workspace, so this second look
+       // closes the race with a create that committed since the first one.
+       if (externalRef && effectiveListId) {
+         const held = await findTaskIdByRef(tx, effectiveListId, externalRef);
+         if (held) {
+-          throw new RefShortCircuit(heldRefResult(held));
++          throw new RefShortCircuit(heldRefResult(held, null));
+         }
+       }
+       const taskSeq = capacity.seqBase + 1;
+ 
+       await tx.insert(task).values({
+         id: taskId,
+         seqNumber: taskSeq,
+         workspaceId,
+         spaceId,
+         listId: effectiveListId,
+@@ -1901,21 +1881,21 @@ export async function createTask(
+           .values(tagIds.map((tagId) => ({ taskId, tagId })))
+           .onConflictDoNothing();
+       }
+       return null;
+     });
+   } catch (error) {
+     if (error instanceof RefShortCircuit) {
+       return error.result;
+     }
+     if (externalRef && effectiveListId && isExternalRefConflict(error)) {
+-      return await refRaceResult(effectiveListId, externalRef);
++      return await refRaceResult(effectiveListId, externalRef, null);
+     }
+     throw error;
+   }
+   if (created) {
+     return created;
+   }
+ 
+   await writeActivityLog(
+     taskId,
+     actor.userId,
+@@ -2374,20 +2354,21 @@ export async function updateTask(
+     if (!existing.listId) {
+       return { error: EXTERNAL_REF_NEEDS_LIST_ERROR };
+     }
+     if (await findRefClash(db, existing.listId, [newRef], [taskId])) {
+       return { error: EXTERNAL_REF_TAKEN_ERROR };
+     }
+   }
+ 
+   const updates: Partial<typeof task.$inferInsert> = { updatedAt: new Date() };
+   const logs: Array<() => Promise<void>> = [];
++  let unreferencedInline: { id: string; fileUrl: string }[] = [];
+ 
+   if (data.title !== undefined && data.title.trim() !== existing.title) {
+     updates.title = data.title.trim();
+     logs.push(() =>
+       writeActivityLog(
+         taskId,
+         actor.userId,
+         "title_changed",
+         withActorSource(actor, { from: existing.title, to: updates.title })
+       )
+@@ -2459,57 +2440,41 @@ export async function updateTask(
+       actor.source === "web"
+         ? writeActivityLog(taskId, actor.userId, "description_updated")
+         : writeActivityLog(
+             taskId,
+             actor.userId,
+             "description_updated",
+             withActorSource(actor, {})
+           )
+     );
+ 
+-    // Delete the storage object + row for any inline image removed from the
+-    // description (isInline + no commentId; mirrors editComment). Only runs
+-    // once the new description actually parses: treating an unparseable JSON
+-    // string as "no images kept" previously wiped every image on save.
++    // Find the inline images the new description no longer links
++    // (isInline + no commentId; mirrors editComment). Only runs once the new
++    // description actually parses: treating an unparseable JSON string as "no
++    // images kept" previously wiped every image on save. They are deleted
++    // after the update below, so a refused update leaves every file in place.
+     const newDescDoc = toTiptapDoc(data.description);
+     if (newDescDoc !== null && newDescDoc !== undefined) {
+       const keptIds = extractInlineAttachmentIds(newDescDoc);
+-      const removed = await db
++      unreferencedInline = await db
+         .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
+         .from(taskAttachment)
+         .where(
+           and(
+             eq(taskAttachment.taskId, taskId),
+             eq(taskAttachment.isInline, true),
+             isNull(taskAttachment.commentId),
+             ...(keptIds.length > 0
+               ? [notInArray(taskAttachment.id, keptIds)]
+               : [])
+           )
+         );
+-      if (removed.length > 0) {
+-        await Promise.all(
+-          removed.map(async (a) => {
+-            try {
+-              await storage.delete(a.fileUrl);
+-            } catch {
+-              // Best-effort: a missing storage file must not block the update.
+-            }
+-          })
+-        );
+-        await db.delete(taskAttachment).where(
+-          inArray(
+-            taskAttachment.id,
+-            removed.map((a) => a.id)
+-          )
+-        );
+-      }
+     }
+   }
+ 
+   if (data.dueDateStart !== undefined) {
+     updates.dueDateStart = data.dueDateStart;
+   }
+   if (data.dueDateEnd !== undefined) {
+     updates.dueDateEnd = data.dueDateEnd;
+   }
+   if (data.timeEstimate !== undefined) {
+@@ -2521,20 +2486,40 @@ export async function updateTask(
+       await db.update(task).set(updates).where(eq(task.id, taskId));
+     } catch (error) {
+       // Another task took the ref between the look-up and this write.
+       if (refChanged && isExternalRefConflict(error)) {
+         return { error: EXTERNAL_REF_TAKEN_ERROR };
+       }
+       throw error;
+     }
+   }
+ 
++  // The update went through: now delete the storage object + row of each
++  // inline image the new description dropped.
++  if (unreferencedInline.length > 0) {
++    await Promise.all(
++      unreferencedInline.map(async (a) => {
++        try {
++          await storage.delete(a.fileUrl);
++        } catch {
++          // Best-effort: a missing storage file must not block the update.
++        }
++      })
++    );
++    await db.delete(taskAttachment).where(
++      inArray(
++        taskAttachment.id,
++        unreferencedInline.map((a) => a.id)
++      )
++    );
++  }
++
+   await Promise.all(logs.map((fn) => fn()));
+ 
+   const actorName = actorDisplayName(actor);
+ 
+   // Only when the due day actually changed (null-safe), so re-saving the same
+   // date sends nothing.
+   const dueDateEndChanged =
+     data.dueDateEnd !== undefined &&
+     (data.dueDateEnd ?? null) !== (existing.dueDateEnd ?? null);
+   if (dueDateEndChanged) {
+diff --git a/lib/trash.test.ts b/lib/trash.test.ts
+index a9e8460..c1fcba2 100644
+--- a/lib/trash.test.ts
++++ b/lib/trash.test.ts
+@@ -122,41 +122,61 @@ describe("softDeleteTasks", () => {
+ });
+ 
+ // ─── Restore ─────────────────────────────────────────────────────────────────
+ 
+ const dialect = new PgDialect();
+ const render = (q: unknown) =>
+   dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+ 
+ // A scripted transaction for restoreTasks: `execute` is the ref-clearing
+ // statement (it answers `cleared`), `update` is the restore itself.
++// `transaction` is the savepoint: it runs the callback on the same scripted tx
++// and records how many savepoints were opened. `attempts` scripts each attempt
++// (the nth call of `execute`); an attempt with `failWith` makes the restore
++// update throw, as a unique violation on the ref index would.
+ function restoreTx(script: {
++  attempts?: {
++    cleared?: { id: string; ref: string }[];
++    failWith?: unknown;
++  }[];
+   cleared?: { id: string; ref: string }[];
+   restored?: string[];
+ }) {
+   const calls: string[] = [];
+   const executed: unknown[] = [];
++  let attempt = -1;
+   const tx = {
++    transaction: (fn: (sp: unknown) => unknown) => {
++      calls.push("savepoint");
++      return Promise.resolve().then(() => fn(tx));
++    },
+     execute: (query: unknown) => {
+       calls.push("execute");
+       executed.push(query);
+-      return Promise.resolve(script.cleared ?? []);
++      attempt += 1;
++      const scripted = script.attempts?.[attempt];
++      return Promise.resolve(scripted?.cleared ?? script.cleared ?? []);
+     },
+     update: (table: unknown) => {
+       expect(table).toBe(task);
+       return {
+         set: () => ({
+           where: () => {
+             calls.push("update");
++            const failWith = script.attempts?.[attempt]?.failWith;
+             return {
+               returning: () =>
+-                Promise.resolve((script.restored ?? []).map((id) => ({ id }))),
++                failWith === undefined
++                  ? Promise.resolve(
++                      (script.restored ?? []).map((id) => ({ id }))
++                    )
++                  : Promise.reject(failWith),
+               // biome-ignore lint/suspicious/noThenProperty: thenable for awaiting without returning()
+               then: (ok: (v: unknown) => unknown) =>
+                 Promise.resolve(undefined).then(ok),
+             };
+           },
+         }),
+       };
+     },
+   };
+   return { tx, calls, executed };
+@@ -169,21 +189,21 @@ describe("restoreTasks", () => {
+       restored: ["t1", "t2"],
+     });
+ 
+     const res = await restoreTasks(tx as never, ["t1", "t2"]);
+ 
+     expect(res).toEqual({
+       restored: ["t1", "t2"],
+       clearedRefs: [{ id: "t1", ref: "R-1" }],
+     });
+     // The ref is cleared first, while the rows are still in the Trash.
+-    expect(calls).toEqual(["execute", "update", "update"]);
++    expect(calls).toEqual(["savepoint", "execute", "update", "update"]);
+     const q = render(executed[0]);
+     // A live task holding the same ref in the same list is a clash.
+     expect(q.sql).toContain("o.list_id = t.list_id");
+     expect(q.sql).toContain("o.external_ref = t.external_ref");
+     expect(q.sql).toContain("o.deleted_at IS NULL");
+     expect(q.sql).toContain("SET external_ref = NULL");
+     expect(q.sql).toContain("RETURNING clash.id, clash.ref");
+     // The ids are bound as separate parameters, never as one array.
+     expect(q.params).toEqual(["t1", "t2", "t1", "t2", "t1", "t2", "t1", "t2"]);
+   });
+@@ -226,21 +246,91 @@ describe("restoreTasks", () => {
+     });
+     expect(calls).toEqual([]);
+   });
+ 
+   it("does not touch subtasks when nothing was restored", async () => {
+     const { tx, calls } = restoreTx({ restored: [] });
+     expect(await restoreTasks(tx as never, ["gone"])).toEqual({
+       restored: [],
+       clearedRefs: [],
+     });
+-    expect(calls).toEqual(["execute", "update"]);
++    expect(calls).toEqual(["savepoint", "execute", "update"]);
++  });
++
++  // A create can take a ref between the clearing step and the restore update.
++  const refRace = Object.assign(new Error("duplicate key"), {
++    code: "23505",
++    constraint: "task_list_external_ref_unique",
++  });
++
++  it("a ref taken between the clear and the restore is cleared on a second attempt", async () => {
++    const { tx, calls } = restoreTx({
++      attempts: [
++        { cleared: [], failWith: refRace },
++        { cleared: [{ id: "t1", ref: "R-1" }] },
++      ],
++      restored: ["t1"],
++    });
++
++    const res = await restoreTasks(tx as never, ["t1"]);
++
++    // The first attempt's savepoint is undone; the second one sees the new holder.
++    expect(calls).toEqual([
++      "savepoint",
++      "execute",
++      "update",
++      "savepoint",
++      "execute",
++      "update",
++      "update",
++    ]);
++    expect(res).toEqual({
++      restored: ["t1"],
++      clearedRefs: [{ id: "t1", ref: "R-1" }],
++    });
++  });
++
++  it("wraps the unique violation the way drizzle does (cause)", async () => {
++    const wrapped = Object.assign(new Error("Failed query"), {
++      cause: refRace,
++    });
++    const { tx } = restoreTx({
++      attempts: [{ failWith: wrapped }, {}],
++      restored: ["t1"],
++    });
++    await expect(restoreTasks(tx as never, ["t1"])).resolves.toEqual({
++      restored: ["t1"],
++      clearedRefs: [],
++    });
++  });
++
++  it("retries only once: a second ref conflict is thrown", async () => {
++    const { tx, calls } = restoreTx({
++      attempts: [{ failWith: refRace }, { failWith: refRace }],
++    });
++
++    await expect(restoreTasks(tx as never, ["t1"])).rejects.toBe(refRace);
++
++    expect(calls.filter((c) => c === "savepoint")).toHaveLength(2);
++  });
++
++  it("does not retry on any other error", async () => {
++    const other = Object.assign(new Error("deadlock"), { code: "40P01" });
++    const otherUnique = Object.assign(new Error("dup"), {
++      code: "23505",
++      constraint: "task_pkey",
++    });
++    for (const failWith of [other, otherUnique]) {
++      const { tx, calls } = restoreTx({ attempts: [{ failWith }] });
++      await expect(restoreTasks(tx as never, ["t1"])).rejects.toBe(failWith);
++      expect(calls.filter((c) => c === "savepoint")).toHaveLength(1);
++    }
+   });
+ });
+ 
+ // ─── Permanent delete ────────────────────────────────────────────────────────
+ 
+ interface TxScript {
+   children?: { id: string }[];
+   files?: { fileUrl: string }[];
+   root: Record<string, unknown> | null;
+ }
+diff --git a/lib/trash.ts b/lib/trash.ts
+index 7925151..0640460 100644
+--- a/lib/trash.ts
++++ b/lib/trash.ts
+@@ -5,20 +5,21 @@ import {
+   gt,
+   inArray,
+   isNotNull,
+   isNull,
+   lte,
+   sql,
+ } from "drizzle-orm";
+ import { task, taskAttachment } from "@/db/schema";
+ import { audit } from "@/lib/audit";
+ import { db } from "@/lib/db";
++import { isExternalRefConflict } from "@/lib/external-ref";
+ import { storage } from "@/lib/storage";
+ 
+ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+ 
+ // Moves tasks (and their live subtasks) to the Trash. Rows, comments, history,
+ // time entries and attachment files all stay intact so a restore is lossless.
+ // `taskIds` must already be permission-checked/scoped by the caller. Returns the
+ // ids that were actually trashed (parents + cascaded subtasks).
+ export async function softDeleteTasks(
+   taskIds: string[],
+@@ -72,27 +73,47 @@ export async function softDeleteTasks(
+ 
+ export type ClearedRef = { id: string; ref: string };
+ 
+ // Restores trashed tasks plus the subtasks that were trashed with them.
+ //
+ // A restore never fails on an external ref. A ref is unique per list among live
+ // tasks, so a task coming back whose ref a live task has taken meanwhile loses
+ // it (and so does the larger id of two tasks restored together that share one:
+ // the smaller id keeps it). That runs first, while the rows are still in the
+ // Trash, and the cleared refs are returned so the caller can log them.
++//
++// A task created between the clearing step and the restore can still take a ref
++// first. Each attempt runs in its own savepoint, so a unique violation on the
++// ref index undoes just that attempt, and the whole thing runs once more: the
++// clearing step then sees the new holder.
+ export async function restoreTasks(
+   tx: Tx,
+   taskIds: string[]
+ ): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
+   if (taskIds.length === 0) {
+     return { restored: [], clearedRefs: [] };
+   }
++  const attempt = () => tx.transaction((sp) => restoreOnce(sp, taskIds));
++  try {
++    return await attempt();
++  } catch (error) {
++    if (!isExternalRefConflict(error)) {
++      throw error;
++    }
++    return await attempt();
++  }
++}
++
++async function restoreOnce(
++  tx: Tx,
++  taskIds: string[]
++): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
+   const now = new Date();
+   // The ids are bound one by one: a postgres-js array parameter would not bind
+   // as an array inside a raw `sql` template.
+   const ids = sql.join(
+     taskIds.map((id) => sql`${id}`),
+     sql`, `
+   );
+   const cleared = await tx.execute<ClearedRef>(sql`
+     WITH clash AS (
+       SELECT t.id, t.external_ref AS ref FROM task t

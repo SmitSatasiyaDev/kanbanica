@@ -1,0 +1,2168 @@
+# Review package: 0fc2a4b..f13a17e
+
+## Commits
+f13a17e feat(agents): agent assignees and working-now on task views
+
+## Files changed
+ .../reference-local-app-browser-check.md           |   2 +-
+ .../task-8-report.md                               |  38 ++++
+ .../list/[listId]/_components/board-view.tsx       |  12 ++
+ .../list/[listId]/_components/list-container.tsx   |   2 +
+ .../list/[listId]/_components/list-view.tsx        |   2 +
+ .../[workspaceId]/[spaceId]/list/[listId]/page.tsx |   6 +
+ app/(app)/[workspaceId]/notifications/page.tsx     |   1 +
+ .../task/[taskId]/_components/task-detail-page.tsx |  18 ++
+ app/actions/sprint.ts                              |  18 +-
+ components/common/agent-assignee-chips.tsx         | 162 ++++++++++++++++
+ components/common/author-name.tsx                  |  21 +-
+ components/notifications/notification-author.tsx   |  25 +--
+ components/notifications/notification-panel.tsx    |   1 +
+ components/space/space-activity-feed.tsx           |  13 +-
+ components/sprint/sprint-list-view.tsx             |  10 +
+ components/task/task-activity-feed.tsx             |  31 +--
+ components/task/task-agents-block.tsx              | 211 +++++++++++++++++++++
+ components/task/task-detail-panel.tsx              |  49 ++++-
+ components/task/task-list-row.tsx                  |   9 +
+ .../workspace-overview/recent-activity-feed.tsx    |   2 +
+ lib/activity-descriptions.test.ts                  |  66 ++++++-
+ lib/activity-descriptions.ts                       |  31 +++
+ lib/agent-chips.test.ts                            |  43 +++++
+ lib/agent-chips.ts                                 |  22 +++
+ lib/author.test.ts                                 |  46 +++++
+ lib/author.ts                                      |  24 +++
+ 26 files changed, 823 insertions(+), 42 deletions(-)
+
+## Diff
+diff --git a/.claude/agent-memory/anthology-ui-designer/reference-local-app-browser-check.md b/.claude/agent-memory/anthology-ui-designer/reference-local-app-browser-check.md
+index 0f30a72..11ab2af 100644
+--- a/.claude/agent-memory/anthology-ui-designer/reference-local-app-browser-check.md
++++ b/.claude/agent-memory/anthology-ui-designer/reference-local-app-browser-check.md
+@@ -1,9 +1,9 @@
+ ---
+ name: 'Checking a local instance in BrowserOS'
+ description: 'Cookie collisions, setup and viewport steps when rendering this app on localhost'
+ metadata:
+   type: reference
+   modified: 2026-12-05
+ ---
+ 
+-BrowserOS shares cookies across localhost ports, so another agent's app on a different port can overwrite the session cookie and sign you out mid-check. Sign in again before assuming a regression. A fresh instance needs the setup wizard (theme, admin account, Skip services, workspace, first project); to skip it, sign up users with POST /api/auth/sign-up/email (Origin header set), then seed workspace, space, list, list_status and task rows by SQL. MCP is on by default; to test it off, set integration_settings.mcp_enabled false. A throwaway dev stack needs no image build: postgres:16 plus node:26-bookworm-slim running pnpm db:migrate:prod and pnpm dev:next with the worktree mounted. Set widths with page.cdp Emulation.setDeviceMetricsOverride (1440 or 390); screenshots with scale device come back full size. The app scrolls inside the main element, not the window, so scroll main before a screenshot. Dark mode is the dark class on the html element. Why: each cost a confusing detour during the Agents page checks.
++BrowserOS shares cookies across localhost ports, so another agent's app on a different port can overwrite the session cookie and sign you out mid-check. Sign in again before assuming a regression. A fresh instance needs the setup wizard; to skip it, insert integration_settings (id default, password_signup_enabled true) by SQL, sign users up with POST /api/auth/sign-up/email (Origin header set), sign in from the page with fetch to /api/auth/sign-in/email, then seed workspace, workspace_member, space, space_member, list, list_status, task rows by SQL (docker cp a seed file into the postgres container and run psql -f). MCP is on by default. A throwaway dev stack needs no image build: postgres:16 plus node:26-bookworm-slim running pnpm db:migrate:prod, then pnpm exec next dev --turbopack -H 0.0.0.0 with the worktree mounted and a published port. Set widths with page.cdp Emulation.setDeviceMetricsOverride (1440 or 390); screenshots with scale device and a size cap are readable. The app scrolls inside the main element, not the window. Dark mode is the dark class on the html element. A keyboard focus check: focus the previous element, page.press Tab, read getComputedStyle boxShadow. Why: each cost a confusing detour during the Agents page and task surface checks.
+diff --git a/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md b/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md
+new file mode 100644
+index 0000000..fa997dd
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md
+@@ -0,0 +1,38 @@
++# Task 8 report: task surfaces (chips, agents block, feed labels, author `via`)
++
++Status: DONE_WITH_CONCERNS (minor, see the end).
++
++## What changed
++
++- `components/common/agent-assignee-chips.tsx` (new): `AgentAssigneeChips({ agents, max = 2, size, className })` and `AgentAvatar`. Initials avatar with a robot corner mark, non-ended first, ended at 50% opacity, `bg-success` dot on live work, "+N", a Tooltip listing names with "working" / "ended", and an `aria-label` with the same text.
++- `lib/agent-chips.ts` (new, client-safe): `AgentChipData` and `toAgentChips()`. List, board and sprint loaders send only `agentId, name, ended, working.live` to the client, so no Date or owner name rides along on every task.
++- `components/task/task-agents-block.tsx` (new): one line per agent: avatar, name, `AgentBadge`, "Ended" badge, muted "via <agent> · for <owner>", label, then "Working now" + "for <duration>" + the note, only from the live claim in task detail. Remove button (ghost, `XIcon`, tooltip "Remove from task") for people with Edit; calls `removeAgentAssigneeAction`, toasts `res.error`, reloads. Duration ticks each minute while a live claim is shown.
++- `lib/author.ts`: `agentByline()` ("via X · for Y" / "for Y") and `withVia()`. `AuthorName`, `NotificationAgentNote`, `actorAuthor` (via `actorAgentVia`), `notificationAuthor` use them, so every author display gets the same byline.
++- `lib/activity-descriptions.ts`: labels for `agent_assignee_added` ("took this task"), `agent_assignee_removed` ("stepped off this task" for an agent, "removed <agent_name> from this task" when `meta.targetAgentId` is set, i.e. a person), `agent_work_started` ("started working on this"), `agent_work_stopped` ("stopped working on this", `reason: "completed"` gives "finished working on this"). New `activityNote()` returns the quoted note for `time_logged` and `agent_work_started`.
++- Feed ruling honored (lead message): work events are worded as past events and the feed never infers a live state; "Working now" comes only from `agentAssignees[].working.live`. `agent_work_started` reads fine with no earlier assigned event.
++- Surfaces: task detail panel (sidebar block at `sm`+, a compact row in the mobile properties card below `sm`), full task page (block above the description at every width), task activity feed (`agentVia`, work note), comments (`agentParentId/Name` for "via"), space activity feed (robot icon for the four events, work note), workspace overview recent activity (`actorAgentVia` carried through grouping), inbox panel and page (`actorAgentVia` in the type).
++- List page: `loadAgentAssigneesByTask` runs after every existing select; chips in List rows (`task-list-row.tsx`, both the wide cell and the narrow card), Board cards, Sprint list rows and Sprint board cards. `getActiveSprintView` loads agents last.
++
++## Tests and checks (Docker, node:26-bookworm-slim, pnpm 12.15.0)
++
++- `pnpm test`: 2668 passed (new: `lib/agent-chips.test.ts`, `agentByline`/`withVia` in `lib/author.test.ts`, agent labels and `activityNote` in `lib/activity-descriptions.test.ts`). `app/actions/sprint-scope.test.ts` unchanged and green.
++- `pnpm typecheck` clean. `pnpm lint:tokens` clean.
++- Biome: new files clean. Touched files: no finding on any added or changed line; the files' older findings are untouched.
++
++## Rendered (BrowserOS Neo, throwaway stack kanbanica-t8 on 127.0.0.1:3940, torn down, seeded by SQL)
++
++Not driven by live MCP sessions: rows were seeded.
++- 1440 dark: Board, List, task page, inbox panel with the task drawer. Agent chips with live dot, ended dimmed, "+2"; "via Release bot · for Olivia Owner" in the feed, comment and inbox; "Mia Member removed Cursor session from this task".
++- Remove: clicked with the keyboard as the owner; block disappeared, feed gained "Olivia Owner removed Claude Code (api) from this task". Focus ring on the remove button (`ring-base-content`, measured rgb(240,242,245) on rgb(22,26,32)) and tooltip shown.
++- View-only member: no remove button, block still visible.
++- Light mode: Sprint list and Sprint board (chips), task page at 390.
++- 390: task page (compact properties card with the Agents row, ended agent muted); scrollWidth equals width on task, board and sprint pages at 390 and 1440.
++- Fixed after the drawer render: in the narrow sidebar "Working now / for 13 minutes" wrapped mid-phrase; now each part is nowrap.
++
++Not rendered: 390 List rows and Board cards by eye (overflow measured only), 768 and 1024 widths, light mode of the drawer, a person with Edit who is not the owner.
++
++## Concerns
++
++- Session names like "Claude Code (api)" and "Claude Code (docs)" give identical initials "CC"; the tooltip tells them apart. A session-start naming convention would help.
++- `getActiveSprintView` returns `agentAssignees` optional (absent for an empty sprint).
++- Not added: chips on the Sprint backlog rows or closed-sprint view (out of the brief).
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
+index 4175c97..3e840ce 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
+@@ -59,20 +59,21 @@ import {
+   createSubtask,
+   deleteTask,
+   duplicateTask,
+   getSubtasks,
+   reorderTasksInStatus,
+   unarchiveTask,
+   updateTask,
+   updateTaskStatus,
+ } from "@/app/actions/task";
+ import { addAssignee, removeAssignee } from "@/app/actions/task-assignee";
++import { AgentAssigneeChips } from "@/components/common/agent-assignee-chips";
+ import { ManageFieldsIcon } from "@/components/common/manage-fields-icon";
+ import { useToday } from "@/components/common/timezone-provider";
+ import { CustomFieldFilterControl } from "@/components/filters/custom-field-filter";
+ import {
+   CombinedFacetFilter,
+   FacetFilter,
+   FacetOptionList,
+ } from "@/components/filters/facet-filter";
+ import { FilterBuilder } from "@/components/filters/filter-builder";
+ import { FilterChip } from "@/components/filters/filter-chip";
+@@ -129,20 +130,21 @@ import {
+ } from "@/components/ui/sheet";
+ import { Switch } from "@/components/ui/switch";
+ import {
+   Tooltip,
+   TooltipContent,
+   TooltipProvider,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
+ import { useListColumnPreferences } from "@/hooks/use-list-column-preferences";
++import type { AgentChipData } from "@/lib/agent-chips";
+ import { taskUrl } from "@/lib/app-url";
+ import { describeCustomFieldValue } from "@/lib/custom-fields/column-display";
+ import {
+   type CustomFieldFilters,
+   isCustomFieldFilterActive,
+ } from "@/lib/custom-fields/filters";
+ import {
+   DASHBOARD_CATEGORY_OPTIONS,
+   type DashboardCategory,
+ } from "@/lib/dashboard-category";
+@@ -189,20 +191,21 @@ function avatarSrc(key: string | null | undefined): string | undefined {
+ 
+ interface Status {
+   color: string;
+   id: string;
+   name: string;
+   orderIndex: number;
+   type: "OPEN" | "ACTIVE" | "CLOSED";
+ }
+ 
+ interface Task {
++  agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   id: string;
+   orderIndex: number;
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+   seqNumber: number;
+   statusId: string | null;
+@@ -1196,20 +1199,29 @@ function CardContent({
+                     </Avatar>
+                   ))}
+                   {localAssignees.length > 3 && (
+                     <div className="flex size-7 items-center justify-center rounded-full border-2 border-base-100 bg-base-200 text-xs font-medium text-base-content/60">
+                       +{localAssignees.length - 3}
+                     </div>
+                   )}
+                 </div>
+               )
+             )}
++            {task.agentAssignees && task.agentAssignees.length > 0 ? (
++              <AgentAssigneeChips
++                agents={task.agentAssignees}
++                className={
++                  canEdit || localAssignees.length > 0 ? "ml-1.5" : "ml-auto"
++                }
++                size="md"
++              />
++            ) : null}
+           </div>
+         </div>
+         {resolvedCustomFieldNodes.length > 0 && (
+           <div className="mt-1.5 flex flex-wrap items-center gap-1">
+             {customFieldNodes}
+             {hiddenCustomFieldCount > 0 && (
+               <span
+                 className="text-2xs font-medium text-base-content/60"
+                 title={`${hiddenCustomFieldCount} more field${hiddenCustomFieldCount === 1 ? "" : "s"} set`}
+               >
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx
+index dd2c6de..c254751 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx
+@@ -19,20 +19,21 @@ import { getArchivedTasksForList } from "@/app/actions/task";
+ import { DeleteListDialog } from "@/components/list/delete-list-dialog";
+ import { DuplicateListDialog } from "@/components/list/duplicate-list-dialog";
+ import { CreateTaskModal } from "@/components/task/create-task-modal";
+ import type { TaskDependencyIndicator } from "@/components/task/task-dependency-badge";
+ import {
+   Popover,
+   PopoverContent,
+   PopoverTrigger,
+ } from "@/components/ui/popover";
+ import { PRODUCT_NAME } from "@/config/platform";
++import type { AgentChipData } from "@/lib/agent-chips";
+ import { useSetTopbar } from "@/lib/topbar-context";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ import { BoardSkeleton } from "./board-skeleton";
+ import { BoardView } from "./board-view";
+ import { CalendarView } from "./calendar-view";
+ import { ListView } from "./list-view";
+ 
+ type View = "list" | "board" | "calendar";
+ 
+@@ -59,20 +60,21 @@ function loadViewPref(listId: string): View | null {
+ 
+ interface Status {
+   color: string;
+   id: string;
+   name: string;
+   orderIndex: number;
+   type: "OPEN" | "ACTIVE" | "CLOSED";
+ }
+ 
+ interface Task {
++  agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   id: string;
+   isPinnedToList: boolean;
+   orderIndex: number;
+   pinnedToListOrder: number | null;
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+index 553b213..79c2161 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+@@ -153,20 +153,21 @@ import {
+   Sheet,
+   SheetClose,
+   SheetContent,
+   SheetFooter,
+   SheetHeader,
+   SheetTitle,
+   SheetTrigger,
+ } from "@/components/ui/sheet";
+ import { Switch } from "@/components/ui/switch";
+ import { useListColumnPreferences } from "@/hooks/use-list-column-preferences";
++import type { AgentChipData } from "@/lib/agent-chips";
+ import {
+   CUSTOM_FIELD_COLUMN_WIDTH_CLASS,
+   toTitleCase,
+ } from "@/lib/custom-fields/column-display";
+ import {
+   type CustomFieldFilters,
+   isCustomFieldFilterActive,
+ } from "@/lib/custom-fields/filters";
+ import {
+   DASHBOARD_CATEGORY_OPTIONS,
+@@ -200,20 +201,21 @@ interface Status {
+ }
+ 
+ type WorkspaceMemberOption = {
+   userId: string;
+   name: string | null;
+   email: string | null;
+   image?: string | null;
+ };
+ 
+ interface Task {
++  agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   id: string;
+   isPinnedToList: boolean;
+   orderIndex: number;
+   pinnedToListOrder: number | null;
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
+index 33ae547..cd8bf3e 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
+@@ -19,29 +19,31 @@ import {
+   space,
+   tag,
+   task,
+   taskAssignee,
+   taskDependency,
+   taskTag,
+   timeEntry,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
++import { toAgentChips } from "@/lib/agent-chips";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { listPageTitle } from "@/lib/page-metadata";
+ import {
+   canAccessSpace,
+   getSpacePermission,
+   getWorkspaceMembership,
+   hasPermissionLevel,
+ } from "@/lib/permissions";
++import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { ListContainer } from "./_components/list-container";
+ 
+ interface ListPageProps {
+   params: Promise<{ workspaceId: string; spaceId: string; listId: string }>;
+ }
+ 
+ export async function generateMetadata({
+   params,
+ }: ListPageProps): Promise<Metadata> {
+@@ -258,20 +260,23 @@ export default async function ListPage({ params }: ListPageProps) {
+               notDeleted(),
+               eq(task.isArchived, false)
+             )
+           )
+           .groupBy(task.parentTaskId)
+       : Promise.resolve([]),
+ 
+     getCustomFieldsForTasks(workspaceId, spaceId, listId, taskIds),
+   ]);
+ 
++  // After every select above, so the existing queries keep their order.
++  const agentsByTaskId = await loadAgentAssigneesByTask(taskIds);
++
+   const customFields =
+     customFieldsRes && !("error" in customFieldsRes)
+       ? customFieldsRes.fields
+       : [];
+   const customFieldValuesByTask =
+     customFieldsRes && !("error" in customFieldsRes)
+       ? customFieldsRes.valuesByTask
+       : {};
+ 
+   const tagsByTaskId = new Map<
+@@ -330,20 +335,21 @@ export default async function ListPage({ params }: ListPageProps) {
+   for (const row of subtaskCountRows) {
+     if (row.parentTaskId) {
+       subtaskCountByTaskId.set(row.parentTaskId, row.count);
+     }
+   }
+ 
+   const tasksWithTags = tasks.map((t) => ({
+     ...t,
+     tags: tagsByTaskId.get(t.id) ?? [],
+     assignees: assigneesByTaskId.get(t.id) ?? [],
++    agentAssignees: toAgentChips(agentsByTaskId.get(t.id)),
+     dependencyInfo: depInfoByTaskId.get(t.id),
+     trackedSeconds: trackedByTaskId.get(t.id),
+     customFieldValues: customFieldValuesByTask[t.id] ?? {},
+     subtaskCount: subtaskCountByTaskId.get(t.id) ?? 0,
+   }));
+ 
+   const pinnedListTasks = tasksWithTags
+     .filter((t) => t.isPinnedToList)
+     .sort((a, b) => (a.pinnedToListOrder ?? 0) - (b.pinnedToListOrder ?? 0));
+ 
+diff --git a/app/(app)/[workspaceId]/notifications/page.tsx b/app/(app)/[workspaceId]/notifications/page.tsx
+index ffd33db..642b2dd 100644
+--- a/app/(app)/[workspaceId]/notifications/page.tsx
++++ b/app/(app)/[workspaceId]/notifications/page.tsx
+@@ -46,20 +46,21 @@ import {
+ } from "@/lib/notifications/filters";
+ import { getNotificationTarget } from "@/lib/notifications/target";
+ import { cn } from "@/lib/utils";
+ 
+ interface Notification {
+   // Agent fields are optional: an older payload has none and reads as human.
+   // `actorId` / `actorName` stay the agent's owner.
+   actorAgentId?: string | null;
+   actorAgentImage?: string | null;
+   actorAgentName?: string | null;
++  actorAgentVia?: string | null;
+   actorId: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   body: string | null;
+   createdAt: string;
+   entityId: string;
+   entityType: string;
+   id: string;
+   isRead: boolean;
+   readAt: string | null;
+diff --git a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+index dd36366..4ec7643 100644
+--- a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
++++ b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+@@ -80,20 +80,21 @@ import {
+   AttachmentPreviewProvider,
+   useAttachmentPreview,
+ } from "@/components/task/attachment-preview-modal";
+ import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import { SubtaskRow } from "@/components/task/subtask-row";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
++import { TaskAgentsBlock } from "@/components/task/task-agents-block";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+ import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+ import {
+   Accordion,
+   AccordionContent,
+   AccordionItem,
+   AccordionTrigger,
+ } from "@/components/ui/accordion";
+ import {
+@@ -1020,20 +1021,21 @@ export function TaskDetailPage({
+     tags,
+     checklists,
+     blockedBy,
+     blocks,
+     timeEntries,
+     canEdit,
+     statuses,
+     subtasks,
+     parentTask,
+     currentUserId,
++    agentAssignees,
+   } = data;
+   const backUrl = t.parentTaskId
+     ? `/${workspaceId}/task/${t.parentTaskId}`
+     : listBackUrl;
+   // An archived task stays open on its own page behind a banner rather than
+   // bouncing back to the list. It's lightly locked while archived: every
+   // section that takes a `canEdit` flag is switched off and the title stops
+   // being click-to-edit, so the banner's Unarchive is the one thing to do.
+   const isArchived = t.isArchived;
+   const canEditNow = canEdit && !isArchived;
+@@ -2397,20 +2399,36 @@ export function TaskDetailPage({
+                       onChange={(value) =>
+                         handleCustomFieldChange(field.id, value)
+                       }
+                       value={customFieldValues[field.id]}
+                     />
+                   </FieldRow>
+                 ))}
+               </div>
+             </div>
+ 
++            {/* Agents on this task, at every breakpoint. Shown only when an
++              agent is on it. */}
++            {agentAssignees.length > 0 ? (
++              <div className="mb-6 rounded-xl border bg-elevated px-4 py-3">
++                <p className="mb-2 font-medium text-base-content/60 text-sm">
++                  Agents
++                </p>
++                <TaskAgentsBlock
++                  agents={agentAssignees}
++                  canEdit={canEditNow}
++                  onChanged={load}
++                  taskId={taskId}
++                />
++              </div>
++            ) : null}
++
+             {/* Description — shared by every breakpoint (single instance;
+               the Tiptap editor is too heavy to double-mount). */}
+             <div className="mb-6">
+               <TaskDescriptionEditor
+                 onChange={setDescDraft}
+                 onSave={saveDescription}
+                 spaceId={spaceId}
+                 taskId={taskId}
+                 value={descDraft}
+                 workspaceId={workspaceId}
+diff --git a/app/actions/sprint.ts b/app/actions/sprint.ts
+index 2f54a2c..16f7379 100644
+--- a/app/actions/sprint.ts
++++ b/app/actions/sprint.ts
+@@ -18,29 +18,31 @@ import {
+   space,
+   sprint,
+   tag,
+   task,
+   taskAssignee,
+   taskSprint,
+   taskTag,
+   user,
+ } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
++import { type AgentChipData, toAgentChips } from "@/lib/agent-chips";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { addDays, isValidDateStr, weekdayOf } from "@/lib/due-date";
+ import {
+   canAccessSpace,
+   getSpacePermission,
+   hasPermissionLevel,
+ } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+ import {
+   authorizeSprint,
+   authorizeTask,
+   deniedError,
+   isDenied,
+   resolveListContext,
+   resolveSprintContext,
+   taskIdsInSpace,
+ } from "@/lib/services/resource-context";
+ import { effectiveTaskSpaceId } from "@/lib/services/task-context";
+@@ -940,20 +942,22 @@ export async function getActiveSprintView(
+         statusId: string | null;
+         listId: string | null;
+         orderIndex: number;
+         dueDateStart: string | null;
+         dueDateEnd: string | null;
+         statusName: string | null;
+         statusColor: string | null;
+         statusType: string | null;
+         tags: { id: string; name: string; color: string }[];
+         assignees: { userId: string; name: string; image: string | null }[];
++        // Agents on the task (empty when none). Absent on an empty sprint.
++        agentAssignees?: AgentChipData[];
+       }[];
+       statuses: {
+         id: string;
+         name: string;
+         color: string;
+         type: "OPEN" | "ACTIVE" | "CLOSED";
+         orderIndex: number;
+       }[];
+       // The list new tasks created from the sprint view should belong to, so
+       // they get a real list + default status instead of landing status-less.
+@@ -1149,21 +1153,33 @@ export async function getActiveSprintView(
+           color: listStatus.color,
+           type: listStatus.type,
+           orderIndex: listStatus.orderIndex,
+         })
+         .from(listStatus)
+         .where(eq(listStatus.listId, firstList.id))
+         .orderBy(asc(listStatus.orderIndex));
+     }
+   }
+ 
+-  return { sprint: activeSprint, tasks, statuses: allStatuses, defaultListId };
++  // Loaded last, after every existing select, so those keep their order.
++  const agentsByTask = await loadAgentAssigneesByTask(taskIds);
++  const tasksWithAgents = tasks.map((t) => ({
++    ...t,
++    agentAssignees: toAgentChips(agentsByTask.get(t.id)),
++  }));
++
++  return {
++    sprint: activeSprint,
++    tasks: tasksWithAgents,
++    statuses: allStatuses,
++    defaultListId,
++  };
+ }
+ 
+ // ─── getArchivedTasksForSprint ────────────────────────────────────────────────
+ 
+ export async function getArchivedTasksForSprint(
+   workspaceId: string,
+   spaceId: string
+ ): Promise<
+   | {
+       tasks: {
+diff --git a/components/common/agent-assignee-chips.tsx b/components/common/agent-assignee-chips.tsx
+new file mode 100644
+index 0000000..b22c74c
+--- /dev/null
++++ b/components/common/agent-assignee-chips.tsx
+@@ -0,0 +1,162 @@
++"use client";
++
++import { RobotIcon } from "@phosphor-icons/react";
++import { Avatar, AvatarFallback } from "@/components/ui/avatar";
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipTrigger,
++} from "@/components/ui/tooltip";
++import type { AgentChipData } from "@/lib/agent-chips";
++import { userInitials } from "@/lib/priority-config";
++import { cn } from "@/lib/utils";
++
++const SIZES = {
++  sm: {
++    avatar: "size-6",
++    text: "text-[9px]",
++    more: "size-6 text-2xs",
++  },
++  md: {
++    avatar: "size-7",
++    text: "text-2xs",
++    more: "size-7 text-xs",
++  },
++} as const;
++
++function stateOf(agent: AgentChipData): "working" | "ended" | null {
++  if (agent.ended) {
++    return "ended";
++  }
++  return agent.working?.live ? "working" : null;
++}
++
++// An agent's initials with a robot mark in the corner, so it never reads as a
++// person. `live` adds the green dot for work in progress.
++export function AgentAvatar({
++  name,
++  ended = false,
++  live = false,
++  size = "sm",
++}: {
++  name: string;
++  ended?: boolean;
++  live?: boolean;
++  size?: keyof typeof SIZES;
++}) {
++  const s = SIZES[size];
++  return (
++    <span className="relative flex shrink-0">
++      <Avatar
++        className={cn(
++          s.avatar,
++          "border-2 border-base-100",
++          ended && "opacity-50"
++        )}
++      >
++        <AvatarFallback
++          className={cn(s.text, "bg-base-300 font-semibold text-base-content")}
++        >
++          {userInitials(name)}
++        </AvatarFallback>
++      </Avatar>
++      <span
++        aria-hidden="true"
++        className={cn(
++          "absolute -right-0.5 -bottom-0.5 flex size-3 items-center justify-center rounded-full bg-base-100 text-base-content/70 ring-1 ring-base-300",
++          ended && "opacity-50"
++        )}
++      >
++        <RobotIcon className="size-2" weight="fill" />
++      </span>
++      {live ? (
++        <span
++          aria-hidden="true"
++          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-success ring-2 ring-base-100"
++        />
++      ) : null}
++    </span>
++  );
++}
++
++// Agents on a task, shown after the people avatars. Active agents come first;
++// ended ones are dimmed. A green dot marks live work, a robot mark tells an
++// agent from a person. The names live in a tooltip and in an accessible label.
++export function AgentAssigneeChips({
++  agents,
++  max = 2,
++  size = "sm",
++  className,
++}: {
++  agents: AgentChipData[];
++  max?: number;
++  size?: keyof typeof SIZES;
++  className?: string;
++}) {
++  if (agents.length === 0) {
++    return null;
++  }
++
++  const ordered = [
++    ...agents.filter((a) => !a.ended),
++    ...agents.filter((a) => a.ended),
++  ];
++  const shown = ordered.slice(0, max);
++  const hidden = ordered.length - shown.length;
++  const s = SIZES[size];
++
++  const label = `Agents: ${ordered
++    .map((a) => {
++      const state = stateOf(a);
++      return state ? `${a.name} (${state})` : a.name;
++    })
++    .join(", ")}`;
++
++  return (
++    <Tooltip>
++      <TooltipTrigger asChild>
++        <span
++          aria-label={label}
++          className={cn("flex shrink-0 items-center gap-1", className)}
++          role="img"
++        >
++          {shown.map((a) => (
++            <AgentAvatar
++              ended={a.ended}
++              key={a.agentId}
++              live={stateOf(a) === "working"}
++              name={a.name}
++              size={size}
++            />
++          ))}
++          {hidden > 0 ? (
++            <span
++              aria-hidden="true"
++              className={cn(
++                s.more,
++                "flex items-center justify-center rounded-full border-2 border-base-100 bg-base-200 font-medium text-base-content/60"
++              )}
++            >
++              +{hidden}
++            </span>
++          ) : null}
++        </span>
++      </TooltipTrigger>
++      <TooltipContent className="px-2 py-1 text-2xs" side="top">
++        <div className="space-y-0.5">
++          {ordered.map((a) => {
++            const state = stateOf(a);
++            return (
++              <p className="max-w-56 truncate" key={a.agentId}>
++                {a.name}
++                {state ? (
++                  <span className="ml-1.5 opacity-70">{state}</span>
++                ) : null}
++              </p>
++            );
++          })}
++        </div>
++      </TooltipContent>
++    </Tooltip>
++  );
++}
+diff --git a/components/common/author-name.tsx b/components/common/author-name.tsx
+index d96dde9..90875fb 100644
+--- a/components/common/author-name.tsx
++++ b/components/common/author-name.tsx
+@@ -1,76 +1,79 @@
+ import { AgentBadge } from "@/components/common/agent-badge";
+ import type { AuthorDisplay } from "@/lib/author";
+-import { authorDisplay } from "@/lib/author";
++import { agentByline, authorDisplay, withVia } from "@/lib/author";
+ 
+ // Rows from the activity read models carry the user of record as `actor*` and
+ // the agent as `actorAgent*`. The agent fields are optional because a cached
+ // payload from before agents existed has none: a missing value reads as human.
+ export type ActorFields = {
+   actorAgentId?: string | null;
+   actorAgentImage?: string | null;
+   actorAgentName?: string | null;
++  actorAgentVia?: string | null;
+   actorEmail: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+ };
+ 
+ export function actorAuthor(
+   a: ActorFields,
+   humanFallback?: string
+ ): AuthorDisplay {
+   const display = authorDisplay({
+     agentId: a.actorAgentId ?? null,
+     agentName: a.actorAgentName ?? null,
+     agentImage: a.actorAgentImage ?? null,
+     userName: a.actorName,
+     userEmail: a.actorEmail,
+     userImage: a.actorImage,
+   });
++  const author = withVia(display, a.actorAgentVia);
+   if (
+     humanFallback &&
+-    display.type === "human" &&
++    author.type === "human" &&
+     !(a.actorName ?? a.actorEmail)
+   ) {
+-    return { ...display, name: humanFallback };
++    return { ...author, name: humanFallback };
+   }
+-  return display;
++  return author;
+ }
+ 
+ // `UserAvatar` props for an activity row. A human row keeps exactly the props
+ // it had before; an agent row shows the agent's avatar and its initials, never
+ // the owner's email.
+ export function actorAvatarProps(
+   a: ActorFields,
+   display: AuthorDisplay
+ ): { email: string | null; image: string | null; name: string | null } {
+   if (display.type === "agent") {
+     return { name: display.name, email: null, image: display.image };
+   }
+   return { name: a.actorName, email: a.actorEmail, image: a.actorImage };
+ }
+ 
+-// The author's name. For an agent it is followed by the Agent badge and
+-// "for <owner>". `className` styles the name only, so each call site keeps
+-// its own font classes.
++// The author's name. For an agent it is followed by the Agent badge and the
++// byline. `className` styles the name only, so each call site keeps its own
++// font classes.
+ export function AuthorName({
+   display,
+   className,
+ }: {
+   display: AuthorDisplay;
+   className?: string;
+ }) {
+   if (display.type !== "agent") {
+     return <span className={className}>{display.name}</span>;
+   }
++  const byline = agentByline(display);
+   return (
+     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+       <span className={className}>{display.name}</span>
+       <AgentBadge />
+-      {display.onBehalfOf ? (
++      {byline ? (
+         <span className="font-normal text-base-content/60 text-xs">
+-          for {display.onBehalfOf}
++          {byline}
+         </span>
+       ) : null}
+     </span>
+   );
+ }
+diff --git a/components/notifications/notification-author.tsx b/components/notifications/notification-author.tsx
+index 373966f..4b8d11d 100644
+--- a/components/notifications/notification-author.tsx
++++ b/components/notifications/notification-author.tsx
+@@ -1,33 +1,37 @@
+ import { AgentBadge } from "@/components/common/agent-badge";
+ import type { AuthorDisplay } from "@/lib/author";
+-import { authorDisplay } from "@/lib/author";
++import { agentByline, authorDisplay, withVia } from "@/lib/author";
+ 
+ // The agent fields are optional: an older payload carries none, and the
+ // notification then reads as a human one. `actorId` / `actorName` are the
+ // agent's owner when an agent acted.
+ export type NotificationActorFields = {
+   actorAgentId?: string | null;
+   actorAgentImage?: string | null;
+   actorAgentName?: string | null;
++  actorAgentVia?: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+ };
+ 
+ export function notificationAuthor(n: NotificationActorFields): AuthorDisplay {
+-  return authorDisplay({
+-    agentId: n.actorAgentId ?? null,
+-    agentName: n.actorAgentName ?? null,
+-    agentImage: n.actorAgentImage ?? null,
+-    userName: n.actorName,
+-    userImage: n.actorImage,
+-  });
++  return withVia(
++    authorDisplay({
++      agentId: n.actorAgentId ?? null,
++      agentName: n.actorAgentName ?? null,
++      agentImage: n.actorAgentImage ?? null,
++      userName: n.actorName,
++      userImage: n.actorImage,
++    }),
++    n.actorAgentVia
++  );
+ }
+ 
+ // Avatar props for the row. A human actor keeps exactly what the row carried
+ // before (a system notification has no name and shows "?").
+ export function notificationAvatar(n: NotificationActorFields): {
+   image: string | null;
+   name: string | null;
+ } {
+   const author = notificationAuthor(n);
+   if (author.type === "agent") {
+@@ -36,20 +40,19 @@ export function notificationAvatar(n: NotificationActorFields): {
+   return { name: n.actorName, image: n.actorImage };
+ }
+ 
+ // Leading part of a notification's meta line: the badge and the owner the
+ // agent acted for. The title already names the agent, so the name is not
+ // repeated. Renders nothing for a human actor.
+ export function NotificationAgentNote({ author }: { author: AuthorDisplay }) {
+   if (author.type !== "agent") {
+     return null;
+   }
++  const byline = agentByline(author);
+   return (
+     <>
+       <AgentBadge className="shrink-0" />
+-      {author.onBehalfOf ? (
+-        <span className="min-w-0 truncate">for {author.onBehalfOf}</span>
+-      ) : null}
++      {byline ? <span className="min-w-0 truncate">{byline}</span> : null}
+       <span aria-hidden>·</span>
+     </>
+   );
+ }
+diff --git a/components/notifications/notification-panel.tsx b/components/notifications/notification-panel.tsx
+index a14a678..2654aa2 100644
+--- a/components/notifications/notification-panel.tsx
++++ b/components/notifications/notification-panel.tsx
+@@ -21,20 +21,21 @@ import {
+ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+ import { getNotificationTarget } from "@/lib/notifications/target";
+ import { cn } from "@/lib/utils";
+ 
+ interface Notification {
+   // Agent fields are optional: an older payload has none and reads as human.
+   // `actorId` / `actorName` stay the agent's owner.
+   actorAgentId?: string | null;
+   actorAgentImage?: string | null;
+   actorAgentName?: string | null;
++  actorAgentVia?: string | null;
+   actorId: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   body: string | null;
+   createdAt: string;
+   entityId: string;
+   entityType: string;
+   id: string;
+   isRead: boolean;
+   readAt: string | null;
+diff --git a/components/space/space-activity-feed.tsx b/components/space/space-activity-feed.tsx
+index 40b6ace..b08d66f 100644
+--- a/components/space/space-activity-feed.tsx
++++ b/components/space/space-activity-feed.tsx
+@@ -6,20 +6,21 @@ import {
+   ArrowClockwiseIcon,
+   ArrowsLeftRightIcon,
+   CalendarBlankIcon,
+   ChatCircleIcon,
+   CheckCircleIcon,
+   type Icon,
+   ListBulletsIcon,
+   PaperclipIcon,
+   PencilSimpleIcon,
+   PlusCircleIcon,
++  RobotIcon,
+   TimerIcon,
+   TrashIcon,
+   UserMinusIcon,
+   UserPlusIcon,
+   WarningCircleIcon,
+   XIcon,
+ } from "@phosphor-icons/react";
+ import { formatDistanceToNow } from "date-fns";
+ import Link from "next/link";
+ import * as React from "react";
+@@ -44,21 +45,21 @@ import {
+   SelectTrigger,
+   SelectValue,
+ } from "@/components/ui/select";
+ import { Spinner } from "@/components/ui/spinner";
+ import {
+   Tooltip,
+   TooltipContent,
+   TooltipProvider,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+-import { describeEvent } from "@/lib/activity-descriptions";
++import { activityNote, describeEvent } from "@/lib/activity-descriptions";
+ import {
+   daysBetween,
+   formatDay,
+   formatDayWithWeekday,
+   todayInTz,
+ } from "@/lib/due-date";
+ import {
+   ACTIVITY_CATEGORIES,
+   ACTIVITY_RANGES,
+   type ActivityCategory,
+@@ -115,20 +116,25 @@ function eventVisual(entry: SpaceActivityEntry): EventVisual {
+       return { icon: PaperclipIcon, className: NEUTRAL };
+     case "time_logged":
+     case "timer_started":
+     case "timer_stopped":
+       return { icon: TimerIcon, className: NEUTRAL };
+     case "task_archived":
+     case "task_unarchived":
+       return { icon: ArchiveIcon, className: NEUTRAL };
+     case "task_deleted":
+       return { icon: TrashIcon, className: "bg-error/10 text-error" };
++    case "agent_assignee_added":
++    case "agent_assignee_removed":
++    case "agent_work_started":
++    case "agent_work_stopped":
++      return { icon: RobotIcon, className: NEUTRAL };
+     default:
+       return { icon: PencilSimpleIcon, className: NEUTRAL };
+   }
+ }
+ 
+ /** Action text after the actor's name. Status changes get the two names highlighted. */
+ function EventDescription({ entry }: { entry: SpaceActivityEntry }) {
+   const meta = (entry.meta ?? {}) as Record<string, unknown>;
+   if (entry.eventType === "status_changed") {
+     const from = meta.from_status_name;
+@@ -156,23 +162,28 @@ function EventDescription({ entry }: { entry: SpaceActivityEntry }) {
+   ) {
+     return (
+       <span className="text-base-content/60">
+         {entry.eventType === "assignee_added" ? "assigned" : "unassigned"}{" "}
+         <span className="font-medium text-base-content/80">
+           {meta.user_name}
+         </span>
+       </span>
+     );
+   }
++  const workNote =
++    entry.eventType === "agent_work_started"
++      ? activityNote(entry.eventType, meta)
++      : null;
+   return (
+     <span className="text-base-content/60">
+       {describeEvent(entry.eventType, meta)}
++      {workNote ? <> &ldquo;{workNote}&rdquo;</> : null}
+     </span>
+   );
+ }
+ 
+ // ─── Date grouping ───────────────────────────────────────────────────────────
+ 
+ interface DayGroup {
+   day: string;
+   entries: SpaceActivityEntry[];
+ }
+diff --git a/components/sprint/sprint-list-view.tsx b/components/sprint/sprint-list-view.tsx
+index 6b48c13..f287521 100644
+--- a/components/sprint/sprint-list-view.tsx
++++ b/components/sprint/sprint-list-view.tsx
+@@ -55,20 +55,21 @@ import {
+   archiveTask,
+   bulkArchiveTasks,
+   bulkDeleteTasks,
+   bulkMoveTasks,
+   bulkUpdateStatus,
+   createTask,
+   reorderTasksById,
+   unarchiveTask,
+   updateTaskStatus,
+ } from "@/app/actions/task";
++import { AgentAssigneeChips } from "@/components/common/agent-assignee-chips";
+ import { SpaceIcon } from "@/components/common/space-icon";
+ import {
+   useRealtimePause,
+   useRealtimeRefetch,
+ } from "@/components/realtime/realtime-provider";
+ import { CreateTaskModal } from "@/components/task/create-task-modal";
+ import {
+   TaskListRow,
+   type TaskListRowProps,
+ } from "@/components/task/task-list-row";
+@@ -86,20 +87,21 @@ import {
+ import { Input } from "@/components/ui/input";
+ import { Label } from "@/components/ui/label";
+ import {
+   Popover,
+   PopoverContent,
+   PopoverTrigger,
+ } from "@/components/ui/popover";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { Skeleton } from "@/components/ui/skeleton";
+ import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
++import type { AgentChipData } from "@/lib/agent-chips";
+ import {
+   avatarSrc,
+   PRIORITY_CONFIG,
+   userInitials,
+ } from "@/lib/priority-config";
+ import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
+ import { setTaskNavContext } from "@/lib/task-nav-context";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ 
+@@ -107,20 +109,21 @@ import { cn } from "@/lib/utils";
+ 
+ interface Status {
+   color: string;
+   id: string;
+   name: string;
+   orderIndex: number;
+   type: "OPEN" | "ACTIVE" | "CLOSED";
+ }
+ 
+ interface SprintTask {
++  agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   id: string;
+   listId: string | null;
+   orderIndex: number;
+   priority: string | null;
+   seqNumber: number;
+   statusColor: string | null;
+   statusId: string | null;
+@@ -1301,20 +1304,27 @@ function SprintBoardCardContent({
+                     </AvatarFallback>
+                   </Avatar>
+                 ))}
+                 {task.assignees.length > 3 && (
+                   <div className="flex size-7 items-center justify-center rounded-full border-2 border-base-100 bg-base-200 text-xs font-medium text-base-content/60">
+                     +{task.assignees.length - 3}
+                   </div>
+                 )}
+               </div>
+             )}
++            {task.agentAssignees && task.agentAssignees.length > 0 ? (
++              <AgentAssigneeChips
++                agents={task.agentAssignees}
++                className={task.assignees.length > 0 ? "ml-1.5" : "ml-auto"}
++                size="md"
++              />
++            ) : null}
+           </div>
+         </div>
+       </div>
+     </div>
+   );
+ }
+ 
+ function SprintBoardCard({
+   task,
+   workspaceId,
+diff --git a/components/task/task-activity-feed.tsx b/components/task/task-activity-feed.tsx
+index 4bf3da5..cfcf111 100644
+--- a/components/task/task-activity-feed.tsx
++++ b/components/task/task-activity-feed.tsx
+@@ -52,25 +52,26 @@ import {
+ import { AuthorName } from "@/components/common/author-name";
+ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+ import {
+   Select,
+   SelectContent,
+   SelectItem,
+   SelectTrigger,
+   SelectValue,
+ } from "@/components/ui/select";
+ import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
+-import { describeEvent } from "@/lib/activity-descriptions";
++import { activityNote, describeEvent } from "@/lib/activity-descriptions";
+ import {
+   type AuthorFilter,
+   authorDisplay,
+   matchesAuthorFilter,
++  withVia,
+ } from "@/lib/author";
+ import {
+   browserClipboardEnv,
+   buildCommentClipboardContent,
+   copyCommentToClipboard,
+ } from "@/lib/comment-clipboard";
+ import { LINK_OPTIONS } from "@/lib/tiptap-link";
+ import { cn } from "@/lib/utils";
+ 
+ // Slash commands for the comment composer — mirror its "+" formatting menu.
+@@ -208,20 +209,22 @@ import {
+ } from "@/components/ui/alert-dialog";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ interface ActivityEntry {
+   // `name` / `image` are the user of record (the owner, for an agent's
+   // action). The agent fields are optional so an older payload reads as human.
+   agentId?: string | null;
+   agentImage?: string | null;
+   agentName?: string | null;
++  // The named agent a session ran under ("via <agent>").
++  agentVia?: string | null;
+   createdAt: Date;
+   email: string | null;
+   eventType: string;
+   id: string;
+   image?: string | null;
+   meta: unknown;
+   name: string | null;
+ }
+ 
+ interface FeedItem {
+@@ -861,20 +864,22 @@ function CommentItem({
+   const [repliesOpen, setRepliesOpen] = React.useState(true);
+   const [deleteOpen, setDeleteOpen] = React.useState(false);
+ 
+   const isAuthor = comment.authorId === currentUserId;
+   const canDelete = isAuthor || isAdmin;
+   const canResolve = isAuthor || isAdmin;
+   const author = authorDisplay({
+     agentId: comment.agentId ?? null,
+     agentName: comment.agentName ?? null,
+     agentImage: comment.agentImage ?? null,
++    agentParentId: comment.agentParentId ?? null,
++    agentParentName: comment.agentParentName ?? null,
+     userName: comment.authorName?.trim() || null,
+     userEmail: comment.authorEmail,
+     userImage: comment.authorImage,
+   });
+ 
+   async function handleDelete() {
+     await deleteComment(workspaceId, spaceId, listId, taskId, comment.id);
+     onRefresh();
+   }
+ 
+@@ -1294,32 +1299,32 @@ function CommentItem({
+         </div>
+       )}
+     </div>
+   );
+ }
+ 
+ // ─── Activity row ─────────────────────────────────────────────────────────────
+ 
+ function ActivityRow({ entry }: { entry: ActivityEntry }) {
+   const meta = entry.meta as Record<string, unknown>;
+-  const timeNote =
+-    entry.eventType === "time_logged"
+-      ? (meta.note as string | null | undefined)
+-      : null;
+-  const author = authorDisplay({
+-    agentId: entry.agentId ?? null,
+-    agentName: entry.agentName ?? null,
+-    agentImage: entry.agentImage ?? null,
+-    userName: entry.name,
+-    userEmail: entry.email,
+-    userImage: entry.image ?? null,
+-  });
++  const timeNote = activityNote(entry.eventType, meta);
++  const author = withVia(
++    authorDisplay({
++      agentId: entry.agentId ?? null,
++      agentName: entry.agentName ?? null,
++      agentImage: entry.agentImage ?? null,
++      userName: entry.name,
++      userEmail: entry.email,
++      userImage: entry.image ?? null,
++    }),
++    entry.agentVia
++  );
+ 
+   return (
+     <div className="flex items-center gap-2 py-1 px-1">
+       <Avatar className="size-6 shrink-0 md:size-5">
+         {author.image && <AvatarImage src={avatarSrc(author.image)} />}
+         <AvatarFallback className="text-[9px] bg-base-200">
+           {initials(
+             author.name,
+             author.type === "agent" ? null : entry.email
+           )}
+diff --git a/components/task/task-agents-block.tsx b/components/task/task-agents-block.tsx
+new file mode 100644
+index 0000000..caf4168
+--- /dev/null
++++ b/components/task/task-agents-block.tsx
+@@ -0,0 +1,211 @@
++"use client";
++
++import { XIcon } from "@phosphor-icons/react";
++import * as React from "react";
++import { toast } from "sonner";
++import { removeAgentAssigneeAction } from "@/app/actions/agent-assignee";
++import {
++  formatAgentTime,
++  formatWorkingFor,
++} from "@/components/agents/format-agent-time";
++import { AgentAvatar } from "@/components/common/agent-assignee-chips";
++import { AgentBadge } from "@/components/common/agent-badge";
++import { useTimezone } from "@/components/common/timezone-provider";
++import { Badge } from "@/components/ui/badge";
++import { Button } from "@/components/ui/button";
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipTrigger,
++} from "@/components/ui/tooltip";
++import { agentByline, DELETED_USER_LABEL } from "@/lib/author";
++import { cn } from "@/lib/utils";
++
++// What the task detail carries per agent (`agentAssignees` from loadTaskDetail).
++// Dates arrive as Date from a server action; a string is accepted too.
++export type TaskAgentRow = {
++  agentId: string;
++  ended: boolean;
++  label: string | null;
++  name: string;
++  ownerName: string | null;
++  via: string | null;
++  working: {
++    live: boolean;
++    note: string | null;
++    since: Date | string;
++  } | null;
++};
++
++const TICK_MS = 60_000;
++
++// The Agents block of a task: who is on it, what each is doing, and a way for
++// a person with Edit to take an agent off. Live work comes only from the claim
++// the server sends, never from the activity feed.
++export function TaskAgentsBlock({
++  agents,
++  canEdit,
++  taskId,
++  onChanged,
++}: {
++  agents: TaskAgentRow[];
++  canEdit: boolean;
++  taskId: string;
++  onChanged: () => void;
++}) {
++  const [now, setNow] = React.useState(() => new Date());
++  const [removing, setRemoving] = React.useState<string | null>(null);
++  const anyLive = agents.some((a) => a.working?.live);
++
++  // The duration counts up while the panel stays open.
++  React.useEffect(() => {
++    if (!anyLive) {
++      return;
++    }
++    setNow(new Date());
++    const id = setInterval(() => setNow(new Date()), TICK_MS);
++    return () => clearInterval(id);
++  }, [anyLive]);
++
++  const remove = React.useCallback(
++    async (agentId: string) => {
++      setRemoving(agentId);
++      const res = await removeAgentAssigneeAction(taskId, agentId);
++      setRemoving(null);
++      if ("error" in res) {
++        toast.error(res.error);
++        return;
++      }
++      onChanged();
++    },
++    [taskId, onChanged]
++  );
++
++  return (
++    <ul className="space-y-3">
++      {agents.map((agent) => (
++        <AgentItem
++          agent={agent}
++          canEdit={canEdit}
++          key={agent.agentId}
++          now={now}
++          onRemove={remove}
++          removing={removing === agent.agentId}
++        />
++      ))}
++    </ul>
++  );
++}
++
++function AgentItem({
++  agent,
++  canEdit,
++  now,
++  removing,
++  onRemove,
++}: {
++  agent: TaskAgentRow;
++  canEdit: boolean;
++  now: Date;
++  removing: boolean;
++  onRemove: (agentId: string) => void;
++}) {
++  const timeZone = useTimezone();
++  const handleRemove = React.useCallback(
++    () => onRemove(agent.agentId),
++    [onRemove, agent.agentId]
++  );
++  const byline = agentByline({
++    via: agent.via,
++    onBehalfOf: agent.ownerName ?? DELETED_USER_LABEL,
++  });
++  const live = !agent.ended && agent.working?.live ? agent.working : null;
++  const sinceIso = live ? new Date(live.since).toISOString() : null;
++
++  return (
++    <li className="flex items-start gap-2">
++      <AgentAvatar ended={agent.ended} live={Boolean(live)} name={agent.name} />
++      <div className="min-w-0 flex-1">
++        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
++          <span
++            className={cn(
++              "min-w-0 max-w-full break-words font-medium text-sm",
++              agent.ended && "text-base-content/60"
++            )}
++          >
++            {agent.name}
++          </span>
++          <AgentBadge />
++          {agent.ended ? (
++            <Badge
++              className="rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-base-content/60 text-xs leading-none"
++              variant="outline"
++            >
++              Ended
++            </Badge>
++          ) : null}
++        </div>
++        {byline ? (
++          <p className="mt-0.5 break-words text-base-content/60 text-xs">
++            {byline}
++          </p>
++        ) : null}
++        {agent.label ? (
++          <p
++            className="mt-0.5 line-clamp-2 break-words text-base-content/60 text-xs italic"
++            title={agent.label}
++          >
++            {agent.label}
++          </p>
++        ) : null}
++        {live && sinceIso ? (
++          <>
++            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs">
++              <span
++                className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium"
++                title={`Since ${formatAgentTime(sinceIso, now, timeZone).title}`}
++              >
++                <span
++                  aria-hidden="true"
++                  className="size-2 shrink-0 rounded-full bg-success"
++                />
++                Working now
++              </span>
++              <span className="whitespace-nowrap text-base-content/60">
++                for {formatWorkingFor(sinceIso, now)}
++              </span>
++            </p>
++            {live.note ? (
++              <p
++                className="mt-0.5 line-clamp-2 break-words text-base-content/60 text-xs"
++                title={live.note}
++              >
++                {live.note}
++              </p>
++            ) : null}
++          </>
++        ) : null}
++      </div>
++      {canEdit ? (
++        <Tooltip>
++          <TooltipTrigger asChild>
++            <Button
++              aria-label={`Remove ${agent.name} from this task`}
++              className="-mt-0.5 -mr-1 size-6 shrink-0 text-base-content/60 hover:text-base-content focus-visible:border-base-content focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
++              disabled={removing}
++              onClick={handleRemove}
++              size="icon-xs"
++              type="button"
++              variant="ghost"
++            >
++              <XIcon className="size-3" />
++            </Button>
++          </TooltipTrigger>
++          <TooltipContent className="px-2 py-1 text-2xs" side="top">
++            Remove from task
++          </TooltipContent>
++        </Tooltip>
++      ) : null}
++    </li>
++  );
++}
+diff --git a/components/task/task-detail-panel.tsx b/components/task/task-detail-panel.tsx
+index 9b020c5..540a095 100644
+--- a/components/task/task-detail-panel.tsx
++++ b/components/task/task-detail-panel.tsx
+@@ -58,20 +58,21 @@ import {
+ import { AuthorName } from "@/components/common/author-name";
+ import { UserAvatar } from "@/components/common/user-avatar";
+ import { ManageStatusesDialog } from "@/components/list/manage-statuses-dialog";
+ import { AttachmentPreviewProvider } from "@/components/task/attachment-preview-modal";
+ import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
++import { TaskAgentsBlock } from "@/components/task/task-agents-block";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+ import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+ import {
+   AlertDialog,
+   AlertDialogAction,
+   AlertDialogCancel,
+   AlertDialogContent,
+   AlertDialogDescription,
+   AlertDialogFooter,
+@@ -430,20 +431,21 @@ export function TaskDetailPanel({
+     watchers,
+     tags,
+     checklists,
+     blockedBy,
+     blocks,
+     timeEntries,
+     canEdit,
+     statuses,
+     currentUserId,
+     reporterAgent,
++    agentAssignees,
+   } = data;
+   const isWatching = watchers.some((w) => w.userId === currentUserId);
+   const priority =
+     PRIORITY_CONFIG[t.priority as Priority] ?? PRIORITY_CONFIG.NONE;
+   const totalChecked = checklists
+     .flatMap((c) => c.items)
+     .filter((i) => i.isChecked).length;
+   const totalItems = checklists.flatMap((c) => c.items).length;
+   const checkProgress =
+     totalItems > 0 ? Math.round((totalChecked / totalItems) * 100) : 0;
+@@ -979,20 +981,38 @@ export function TaskDetailPanel({
+                     members={members}
+                     onInvite={() => {
+                       setMobileAssigneePopoverOpen(false);
+                       setInviteOpen(true);
+                     }}
+                     onToggle={handleToggleAssignee}
+                   />
+                 </PopoverContent>
+               </Popover>
+             </div>
++            {agentAssignees.length > 0 ? (
++              <>
++                <Separator />
++                <div className="flex items-start gap-3">
++                  <span className="w-16 shrink-0 pt-0.5 text-xs text-base-content/60">
++                    Agents
++                  </span>
++                  <div className="min-w-0 flex-1">
++                    <TaskAgentsBlock
++                      agents={agentAssignees}
++                      canEdit={canEdit}
++                      onChanged={load}
++                      taskId={taskId}
++                    />
++                  </div>
++                </div>
++              </>
++            ) : null}
+             <Separator />
+             <div className="flex items-center gap-3">
+               <span className="w-16 shrink-0 text-xs text-base-content/60">
+                 Dates
+               </span>
+               <div className="flex min-h-9 flex-1 items-center gap-1.5 text-sm">
+                 <Popover
+                   onOpenChange={setMobileStartCalOpen}
+                   open={mobileStartCalOpen}
+                 >
+@@ -1260,24 +1280,25 @@ export function TaskDetailPanel({
+             spaceId={spaceId}
+             taskId={taskId}
+             workspaceId={workspaceId}
+           />
+         </div>
+ 
+         {/* Sidebar column */}
+         <div className="w-full border-t px-4 py-4 space-y-5 sm:w-56 sm:shrink-0 sm:overflow-y-auto sm:border-t-0 sm:border-l">
+           {/* Assignees + Due date — hidden below `sm` (a compact version
+             already sits near the top of the main column on mobile; see
+-            above). Unchanged at `sm`+. */}
+-          <div className="hidden sm:block space-y-5">
++            above). Unchanged at `sm`+. The Agents block sits between them
++            and (below `sm`) sits in that compact block instead. */}
++          <div className="space-y-5">
+             {/* Assignees */}
+-            <div>
++            <div className="hidden sm:block">
+               <div className="flex items-center justify-between mb-1.5">
+                 <span className="text-xs font-medium text-base-content/60">
+                   Assignees
+                 </span>
+                 <Popover>
+                   <PopoverTrigger asChild>
+                     <button
+                       className="size-5 flex items-center justify-center rounded hover:bg-base-200"
+                       type="button"
+                     >
+@@ -1317,24 +1338,42 @@ export function TaskDetailPanel({
+                         <XIcon className="size-3" />
+                       </button>
+                     </div>
+                   ))}
+                 </div>
+               ) : (
+                 <p className="text-xs text-base-content/60">None</p>
+               )}
+             </div>
+ 
+-            <Separator />
++            {/* Agents: shown only when an agent is on the task */}
++            {agentAssignees.length > 0 ? (
++              <>
++                <Separator className="hidden sm:block" />
++                <div className="hidden sm:block">
++                  <span className="mb-1.5 block text-xs font-medium text-base-content/60">
++                    Agents
++                  </span>
++                  <TaskAgentsBlock
++                    agents={agentAssignees}
++                    canEdit={canEdit}
++                    onChanged={load}
++                    taskId={taskId}
++                  />
++                </div>
++              </>
++            ) : null}
++
++            <Separator className="hidden sm:block" />
+ 
+             {/* Due date */}
+-            <div>
++            <div className="hidden sm:block">
+               <Label className="text-xs font-medium text-base-content/60 block mb-1.5">
+                 Due date
+               </Label>
+               <div className="space-y-1">
+                 <div>
+                   <p className="text-2xs text-base-content/60 mb-0.5">Start</p>
+                   <Popover onOpenChange={setStartCalOpen} open={startCalOpen}>
+                     <PopoverTrigger asChild>
+                       <button
+                         className="w-full flex items-center rounded-md border bg-base-100 px-2 py-1.5 text-xs hover:bg-base-200 transition-colors text-left"
+diff --git a/components/task/task-list-row.tsx b/components/task/task-list-row.tsx
+index dac6ecb..0c85420 100644
+--- a/components/task/task-list-row.tsx
++++ b/components/task/task-list-row.tsx
+@@ -36,20 +36,21 @@ import {
+   archiveTask,
+   deleteTask,
+   duplicateTask,
+   getWorkspaceMembers,
+   moveTask,
+   unarchiveTask,
+   updateTask,
+   updateTaskStatus,
+ } from "@/app/actions/task";
+ import { addAssignee, removeAssignee } from "@/app/actions/task-assignee";
++import { AgentAssigneeChips } from "@/components/common/agent-assignee-chips";
+ import { SpaceIcon } from "@/components/common/space-icon";
+ import { useToday } from "@/components/common/timezone-provider";
+ import {
+   CustomFieldEditor,
+   type CustomFieldMember,
+ } from "@/components/task/custom-field-editors";
+ import {
+   TaskDependencyBadge,
+   type TaskDependencyIndicator,
+ } from "@/components/task/task-dependency-badge";
+@@ -64,20 +65,21 @@ import {
+   PopoverContent,
+   PopoverTrigger,
+ } from "@/components/ui/popover";
+ import {
+   Tooltip,
+   TooltipContent,
+   TooltipProvider,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
++import type { AgentChipData } from "@/lib/agent-chips";
+ import { taskUrl } from "@/lib/app-url";
+ import {
+   CUSTOM_FIELD_COLUMN_WIDTH_CLASS,
+   describeCustomFieldValue,
+ } from "@/lib/custom-fields/column-display";
+ import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
+ import {
+   flashDuplicatedTask,
+   useIsDuplicateHighlighted,
+ } from "@/lib/duplicate-highlight";
+@@ -86,20 +88,21 @@ import {
+   formatDueDate,
+   PRIORITY_CONFIG,
+   userInitials,
+ } from "@/lib/priority-config";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ export interface TaskListRowData {
++  agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd?: string | null;
+   dueDateStart: string | null;
+   id: string;
+   isPinnedToList?: boolean;
+   listId?: string | null;
+   priority: string | null;
+   seqNumber: number;
+@@ -775,20 +778,23 @@ export function TaskListRow({
+                 <div className="flex size-6 items-center justify-center rounded-full border border-base-100 bg-base-200 text-2xs text-base-content/60 font-bold shadow-sm">
+                   +{task.assignees.length - 3}
+                 </div>
+               )}
+             </div>
+           ) : (
+             <UserIcon className="size-4 text-gray-300" weight="bold" />
+           )}
+         </div>
+       )}
++      {task.agentAssignees && task.agentAssignees.length > 0 ? (
++        <AgentAssigneeChips agents={task.agentAssignees} />
++      ) : null}
+     </div>
+   );
+ 
+   const dueDateCell = (
+     // biome-ignore lint/a11y/noStaticElementInteractions: cell only swallows clicks so they don't bubble to the row; keyboard access via tabIndex+onKeyDown below, ARIA role would be invalid with nested interactive children
+     // biome-ignore lint/a11y/noNoninteractiveElementInteractions: cell only swallows clicks so they don't bubble to the row; keyboard access via tabIndex+onKeyDown below, ARIA role would be invalid with nested interactive children
+     <div
+       className="w-28 shrink-0 self-stretch flex items-center px-2"
+       onClick={(e) => e.stopPropagation()}
+       onKeyDown={(e) => {
+@@ -1788,15 +1794,18 @@ export function TaskListRow({
+                   </Avatar>
+                 ))}
+                 {task.assignees.length > 3 && (
+                   <div className="flex size-5.5 items-center justify-center rounded-full border border-base-100 bg-base-200 text-[8px] font-bold text-base-content/60">
+                     +{task.assignees.length - 3}
+                   </div>
+                 )}
+               </div>
+             )}
+           </button>
++          {task.agentAssignees && task.agentAssignees.length > 0 ? (
++            <AgentAssigneeChips agents={task.agentAssignees} max={1} />
++          ) : null}
+         </div>
+       </div>
+     </>
+   );
+ }
+diff --git a/components/workspace-overview/recent-activity-feed.tsx b/components/workspace-overview/recent-activity-feed.tsx
+index e57ff78..2702ab2 100644
+--- a/components/workspace-overview/recent-activity-feed.tsx
++++ b/components/workspace-overview/recent-activity-feed.tsx
+@@ -73,20 +73,21 @@ const GROUPABLE_VERB: Partial<Record<string, string>> = {
+   tag_added: "tagged",
+   attachment_uploaded: "uploaded attachments to",
+   time_logged: "logged time on",
+   subtask_created: "added subtasks to",
+ };
+ 
+ interface ActivityRun {
+   actorAgentId: string | null;
+   actorAgentImage: string | null;
+   actorAgentName: string | null;
++  actorAgentVia: string | null;
+   actorEmail: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   entries: ActivityEntry[];
+   eventType: string;
+   key: string;
+ }
+ 
+ // Collapses consecutive entries by the same actor + event type into one run —
+ // only adjacent runs merge, so chronology never gets reordered. An agent and
+@@ -108,20 +109,21 @@ function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
+       continue;
+     }
+     runs.push({
+       key: `${actorKey}:${entry.eventType}`,
+       actorName: entry.actorName,
+       actorEmail: entry.actorEmail,
+       actorImage: entry.actorImage,
+       actorAgentId: entry.actorAgentId ?? null,
+       actorAgentName: entry.actorAgentName ?? null,
+       actorAgentImage: entry.actorAgentImage ?? null,
++      actorAgentVia: entry.actorAgentVia ?? null,
+       eventType: entry.eventType,
+       entries: [entry],
+     });
+   }
+   return runs;
+ }
+ 
+ function ActivityRow({
+   workspaceId,
+   entry,
+diff --git a/lib/activity-descriptions.test.ts b/lib/activity-descriptions.test.ts
+index fe8385b..f1b1e28 100644
+--- a/lib/activity-descriptions.test.ts
++++ b/lib/activity-descriptions.test.ts
+@@ -1,12 +1,12 @@
+ import { describe, expect, it } from "vitest";
+-import { describeEvent } from "@/lib/activity-descriptions";
++import { activityNote, describeEvent } from "@/lib/activity-descriptions";
+ 
+ describe("dependency activity text", () => {
+   it("names the task when the title was logged", () => {
+     expect(
+       describeEvent("dependency_added", { depends_on_task_title: "hyyy" })
+     ).toBe('added dependency on "hyyy"');
+     expect(
+       describeEvent("dependency_removed", { depends_on_task_title: "hyyy" })
+     ).toBe('removed dependency on "hyyy"');
+   });
+@@ -15,10 +15,74 @@ describe("dependency activity text", () => {
+     const legacy = { dependsOnTaskId: "t1" };
+     expect(describeEvent("dependency_added", legacy)).toBe(
+       "added a dependency"
+     );
+     expect(describeEvent("dependency_removed", legacy)).toBe(
+       "removed a dependency"
+     );
+     expect(describeEvent("dependency_added", {})).not.toContain("undefined");
+   });
+ });
++
++describe("agent activity text", () => {
++  it("labels an agent taking a task", () => {
++    expect(describeEvent("agent_assignee_added", {})).toBe("took this task");
++  });
++
++  it("labels an agent stepping off by itself", () => {
++    expect(describeEvent("agent_assignee_removed", {})).toBe(
++      "stepped off this task"
++    );
++    expect(
++      describeEvent("agent_assignee_removed", { source: "mcp", agentId: "s1" })
++    ).toBe("stepped off this task");
++  });
++
++  it("names the agent when a person removed it", () => {
++    expect(
++      describeEvent("agent_assignee_removed", {
++        targetAgentId: "a1",
++        agent_name: "Release bot",
++      })
++    ).toBe("removed Release bot from this task");
++  });
++
++  it("never prints 'undefined' when the removed agent's name is missing", () => {
++    const text = describeEvent("agent_assignee_removed", {
++      targetAgentId: "a1",
++    });
++    expect(text).toBe("removed an agent from this task");
++    expect(text).not.toContain("undefined");
++  });
++
++  it("labels work as past events", () => {
++    expect(describeEvent("agent_work_started", { note: "Fixing tests" })).toBe(
++      "started working on this"
++    );
++    expect(describeEvent("agent_work_stopped", { reason: "stopped" })).toBe(
++      "stopped working on this"
++    );
++    expect(describeEvent("agent_work_stopped", {})).toBe(
++      "stopped working on this"
++    );
++    expect(describeEvent("agent_work_stopped", { reason: "completed" })).toBe(
++      "finished working on this"
++    );
++  });
++});
++
++describe("activityNote", () => {
++  it("returns the note on a work claim and on logged time", () => {
++    expect(activityNote("agent_work_started", { note: "Fixing tests" })).toBe(
++      "Fixing tests"
++    );
++    expect(activityNote("time_logged", { note: "Pairing" })).toBe("Pairing");
++  });
++
++  it("is null when there is no note, a blank one, or another event", () => {
++    expect(activityNote("agent_work_started", {})).toBeNull();
++    expect(activityNote("agent_work_started", { note: null })).toBeNull();
++    expect(activityNote("agent_work_started", { note: "  " })).toBeNull();
++    expect(activityNote("agent_work_started", null)).toBeNull();
++    expect(activityNote("agent_work_stopped", { note: "x" })).toBeNull();
++  });
++});
+diff --git a/lib/activity-descriptions.ts b/lib/activity-descriptions.ts
+index 56ee2fc..3a0a376 100644
+--- a/lib/activity-descriptions.ts
++++ b/lib/activity-descriptions.ts
+@@ -88,25 +88,56 @@ export function describeEvent(
+     case "comment_added":
+       return "left a comment";
+     case "subtask_created":
+       return `created subtask "${meta.subtask_title}"`;
+     case "subtask_completed":
+       return `completed subtask "${meta.subtask_title}"`;
+     case "sprint_assigned":
+       return `added to ${meta.sprint_name}`;
+     case "sprint_unassigned":
+       return `removed from ${meta.sprint_name}`;
++    case "agent_assignee_added":
++      return "took this task";
++    case "agent_assignee_removed":
++      // A person's removal names the agent (and carries its id as
++      // `targetAgentId`); an agent taking itself off carries neither.
++      return meta.targetAgentId
++        ? `removed ${typeof meta.agent_name === "string" && meta.agent_name ? meta.agent_name : "an agent"} from this task`
++        : "stepped off this task";
++    // Past events only. Work can end without a row (the session ends or goes
++    // idle, or the claim lapses), so the feed never infers a live state.
++    case "agent_work_started":
++      return "started working on this";
++    case "agent_work_stopped":
++      return meta.reason === "completed"
++        ? "finished working on this"
++        : "stopped working on this";
+     default:
+       return eventType.replace(/_/g, " ");
+   }
+ }
+ 
++/**
++ * The free-text note an event carries, shown in quotes under its row: the
++ * note on a logged time entry or on a work claim. Null when there is none.
++ */
++export function activityNote(
++  eventType: string,
++  meta: Record<string, unknown> | null | undefined
++): string | null {
++  if (eventType !== "time_logged" && eventType !== "agent_work_started") {
++    return null;
++  }
++  const note = meta?.note;
++  return typeof note === "string" && note.trim() ? note : null;
++}
++
+ const ACTIVITY_ICON: Record<string, string> = {
+   task_created: "✨",
+   task_duplicated: "📄",
+   title_changed: "✏️",
+   status_changed: "🔄",
+   priority_changed: "🚩",
+   description_updated: "📝",
+   assignee_added: "👤",
+   assignee_removed: "👤",
+   watcher_added: "👀",
+diff --git a/lib/agent-chips.test.ts b/lib/agent-chips.test.ts
+new file mode 100644
+index 0000000..38dab9e
+--- /dev/null
++++ b/lib/agent-chips.test.ts
+@@ -0,0 +1,43 @@
++import { describe, expect, it } from "vitest";
++import { toAgentChips } from "./agent-chips";
++
++describe("toAgentChips", () => {
++  it("is empty without agents", () => {
++    expect(toAgentChips(undefined)).toEqual([]);
++    expect(toAgentChips([])).toEqual([]);
++  });
++
++  it("keeps only what a chip reads, so no Date crosses to the client", () => {
++    const view = {
++      agentId: "s1",
++      name: "Session 1",
++      ended: false,
++      working: {
++        live: true,
++        since: new Date("2026-12-05T12:00:00Z"),
++        note: "Fixing tests",
++      },
++      ownerName: "Dana",
++    };
++    expect(toAgentChips([view])).toEqual([
++      {
++        agentId: "s1",
++        name: "Session 1",
++        ended: false,
++        working: { live: true },
++      },
++    ]);
++  });
++
++  it("keeps an idle agent and an ended one", () => {
++    expect(
++      toAgentChips([
++        { agentId: "a", name: "A", ended: false, working: null },
++        { agentId: "b", name: "B", ended: true, working: { live: false } },
++      ])
++    ).toEqual([
++      { agentId: "a", name: "A", ended: false, working: null },
++      { agentId: "b", name: "B", ended: true, working: { live: false } },
++    ]);
++  });
++});
+diff --git a/lib/agent-chips.ts b/lib/agent-chips.ts
+new file mode 100644
+index 0000000..2fb3fc3
+--- /dev/null
++++ b/lib/agent-chips.ts
+@@ -0,0 +1,22 @@
++// Pure, client-safe. The few fields the agent chips on List rows, Board cards
++// and Sprint rows read, trimmed from an agent assignee so no Date or owner
++// detail crosses to the client with every task.
++
++export type AgentChipData = {
++  agentId: string;
++  ended: boolean;
++  name: string;
++  working: { live: boolean } | null;
++};
++
++// Takes any agent assignee (it has more fields than a chip needs) or nothing.
++export function toAgentChips(
++  agents: readonly AgentChipData[] | undefined
++): AgentChipData[] {
++  return (agents ?? []).map((a) => ({
++    agentId: a.agentId,
++    name: a.name,
++    ended: a.ended,
++    working: a.working ? { live: a.working.live } : null,
++  }));
++}
+diff --git a/lib/author.test.ts b/lib/author.test.ts
+index af6141b..daf0ecc 100644
+--- a/lib/author.test.ts
++++ b/lib/author.test.ts
+@@ -1,17 +1,19 @@
+ import { describe, expect, it } from "vitest";
+ import type { AuthorFilter } from "./author";
+ import {
++  agentByline,
+   authorDisplay,
+   authorTypeOf,
+   matchesAuthorFilter,
+   normalizeAgentFields,
++  withVia,
+ } from "./author";
+ 
+ const noAgent = { agentId: null, agentName: null, agentImage: null };
+ 
+ describe("authorDisplay", () => {
+   it("shows a human by name", () => {
+     expect(
+       authorDisplay({
+         ...noAgent,
+         userName: "Dana",
+@@ -161,20 +163,64 @@ describe("normalizeAgentFields", () => {
+     expect(normalizeAgentFields(f)).toEqual(f);
+   });
+ 
+   it("maps a missing agent row to Deleted agent", () => {
+     expect(
+       normalizeAgentFields({ agentId: "ag1", agentName: null, agentImage: "k" })
+     ).toEqual({ agentId: "ag1", agentName: "Deleted agent", agentImage: null });
+   });
+ });
+ 
++describe("agentByline", () => {
++  it("reads 'via <agent> · for <owner>' for a session under a named agent", () => {
++    expect(agentByline({ via: "Release bot", onBehalfOf: "Dana" })).toBe(
++      "via Release bot · for Dana"
++    );
++  });
++
++  it("reads 'for <owner>' without a parent agent", () => {
++    expect(agentByline({ via: null, onBehalfOf: "Dana" })).toBe("for Dana");
++  });
++
++  it("is null for a person", () => {
++    expect(agentByline({ via: null, onBehalfOf: null })).toBeNull();
++  });
++});
++
++describe("withVia", () => {
++  const agentAuthor = authorDisplay({
++    agentId: "s1",
++    agentName: "Session 1",
++    agentImage: null,
++    userName: "Dana",
++    userImage: null,
++  });
++  const human = authorDisplay({
++    ...noAgent,
++    userName: "Dana",
++    userImage: null,
++  });
++
++  it("sets via on an agent author", () => {
++    expect(withVia(agentAuthor, "Release bot").via).toBe("Release bot");
++  });
++
++  it("keeps an agent author without a via as is", () => {
++    expect(withVia(agentAuthor, null)).toBe(agentAuthor);
++    expect(withVia(agentAuthor, undefined)).toBe(agentAuthor);
++  });
++
++  it("never gives a person a via", () => {
++    expect(withVia(human, "Release bot")).toBe(human);
++  });
++});
++
+ describe("authorTypeOf / matchesAuthorFilter", () => {
+   it("derives the type from the agent id", () => {
+     expect(authorTypeOf(null)).toBe("human");
+     expect(authorTypeOf(undefined)).toBe("human");
+     expect(authorTypeOf("ag1")).toBe("agent");
+   });
+ 
+   it.each<[AuthorFilter, string | null, boolean]>([
+     ["all", null, true],
+     ["all", "ag1", true],
+diff --git a/lib/author.ts b/lib/author.ts
+index 4468831..ee9fa8c 100644
+--- a/lib/author.ts
++++ b/lib/author.ts
+@@ -69,18 +69,42 @@ export function authorDisplay(
+   }
+   return {
+     type: "agent",
+     name: f.agentName ?? DELETED_AGENT_LABEL,
+     image: f.agentName ? f.agentImage : null,
+     onBehalfOf: f.userName ?? DELETED_USER_LABEL,
+     via: f.agentParentId ? (f.agentParentName ?? DELETED_AGENT_LABEL) : null,
+   };
+ }
+ 
++// The muted line after an agent's name: "via <agent> · for <owner>" for a
++// session under a named agent, "for <owner>" otherwise, null for neither.
++export function agentByline(
++  display: Pick<AuthorDisplay, "via" | "onBehalfOf">
++): string | null {
++  const parts: string[] = [];
++  if (display.via) {
++    parts.push(`via ${display.via}`);
++  }
++  if (display.onBehalfOf) {
++    parts.push(`for ${display.onBehalfOf}`);
++  }
++  return parts.length > 0 ? parts.join(" · ") : null;
++}
++
++// A reader already resolved a session's parent name (or "Deleted agent") into
++// a `via` string. Apply it to an agent author; a person never has one.
++export function withVia(
++  display: AuthorDisplay,
++  via: string | null | undefined
++): AuthorDisplay {
++  return display.type === "agent" && via ? { ...display, via } : display;
++}
++
+ export type AuthorFilter = "all" | AuthorType;
+ 
+ export function matchesAuthorFilter(
+   agentId: string | null | undefined,
+   filter: AuthorFilter
+ ): boolean {
+   return filter === "all" || authorTypeOf(agentId) === filter;
+ }

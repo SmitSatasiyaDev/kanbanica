@@ -57,6 +57,49 @@ describe("redactHiddenActivityTargets", () => {
     expect(out.meta).toEqual(meta);
   });
 
+  it("keeps the title of a target in the reader's own project even when that project is archived", async () => {
+    // getAccessibleSpaceIds leaves out archived projects, so the reader's own
+    // project is added to the open set by the caller.
+    dbState.selectQueue = [[{ id: "t2", spaceId: "sp-archived" }]];
+    const meta = {
+      kind: "relates_to",
+      targetTaskId: "t2",
+      target_title: "Same project",
+      target_number: 3,
+    };
+
+    const [out] = await redactHiddenActivityTargets(
+      [row("link_added", meta)],
+      open("sp-1"),
+      "sp-archived"
+    );
+
+    expect(out.meta).toEqual(meta);
+  });
+
+  it("still strips a target in another project when the reader's project is given", async () => {
+    dbState.selectQueue = [[{ id: "t9", spaceId: "sp-hidden" }]];
+
+    const [out] = await redactHiddenActivityTargets(
+      [row("link_added", { targetTaskId: "t9", target_title: "Secret" })],
+      open("sp-1"),
+      "sp-archived"
+    );
+
+    expect(out.meta).toEqual({ targetTaskId: "t9" });
+  });
+
+  it("strips a same-project target in an archived project when the caller gives no project", async () => {
+    dbState.selectQueue = [[{ id: "t2", spaceId: "sp-archived" }]];
+
+    const [out] = await redactHiddenActivityTargets(
+      [row("link_added", { targetTaskId: "t2", target_title: "Same project" })],
+      open("sp-1")
+    );
+
+    expect(out.meta).toEqual({ targetTaskId: "t2" });
+  });
+
   it("covers dependency rows by their depends_on_task_title", async () => {
     dbState.selectQueue = [
       [

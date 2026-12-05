@@ -72,13 +72,16 @@ function withoutNames(
  * names: failing closed is the safe side. The input rows are not changed.
  *
  * One query looks up every target on the page. `accessibleSpaceIds` is only
- * called when a row needs the check.
+ * called when a row needs the check. It leaves out archived projects, so a
+ * caller that reads inside one project passes it as `readerSpaceId` and a
+ * target in that same project keeps its name.
  */
 export async function redactHiddenActivityTargets<
   T extends { eventType: string; meta: unknown },
 >(
   rows: T[],
-  accessibleSpaceIds: () => Promise<readonly string[]>
+  accessibleSpaceIds: () => Promise<readonly string[]>,
+  readerSpaceId?: string
 ): Promise<T[]> {
   const toCheck = new Map<number, string>();
   const strip = new Set<number>();
@@ -107,6 +110,9 @@ export async function redactHiddenActivityTargets<
       accessibleSpaceIds(),
     ]);
     const open = new Set(accessible);
+    if (readerSpaceId) {
+      open.add(readerSpaceId);
+    }
     const spaceById = new Map(located.map((t) => [t.id, t.spaceId]));
     for (const [index, id] of toCheck) {
       const spaceId = spaceById.get(id);

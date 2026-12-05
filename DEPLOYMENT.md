@@ -623,6 +623,20 @@ Migration `0045_agents_view_and_sessions` deletes no rows and needs no backup be
 
 A local development database that applied an earlier draft of 0045 must be reset (`pnpm db:reset`), because the migration was edited after it first ran.
 
+### Upgrading to 0.12.0 (migration 0046, card model)
+
+Back up first, as in § 7. Migration `0046_pm_card_model` deletes no rows, but it rewrites the constraints on `task` and `list_status`, and a backup is the only way back if you want to return to 0.11.0. The migration runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. What to expect while it runs:
+
+- It limits its own lock waits. The first statement is `SET LOCAL lock_timeout = '5s'`. If a lock can't be taken within 5 seconds, the statement fails, the migration rolls back and nothing is half applied. Run it again at a quieter time, or stop the app first. The setting lasts until the end of the migration transaction. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0046 get the same 5-second limit.
+- What it adds to `task`: `type` (text, default `task`, not null) and `external_ref` (text, nullable), the partial unique index `task_list_external_ref_unique` on (`list_id`, `external_ref`) for rows that have a ref and are not in the Trash, and the `task_type_check` constraint. It adds no workspace-wide `task` indexes.
+- What it adds to `list_status`: a nullable `role` column and two CHECK constraints (`list_status_role_check` and `list_status_role_type_check`, which ties each role to a status type). It then sets a role on every status whose name and type match a template name exactly: Plans, Todo, On Hold, In Progress, In Review, Review, Waiting on You, Blocked, Done and Cancelled. A renamed status keeps no role.
+- Two new tables, `task_link` (relates-to and duplicate-of links) and `task_external_link` (pull request, branch, commit and URL links), with their foreign keys and indexes. Both start empty.
+- Locks. The migration runs in one transaction, so every lock it takes on `task` and `list_status` is held until the whole file finishes, not only while the statement runs. Adding the columns and the CHECK constraints takes an `ACCESS EXCLUSIVE` lock, so reads and writes on those two tables wait. Building the unique index and checking `task_type_check` scan every row of `task`, and the foreign keys on the new tables take a `SHARE ROW EXCLUSIVE` lock on `task` and `workspace`. The pause is therefore the time the whole file takes, which grows with the number of rows in `task`. It is short on most instances. Schedule the upgrade for a quiet period if you have a very large `task` table.
+
+One behavior changes for boards that kept the old default statuses. Because the backfill gives the status named "Todo" the `todo` role, new tasks now land in Todo instead of the first Open status. On a board that has an Open status before Todo (for example Backlog, then Todo), that is a change. To get the old landing back, clear the role of that status in the project's status settings. `complete_task` and "Complete" likewise go to the status with the `done` role. See `docs/task-model.md`.
+
+A local development database that applied an earlier draft of 0046 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran. It gained `task_external_link_task_external_id_unique` and no longer creates the two workspace-wide `task` indexes. Installs that never ran a pre-release 0046 are not affected.
+
 ---
 
 ## 9. Operational notes & limits

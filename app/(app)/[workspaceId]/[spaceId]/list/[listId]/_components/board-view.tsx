@@ -1706,8 +1706,8 @@ function Column({
           {status.name}
         </span>
         <span
-          className="rounded-full px-2 py-0.5 text-xs font-semibold"
-          style={{ backgroundColor: `${status.color}22`, color: status.color }}
+          className="rounded-full px-2 py-0.5 text-xs font-semibold text-base-content"
+          style={{ backgroundColor: `${status.color}22` }}
         >
           {tasks.length}
         </span>
