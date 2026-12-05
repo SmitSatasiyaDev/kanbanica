@@ -12,6 +12,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
 import {
   activityLog,
@@ -22,7 +23,7 @@ import {
   user,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
-import { normalizeAgentFields } from "@/lib/author";
+import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
 import { canAccessSpace } from "@/lib/permissions";
@@ -38,6 +39,8 @@ export interface SpaceActivityEntry {
   actorAgentId: string | null;
   actorAgentImage: string | null;
   actorAgentName: string | null;
+  /** The named agent a session ran under ("via <agent>"); null otherwise. */
+  actorAgentVia: string | null;
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -68,6 +71,9 @@ export interface SpaceActivityQuery {
 }
 
 const PAGE_SIZE = 50;
+
+// The named agent a session ran under, for "via <agent>".
+const parentAgent = alias(agent, "parent_agent");
 
 // JS Dates carry milliseconds, `timestamptz` carries microseconds — compare
 // and order on the millisecond-truncated value so a cursor built from a JS
@@ -178,12 +184,15 @@ export async function getSpaceActivity(
       actorAgentId: activityLog.agentId,
       actorAgentName: agent.name,
       actorAgentImage: agent.image,
+      actorAgentParentId: agent.parentAgentId,
+      actorAgentParentName: parentAgent.name,
     })
     .from(activityLog)
     .innerJoin(task, eq(activityLog.taskId, task.id))
     .innerJoin(list, eq(task.listId, list.id))
     .leftJoin(user, eq(activityLog.userId, user.id))
     .leftJoin(agent, eq(activityLog.agentId, agent.id))
+    .leftJoin(parentAgent, eq(agent.parentAgentId, parentAgent.id))
     .where(and(...conditions))
     .orderBy(desc(createdAtMs), desc(activityLog.id))
     // One extra row tells us whether another page exists.
@@ -215,7 +224,8 @@ export async function getSpaceActivity(
     toStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
 
-  const entries = page.map((r) => {
+  const entries = page.map((row) => {
+    const { actorAgentParentId, actorAgentParentName, ...r } = row;
     const a = normalizeAgentFields({
       agentId: r.actorAgentId,
       agentName: r.actorAgentName,
@@ -226,6 +236,13 @@ export async function getSpaceActivity(
       actorAgentId: a.agentId,
       actorAgentName: a.agentName,
       actorAgentImage: a.agentImage,
+      actorAgentVia: authorDisplay({
+        ...a,
+        userName: null,
+        userImage: null,
+        agentParentId: actorAgentParentId,
+        agentParentName: actorAgentParentName,
+      }).via,
       toDashboardCategory:
         r.eventType === "status_changed"
           ? (categoryById.get(

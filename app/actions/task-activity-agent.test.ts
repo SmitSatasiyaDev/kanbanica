@@ -102,6 +102,71 @@ describe("getTaskActivity — agent authors", () => {
     });
   });
 
+  it("session rows carry agentVia when started on an agent token", async () => {
+    dbState.selectQueue.push([
+      {
+        ...baseRow,
+        agentId: "s-1",
+        agentName: "Claude Code · 3fa2",
+        agentParentId: "ag-1",
+        agentParentName: "Triage bot",
+      },
+    ]);
+
+    const res = await getTaskActivity("ws-1", "sp-1", "t1");
+
+    expect(res).toMatchObject({
+      logs: [{ agentName: "Claude Code · 3fa2", agentVia: "Triage bot" }],
+    });
+    // The parent columns are a join detail, not part of the payload.
+    const logs = (res as { logs: Record<string, unknown>[] }).logs;
+    expect(logs[0]).not.toHaveProperty("agentParentId");
+    expect(logs[0]).not.toHaveProperty("agentParentName");
+  });
+
+  it("a session whose named agent was deleted reads via Deleted agent", async () => {
+    dbState.selectQueue.push([
+      {
+        ...baseRow,
+        agentId: "s-1",
+        agentName: "Claude Code · 3fa2",
+        agentParentId: "ag-gone",
+        agentParentName: null,
+      },
+    ]);
+
+    const res = await getTaskActivity("ws-1", "sp-1", "t1");
+
+    expect(res).toMatchObject({ logs: [{ agentVia: "Deleted agent" }] });
+  });
+
+  it("personal-token sessions have agentVia null", async () => {
+    dbState.selectQueue.push([
+      {
+        ...baseRow,
+        agentId: "s-2",
+        agentName: "Claude Code laptop · 9c1d",
+        agentParentId: null,
+        agentParentName: null,
+      },
+      // a human row, and a named agent's own row
+      baseRow,
+      {
+        ...baseRow,
+        agentId: "ag-1",
+        agentName: "Triage bot",
+        agentParentId: null,
+        agentParentName: null,
+      },
+    ]);
+
+    const res = await getTaskActivity("ws-1", "sp-1", "t1");
+
+    expect(res).toMatchObject({
+      logs: [{ agentVia: null }, { agentVia: null }, { agentVia: null }],
+    });
+  });
+
   it("human rows have null agent fields", async () => {
     dbState.selectQueue.push([baseRow]);
 
