@@ -646,6 +646,24 @@ Back up as usual (§ 7). Release 0.13.0 has no schema change, so there is no mig
 - The daily `trash.auto-purge` job now also retries the files of deleted comments. When a comment is deleted and a file can't be removed from storage, its attachment row is kept (and hidden) instead of being lost, and the next daily run tries that file again, up to 500 per run. Nothing to configure. If your storage is down, expect failed-delete lines in the worker log each day until it is back.
 - MCP create tools are now capped at 300 per hour per user, on top of the 30 per minute. See `docs/mcp.md`.
 
+### Upgrading to 0.14.0 (migration 0047, PM integrations)
+
+Back up first, as in § 7. Migration `0047_pm_integrations` deletes no rows and changes no existing value, but it adds a column and a constraint to `task`. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running: it schedules the daily `git.delivery-prune` job. What to expect while it runs:
+
+- It limits its own lock waits. The first statement is `SET LOCAL lock_timeout = '5s'`. If a lock can't be taken within 5 seconds, the statement fails, the migration rolls back and nothing is half applied. Run it again at a quieter time, or stop the app first. The setting lasts until the end of the migration transaction. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0047 get the same 5-second limit.
+- What it adds to `task`: the nullable `epic_id` column, a partial index on it, a self foreign key (`ON DELETE SET NULL`) and a CHECK that a task is not its own epic.
+- Locks. The `ADD COLUMN` takes an `ACCESS EXCLUSIVE` lock on `task`, and the migration holds it until the whole file finishes, so reads and writes on `task` wait for that time. In that time the file makes three passes over the table: it builds the index on `epic_id`, validates the self foreign key and validates the CHECK constraint. The pause therefore grows with the number of rows in `task`. It is short on most instances. Run the upgrade with the app stopped, and if it fails with a lock timeout, run it again.
+- What else it adds: `workspace.card_key_prefix` (nullable, with a CHECK), `integration_settings.github_webhooks_enabled` (nullable) and three empty tables, `task_template`, `git_repository_link` and `git_webhook_delivery`. No backfill.
+
+What changes for people on the instance:
+
+- Tokens and agents keep what they could do. A token that was Read only stays Read only, and Read and write is now called Full access. New tokens default to "Read and edit tasks".
+- Card templates start empty, so nothing changes for card creation until an admin saves a template with Enforce on.
+- GitHub webhooks are off. An instance admin turns them on in Orbit → Settings → GitHub webhooks, or sets `GITHUB_WEBHOOKS_ENABLED=true` while the switch has never been saved. `APP_URL` must be reachable from GitHub, and the proxy must pass POST bodies up to 2 MiB (the nginx example's `client_max_body_size 45m;` is enough). The webhook's per-IP failure limit needs the client IP header of § 6 ("Client IP and rate limiting"); without it that limit is skipped, and the per-repository limit still applies.
+- Rotating `APP_SECRET` also makes each repository's webhook secret unreadable. The webhook answers 503 until you open Workspace Settings → Integrations and choose "Regenerate secret" for each repository, then paste the new secret into GitHub. See `docs/integrations.md` § 5.
+
+A local development database that applied an earlier draft of 0047 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran.
+
 ---
 
 ## 9. Operational notes & limits

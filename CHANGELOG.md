@@ -30,6 +30,79 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-05
+
+### Added
+- Epics. A card can belong to an epic from a picker on the task page and panel, or with
+  `epicId` over MCP. An epic shows its tasks with a progress bar, and cards show an epic
+  chip on List and Board, with an Epic filter. Epics and their members can sit in
+  different projects, and people see only the epics in projects they can open.
+- Card templates. An admin gives each card type a starting description and can require
+  sections and fields (Project Settings and Workspace Settings → Card templates). With
+  Enforce on, a card can't be created until its required sections have their own text
+  (a screenshot alone doesn't count) and its required fields are set. A refused create
+  says what to do, for example "add your own text under Steps to reproduce; set
+  Priority." The create-task dialog fills the template in when the Type changes and
+  shows the requirements under the title. Template text keeps its alignment. A
+  project's template wins over the workspace's, and a project page previews the
+  inherited one. The rule applies to people and agents alike.
+- Subtasks in the create dialog. Every Add subtask input has a "More options" link that
+  opens the create dialog in subtask mode, with the parent shown above the title. When
+  an enforced template refuses a quick subtask, the dialog opens by itself with the
+  typed title kept, so the missing sections and fields can be filled in.
+- Card keys. Set a Card key prefix in Workspace Settings → General, and every card has a
+  key like `KAN-123`, shown on the task and copyable.
+- GitHub integration. Connect a repository in Workspace Settings → Integrations and
+  pull requests and branches that name a card key link to the card. Cards can move to In
+  Progress, In Review and Done by status role (a switch per repository). A card in an
+  archived list or project is linked but not moved or notified. A merge into a list
+  with no Done-role status moves the card to the first closed status that is not
+  Cancelled. Each repository has its own webhook secret, shown once and rotated with a
+  24-hour overlap, and a copyable payload URL. Removing a repository asks for
+  confirmation with a filled red button. An instance admin turns it on in Orbit →
+  Settings → GitHub webhooks, or with `GITHUB_WEBHOOKS_ENABLED=true`. It is off by
+  default.
+- Token scopes. Tokens and agents now have four scopes: Read only, Read and comment,
+  Read and edit tasks and Full access. Each includes the ones before it.
+- MCP: `mark_duplicate`, `archive_task`, `unarchive_task`, `list_custom_fields`,
+  `set_custom_field` and `list_card_templates`; `epicId` on `create_task` and
+  `update_task`; `customFields` on `create_task` and `create_subtask`; `epicId` on
+  `list_tasks`; and `key`, `epic`, `epicProgress` and `customFields` on `get_task`. The
+  server now has 49 tools.
+
+### Changed
+- A new API token defaults to Read and edit tasks. Tokens and agents you already have
+  keep their power: Read only is unchanged, and the old Read and write is now called Full
+  access.
+- Archiving or unarchiving a task that is already in that state no longer writes a second
+  activity entry.
+- Every card creator, including agents, is now held to the card template of the card's
+  type. With Enforce on, this also applies to subtasks.
+- The web Add subtask path accepts a description, priority, due date and assignees, so a
+  subtask can meet what an enforced template requires.
+- Borders of form controls (inputs, text areas, checkboxes, switches, radio buttons and
+  select triggers) reach 3:1 contrast in both themes.
+
+### Fixed
+- Dialogs no longer leave a strip at the bottom of the screen uncovered by the overlay.
+- The On and Off badges and the "restart required" badge in Orbit settings, the progress
+  bar fill, and the filter chips' remove buttons on small screens meet contrast and
+  tap-target sizes.
+
+### Upgrade notes
+- Migration `0047_pm_integrations` runs automatically on start. It adds `task.epic_id`,
+  `workspace.card_key_prefix`, `integration_settings.github_webhooks_enabled` and the
+  tables `task_template`, `git_repository_link` and `git_webhook_delivery`. It deletes
+  nothing. It holds an exclusive lock on `task` while it runs, so the pause grows with
+  the number of tasks, and it gives up after waiting 5 seconds for a lock. Stop the app
+  first, or run it again at a quieter time if it times out. See `DEPLOYMENT.md`.
+- GitHub webhooks are off until an instance admin turns them on in Orbit → Settings →
+  GitHub webhooks, or sets `GITHUB_WEBHOOKS_ENABLED=true`. They need a public `APP_URL`
+  and a proxy that passes POST bodies up to 2 MiB. See `docs/git-integration.md`.
+- A new job, `git.delivery-prune`, deletes old webhook delivery records daily. The worker
+  must be running.
+- Subtasks that sit under an epic from 0.12.0 are not converted into epic members.
+
 ## [0.13.0] - 2026-12-05
 
 ### Added
