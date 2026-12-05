@@ -61,7 +61,7 @@ export async function createSpace(
     return { error: "Unauthorized" };
   }
 
-  const res = await createProject(webActor(session), { workspaceId, ...data });
+  const res = await createProject(webActor(session), { ...data, workspaceId });
   if (!("ok" in res)) {
     return { error: res.error };
   }

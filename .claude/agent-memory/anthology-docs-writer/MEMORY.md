@@ -2,3 +2,5 @@
 ## reference
 - [Project map file is not in agent worktrees](reference-project-map-absent-in-worktrees.md) — reference-project-map.md is not present in agent worktrees, so map lines go in the report
 - [Running pnpm docs:check without pnpm](reference-docs-check-container.md) — docs:check is a plain node script; run it in a node container with only the worktree mounted
+## feedback
+- [Changelog lists only changes since the last released version](feedback-changelog-describes-released-behavior.md) — Fixes to code that never shipped (added earlier in the same unreleased branch) do…

@@ -61,6 +61,31 @@ describe("createSpace", () => {
     expect(res).toEqual({ spaceId: "p1", listId: "l1" });
   });
 
+  it("ignores a workspaceId smuggled into the form data", async () => {
+    h.createProject.mockResolvedValue({
+      ok: true,
+      workspaceId: "ws-1",
+      projectId: "p1",
+      listId: "l1",
+      listName: "List",
+      statuses: [],
+    });
+
+    await createSpace("ws-1", {
+      name: "P",
+      color: "#3B82F6",
+      isPrivate: false,
+      // A server action takes any JSON the client sends, so the extra field
+      // can arrive even though the type does not allow it.
+      workspaceId: "ws-other",
+    } as Parameters<typeof createSpace>[1]);
+
+    expect(h.createProject).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workspaceId: "ws-1" })
+    );
+  });
+
   it("returns the service error message", async () => {
     h.createProject.mockResolvedValue({
       error: "Project to copy statuses from not found",

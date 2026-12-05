@@ -1,0 +1,1452 @@
+# Review package: a6c1c73..3a7256c
+
+## Commits
+3a7256c feat(services): shared status service for web and MCP
+
+## Files changed
+ app/actions/list.ts                                | 259 ++----------
+ ...-bug-delete-status-crashes-on-archived-tasks.md |  13 +
+ ...tatus-type-change-removes-last-closed-status.md |  13 +
+ ...tion-delete-status-crashes-on-archived-tasks.md |  21 +
+ ...tatus-type-change-removes-last-closed-status.md |  17 +
+ lib/services/status-service.test.ts                | 386 ++++++++++++++++++
+ lib/services/status-service.ts                     | 433 +++++++++++++++++++++
+ lib/services/task-service.ts                       |  18 +-
+ lib/services/workspace-gate.ts                     |  19 +
+ 9 files changed, 929 insertions(+), 250 deletions(-)
+
+## Diff
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index 4e2915c..9c894dd 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -1,97 +1,63 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, count, eq, inArray, max, ne, sql } from "drizzle-orm";
++import { and, eq, inArray, max } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import {
+   checklist,
+   checklistItem,
+   list,
+   listStatus,
+   space,
+   task,
+   taskAssignee,
+   taskDependency,
+   taskTag,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import {
+   getAccessibleSpaceIds,
+   getWorkspaceMembership,
+ } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { webActor } from "@/lib/services/actor";
+ import {
+   authorizeList,
+   authorizeSpace,
+-  authorizeStatus,
+   deniedError,
+   isDenied,
+   resolveListContext,
+ } from "@/lib/services/resource-context";
+-import { normalizeHexColor } from "@/lib/status-color";
++import {
++  createStatus,
++  DEFAULT_STATUSES,
++  deleteStatus,
++  listStatuses,
++  statusRowsFor,
++  updateStatus,
++} from "@/lib/services/status-service";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { deleteStorageForTasks } from "@/lib/trash";
+ import { requireTaskCapacity } from "@/lib/workspace-limits";
+ 
+ // ── Order index helpers ────────────────────────────────────────────────────
+ 
+ async function getNextListOrderIndex(spaceId: string): Promise<number> {
+   const [row] = await db
+     .select({ maxIdx: max(list.orderIndex) })
+     .from(list)
+     .where(and(eq(list.spaceId, spaceId), eq(list.isArchived, false)));
+   return (row?.maxIdx ?? 0) + 1000;
+ }
+ 
+-async function getNextStatusOrderIndex(listId: string): Promise<number> {
+-  const [row] = await db
+-    .select({ maxIdx: max(listStatus.orderIndex) })
+-    .from(listStatus)
+-    .where(eq(listStatus.listId, listId));
+-  return (row?.maxIdx ?? 0) + 1000;
+-}
+-
+-// ── Default statuses ───────────────────────────────────────────────────────
+-
+-const DEFAULT_STATUSES = [
+-  {
+-    name: "Todo",
+-    color: "#6B7280",
+-    type: "OPEN" as const,
+-    dashboardCategory: "OPEN" as const,
+-    orderIndex: 1000,
+-  },
+-  {
+-    name: "In Progress",
+-    color: "#3B82F6",
+-    type: "ACTIVE" as const,
+-    dashboardCategory: "WORKING" as const,
+-    orderIndex: 2000,
+-  },
+-  {
+-    name: "Review",
+-    color: "#F59E0B",
+-    type: "ACTIVE" as const,
+-    dashboardCategory: "REVIEW" as const,
+-    orderIndex: 3000,
+-  },
+-  {
+-    name: "Done",
+-    color: "#10B981",
+-    type: "CLOSED" as const,
+-    dashboardCategory: "COMPLETED" as const,
+-    orderIndex: 4000,
+-  },
+-];
+-
+ // ── List CRUD ──────────────────────────────────────────────────────────────
+ 
+ export async function createList(
+   _workspaceId: string,
+   spaceId: string,
+   data: { name: string; color?: string; description?: string }
+ ): Promise<{ listId: string } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+@@ -117,23 +83,21 @@ export async function createList(
+     await tx.insert(list).values({
+       id: listId,
+       spaceId: ctx.spaceId,
+       name,
+       color: data.color ?? null,
+       description: data.description ?? null,
+       orderIndex,
+       createdBy: session.user.id,
+     });
+ 
+-    await tx
+-      .insert(listStatus)
+-      .values(DEFAULT_STATUSES.map((s) => ({ id: createId(), listId, ...s })));
++    await tx.insert(listStatus).values(statusRowsFor(listId, DEFAULT_STATUSES));
+   });
+ 
+   void refreshWorkspace(ctx.workspaceId);
+   return { listId };
+ }
+ 
+ export async function updateList(
+   _workspaceId: string,
+   _spaceId: string,
+   listId: string,
+@@ -611,241 +575,85 @@ export async function getListTaskCounts(
+     } else {
+       activeOpen++;
+     }
+   }
+ 
+   return { activeOpen, activeCompleted, archived };
+ }
+ 
+ // ── Status management ──────────────────────────────────────────────────────
+ 
+-// Status names must be unique within a list (case-insensitive, trimmed). Board's
+-// "Add group" and the Manage Statuses editor both land here, and two columns with
+-// the same name are indistinguishable on the board. `excludeId` lets a rename
+-// keep its own name.
+-async function statusNameTaken(
+-  listId: string,
+-  name: string,
+-  excludeId?: string
+-): Promise<boolean> {
+-  const conditions = [
+-    eq(listStatus.listId, listId),
+-    sql`lower(trim(${listStatus.name})) = ${name.trim().toLowerCase()}`,
+-  ];
+-  if (excludeId) {
+-    conditions.push(ne(listStatus.id, excludeId));
+-  }
+-  const [existing] = await db
+-    .select({ id: listStatus.id })
+-    .from(listStatus)
+-    .where(and(...conditions))
+-    .limit(1);
+-  return !!existing;
+-}
+-
+-function duplicateStatusError(name: string) {
+-  return { error: `A group named “${name}” already exists in this list` };
+-}
++// The rules (permissions, unique names, last closed status, tasks still using a
++// status) live in lib/services/status-service.ts, shared with the MCP tools.
+ 
+ export async function createListStatus(
+   _workspaceId: string,
+   _spaceId: string,
+   listId: string,
+   data: {
+     name: string;
+     color: string;
+     type: "OPEN" | "ACTIVE" | "CLOSED";
+     dashboardCategory?: "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+   }
+ ): Promise<{ statusId: string } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+-  const access = await authorizeList(session.user.id, listId, "full_access");
+-  if (isDenied(access)) {
+-    return deniedError(access, {
+-      notFound: "List not found",
+-      forbidden: "You need Full Access to manage statuses",
+-    });
+-  }
+-  const { ctx } = access;
+-
+-  const name = data.name.trim();
+-  if (!name) {
+-    return { error: "Status name is required" };
++  const res = await createStatus(webActor(session), listId, data);
++  if ("error" in res) {
++    return { error: res.error };
+   }
+-  const color = normalizeHexColor(data.color);
+-  if (!color) {
+-    return { error: "Color must be a hex value like #3B82F6" };
+-  }
+-  if (await statusNameTaken(ctx.listId, name)) {
+-    return duplicateStatusError(name);
+-  }
+-
+-  const orderIndex = await getNextStatusOrderIndex(ctx.listId);
+-  const statusId = createId();
+-
+-  await db.insert(listStatus).values({
+-    id: statusId,
+-    listId: ctx.listId,
+-    name,
+-    color,
+-    type: data.type,
+-    dashboardCategory: data.dashboardCategory ?? "OPEN",
+-    orderIndex,
+-  });
+-
+-  void refreshWorkspace(ctx.workspaceId);
+-  return { statusId };
++  return { statusId: res.status.id };
+ }
+ 
+ export async function updateListStatus(
+   _workspaceId: string,
+   _spaceId: string,
+   _listId: string,
+   statusId: string,
+   data: {
+     name?: string;
+     color?: string;
+     type?: "OPEN" | "ACTIVE" | "CLOSED";
+     dashboardCategory?: "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+   }
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+-  const access = await authorizeStatus(
+-    session.user.id,
+-    statusId,
+-    "full_access"
+-  );
+-  if (isDenied(access)) {
+-    return deniedError(access, {
+-      notFound: "Status not found",
+-      forbidden: "You need Full Access to manage statuses",
+-    });
+-  }
+-  const { ctx } = access;
+-
+-  const updates: Record<string, unknown> = { updatedAt: new Date() };
+-  if (data.name !== undefined) {
+-    const name = data.name.trim();
+-    if (!name) {
+-      return { error: "Status name is required" };
+-    }
+-    if (await statusNameTaken(ctx.listId, name, ctx.statusId)) {
+-      return duplicateStatusError(name);
+-    }
+-    updates.name = name;
+-  }
+-  if (data.color !== undefined) {
+-    const color = normalizeHexColor(data.color);
+-    if (!color) {
+-      return { error: "Color must be a hex value like #3B82F6" };
+-    }
+-    updates.color = color;
+-  }
+-  if (data.type !== undefined) {
+-    updates.type = data.type;
+-  }
+-  if (data.dashboardCategory !== undefined) {
+-    updates.dashboardCategory = data.dashboardCategory;
++  const res = await updateStatus(webActor(session), statusId, data);
++  if ("error" in res) {
++    return { error: res.error };
+   }
+-
+-  await db
+-    .update(listStatus)
+-    .set(updates)
+-    .where(
+-      and(eq(listStatus.id, ctx.statusId), eq(listStatus.listId, ctx.listId))
+-    );
+-
+-  void refreshWorkspace(ctx.workspaceId);
+   return { ok: true };
+ }
+ 
+ export async function deleteListStatus(
+   _workspaceId: string,
+   _spaceId: string,
+   _listId: string,
+   statusId: string
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+-  const access = await authorizeStatus(
+-    session.user.id,
+-    statusId,
+-    "full_access"
+-  );
+-  if (isDenied(access)) {
+-    return deniedError(access, {
+-      notFound: "Status not found",
+-      forbidden: "You need Full Access to manage statuses",
+-    });
+-  }
+-  const { ctx } = access;
+-
+-  try {
+-    await db.transaction(async (tx) => {
+-      const [{ taskCount }] = await tx
+-        .select({ taskCount: count() })
+-        .from(task)
+-        .where(and(eq(task.statusId, statusId), eq(task.isArchived, false)));
+-
+-      if (taskCount > 0) {
+-        throw new Error(`TASKS_EXIST:${taskCount}`);
+-      }
+-
+-      const [status] = await tx
+-        .select()
+-        .from(listStatus)
+-        .where(eq(listStatus.id, statusId));
+-
+-      if (status?.type === "CLOSED") {
+-        const [{ remaining }] = await tx
+-          .select({ remaining: count() })
+-          .from(listStatus)
+-          .where(
+-            and(
+-              eq(listStatus.listId, ctx.listId),
+-              eq(listStatus.type, "CLOSED"),
+-              ne(listStatus.id, statusId)
+-            )
+-          );
+-        if (remaining === 0) {
+-          throw new Error("LAST_CLOSED_STATUS");
+-        }
+-      }
+-
+-      await tx.delete(listStatus).where(eq(listStatus.id, statusId));
+-    });
+-  } catch (err: unknown) {
+-    const msg = err instanceof Error ? err.message : "";
+-    if (msg.startsWith("TASKS_EXIST:")) {
+-      const n = msg.split(":")[1];
+-      return {
+-        error: `Reassign or delete the ${n} task(s) using this status first`,
+-      };
+-    }
+-    if (msg === "LAST_CLOSED_STATUS") {
+-      return { error: "A list must have at least one closed status" };
+-    }
+-    throw err;
++  const res = await deleteStatus(webActor(session), statusId);
++  if ("error" in res) {
++    return { error: res.error };
+   }
+-
+-  void refreshWorkspace(ctx.workspaceId);
+   return { ok: true };
+ }
+ 
+ export async function reorderListStatuses(
+   _workspaceId: string,
+   _spaceId: string,
+   listId: string,
+   orderedIds: string[]
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+@@ -982,31 +790,16 @@ export async function getListStatuses(
+       dashboardCategory: "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+       orderIndex: number;
+     }[]
+   | { error: string }
+ > {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+-  const access = await authorizeList(session.user.id, listId, "view");
+-  if (isDenied(access)) {
++  const res = await listStatuses(webActor(session), listId);
++  if ("error" in res) {
+     return { error: "Unauthorized" };
+   }
+-  const { ctx } = access;
+-
+-  const statuses = await db
+-    .select({
+-      id: listStatus.id,
+-      name: listStatus.name,
+-      color: listStatus.color,
+-      type: listStatus.type,
+-      dashboardCategory: listStatus.dashboardCategory,
+-      orderIndex: listStatus.orderIndex,
+-    })
+-    .from(listStatus)
+-    .where(eq(listStatus.listId, ctx.listId))
+-    .orderBy(listStatus.orderIndex);
+-
+-  return statuses;
++  return res.statuses;
+ }
+diff --git a/docs/bugs/2026-12-05-bug-delete-status-crashes-on-archived-tasks.md b/docs/bugs/2026-12-05-bug-delete-status-crashes-on-archived-tasks.md
+new file mode 100644
+index 0000000..51ce11b
+--- /dev/null
++++ b/docs/bugs/2026-12-05-bug-delete-status-crashes-on-archived-tasks.md
+@@ -0,0 +1,13 @@
++# Bug: deleting a status used only by archived tasks crashes the server action
++
++## Symptom
++
++Deleting a status that is used only by archived tasks throws an unhandled server error instead of showing a message. Separately, trashed tasks were counted in the "Reassign or delete the N task(s) using this status first" message, although they cannot be reassigned.
++
++## Where it happened
++
++`deleteListStatus` in `app/actions/list.ts`.
++
++## Root cause
++
++The task count filtered on `is_archived = false` only. Archived tasks were ignored, so the delete ran, and `task.status_id` references `list_status` with `ON DELETE NO ACTION`, so the database rejected it and the error was rethrown. Trashed tasks (not archived) were counted as active ones.
+diff --git a/docs/bugs/2026-12-05-bug-status-type-change-removes-last-closed-status.md b/docs/bugs/2026-12-05-bug-status-type-change-removes-last-closed-status.md
+new file mode 100644
+index 0000000..fd1c1e4
+--- /dev/null
++++ b/docs/bugs/2026-12-05-bug-status-type-change-removes-last-closed-status.md
+@@ -0,0 +1,13 @@
++# Bug: changing the type of the last closed status leaves a list with no done state
++
++## Symptom
++
++After the only status of type CLOSED in a list is changed to OPEN or ACTIVE, the list has no way to finish a task. `complete_task` (MCP) fails with "This list has no completed status." and the web "complete" action has nothing to move the task to.
++
++## Where it happened
++
++`updateListStatus` in `app/actions/list.ts`.
++
++## Root cause
++
++Only the delete path (`deleteListStatus`) enforced the rule "a list must have at least one closed status". The update path wrote the new `type` without checking whether the status being changed was the last CLOSED one in its list.
+diff --git a/docs/bugs/2026-12-05-solution-delete-status-crashes-on-archived-tasks.md b/docs/bugs/2026-12-05-solution-delete-status-crashes-on-archived-tasks.md
+new file mode 100644
+index 0000000..0836e1f
+--- /dev/null
++++ b/docs/bugs/2026-12-05-solution-delete-status-crashes-on-archived-tasks.md
+@@ -0,0 +1,21 @@
++# Solution: count active and hidden tasks separately when deleting a status
++
++## What changed
++
++`deleteStatus` in `lib/services/status-service.ts` runs in one transaction and checks, in order:
++
++1. Active tasks (`is_archived = false` and not in the Trash). If any: `Reassign or delete the N task(s) using this status first`, with code `STATUS_IN_USE` and `taskCount`.
++2. Archived or trashed tasks. If any: `Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.`
++3. Last CLOSED status of the list: `A list must have at least one closed status`.
++
++Only then does it delete. The transaction returns the outcome instead of throwing sentinel strings. `deleteListStatus` (`app/actions/list.ts`) is now a wrapper over it.
++
++## Files touched
++
++- `lib/services/status-service.ts` (new)
++- `lib/services/status-service.test.ts` (tests for each refusal and the successful delete)
++- `app/actions/list.ts` (wrapper)
++
++## Why it works
++
++Every task that still references the status is counted before the delete, so the foreign key is never hit. Trashed tasks are no longer reported as reassignable.
+diff --git a/docs/bugs/2026-12-05-solution-status-type-change-removes-last-closed-status.md b/docs/bugs/2026-12-05-solution-status-type-change-removes-last-closed-status.md
+new file mode 100644
+index 0000000..e6ac470
+--- /dev/null
++++ b/docs/bugs/2026-12-05-solution-status-type-change-removes-last-closed-status.md
+@@ -0,0 +1,17 @@
++# Solution: refuse to change the type of the last closed status
++
++## What changed
++
++`updateStatus` in `lib/services/status-service.ts` now counts the other CLOSED statuses of the list when the status being updated is CLOSED and the patch sets a type other than CLOSED. If there are none, it returns `"A list must have at least one closed status"` and writes nothing.
++
++`updateListStatus` (`app/actions/list.ts`) is now a thin wrapper over `updateStatus`, so the web and the MCP tools share the same guard.
++
++## Files touched
++
++- `lib/services/status-service.ts` (new, holds the guard)
++- `lib/services/status-service.test.ts` (tests: refused for the last CLOSED status, allowed when another CLOSED status exists)
++- `app/actions/list.ts` (wrapper)
++
++## Why it works
++
++The check runs before the update, in the one function every caller goes through, so no entry point can leave a list without a closed status. The same message and rule already protected delete.
+diff --git a/lib/services/status-service.test.ts b/lib/services/status-service.test.ts
+new file mode 100644
+index 0000000..4cb8412
+--- /dev/null
++++ b/lib/services/status-service.test.ts
+@@ -0,0 +1,386 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  eq: vi.fn(),
++  and: vi.fn(),
++}));
++
++// Record the conditions the service builds; the real builders still run. The
++// shared db mock never evaluates WHERE, so SQL-only guards are asserted here.
++vi.mock("drizzle-orm", async (orig) => {
++  const actual = await orig<typeof import("drizzle-orm")>();
++  h.eq.mockImplementation(actual.eq);
++  h.and.mockImplementation(actual.and);
++  return { ...actual, eq: h.eq, and: h.and };
++});
++
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++
++import { listStatus } from "@/db/schema";
++import { db } from "@/lib/db";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import type { Actor } from "@/lib/services/actor";
++import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
++import {
++  createStatus,
++  DEFAULT_STATUSES,
++  deleteStatus,
++  LAST_CLOSED_STATUS_ERROR,
++  listStatuses,
++  STATUS_USED_BY_HIDDEN_TASKS_ERROR,
++  statusRowsFor,
++  updateStatus,
++} from "@/lib/services/status-service";
++import { authz, dbState, listRow, statusRow } from "@/test/authz-mock";
++
++const web = webActor({
++  user: { id: "u1", name: "Dana", email: "d@x.io" },
++});
++const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
++const mcpRead: Actor = { ...mcp, scope: "read" };
++
++const ownList = () =>
++  listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
++const ownStatus = (type: "OPEN" | "ACTIVE" | "CLOSED" = "OPEN") =>
++  statusRow({
++    workspaceId: "ws-1",
++    spaceId: "space-A",
++    listId: "list-A",
++    statusId: "st-A",
++    type,
++  });
++const viewRow = (o: Record<string, unknown> = {}) => ({
++  id: "st-A",
++  name: "Todo",
++  color: "#6B7280",
++  type: "OPEN",
++  dashboardCategory: "OPEN",
++  orderIndex: 1000,
++  ...o,
++});
++
++// True when some and(...) call holds both eq(listStatus.id, statusId) and
++// eq(listStatus.listId, listId): the write is bound to the authorized list.
++function hasAndOfIdAndList(statusId: string, listId: string): boolean {
++  const eqResults = (col: unknown, val: string) =>
++    h.eq.mock.calls.flatMap((args, i) =>
++      args[0] === col && args[1] === val ? [h.eq.mock.results[i].value] : []
++    );
++  const idEq = eqResults(listStatus.id, statusId);
++  const listEq = eqResults(listStatus.listId, listId);
++  return h.and.mock.calls.some(
++    (args) =>
++      idEq.some((r) => args.includes(r)) && listEq.some((r) => args.includes(r))
++  );
++}
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  vi.mocked(refreshWorkspace).mockReset();
++  h.eq.mockClear();
++  h.and.mockClear();
++  authz.memberships = { "ws-1": "MEMBER" };
++  authz.perms = { "ws-1/space-A": "full_access" };
++  authz.spaces = { "space-A": "ws-1" };
++});
++
++describe("statusRowsFor", () => {
++  it("gives every seed its own id and the list id, in order", () => {
++    const rows = statusRowsFor("list-A", DEFAULT_STATUSES);
++
++    expect(rows.map((r) => r.name)).toEqual([
++      "Todo",
++      "In Progress",
++      "Review",
++      "Done",
++    ]);
++    expect(rows.every((r) => r.listId === "list-A")).toBe(true);
++    expect(new Set(rows.map((r) => r.id)).size).toBe(4);
++  });
++});
++
++describe("listStatuses", () => {
++  it("returns the list's statuses for a viewer", async () => {
++    authz.perms = { "ws-1/space-A": "view" };
++    const rows = [viewRow(), viewRow({ id: "st-B", name: "Done" })];
++    dbState.selectQueue.push([ownList()], rows);
++
++    const res = await listStatuses(web, "list-A");
++
++    expect(res).toEqual({
++      ok: true,
++      workspaceId: "ws-1",
++      listId: "list-A",
++      statuses: rows,
++    });
++  });
++
++  it("hides a list in another workspace", async () => {
++    dbState.selectQueue.push([listRow()]);
++
++    const res = await listStatuses(web, "list-V");
++
++    expect(res).toEqual({ error: "List not found" });
++    expect(db.select).toHaveBeenCalledTimes(1);
++  });
++
++  it("GUEST over MCP gets not found despite full access", async () => {
++    authz.memberships = { "ws-1": "GUEST" };
++    dbState.selectQueue.push([ownList()], [viewRow()]);
++
++    const res = await listStatuses(mcp, "list-A");
++
++    expect(res).toEqual({ error: "List not found" });
++  });
++
++  it("token restricted to another workspace gets not found", async () => {
++    dbState.selectQueue.push([ownList()], [viewRow()]);
++
++    const res = await listStatuses({ ...mcp, workspaceId: "ws-9" }, "list-A");
++
++    expect(res).toEqual({ error: "List not found" });
++  });
++});
++
++describe("createStatus", () => {
++  const input = { name: "QA", color: "#112233", type: "OPEN" as const };
++
++  it("refuses a read token before any query", async () => {
++    const res = await createStatus(mcpRead, "list-A", input);
++
++    expect(res).toEqual({ error: READ_ONLY_ERROR });
++    expect(db.select).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("needs Full Access", async () => {
++    authz.perms = { "ws-1/space-A": "edit" };
++    dbState.selectQueue.push([ownList()]);
++
++    const res = await createStatus(web, "list-A", input);
++
++    expect(res).toEqual({ error: "You need Full Access to manage statuses" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("GUEST over MCP gets not found despite full access", async () => {
++    authz.memberships = { "ws-1": "GUEST" };
++    dbState.selectQueue.push([ownList()]);
++
++    const res = await createStatus(mcp, "list-A", input);
++
++    expect(res).toEqual({ error: "List not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("inserts one normalized status and refreshes", async () => {
++    dbState.selectQueue.push([ownList()], [], [{ maxIdx: 4000 }]);
++
++    const res = await createStatus(web, "list-A", {
++      name: " QA ",
++      color: "f80",
++      type: "ACTIVE",
++    });
++
++    expect(dbState.writes).toHaveLength(1);
++    const [write] = dbState.writes;
++    expect(write.op).toBe("insert");
++    expect(write.table).toBe(listStatus);
++    expect(write.args).toEqual([
++      "values",
++      {
++        id: expect.any(String),
++        listId: "list-A",
++        name: "QA",
++        color: "#FF8800",
++        type: "ACTIVE",
++        dashboardCategory: "OPEN",
++        orderIndex: 5000,
++      },
++    ]);
++    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
++    expect(res).toMatchObject({
++      ok: true,
++      workspaceId: "ws-1",
++      listId: "list-A",
++      status: { name: "QA", color: "#FF8800", orderIndex: 5000 },
++    });
++  });
++
++  it("duplicate ignores case and spaces", async () => {
++    dbState.selectQueue.push([ownList()], [{ id: "st-x" }]);
++
++    const res = await createStatus(web, "list-A", {
++      ...input,
++      name: "done ",
++    });
++
++    expect(res).toEqual({
++      error: "A group named “done” already exists in this list",
++      code: "DUPLICATE_NAME",
++    });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("rejects a color that is not hex", async () => {
++    dbState.selectQueue.push([ownList()]);
++
++    const res = await createStatus(web, "list-A", {
++      ...input,
++      color: "blue",
++    });
++
++    expect(res).toEqual({ error: "Color must be a hex value like #3B82F6" });
++    expect(dbState.writes).toEqual([]);
++  });
++});
++
++describe("updateStatus", () => {
++  it("hides a status in another workspace", async () => {
++    dbState.selectQueue.push([statusRow()]);
++
++    const res = await updateStatus(web, "status-V", { name: "x" });
++
++    expect(res).toEqual({ error: "Status not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses to change the last CLOSED status", async () => {
++    dbState.selectQueue.push([ownStatus("CLOSED")], [{ remaining: 0 }]);
++
++    const res = await updateStatus(web, "st-A", { type: "OPEN" });
++
++    expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("allows it when another CLOSED status exists", async () => {
++    dbState.selectQueue.push(
++      [ownStatus("CLOSED")],
++      [{ remaining: 1 }],
++      [viewRow({ type: "OPEN" })]
++    );
++
++    const res = await updateStatus(web, "st-A", { type: "OPEN" });
++
++    expect(res).toMatchObject({
++      ok: true,
++      workspaceId: "ws-1",
++      listId: "list-A",
++      status: { id: "st-A", type: "OPEN" },
++    });
++    expect(dbState.writes).toHaveLength(1);
++    expect(dbState.writes[0].op).toBe("update");
++    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
++  });
++
++  it("binds the update to the authorized list", async () => {
++    dbState.selectQueue.push(
++      [ownStatus("OPEN")],
++      [viewRow({ color: "#000000" })]
++    );
++
++    await updateStatus(web, "st-A", { color: "#000000" });
++
++    expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
++  });
++
++  it("rejects a rename to another status's name", async () => {
++    dbState.selectQueue.push([ownStatus("OPEN")], [{ id: "st-x" }]);
++
++    const res = await updateStatus(web, "st-A", { name: "Done" });
++
++    expect(res).toEqual({
++      error: "A group named “Done” already exists in this list",
++      code: "DUPLICATE_NAME",
++    });
++    expect(dbState.writes).toEqual([]);
++  });
++});
++
++describe("deleteStatus", () => {
++  it("refuses a read token", async () => {
++    const res = await deleteStatus(mcpRead, "st-A");
++
++    expect(res).toEqual({ error: READ_ONLY_ERROR });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("hides a status in another workspace", async () => {
++    dbState.selectQueue.push([statusRow()]);
++
++    const res = await deleteStatus(web, "status-V");
++
++    expect(res).toEqual({ error: "Status not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("GUEST over MCP gets not found despite full access", async () => {
++    authz.memberships = { "ws-1": "GUEST" };
++    dbState.selectQueue.push([ownStatus("OPEN")]);
++
++    const res = await deleteStatus(mcp, "st-A");
++
++    expect(res).toEqual({ error: "Status not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses while active tasks use it", async () => {
++    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 2 }]);
++
++    const res = await deleteStatus(web, "st-A");
++
++    expect(res).toEqual({
++      error: "Reassign or delete the 2 task(s) using this status first",
++      code: "STATUS_IN_USE",
++      taskCount: 2,
++    });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses when only archived or trashed tasks use it", async () => {
++    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 0 }], [{ n: 1 }]);
++
++    const res = await deleteStatus(web, "st-A");
++
++    expect(res).toEqual({ error: STATUS_USED_BY_HIDDEN_TASKS_ERROR });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses to delete the last CLOSED status", async () => {
++    dbState.selectQueue.push(
++      [ownStatus("CLOSED")],
++      [{ n: 0 }],
++      [{ n: 0 }],
++      [{ remaining: 0 }]
++    );
++
++    const res = await deleteStatus(web, "st-A");
++
++    expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("deletes the last OPEN status like the web does", async () => {
++    dbState.selectQueue.push([ownStatus("OPEN")], [{ n: 0 }], [{ n: 0 }]);
++
++    const res = await deleteStatus(web, "st-A");
++
++    expect(res).toEqual({
++      ok: true,
++      workspaceId: "ws-1",
++      listId: "list-A",
++      statusId: "st-A",
++    });
++    expect(dbState.writes).toHaveLength(1);
++    expect(dbState.writes[0].op).toBe("delete");
++    expect(dbState.writes[0].table).toBe(listStatus);
++    expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
++    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
++  });
++});
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+new file mode 100644
+index 0000000..912ecb6
+--- /dev/null
++++ b/lib/services/status-service.ts
+@@ -0,0 +1,433 @@
++import { createId } from "@paralleldrive/cuid2";
++import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
++import { listStatus, task } from "@/db/schema";
++import { db } from "@/lib/db";
++import { checkSpaceAccess } from "@/lib/permissions";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import type { Actor } from "@/lib/services/actor";
++import { READ_ONLY_ERROR } from "@/lib/services/actor";
++import type { Denied, SpaceRef } from "@/lib/services/resource-context";
++import {
++  resolveListContext,
++  resolveStatusContext,
++} from "@/lib/services/resource-context";
++import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
++import { normalizeHexColor } from "@/lib/status-color";
++import { notDeleted } from "@/lib/task-visibility";
++
++export type StatusType = "OPEN" | "ACTIVE" | "CLOSED";
++export type DashboardCategory = "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
++export type StatusSeed = {
++  name: string;
++  color: string;
++  type: StatusType;
++  dashboardCategory: DashboardCategory;
++  orderIndex: number;
++};
++export type StatusView = StatusSeed & { id: string };
++
++// The one source for the statuses every new list starts with.
++export const DEFAULT_STATUSES: readonly StatusSeed[] = [
++  {
++    name: "Todo",
++    color: "#6B7280",
++    type: "OPEN",
++    dashboardCategory: "OPEN",
++    orderIndex: 1000,
++  },
++  {
++    name: "In Progress",
++    color: "#3B82F6",
++    type: "ACTIVE",
++    dashboardCategory: "WORKING",
++    orderIndex: 2000,
++  },
++  {
++    name: "Review",
++    color: "#F59E0B",
++    type: "ACTIVE",
++    dashboardCategory: "REVIEW",
++    orderIndex: 3000,
++  },
++  {
++    name: "Done",
++    color: "#10B981",
++    type: "CLOSED",
++    dashboardCategory: "COMPLETED",
++    orderIndex: 4000,
++  },
++];
++
++export const DUPLICATE_NAME_CODE = "DUPLICATE_NAME";
++export const STATUS_IN_USE_CODE = "STATUS_IN_USE";
++export const LAST_CLOSED_STATUS_ERROR =
++  "A list must have at least one closed status";
++export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
++  "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
++
++const LIST_NOT_FOUND = "List not found";
++const STATUS_NOT_FOUND = "Status not found";
++const FULL_ACCESS_ERROR = "You need Full Access to manage statuses";
++const COLOR_ERROR = "Color must be a hex value like #3B82F6";
++
++export type StatusServiceError = {
++  error: string;
++  code?: typeof DUPLICATE_NAME_CODE | typeof STATUS_IN_USE_CODE;
++  // Set with STATUS_IN_USE only.
++  taskCount?: number;
++};
++
++// New rows for `listId`, one fresh id each, in the same order as `seeds`.
++export function statusRowsFor(
++  listId: string,
++  seeds: readonly StatusSeed[]
++): (StatusView & { listId: string })[] {
++  return seeds.map((seed) => ({ id: createId(), listId, ...seed }));
++}
++
++const statusColumns = {
++  id: listStatus.id,
++  name: listStatus.name,
++  color: listStatus.color,
++  type: listStatus.type,
++  dashboardCategory: listStatus.dashboardCategory,
++  orderIndex: listStatus.orderIndex,
++};
++
++// Checks the token's workspace rules first, then the space permission. A gate
++// failure answers "not_found" even when the permission check would say
++// "forbidden", so a token cannot probe for resources it may not use.
++async function authorizeWithGate<T extends SpaceRef>(
++  actor: Actor,
++  ctx: T | null,
++  minLevel: "view" | "full_access"
++): Promise<{ ctx: T } | Denied> {
++  if (!ctx || !(await actorCanUseWorkspace(actor, ctx.workspaceId))) {
++    return { denied: "not_found" };
++  }
++  const result = await checkSpaceAccess(
++    actor.userId,
++    ctx.workspaceId,
++    ctx.spaceId,
++    minLevel
++  );
++  return result === "ok" ? { ctx } : { denied: result };
++}
++
++// Status names must be unique within a list (case-insensitive, trimmed): two
++// columns with the same name are indistinguishable on the board. `excludeId`
++// lets a rename keep its own name.
++async function statusNameTaken(
++  listId: string,
++  name: string,
++  excludeId?: string
++): Promise<boolean> {
++  const conditions = [
++    eq(listStatus.listId, listId),
++    sql`lower(trim(${listStatus.name})) = ${name.trim().toLowerCase()}`,
++  ];
++  if (excludeId) {
++    conditions.push(ne(listStatus.id, excludeId));
++  }
++  const [existing] = await db
++    .select({ id: listStatus.id })
++    .from(listStatus)
++    .where(and(...conditions))
++    .limit(1);
++  return !!existing;
++}
++
++function duplicateNameError(name: string): StatusServiceError {
++  return {
++    error: `A group named “${name}” already exists in this list`,
++    code: DUPLICATE_NAME_CODE,
++  };
++}
++
++// True when the list has another CLOSED status besides `exceptStatusId`.
++async function hasOtherClosedStatus(
++  database: Pick<typeof db, "select">,
++  listId: string,
++  exceptStatusId: string
++): Promise<boolean> {
++  const [{ remaining }] = await database
++    .select({ remaining: count() })
++    .from(listStatus)
++    .where(
++      and(
++        eq(listStatus.listId, listId),
++        eq(listStatus.type, "CLOSED"),
++        ne(listStatus.id, exceptStatusId)
++      )
++    );
++  return remaining > 0;
++}
++
++// ─── listStatuses ─────────────────────────────────────────────────────────────
++
++export async function listStatuses(
++  actor: Actor,
++  listId: string
++): Promise<
++  | { ok: true; workspaceId: string; listId: string; statuses: StatusView[] }
++  | StatusServiceError
++> {
++  const access = await authorizeWithGate(
++    actor,
++    await resolveListContext(listId),
++    "view"
++  );
++  if ("denied" in access) {
++    return { error: LIST_NOT_FOUND };
++  }
++  const { ctx } = access;
++
++  const statuses = await db
++    .select(statusColumns)
++    .from(listStatus)
++    .where(eq(listStatus.listId, ctx.listId))
++    .orderBy(asc(listStatus.orderIndex), asc(listStatus.id));
++
++  return {
++    ok: true,
++    workspaceId: ctx.workspaceId,
++    listId: ctx.listId,
++    statuses,
++  };
++}
++
++// ─── createStatus ─────────────────────────────────────────────────────────────
++
++export async function createStatus(
++  actor: Actor,
++  listId: string,
++  input: {
++    name: string;
++    color: string;
++    type: StatusType;
++    dashboardCategory?: DashboardCategory;
++  }
++): Promise<
++  | { ok: true; workspaceId: string; listId: string; status: StatusView }
++  | StatusServiceError
++> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const access = await authorizeWithGate(
++    actor,
++    await resolveListContext(listId),
++    "full_access"
++  );
++  if ("denied" in access) {
++    return {
++      error: access.denied === "not_found" ? LIST_NOT_FOUND : FULL_ACCESS_ERROR,
++    };
++  }
++  const { ctx } = access;
++
++  const name = input.name.trim();
++  if (!name) {
++    return { error: "Status name is required" };
++  }
++  const color = normalizeHexColor(input.color);
++  if (!color) {
++    return { error: COLOR_ERROR };
++  }
++  if (await statusNameTaken(ctx.listId, name)) {
++    return duplicateNameError(name);
++  }
++
++  const [row] = await db
++    .select({ maxIdx: max(listStatus.orderIndex) })
++    .from(listStatus)
++    .where(eq(listStatus.listId, ctx.listId));
++  const status: StatusView = {
++    id: createId(),
++    name,
++    color,
++    type: input.type,
++    dashboardCategory: input.dashboardCategory ?? "OPEN",
++    orderIndex: (row?.maxIdx ?? 0) + 1000,
++  };
++
++  await db.insert(listStatus).values({ ...status, listId: ctx.listId });
++
++  void refreshWorkspace(ctx.workspaceId);
++  return { ok: true, workspaceId: ctx.workspaceId, listId: ctx.listId, status };
++}
++
++// ─── updateStatus ─────────────────────────────────────────────────────────────
++
++export async function updateStatus(
++  actor: Actor,
++  statusId: string,
++  patch: {
++    name?: string;
++    color?: string;
++    type?: StatusType;
++    dashboardCategory?: DashboardCategory;
++  }
++): Promise<
++  | { ok: true; workspaceId: string; listId: string; status: StatusView }
++  | StatusServiceError
++> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const access = await authorizeWithGate(
++    actor,
++    await resolveStatusContext(statusId),
++    "full_access"
++  );
++  if ("denied" in access) {
++    return {
++      error:
++        access.denied === "not_found" ? STATUS_NOT_FOUND : FULL_ACCESS_ERROR,
++    };
++  }
++  const { ctx } = access;
++
++  const updates: Partial<typeof listStatus.$inferInsert> = {
++    updatedAt: new Date(),
++  };
++  if (patch.name !== undefined) {
++    const name = patch.name.trim();
++    if (!name) {
++      return { error: "Status name is required" };
++    }
++    if (await statusNameTaken(ctx.listId, name, ctx.statusId)) {
++      return duplicateNameError(name);
++    }
++    updates.name = name;
++  }
++  if (patch.color !== undefined) {
++    const color = normalizeHexColor(patch.color);
++    if (!color) {
++      return { error: COLOR_ERROR };
++    }
++    updates.color = color;
++  }
++  if (patch.type !== undefined) {
++    if (
++      ctx.type === "CLOSED" &&
++      patch.type !== "CLOSED" &&
++      !(await hasOtherClosedStatus(db, ctx.listId, ctx.statusId))
++    ) {
++      return { error: LAST_CLOSED_STATUS_ERROR };
++    }
++    updates.type = patch.type;
++  }
++  if (patch.dashboardCategory !== undefined) {
++    updates.dashboardCategory = patch.dashboardCategory;
++  }
++
++  const bound = and(
++    eq(listStatus.id, ctx.statusId),
++    eq(listStatus.listId, ctx.listId)
++  );
++  await db.update(listStatus).set(updates).where(bound);
++
++  const [status] = await db
++    .select(statusColumns)
++    .from(listStatus)
++    .where(bound)
++    .limit(1);
++  if (!status) {
++    return { error: STATUS_NOT_FOUND };
++  }
++
++  void refreshWorkspace(ctx.workspaceId);
++  return { ok: true, workspaceId: ctx.workspaceId, listId: ctx.listId, status };
++}
++
++// ─── deleteStatus ─────────────────────────────────────────────────────────────
++
++export async function deleteStatus(
++  actor: Actor,
++  statusId: string
++): Promise<
++  | { ok: true; workspaceId: string; listId: string; statusId: string }
++  | StatusServiceError
++> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const access = await authorizeWithGate(
++    actor,
++    await resolveStatusContext(statusId),
++    "full_access"
++  );
++  if ("denied" in access) {
++    return {
++      error:
++        access.denied === "not_found" ? STATUS_NOT_FOUND : FULL_ACCESS_ERROR,
++    };
++  }
++  const { ctx } = access;
++
++  const outcome = await db.transaction(
++    async (tx): Promise<StatusServiceError | null> => {
++      const [{ n: activeCount }] = await tx
++        .select({ n: count() })
++        .from(task)
++        .where(
++          and(
++            eq(task.statusId, ctx.statusId),
++            eq(task.isArchived, false),
++            notDeleted()
++          )
++        );
++      if (activeCount > 0) {
++        return {
++          error: `Reassign or delete the ${activeCount} task(s) using this status first`,
++          code: STATUS_IN_USE_CODE,
++          taskCount: activeCount,
++        };
++      }
++
++      // task.status_id references list_status with ON DELETE NO ACTION, so
++      // archived and trashed tasks block the delete as well.
++      const [{ n: hiddenCount }] = await tx
++        .select({ n: count() })
++        .from(task)
++        .where(
++          and(
++            eq(task.statusId, ctx.statusId),
++            or(eq(task.isArchived, true), isNotNull(task.deletedAt))
++          )
++        );
++      if (hiddenCount > 0) {
++        return { error: STATUS_USED_BY_HIDDEN_TASKS_ERROR };
++      }
++
++      if (
++        ctx.type === "CLOSED" &&
++        !(await hasOtherClosedStatus(tx, ctx.listId, ctx.statusId))
++      ) {
++        return { error: LAST_CLOSED_STATUS_ERROR };
++      }
++
++      await tx
++        .delete(listStatus)
++        .where(
++          and(
++            eq(listStatus.id, ctx.statusId),
++            eq(listStatus.listId, ctx.listId)
++          )
++        );
++      return null;
++    }
++  );
++  if (outcome) {
++    return outcome;
++  }
++
++  void refreshWorkspace(ctx.workspaceId);
++  return {
++    ok: true,
++    workspaceId: ctx.workspaceId,
++    listId: ctx.listId,
++    statusId: ctx.statusId,
++  };
++}
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index 1698290..20420b3 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -67,20 +67,21 @@ import {
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+ } from "@/lib/services/cursor";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
++import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
+ import { spaceRecipientUserIds } from "@/lib/space-recipients";
+ import { storage } from "@/lib/storage";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { requireTaskCapacity } from "@/lib/workspace-limits";
+ 
+ export type TaskServiceError = { error: string };
+ 
+ const NO_LIST_ERROR = "This task is not in a list, so it has no statuses.";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+@@ -139,37 +140,20 @@ function clampLimit(
+   value: number | undefined,
+   fallback: number,
+   max: number
+ ): number {
+   if (value === undefined || !Number.isFinite(value)) {
+     return fallback;
+   }
+   return Math.min(Math.max(Math.floor(value), 1), max);
+ }
+ 
+-// Whether the actor may use this workspace at all. Web actors fall back to the
+-// existing space-based checks; MCP actors need an ACTIVE non-guest membership
+-// and must be inside their token's workspace restriction.
+-async function actorCanUseWorkspace(
+-  actor: Actor,
+-  workspaceId: string
+-): Promise<boolean> {
+-  if (actor.workspaceId && actor.workspaceId !== workspaceId) {
+-    return false;
+-  }
+-  if (actor.source === "mcp") {
+-    const membership = await getWorkspaceMembership(actor.userId, workspaceId);
+-    return !!membership && membership.role !== "GUEST";
+-  }
+-  return true;
+-}
+-
+ // ─── listWorkspaces ───────────────────────────────────────────────────────────
+ 
+ // The ACTIVE workspaces the actor belongs to, after the token's workspace
+ // restriction. Over MCP, workspaces where the user is a guest are left out.
+ export async function listWorkspaces(
+   actor: Actor
+ ): Promise<{ ok: true; workspaces: { id: string; name: string }[] }> {
+   const rows = await db
+     .select({
+       id: workspace.id,
+diff --git a/lib/services/workspace-gate.ts b/lib/services/workspace-gate.ts
+new file mode 100644
+index 0000000..360025e
+--- /dev/null
++++ b/lib/services/workspace-gate.ts
+@@ -0,0 +1,19 @@
++import { getWorkspaceMembership } from "@/lib/permissions";
++import type { Actor } from "@/lib/services/actor";
++
++// Whether the actor may use this workspace at all. Web actors fall back to the
++// existing space-based checks; MCP actors need an ACTIVE non-guest membership
++// and must be inside their token's workspace restriction.
++export async function actorCanUseWorkspace(
++  actor: Actor,
++  workspaceId: string
++): Promise<boolean> {
++  if (actor.workspaceId && actor.workspaceId !== workspaceId) {
++    return false;
++  }
++  if (actor.source === "mcp") {
++    const membership = await getWorkspaceMembership(actor.userId, workspaceId);
++    return !!membership && membership.role !== "GUEST";
++  }
++  return true;
++}

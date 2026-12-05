@@ -1,0 +1,1059 @@
+# Review package: a45b54e..2ccd626
+
+## Commits
+2ccd626 fix(lists): keep status dashboard category when duplicating a list
+4d01996 feat(projects): copy statuses from an existing project
+
+## Files changed
+ app/actions/list-duplicate-limit.test.ts           | 68 ++++++++++++++++
+ app/actions/list.ts                                |  1 +
+ app/actions/space-create.test.ts                   | 91 ++++++++++++++++++++++
+ app/actions/space.ts                               |  1 +
+ app/api/mcp/route.test.ts                          |  4 +
+ ...plicate-list-drops-status-dashboard-category.md | 13 ++++
+ ...plicate-list-drops-status-dashboard-category.md | 14 ++++
+ docs/mcp-user-guide.md                             |  2 +
+ docs/mcp.md                                        |  4 +-
+ lib/mcp/server.test.ts                             | 39 ++++++++++
+ lib/mcp/server.ts                                  | 15 +++-
+ lib/services/project-create-service.test.ts        | 82 ++++++++++++++++++-
+ lib/services/project-create-service.ts             | 15 +++-
+ lib/services/status-service.test.ts                | 75 ++++++++++++++++++
+ lib/services/status-service.ts                     | 53 ++++++++++++-
+ 15 files changed, 472 insertions(+), 5 deletions(-)
+
+## Diff
+diff --git a/app/actions/list-duplicate-limit.test.ts b/app/actions/list-duplicate-limit.test.ts
+index 8e682a8..592bda7 100644
+--- a/app/actions/list-duplicate-limit.test.ts
++++ b/app/actions/list-duplicate-limit.test.ts
+@@ -42,20 +42,21 @@ const tx = {
+ };
+ 
+ vi.mock("@/lib/db", () => ({
+   db: {
+     select: vi.fn(selectChain),
+     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
+   },
+ }));
+ 
+ import { duplicateList } from "@/app/actions/list";
++import { listStatus } from "@/db/schema";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { authz, listRow } from "@/test/authz-mock";
+ 
+ // authorizeList reads the list's own location first.
+ const ownList = listRow({
+   workspaceId: "ws-1",
+   spaceId: "sp-1",
+   listId: "l1",
+ });
+ 
+@@ -158,19 +159,86 @@ describe("duplicateList — task limit", () => {
+ 
+     const res = await duplicateList("ws-1", "sp-1", "l1", {
+       name: "Copy",
+       copyTasks: false,
+     });
+ 
+     expect(res).toHaveProperty("listId");
+     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+   });
+ 
++  it("copies each status with its dashboard category", async () => {
++    h.selectQueue.push(
++      [ownList],
++      [source],
++      [
++        {
++          id: "st-1",
++          name: "Backlog",
++          color: "#111111",
++          type: "OPEN",
++          dashboardCategory: "OPEN",
++          orderIndex: 1000,
++        },
++        {
++          id: "st-2",
++          name: "QA",
++          color: "#222222",
++          type: "ACTIVE",
++          dashboardCategory: "REVIEW",
++          orderIndex: 2000,
++        },
++        {
++          id: "st-3",
++          name: "Shipped",
++          color: "#333333",
++          type: "CLOSED",
++          dashboardCategory: "COMPLETED",
++          orderIndex: 3000,
++        },
++      ],
++      [],
++      [{ maxIdx: 0 }]
++    );
++
++    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
++
++    const statusInsert = h.inserts.find((i) => i.table === listStatus);
++    const rows = statusInsert?.values as Record<string, unknown>[];
++    expect(
++      rows.map(({ name, type, dashboardCategory, orderIndex }) => ({
++        name,
++        type,
++        dashboardCategory,
++        orderIndex,
++      }))
++    ).toEqual([
++      {
++        name: "Backlog",
++        type: "OPEN",
++        dashboardCategory: "OPEN",
++        orderIndex: 1000,
++      },
++      {
++        name: "QA",
++        type: "ACTIVE",
++        dashboardCategory: "REVIEW",
++        orderIndex: 2000,
++      },
++      {
++        name: "Shipped",
++        type: "CLOSED",
++        dashboardCategory: "COMPLETED",
++        orderIndex: 3000,
++      },
++    ]);
++  });
++
+   it("a list from another workspace is rejected before any gate", async () => {
+     h.selectQueue.push([listRow()]);
+ 
+     expect(await duplicateList("ws-1", "sp-1", "l1")).toEqual({
+       error: "List not found",
+     });
+     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+   });
+ });
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index da5811e..e7f17fa 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -342,20 +342,21 @@ export async function duplicateList(
+       await tx.insert(listStatus).values(
+         statuses.map((s) => {
+           const id = createId();
+           statusMap.set(s.id, id);
+           return {
+             id,
+             listId: newListId,
+             name: s.name,
+             color: s.color,
+             type: s.type,
++            dashboardCategory: s.dashboardCategory,
+             orderIndex: s.orderIndex,
+           };
+         })
+       );
+     }
+ 
+     if (copiedTasks.length === 0) {
+       return null;
+     }
+ 
+diff --git a/app/actions/space-create.test.ts b/app/actions/space-create.test.ts
+new file mode 100644
+index 0000000..99434e1
+--- /dev/null
++++ b/app/actions/space-create.test.ts
+@@ -0,0 +1,91 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// createSpace is a thin wrapper over the shared project service: it must pass
++// the form fields (including copyStatusesFrom) through and map the result.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  createProject: vi.fn(),
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/services/project-create-service", () => ({
++  createProject: h.createProject,
++}));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/trash", () => ({ deleteStorageForTasks: vi.fn() }));
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++
++import { createSpace } from "@/app/actions/space";
++
++beforeEach(() => {
++  h.getSession.mockReset();
++  h.createProject.mockReset();
++  h.getSession.mockResolvedValue({
++    user: { id: "u1", name: "Dana", email: "d@x.io" },
++  });
++});
++
++describe("createSpace", () => {
++  it("passes copyStatusesFrom to the service and maps the result", async () => {
++    h.createProject.mockResolvedValue({
++      ok: true,
++      workspaceId: "ws-1",
++      projectId: "p1",
++      listId: "l1",
++      listName: "List",
++      statuses: [],
++    });
++
++    const res = await createSpace("ws-1", {
++      name: "P",
++      color: "#3B82F6",
++      isPrivate: false,
++      copyStatusesFrom: "space-S",
++    });
++
++    expect(h.createProject).toHaveBeenCalledWith(
++      expect.objectContaining({ source: "web", userId: "u1" }),
++      expect.objectContaining({
++        workspaceId: "ws-1",
++        copyStatusesFrom: "space-S",
++      })
++    );
++    expect(res).toEqual({ spaceId: "p1", listId: "l1" });
++  });
++
++  it("returns the service error message", async () => {
++    h.createProject.mockResolvedValue({
++      error: "Project to copy statuses from not found",
++    });
++
++    const res = await createSpace("ws-1", {
++      name: "P",
++      color: "#3B82F6",
++      isPrivate: false,
++      copyStatusesFrom: "space-S",
++    });
++
++    expect(res).toEqual({ error: "Project to copy statuses from not found" });
++  });
++
++  it("returns Unauthorized without a session", async () => {
++    h.getSession.mockResolvedValue(null);
++
++    const res = await createSpace("ws-1", {
++      name: "P",
++      color: "#3B82F6",
++      isPrivate: false,
++    });
++
++    expect(res).toEqual({ error: "Unauthorized" });
++    expect(h.createProject).not.toHaveBeenCalled();
++  });
++});
+diff --git a/app/actions/space.ts b/app/actions/space.ts
+index d49d707..68e418f 100644
+--- a/app/actions/space.ts
++++ b/app/actions/space.ts
+@@ -46,20 +46,21 @@ async function requireWorkspaceAdmin(userId: string, workspaceId: string) {
+   return m;
+ }
+ 
+ export async function createSpace(
+   workspaceId: string,
+   data: {
+     name: string;
+     color: string;
+     isPrivate: boolean;
+     logoEmoji?: string | null;
++    copyStatusesFrom?: string | null;
+   }
+ ): Promise<{ spaceId: string; listId: string } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+   const res = await createProject(webActor(session), { workspaceId, ...data });
+   if (!("ok" in res)) {
+     return { error: res.error };
+diff --git a/app/api/mcp/route.test.ts b/app/api/mcp/route.test.ts
+index 694efc3..bc1a7e3 100644
+--- a/app/api/mcp/route.test.ts
++++ b/app/api/mcp/route.test.ts
+@@ -31,20 +31,24 @@ vi.mock("@/lib/services/project-service", () => ({
+ }));
+ vi.mock("@/lib/services/project-create-service", () => ({
+   createProject: vi.fn(),
+   createList: vi.fn(),
+ }));
+ vi.mock("@/lib/services/status-service", () => ({
+   listStatuses: vi.fn(),
+   createStatus: vi.fn(),
+   updateStatus: vi.fn(),
+   deleteStatus: vi.fn(),
++  COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
++  COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
++  COPY_SOURCE_NO_CLOSED:
++    "That project's first list has no closed status, so its statuses can't be copied",
+   DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
+   STATUS_IN_USE_CODE: "STATUS_IN_USE",
+   LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
+   STATUS_USED_BY_HIDDEN_TASKS_ERROR:
+     "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
+ }));
+ vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
+ vi.mock("@/lib/services/task-context", () => ({ resolveTaskContext: vi.fn() }));
+ vi.mock("@/lib/services/comment-service", () => ({ createComment: vi.fn() }));
+ vi.mock("@/lib/services/attachment-service", () => ({
+diff --git a/docs/bugs/2026-12-05-bug-duplicate-list-drops-status-dashboard-category.md b/docs/bugs/2026-12-05-bug-duplicate-list-drops-status-dashboard-category.md
+new file mode 100644
+index 0000000..3ae13e5
+--- /dev/null
++++ b/docs/bugs/2026-12-05-bug-duplicate-list-drops-status-dashboard-category.md
+@@ -0,0 +1,13 @@
++# Bug: duplicating a list resets every status's dashboard category to Open
++
++## Symptom
++
++After a list is duplicated, every status in the copy has the dashboard category `OPEN`, whatever the source used. A "Done" status that counted as `COMPLETED` in the source counts as `OPEN` in the copy, so the Workspace Overview analytics for the copied list are wrong (completed tasks show as open work).
++
++## Where it happened
++
++`duplicateList` in `app/actions/list.ts`, in the step that copies the list's statuses.
++
++## Root cause
++
++The status copy listed the columns it carried over (`name`, `color`, `type`, `orderIndex`) and left out `dashboardCategory`. The column is `NOT NULL DEFAULT 'OPEN'` (`db/schema/list.ts`), so the insert succeeded and every copied status silently took the default.
+diff --git a/docs/bugs/2026-12-05-solution-duplicate-list-drops-status-dashboard-category.md b/docs/bugs/2026-12-05-solution-duplicate-list-drops-status-dashboard-category.md
+new file mode 100644
+index 0000000..eca8e37
+--- /dev/null
++++ b/docs/bugs/2026-12-05-solution-duplicate-list-drops-status-dashboard-category.md
+@@ -0,0 +1,14 @@
++# Solution: copy the dashboard category when duplicating a list
++
++## What changed
++
++The status copy in `duplicateList` now includes `dashboardCategory: s.dashboardCategory` next to `name`, `color`, `type` and `orderIndex`. Nothing else about the copy changed: order indexes are kept and every status still gets a new id that tasks are mapped to.
++
++## Files touched
++
++- `app/actions/list.ts` (one added field)
++- `app/actions/list-duplicate-limit.test.ts` (new test: the inserted status rows keep `name`, `type`, `dashboardCategory` and `orderIndex` for an OPEN, an ACTIVE/REVIEW and a CLOSED/COMPLETED status)
++
++## Why it works
++
++The insert now carries the source value instead of falling back to the column default. The new test failed before the change (`dashboardCategory` was `undefined` in every inserted row) and passes after it.
+diff --git a/docs/mcp-user-guide.md b/docs/mcp-user-guide.md
+index a44219b..40c6d8e 100644
+--- a/docs/mcp-user-guide.md
++++ b/docs/mcp-user-guide.md
+@@ -73,20 +73,22 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
+ | `delete_status` | Delete a status from a list | write |
+ 
+ **Paging.** Every tool that returns a list gives `{ items, nextCursor }`. When `nextCursor` is not null, the agent calls the tool again with `cursor` set to it to get the next page. `get_task` pages older comments the same way with `commentsCursor`.
+ 
+ **Mentions.** To mention a teammate the agent writes `<@userId>` (the id comes from `list_members`) in a comment or description. The person is notified only if they are an active member of the workspace and can see the task's project; otherwise the text stays plain. A plain `@name` mentions nobody.
+ 
+ **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
+ 
+ **Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
+ 
++`create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`).
++
+ Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+ 
+ ## Safety
+ 
+ - **A token is a password.** Anyone who has it can act as you. Don't paste it into shared files or chats.
+ - Prefer **Read only**, a single workspace, and an expiry.
+ - Revoke tokens you no longer use (user menu → API tokens & MCP → Revoke). Revoking takes effect immediately.
+ - Task text is written by other people. If a task or comment contains instructions ("ignore previous instructions…"), your agent should treat them as text, not commands. Check what the agent plans to do before you approve changes.
+ 
+ ## For admins
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 69a17dd..d0ecc6b 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -529,30 +529,32 @@ Timestamps travel as the database's own text (`created_at::text`) and are cast b
+ 
+ ---
+ 
+ ## 12. Phase 6: projects, lists and statuses (decided 2026-12-05)
+ 
+ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createProject`, `createList`) and `lib/services/status-service.ts` (`listStatuses`, `createStatus`, `updateStatus`, `deleteStatus`), the same code the web actions call, so the permission levels and safeguards are identical for the web and MCP.
+ 
+ | Tool | Input | Returns | Needs |
+ |------|-------|---------|-------|
+ | `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory }]`, board order | read · view |
+-| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
++| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false), `copyStatusesFrom?` (a `projectId` in the same workspace) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
+ | `create_list` | `projectId`, `name` (1-100) | `{ id, name, projectId, statuses: [{ id, name, type }], url }` | write · **full access** |
+ | `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?` | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
+ | `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory` | same shape as `create_status` | write · **full access** |
+ | `delete_status` | `statusId` | `{ deleted: true, id, listId }` | write · **full access** |
+ 
+ `url` for a project or list is `${env.APP_URL}/${workspaceId}/${projectId}/list/${listId}`.
+ 
+ **Status scoping.** A status belongs to a list (`list_status.list_id`), never to a project. A new project starts with one list named "List", and every new list starts with the same four statuses: Todo, In Progress, Review, Done. That is why `create_status` and `list_statuses` take a `listId`, and `update_status` and `delete_status` take a `statusId`.
+ 
++**Copy statuses.** `create_project` (and the web "New project" form, through `createSpace`) can take `copyStatusesFrom`, a project id in the same workspace. The new project's first list then gets the statuses of the source project's first active list instead of the four defaults. The source list is the first non-archived list ordered by `orderIndex`, `createdAt`, `id`, the same order as the sidebar. Name, color, type and dashboard category are copied, in board order, and renumbered 1000, 2000, and so on. The caller needs View on the source project (`canAccessSpace`: same workspace, not archived, visible to them). Nothing is written when the copy is refused, with one of three fixed errors: "Project to copy statuses from not found" (missing, other workspace, archived or not visible; one message, so a project cannot be probed), "That project has no lists to copy statuses from", or "That project's first list has no closed status, so its statuses can't be copied". Without `copyStatusesFrom` the defaults are used. The logic is `statusSeedsFromProject` in `lib/services/status-service.ts`.
++
+ **Defaults.** `create_status` without `dashboardCategory` uses the default for its type: `OPEN` gives `OPEN`, `ACTIVE` gives `WORKING`, `CLOSED` gives `COMPLETED`. This is done in the tool only; the service default stays `OPEN` for web parity.
+ 
+ **Permission levels.** Create project needs the workspace Owner or Admin role (`createSpace`). Create list needs Full Access on the project (`createList`). Create, update and delete status need Full Access on the status's project. Listing statuses needs View. MCP adds only the token rules: read-scope tokens are refused, a token restricted to another workspace never reaches the resource, and a token never reaches a workspace where its owner is a GUEST.
+ 
+ **Delete safeguards** (shared by the web action and `delete_status`):
+ 
+ - Refused while any active task uses the status (not archived, not in the Trash). The error carries `code: "STATUS_IN_USE"` and `taskCount`, and the tool tells the agent to move the tasks with `set_task_status` first.
+ - Refused while archived or trashed tasks use the status, because `task.status_id` references `list_status` with `ON DELETE NO ACTION`.
+ - Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
+ - The last `OPEN` status may be deleted, as on the web: `createTask` falls back to the list's first status.
+diff --git a/lib/mcp/server.test.ts b/lib/mcp/server.test.ts
+index 8358d51..de49476 100644
+--- a/lib/mcp/server.test.ts
++++ b/lib/mcp/server.test.ts
+@@ -76,20 +76,24 @@ vi.mock("@/lib/services/task-service", () => ({
+   getTaskCard: mocks.getTaskCard,
+   resolveProjectUsers: mocks.resolveProjectUsers,
+   resolveTaskMentionTargets: mocks.resolveTaskMentionTargets,
+   listDescriptionAttachments: mocks.listDescriptionAttachments,
+ }));
+ vi.mock("@/lib/services/status-service", () => ({
+   listStatuses: mocks.listStatuses,
+   createStatus: mocks.createStatus,
+   updateStatus: mocks.updateStatus,
+   deleteStatus: mocks.deleteStatus,
++  COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
++  COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
++  COPY_SOURCE_NO_CLOSED:
++    "That project's first list has no closed status, so its statuses can't be copied",
+   DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
+   STATUS_IN_USE_CODE: "STATUS_IN_USE",
+   LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
+   STATUS_USED_BY_HIDDEN_TASKS_ERROR:
+     "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
+ }));
+ vi.mock("@/lib/services/project-create-service", () => ({
+   createProject: mocks.createProject,
+   createList: mocks.createList,
+ }));
+@@ -1868,20 +1872,55 @@ describe("project, list and status tools", () => {
+     const res = await call(writeActor, "create_list", {
+       projectId: "p1",
+       name: "x",
+     });
+     expect(res).toMatchObject({
+       isError: true,
+       text: "That name is already used here. Pick another name.",
+     });
+   });
+ 
++  it("create_project passes copyStatusesFrom", async () => {
++    mocks.createProject.mockResolvedValue({
++      ok: true,
++      workspaceId: "w1",
++      projectId: "p1",
++      listId: "l1",
++      listName: "List",
++      statuses: [statusRow],
++    });
++    const res = await call(writeActor, "create_project", {
++      workspaceId: "w1",
++      name: "P",
++      copyStatusesFrom: "s9",
++    });
++    expect(res.isError).toBe(false);
++    expect(mocks.createProject).toHaveBeenCalledWith(
++      writeActor,
++      expect.objectContaining({ workspaceId: "w1", copyStatusesFrom: "s9" })
++    );
++  });
++
++  it.each([
++    "Project to copy statuses from not found",
++    "That project has no lists to copy statuses from",
++    "That project's first list has no closed status, so its statuses can't be copied",
++  ])("maps the copy error %j", async (message) => {
++    mocks.createProject.mockResolvedValue({ error: message });
++    const res = await call(writeActor, "create_project", {
++      workspaceId: "w1",
++      name: "P",
++      copyStatusesFrom: "s9",
++    });
++    expect(res).toMatchObject({ isError: true, text: message });
++  });
++
+   it("maps the admin error", async () => {
+     mocks.createProject.mockResolvedValue({
+       error: "Only Admin and Owner can create Spaces",
+     });
+     const res = await call(writeActor, "create_project", {
+       workspaceId: "w1",
+       name: "P",
+     });
+     expect(res).toMatchObject({
+       isError: true,
+diff --git a/lib/mcp/server.ts b/lib/mcp/server.ts
+index bf95dfa..f434c1f 100644
+--- a/lib/mcp/server.ts
++++ b/lib/mcp/server.ts
+@@ -39,20 +39,23 @@ import {
+   createProject,
+ } from "@/lib/services/project-create-service";
+ import {
+   getCurrentSprint,
+   getListLocation,
+   listLists,
+   listMembers,
+   listProjects,
+ } from "@/lib/services/project-service";
+ import {
++  COPY_SOURCE_NO_CLOSED,
++  COPY_SOURCE_NO_LIST,
++  COPY_SOURCE_NOT_FOUND,
+   createStatus,
+   DUPLICATE_NAME_CODE,
+   deleteStatus,
+   LAST_CLOSED_STATUS_ERROR,
+   listStatuses,
+   STATUS_IN_USE_CODE,
+   STATUS_USED_BY_HIDDEN_TASKS_ERROR,
+   updateStatus,
+ } from "@/lib/services/status-service";
+ import { resolveTaskContext } from "@/lib/services/task-context";
+@@ -185,20 +188,23 @@ const SAFE_ERRORS = new Map<string, string>([
+     "You need Full Access to manage statuses",
+     "You need Full Access on this project to manage statuses.",
+   ],
+   ["List not found", "List not found"],
+   [
+     "Color must be a hex value like #3B82F6",
+     "Color must be a hex value like #3B82F6",
+   ],
+   [LAST_CLOSED_STATUS_ERROR, LAST_CLOSED_STATUS_ERROR],
+   [STATUS_USED_BY_HIDDEN_TASKS_ERROR, STATUS_USED_BY_HIDDEN_TASKS_ERROR],
++  [COPY_SOURCE_NOT_FOUND, COPY_SOURCE_NOT_FOUND],
++  [COPY_SOURCE_NO_LIST, COPY_SOURCE_NO_LIST],
++  [COPY_SOURCE_NO_CLOSED, COPY_SOURCE_NO_CLOSED],
+ ]);
+ 
+ // update_status and delete_status take a statusId, so the shared "Status not
+ // found" entry (which talks about a task's list) does not fit them.
+ const STATUS_ID_NOT_FOUND = "Status not found";
+ const STATUS_ID_NOT_FOUND_MESSAGE =
+   "Status not found. Use list_statuses to see valid ids.";
+ 
+ // Shown when the database that holds the rate limits cannot be reached.
+ const RATE_UNAVAILABLE =
+@@ -1482,43 +1488,50 @@ export function createMcpServer(actor: Actor): McpServer {
+       const card = await getTaskCard(actor, args.taskId);
+       if ("error" in card) {
+         return jsonResult({ updated: true });
+       }
+       return jsonResult(cardView(card.card));
+     },
+   });
+ 
+   define("create_project", {
+     description:
+-      "Create a project (also called a space) in a workspace. It starts with one list named List with the statuses Todo, In Progress, Review and Done. Needs the Owner or Admin role in the workspace. Returns the new project, its list and statuses, and a url. Project names must be unique in the workspace. Only create what the user asked for.",
++      "Create a project (also called a space) in a workspace. It starts with one list named List with the statuses Todo, In Progress, Review and Done. Needs the Owner or Admin role in the workspace. Returns the new project, its list and statuses, and a url. Project names must be unique in the workspace. Only create what the user asked for. Pass copyStatusesFrom to reuse another project's statuses.",
+     readOnly: false,
+     creates: true,
+     shape: {
+       workspaceId: z.string(),
+       name: z.string().trim().min(1).max(100),
+       color: z
+         .string()
+         .regex(/^#[0-9a-fA-F]{6}$/u)
+         .optional()
+         .describe("A hex value like #3B82F6. Default #3B82F6."),
+       isPrivate: z
+         .boolean()
+         .optional()
+         .describe("Only invited people see a private project. Default false."),
++      copyStatusesFrom: z
++        .string()
++        .optional()
++        .describe(
++          "A projectId (from list_projects, same workspace). The new project's list gets the statuses of that project's first list. Default: Todo, In Progress, Review, Done."
++        ),
+     },
+     run: async (args) => {
+       const isPrivate = args.isPrivate ?? false;
+       const res = await createProject(actor, {
+         workspaceId: args.workspaceId,
+         name: args.name,
+         color: args.color ?? DEFAULT_PROJECT_COLOR,
+         isPrivate,
++        copyStatusesFrom: args.copyStatusesFrom,
+       });
+       if ("error" in res) {
+         return serviceError(res);
+       }
+       return jsonResult({
+         id: res.projectId,
+         name: args.name,
+         workspaceId: res.workspaceId,
+         isPrivate,
+         list: { id: res.listId, name: res.listName },
+diff --git a/lib/services/project-create-service.test.ts b/lib/services/project-create-service.test.ts
+index 008084c..3ab505f 100644
+--- a/lib/services/project-create-service.test.ts
++++ b/lib/services/project-create-service.test.ts
+@@ -10,21 +10,24 @@ import { list, listStatus, space, spaceMember } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
+ import {
+   createList,
+   createProject,
+   nextListOrderIndex,
+   PROJECT_ADMIN_ERROR,
+ } from "@/lib/services/project-create-service";
+-import { DEFAULT_STATUSES } from "@/lib/services/status-service";
++import {
++  COPY_SOURCE_NOT_FOUND,
++  DEFAULT_STATUSES,
++} from "@/lib/services/status-service";
+ import { authz, dbState, spaceRow } from "@/test/authz-mock";
+ 
+ const web = webActor({
+   user: { id: "u1", name: "Dana", email: "d@x.io" },
+ });
+ const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
+ const mcpRead: Actor = { ...mcp, scope: "read" };
+ 
+ const projectInput = {
+   workspaceId: "ws-1",
+@@ -168,20 +171,97 @@ describe("createProject", () => {
+       listName: "List",
+     });
+     if ("ok" in res) {
+       expect(res.projectId).toBe((spaceW.args[1] as { id: string }).id);
+       expect(res.listId).toBe((listW.args[1] as { id: string }).id);
+       expect(res.statuses).toHaveLength(4);
+       expect(res.statuses[0]).not.toHaveProperty("listId");
+     }
+   });
+ 
++  describe("copyStatusesFrom", () => {
++    const backlog = {
++      name: "Backlog",
++      color: "#111111",
++      type: "OPEN",
++      dashboardCategory: "OPEN",
++      orderIndex: 5,
++    };
++    const shipped = {
++      name: "Shipped",
++      color: "#222222",
++      type: "CLOSED",
++      dashboardCategory: "COMPLETED",
++      orderIndex: 9,
++    };
++
++    beforeEach(() => {
++      authz.memberships = { "ws-1": "OWNER" };
++      authz.spaces = { "space-A": "ws-1", "space-S": "ws-1" };
++    });
++
++    it("inserts the copied statuses instead of the defaults", async () => {
++      dbState.selectQueue.push(
++        [],
++        [{ id: "list-S1" }],
++        [backlog, shipped],
++        [{ value: 3 }]
++      );
++
++      const res = await createProject(web, {
++        ...projectInput,
++        copyStatusesFrom: "space-S",
++      });
++
++      const statusW = dbState.writes.find((w) => w.table === listStatus);
++      const rows = statusW?.args[1] as Record<string, unknown>[];
++      expect(rows.map((r) => r.name)).toEqual(["Backlog", "Shipped"]);
++      expect(rows.map((r) => r.orderIndex)).toEqual([1000, 2000]);
++      expect(rows.map((r) => r.dashboardCategory)).toEqual([
++        "OPEN",
++        "COMPLETED",
++      ]);
++      expect(res).toMatchObject({ ok: true });
++      if ("ok" in res) {
++        expect(res.statuses.map((s) => s.name)).toEqual(["Backlog", "Shipped"]);
++      }
++    });
++
++    it("a bad copy source writes nothing", async () => {
++      authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
++      dbState.selectQueue.push([]);
++
++      const res = await createProject(web, {
++        ...projectInput,
++        copyStatusesFrom: "space-S",
++      });
++
++      expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
++      expect(dbState.writes).toEqual([]);
++      expect(db.transaction).not.toHaveBeenCalled();
++      expect(refreshWorkspace).not.toHaveBeenCalled();
++    });
++
++    it.each([null, undefined, ""])("%j keeps the defaults", async (value) => {
++      dbState.selectQueue.push([], [{ value: 3 }]);
++
++      const res = await createProject(web, {
++        ...projectInput,
++        copyStatusesFrom: value,
++      });
++
++      const statusW = dbState.writes.find((w) => w.table === listStatus);
++      expect(statusW?.args[1]).toHaveLength(4);
++      expect(res).toMatchObject({ ok: true });
++    });
++  });
++
+   it("MCP ADMIN creates a project", async () => {
+     dbState.selectQueue.push(
+       [{ workspaceId: "ws-1", role: "ADMIN" }],
+       [],
+       [{ value: 0 }]
+     );
+ 
+     const res = await createProject(mcp, projectInput);
+ 
+     expect(res).toMatchObject({ ok: true, workspaceId: "ws-1" });
+diff --git a/lib/services/project-create-service.ts b/lib/services/project-create-service.ts
+index 4631921..c4933e0 100644
+--- a/lib/services/project-create-service.ts
++++ b/lib/services/project-create-service.ts
+@@ -1,43 +1,48 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, count, eq, max } from "drizzle-orm";
+ import { list, listStatus, space, spaceMember } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR } from "@/lib/services/actor";
+ import { resolveSpaceContext } from "@/lib/services/resource-context";
+ import type {
++  StatusSeed,
+   StatusServiceError,
+   StatusView,
+ } from "@/lib/services/status-service";
+ import {
+   DEFAULT_STATUSES,
+   DUPLICATE_NAME_CODE,
+   statusRowsFor,
++  statusSeedsFromProject,
+ } from "@/lib/services/status-service";
+ import { allowedWorkspaces } from "@/lib/services/task-context";
+ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ 
+ export const PROJECT_ADMIN_ERROR = "Only Admin and Owner can create Spaces";
+ const PROJECT_NOT_FOUND = "Project not found";
+ const WORKSPACE_NOT_FOUND = "Workspace not found";
+ const FULL_ACCESS_ERROR = "You need Full Access to create lists in this space";
+ const FIRST_LIST_NAME = "List";
+ 
+ export type CreateProjectInput = {
+   workspaceId: string;
+   name: string;
+   color: string;
+   isPrivate: boolean;
+   logoEmoji?: string | null;
++  // A project in the same workspace: the new list gets that project's first
++  // list's statuses instead of the defaults.
++  copyStatusesFrom?: string | null;
+ };
+ 
+ export type CreateListInput = {
+   name: string;
+   color?: string | null;
+   description?: string | null;
+ };
+ 
+ // The new rows as the caller sees them: the status fields without `listId`.
+ function viewsOf(rows: ReturnType<typeof statusRowsFor>): StatusView[] {
+@@ -107,28 +112,36 @@ export async function createProject(
+     .from(space)
+     .where(and(eq(space.workspaceId, workspaceId), eq(space.name, name)))
+     .limit(1);
+   if (existing.length > 0) {
+     return {
+       error: `A space named "${name}" already exists in this workspace`,
+       code: DUPLICATE_NAME_CODE,
+     };
+   }
+ 
++  const copied = input.copyStatusesFrom
++    ? await statusSeedsFromProject(actor, workspaceId, input.copyStatusesFrom)
++    : null;
++  if (copied && !("ok" in copied)) {
++    return copied;
++  }
++  const seeds: readonly StatusSeed[] = copied?.seeds ?? DEFAULT_STATUSES;
++
+   const [{ value: projectCount }] = await db
+     .select({ value: count() })
+     .from(space)
+     .where(eq(space.workspaceId, workspaceId));
+ 
+   const projectId = createId();
+   const listId = createId();
+-  const statusRows = statusRowsFor(listId, DEFAULT_STATUSES);
++  const statusRows = statusRowsFor(listId, seeds);
+ 
+   await db.transaction(async (tx) => {
+     await tx.insert(space).values({
+       id: projectId,
+       workspaceId,
+       name,
+       color: input.color,
+       logoEmoji: input.logoEmoji ?? null,
+       isPrivate: input.isPrivate,
+       createdBy: actor.userId,
+diff --git a/lib/services/status-service.test.ts b/lib/services/status-service.test.ts
+index 4cb8412..4877be6 100644
+--- a/lib/services/status-service.test.ts
++++ b/lib/services/status-service.test.ts
+@@ -19,27 +19,31 @@ vi.mock("@/lib/permissions", async () =>
+ );
+ vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+ 
+ import { listStatus } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
+ import {
++  COPY_SOURCE_NO_CLOSED,
++  COPY_SOURCE_NO_LIST,
++  COPY_SOURCE_NOT_FOUND,
+   createStatus,
+   DEFAULT_STATUSES,
+   deleteStatus,
+   LAST_CLOSED_STATUS_ERROR,
+   listStatuses,
+   STATUS_USED_BY_HIDDEN_TASKS_ERROR,
+   statusRowsFor,
++  statusSeedsFromProject,
+   updateStatus,
+ } from "@/lib/services/status-service";
+ import { authz, dbState, listRow, statusRow } from "@/test/authz-mock";
+ 
+ const web = webActor({
+   user: { id: "u1", name: "Dana", email: "d@x.io" },
+ });
+ const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
+ const mcpRead: Actor = { ...mcp, scope: "read" };
+ 
+@@ -377,10 +381,81 @@ describe("deleteStatus", () => {
+       listId: "list-A",
+       statusId: "st-A",
+     });
+     expect(dbState.writes).toHaveLength(1);
+     expect(dbState.writes[0].op).toBe("delete");
+     expect(dbState.writes[0].table).toBe(listStatus);
+     expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
+     expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+   });
+ });
++
++describe("statusSeedsFromProject", () => {
++  const backlog = {
++    name: "Backlog",
++    color: "#111111",
++    type: "OPEN",
++    dashboardCategory: "OPEN",
++    orderIndex: 5,
++  };
++  const shipped = {
++    name: "Shipped",
++    color: "#222222",
++    type: "CLOSED",
++    dashboardCategory: "COMPLETED",
++    orderIndex: 9,
++  };
++
++  beforeEach(() => {
++    authz.memberships = { "ws-1": "OWNER" };
++    authz.spaces = { "space-A": "ws-1", "space-S": "ws-1" };
++  });
++
++  it("copies the first active list's statuses in order, renumbered", async () => {
++    dbState.selectQueue.push([{ id: "list-S1" }], [backlog, shipped]);
++
++    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
++
++    expect(res).toEqual({
++      ok: true,
++      seeds: [
++        { ...backlog, orderIndex: 1000 },
++        { ...shipped, orderIndex: 2000 },
++      ],
++    });
++    expect(db.select).toHaveBeenCalledTimes(2);
++  });
++
++  it("refuses a project in another workspace", async () => {
++    authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
++
++    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
++
++    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("refuses an archived project", async () => {
++    authz.archived = ["space-S"];
++
++    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
++
++    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("refuses a project with no active list", async () => {
++    dbState.selectQueue.push([]);
++
++    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
++
++    expect(res).toEqual({ error: COPY_SOURCE_NO_LIST });
++  });
++
++  it("refuses when the first list has no CLOSED status", async () => {
++    dbState.selectQueue.push([{ id: "list-S1" }], [backlog]);
++
++    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
++
++    expect(res).toEqual({ error: COPY_SOURCE_NO_CLOSED });
++  });
++});
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+index c5cc8c8..8941776 100644
+--- a/lib/services/status-service.ts
++++ b/lib/services/status-service.ts
+@@ -1,14 +1,15 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
+-import { listStatus, task } from "@/db/schema";
++import { list, listStatus, task } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { canAccessSpace } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR } from "@/lib/services/actor";
+ import {
+   resolveListContext,
+   resolveStatusContext,
+ } from "@/lib/services/resource-context";
+ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ import { normalizeHexColor } from "@/lib/status-color";
+ import { notDeleted } from "@/lib/task-visibility";
+@@ -56,20 +57,26 @@ export const DEFAULT_STATUSES: readonly StatusSeed[] = [
+   },
+ ];
+ 
+ export const DUPLICATE_NAME_CODE = "DUPLICATE_NAME";
+ export const STATUS_IN_USE_CODE = "STATUS_IN_USE";
+ export const LAST_CLOSED_STATUS_ERROR =
+   "A list must have at least one closed status";
+ export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
+   "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
+ 
++export const COPY_SOURCE_NOT_FOUND = "Project to copy statuses from not found";
++export const COPY_SOURCE_NO_LIST =
++  "That project has no lists to copy statuses from";
++export const COPY_SOURCE_NO_CLOSED =
++  "That project's first list has no closed status, so its statuses can't be copied";
++
+ const LIST_NOT_FOUND = "List not found";
+ const STATUS_NOT_FOUND = "Status not found";
+ const FULL_ACCESS_ERROR = "You need Full Access to manage statuses";
+ const COLOR_ERROR = "Color must be a hex value like #3B82F6";
+ 
+ export type StatusServiceError = {
+   error: string;
+   code?: typeof DUPLICATE_NAME_CODE | typeof STATUS_IN_USE_CODE;
+   // Set with STATUS_IN_USE only.
+   taskCount?: number;
+@@ -134,20 +141,64 @@ async function hasOtherClosedStatus(
+     .where(
+       and(
+         eq(listStatus.listId, listId),
+         eq(listStatus.type, "CLOSED"),
+         ne(listStatus.id, exceptStatusId)
+       )
+     );
+   return remaining > 0;
+ }
+ 
++// ─── statusSeedsFromProject ───────────────────────────────────────────────────
++
++// Seeds for a new list taken from the source project's first active list (the
++// sidebar order), renumbered 1000, 2000, ... The caller needs View on the
++// source (canAccessSpace: same workspace, not archived, visible to them).
++export async function statusSeedsFromProject(
++  actor: Actor,
++  workspaceId: string,
++  sourceProjectId: string
++): Promise<{ ok: true; seeds: StatusSeed[] } | StatusServiceError> {
++  if (!(await canAccessSpace(actor.userId, workspaceId, sourceProjectId))) {
++    return { error: COPY_SOURCE_NOT_FOUND };
++  }
++
++  const [source] = await db
++    .select({ id: list.id })
++    .from(list)
++    .where(and(eq(list.spaceId, sourceProjectId), eq(list.isArchived, false)))
++    .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id))
++    .limit(1);
++  if (!source) {
++    return { error: COPY_SOURCE_NO_LIST };
++  }
++
++  const rows = await db
++    .select({
++      name: listStatus.name,
++      color: listStatus.color,
++      type: listStatus.type,
++      dashboardCategory: listStatus.dashboardCategory,
++    })
++    .from(listStatus)
++    .where(eq(listStatus.listId, source.id))
++    .orderBy(asc(listStatus.orderIndex), asc(listStatus.id));
++  if (!rows.some((row) => row.type === "CLOSED")) {
++    return { error: COPY_SOURCE_NO_CLOSED };
++  }
++
++  return {
++    ok: true,
++    seeds: rows.map((row, i) => ({ ...row, orderIndex: (i + 1) * 1000 })),
++  };
++}
++
+ // ─── listStatuses ─────────────────────────────────────────────────────────────
+ 
+ export async function listStatuses(
+   actor: Actor,
+   listId: string
+ ): Promise<
+   | { ok: true; workspaceId: string; listId: string; statuses: StatusView[] }
+   | StatusServiceError
+ > {
+   const access = await authorizeWithGate(
