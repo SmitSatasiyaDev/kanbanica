@@ -21,7 +21,6 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
-  cleanTemplateBody,
   editorSnapshot,
   REQUIRED_FIELD_LABELS,
   splitRequiredFields,
@@ -32,6 +31,7 @@ import type { CardTemplateView } from "@/lib/card-templates";
 import {
   CUSTOM_FIELD_KEY_PREFIX,
   headingTexts,
+  MAX_REQUIRED_SECTIONS,
   REQUIRED_FIELD_KEYS,
   TEMPLATE_NAME_MAX,
 } from "@/lib/card-templates";
@@ -66,7 +66,7 @@ function parseBody(json: string): unknown {
   }
   try {
     const parsed: unknown = JSON.parse(json);
-    return tiptapHasContent(parsed) ? cleanTemplateBody(parsed) : null;
+    return tiptapHasContent(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -80,6 +80,7 @@ function parseBody(json: string): unknown {
  * template, or null after a delete.
  */
 export function CardTemplateEditor({
+  autoFocusName = false,
   scope,
   template,
   seed,
@@ -87,6 +88,8 @@ export function CardTemplateEditor({
   customFields,
   onSaved,
 }: {
+  /** Move focus to the Name field when the editor appears. */
+  autoFocusName?: boolean;
   scope: TemplateScope;
   template: CardTemplateView | null;
   seed?: TemplateSeed | null;
@@ -116,7 +119,16 @@ export function CardTemplateEditor({
   const nameId = React.useId();
   const nameErrorId = React.useId();
   const enforceId = React.useId();
+  const sectionCountId = React.useId();
   const nameRef = React.useRef<HTMLInputElement>(null);
+
+  // A new template is made on a button press, so the person lands on its first
+  // field instead of on the page.
+  React.useEffect(() => {
+    if (autoFocusName) {
+      nameRef.current?.focus();
+    }
+  }, [autoFocusName]);
 
   const body = React.useMemo(() => parseBody(bodyJson), [bodyJson]);
   const headings = React.useMemo(() => headingTexts(body), [body]);
@@ -126,6 +138,8 @@ export function CardTemplateEditor({
   // What a save would send: only headings still in the text, and no custom
   // field that stopped applying.
   const sendSections = usableSections(body, sections);
+  // The service takes at most this many; a 21st pick would fail the save.
+  const sectionsFull = sendSections.length >= MAX_REQUIRED_SECTIONS;
   const sendFields = [
     ...split.builtIn,
     ...split.custom.map((id) => `${CUSTOM_FIELD_KEY_PREFIX}${id}`),
@@ -255,6 +269,7 @@ export function CardTemplateEditor({
       <fieldset className="min-w-0">
         <legend className={LEGEND_CLASS}>Template</legend>
         <TaskDescriptionEditor
+          ariaLabel="Template"
           onChange={setBodyJson}
           placeholder="Add the headings and prompts a new card should start with. Type '/' for commands"
           value={bodyJson}
@@ -265,28 +280,45 @@ export function CardTemplateEditor({
         <legend className={LEGEND_CLASS}>Required sections</legend>
         <div className="rounded-xl border border-base-300 px-4 py-2">
           {headings.length > 0 ? (
-            <ul>
-              {headings.map((heading, index) => {
-                const id = `${nameId}-section-${index}`;
-                return (
-                  <li className="flex min-h-9 items-center gap-3" key={heading}>
-                    <Checkbox
-                      checked={pickedKeys.has(headingKey(heading))}
-                      id={id}
-                      onCheckedChange={(on) =>
-                        toggleSection(heading, on === true)
-                      }
-                    />
-                    <Label
-                      className="min-w-0 flex-1 cursor-pointer break-words py-2"
-                      htmlFor={id}
+            <>
+              <ul>
+                {headings.map((heading, index) => {
+                  const id = `${nameId}-section-${index}`;
+                  const checked = pickedKeys.has(headingKey(heading));
+                  return (
+                    <li
+                      className="flex min-h-9 items-center gap-3"
+                      key={heading}
                     >
-                      {heading}
-                    </Label>
-                  </li>
-                );
-              })}
-            </ul>
+                      <Checkbox
+                        aria-describedby={
+                          !checked && sectionsFull ? sectionCountId : undefined
+                        }
+                        checked={checked}
+                        disabled={!checked && sectionsFull}
+                        id={id}
+                        onCheckedChange={(on) =>
+                          toggleSection(heading, on === true)
+                        }
+                      />
+                      <Label
+                        className="min-w-0 flex-1 cursor-pointer break-words py-2"
+                        htmlFor={id}
+                      >
+                        {heading}
+                      </Label>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p
+                className="border-base-300 border-t py-2 text-base-content/60 text-xs"
+                id={sectionCountId}
+              >
+                {sendSections.length} of {MAX_REQUIRED_SECTIONS} selected.
+                {sectionsFull && " Clear one to choose another heading."}
+              </p>
+            </>
           ) : (
             <p className="py-2 text-base-content/60 text-sm">
               Add a heading to the template to require a section. A card then
@@ -368,21 +400,10 @@ export function CardTemplateEditor({
         </Label>
       </div>
 
-      <div className="flex flex-col-reverse gap-3 border-base-300 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-        {template ? (
-          <Button
-            className="text-error"
-            onClick={() => setDeleteOpen(true)}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            <TrashIcon className="size-4" />
-            Delete template
-          </Button>
-        ) : (
-          <span />
-        )}
+      {/* Save comes first in the DOM, so the tab order is the visual order
+          below sm (Save above Delete); from sm up the row is reversed to put
+          Delete on the left. */}
+      <div className="flex flex-col gap-3 border-base-300 border-t pt-4 sm:flex-row-reverse sm:items-center sm:justify-between">
         <div className="flex items-center gap-3 sm:justify-end">
           {dirty && !saving && (
             <span className="text-base-content/60 text-xs">
@@ -400,6 +421,20 @@ export function CardTemplateEditor({
             Save template
           </Button>
         </div>
+        {template ? (
+          <Button
+            className="text-error"
+            onClick={() => setDeleteOpen(true)}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            <TrashIcon className="size-4" />
+            Delete template
+          </Button>
+        ) : (
+          <span />
+        )}
       </div>
 
       <Dialog

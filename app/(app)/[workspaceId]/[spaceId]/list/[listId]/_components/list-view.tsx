@@ -170,6 +170,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useListColumnPreferences } from "@/hooks/use-list-column-preferences";
 import type { AgentChipData } from "@/lib/agent-chips";
+import { quickAddError } from "@/lib/card-templates";
 import {
   CUSTOM_FIELD_COLUMN_WIDTH_CLASS,
   toTitleCase,
@@ -633,7 +634,7 @@ function QuickCreateRow({
         ...quickMetaCreateFields(meta),
       });
       if ("error" in res) {
-        toast.error(res.error);
+        toast.error(quickAddError(res.error));
         return;
       }
       // Sprint isn't a createTask field — assign it right after.

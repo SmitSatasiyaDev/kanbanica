@@ -66,3 +66,60 @@ requiredSummary, editorSnapshot, cleanTemplateBody, withoutUploads, REQUIRED_FIE
 - `components/task/card-template-editor.tsx` and `card-templates-manager.tsx`: template editing UI shared by the project and workspace "Card templates" pages (`app/(app)/[workspaceId]/[spaceId]/settings/card-templates`, `app/(app)/[workspaceId]/settings/card-templates`).
 - `lib/card-template-ui.ts`: pure rules for the editor and the create modal (prefill, snapshot, `cleanTemplateBody`).
 - Cleanup duty: a template body from the editor must go through `cleanTemplateBody` before `saveCardTemplate`; the create modal sends `epicId` and `customFields` from the enforced template's required fields.
+  (Superseded by Fix round 1: `saveCardTemplate` now cleans the body itself, and `cleanTemplateBody` lives in `lib/card-templates.ts`.)
+
+## Fix round 1
+
+Base: merged `feat/pm-integrations` (f4b9aac, includes 0.13.0) first, then fixed the code review and UI review findings with the lead's rulings.
+
+### Body cleanup now lives in the service
+
+- `lib/card-templates.ts` (pure, client-safe) holds `cleanTemplateBody(node, depth)`: it strips `class`, `target` and `rel` from link marks and `type` from `orderedList` attrs, and drops the children of nodes deeper than `MAX_DOC_DEPTH`, so a crafted document cannot recurse far and the validator then refuses it.
+- `saveCardTemplate` checks the JSON length first (inside a try/catch, so a cyclic body is refused too), cleans, validates, and never throws. A bad body returns "The template body is not valid." The cleaned body is what is stored.
+- `lib/mcp/tiptap-validate.ts` accepts `textAlign` on paragraph and heading in description mode only, as the enum left, center, right, justify or null. Alignment now survives a save. `class` is never accepted anywhere; comment mode is unchanged.
+- The editor snapshot uses the same cleaner, so an edit that is undone, or a body read back from the database, does not leave "Unsaved changes" on. The copied attribute tables are gone from `lib/card-template-ui.ts`.
+- Tests: an editor-shaped document (textAlign, link with target, rel and class, orderedList type null) saves ok and is stored cleaned; a 1500-deep document and a cyclic one are refused with the sentence and no throw; the validator accepts each textAlign value and refuses others and `class`.
+
+### Refusal message (Task 13 docs: the wording changed)
+
+`templateRequirementsMessage` now says what the person has to do: "This card type's template needs: add your own text under A, B; set Priority, Due date." A section needs the person's own text (the template's text does not count); a field needs a value. Fields only: "needs: set Tags." The two task-service wrapper tests that pinned the old wording were updated. `quickAddError()` (same file) appends "Use the full create form to fill the required sections." when a refusal names sections; the list quick add, the list view's inline add, the sprint list view and the sprint panel use it.
+
+### Create modal
+
+- The Required line and the required custom-field rows now sit under the title, above the description. The line also says: "Add your own text under each required section; a screenshot alone does not count." (only when sections are required).
+- The inline refusal line is `role="alert"` and sits under the Required block.
+- `handleSubmit` is try/catch/finally: a throw before the card exists toasts "Couldn't create the task. Try again."; a throw after it exists toasts that the task was created and closes the modal (a retry would duplicate it). Loading always resets.
+- Required custom-field rows and the Epic row are `role="group"` named by their label; the task name input is named "Task name"; the description editor is named "Description".
+- `CustomFieldEditor` controls are named from the field name everywhere (text and number input and button, checkbox, select, multi-select chips and add button, date, person clear and choose). After Enter or Escape in a text or number value, focus returns to the value button.
+- The status chip uses base-content text (18.9:1 in light) with a status-colored dot and border.
+
+### Settings
+
+- Create project template moves focus to the editor's Name input (`autoFocusName`).
+- A 21st required section cannot be checked: unchecked boxes disable at 20, with a visible "N of 20 selected." line (and a hint to clear one when full); disabled boxes point to that line with `aria-describedby`.
+- A legend under the tab strip says what the dots mean (only the kinds present); the strip fades at the edge it scrolls toward (right edge at 390, left once scrolled).
+- The project page previews the inherited workspace template's body, read-only (`components/task/template-body-preview.tsx`, same node set as the editor), under "Starting text".
+- Save comes before Delete in the DOM (`sm:flex-row-reverse` puts Delete on the left from sm), so tab order matches the stacked order below sm.
+- The tab panels have `tabIndex={-1}`: they are no longer empty focus stops (verified: all six panels report tabindex -1).
+- The focus-after-delete `setTimeout` is held in a ref, cleared on unmount and before a new one (the delay is the confirmation dialog's exit animation); verified that focus lands on the open tab after a delete.
+
+### Pre-existing items on touched surfaces
+
+- Editor toolbar active button: `bg-base-300 text-base-content` instead of `bg-primary/10 text-primary`. Icon contrast on its fill measures 10.08:1 dark and 15.22:1 light (was 2.15:1 in dark); the inactive icon is 5.63:1, so the state still reads by color change as well as the fill.
+- Editor textbox accessible name: new `ariaLabel` prop, default "Description"; the template editor passes "Template".
+- Not touched, as ruled: the app-wide input and checkbox border token goes to the 0.14 final wave.
+
+### Round 1 verification
+
+- `pnpm typecheck`, `pnpm lint:tokens` clean; `pnpm test`: 254 files passed, 7 skipped; 4807 tests passed, 15 skipped (remote Docker, whole suite once at the end).
+- Rendered in BrowserOS on a throwaway stack (owner and editor members), dark and light by emulated prefers-color-scheme:
+  - 1440 dark: workspace page (create the Bug template with the editor, check sections, enforce, save: "Template saved.", no "Unsaved changes" afterward, "2 of 20 selected."), project page (inherited preview and legend, Create project template focuses Name), modal with an enforced template (Required line first, field row, group names, refusal in the alert and a toast, Enter in a field value returns focus to the value button, a create with own text under each section succeeds).
+  - 1440 light: toolbar active contrast and the project page.
+  - 390 light: project page (strip scrolls, right fade shown, tabs 36px, no horizontal overflow, legend visible), modal (no horizontal overflow, field buttons 36px, alert contrast 4.83:1, Required line wraps cleanly).
+- Not rendered: Board at 390, Calendar and Sprint create paths with the quick-add hint (unit-tested only), a 21-heading template for the disabled 21st box (logic only), the View member in this round (rendered in round 0), the 390 dark theme.
+- Cleanup: tunnel, stack, volumes and the remote copy removed (the root-owned `.next` through a container); BrowserOS tab closed.
+
+### Round 1 concerns
+
+- Task 13 docs should state the new refusal wording and that alignment now survives in template bodies.
+- On a 390 screen the error toast sits over the modal's Create Task button for its few seconds (existing toast placement); the inline alert stays.

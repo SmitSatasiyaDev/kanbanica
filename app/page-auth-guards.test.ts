@@ -4,8 +4,7 @@ import { describe, expect, it } from "vitest";
 
 // A page segment can render without its layout re-running, so each page must
 // call its own guard instead of relying on the layout.
-const LIST_SETTINGS =
-  "app/(app)/[workspaceId]/[spaceId]/list/[listId]/settings";
+const LIST_SETTINGS = "app/(app)/[workspaceId]/[spaceId]/list/[listId]/settings";
 const WORKSPACE_SETTINGS = "app/(app)/[workspaceId]/settings";
 const SPACE_SETTINGS = "app/(app)/[workspaceId]/[spaceId]/settings";
 
@@ -58,18 +57,15 @@ const METADATA_CASES: [string, string][] = [
 ];
 
 describe("pages' metadata uses a guarded helper", () => {
-  it.each(METADATA_CASES)(
-    "%s generateMetadata uses its guarded helper %s",
-    (file, helper) => {
-      const source = readFileSync(join(process.cwd(), file), "utf8");
-      const metadata = source.slice(
-        source.indexOf("export async function generateMetadata"),
-        source.indexOf("export default async function")
-      );
-      expect(metadata).toContain(helper);
-      expect(metadata).not.toContain("db.");
-    }
-  );
+  it.each(METADATA_CASES)("%s generateMetadata uses its guarded helper %s", (file, helper) => {
+    const source = readFileSync(join(process.cwd(), file), "utf8");
+    const metadata = source.slice(
+      source.indexOf("export async function generateMetadata"),
+      source.indexOf("export default async function")
+    );
+    expect(metadata).toContain(helper);
+    expect(metadata).not.toContain("db.");
+  });
 });
 
 // The workspace layout renders for guests too; it must not read every channel

@@ -4,6 +4,7 @@
 import type { CardTemplateView } from "@/lib/card-templates";
 import {
   CUSTOM_FIELD_KEY_PREFIX,
+  cleanTemplateBody,
   headingTexts,
   isEmptyDoc,
   REQUIRED_FIELD_KEYS,
@@ -67,65 +68,6 @@ export function descriptionForType(input: {
     prefill: json === "" ? null : json,
     changed: json !== input.current,
   };
-}
-
-// The only attributes a template body may carry (the shape the server checks:
-// lib/mcp/tiptap-validate.ts). The editor adds more (`textAlign` on every
-// paragraph and heading, `class`, `target` and `rel` on links), which the
-// server would refuse, so they are dropped before a template is saved.
-const NODE_ATTRS: Record<string, string[]> = {
-  heading: ["level"],
-  orderedList: ["start"],
-  codeBlock: ["language"],
-  taskItem: ["checked"],
-};
-const MARK_ATTRS: Record<string, string[]> = { link: ["href"] };
-
-function pick(
-  attrs: unknown,
-  allowed: string[] | undefined
-): Record<string, unknown> | undefined {
-  if (!attrs || typeof attrs !== "object" || !allowed) {
-    return undefined;
-  }
-  const kept = Object.fromEntries(
-    Object.entries(attrs as Record<string, unknown>).filter(([key]) =>
-      allowed.includes(key)
-    )
-  );
-  return Object.keys(kept).length > 0 ? kept : undefined;
-}
-
-export function cleanTemplateBody(node: unknown): unknown {
-  if (Array.isArray(node)) {
-    return node.map(cleanTemplateBody);
-  }
-  if (!node || typeof node !== "object") {
-    return node;
-  }
-  const { type, attrs, content, marks, ...rest } = node as Record<
-    string,
-    unknown
-  >;
-  const out: Record<string, unknown> = { type, ...rest };
-  const keptAttrs = pick(attrs, NODE_ATTRS[String(type)]);
-  if (keptAttrs) {
-    out.attrs = keptAttrs;
-  }
-  if (Array.isArray(marks)) {
-    out.marks = marks.map((mark) => {
-      const parts = mark as { type?: unknown; attrs?: unknown } | null;
-      const markType = String(parts?.type);
-      const markAttrs = pick(parts?.attrs, MARK_ATTRS[markType]);
-      return markAttrs
-        ? { type: markType, attrs: markAttrs }
-        : { type: markType };
-    });
-  }
-  if (content !== undefined) {
-    out.content = cleanTemplateBody(content);
-  }
-  return out;
 }
 
 // A description without its pending image and file nodes, at any depth. The
@@ -246,7 +188,9 @@ export function editorSnapshot(input: {
   return JSON.stringify(
     stable({
       name: input.name.trim(),
-      body: input.body ?? null,
+      // The same clean the server applies, so an edit that is undone (or a
+      // body read back from the database) compares equal.
+      body: cleanTemplateBody(input.body ?? null),
       sections: [...input.sections].sort(),
       fields: [...input.fields].sort(),
       enforce: input.enforce,

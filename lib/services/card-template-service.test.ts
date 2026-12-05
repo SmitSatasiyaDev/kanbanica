@@ -298,6 +298,95 @@ describe("saveCardTemplate", () => {
     expect(h.insertValues[0]).toMatchObject({ requiredSections: ["steps"] });
   });
 
+  it("saves what the description editor really emits, without the attributes a link or list may not carry", async () => {
+    const editorBody = {
+      type: "doc",
+      content: [
+        {
+          type: "heading",
+          attrs: { textAlign: null, level: 2 },
+          content: [text("Steps")],
+        },
+        {
+          type: "paragraph",
+          attrs: { textAlign: "center" },
+          content: [
+            {
+              type: "text",
+              text: "docs",
+              marks: [
+                {
+                  type: "link",
+                  attrs: {
+                    href: "https://example.test",
+                    target: "_blank",
+                    rel: "noopener noreferrer nofollow",
+                    class: "text-primary underline",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: "orderedList",
+          attrs: { start: 1, type: null },
+          content: [{ type: "listItem", content: [para("one")] }],
+        },
+      ],
+    };
+    h.insertReturn.push([saved()]);
+    const res = await saveCardTemplate(web, { ...baseSave, body: editorBody });
+    expect(res).toMatchObject({ ok: true });
+    const stored = JSON.stringify(
+      (h.insertValues[0] as { body: unknown }).body
+    );
+    expect(stored).not.toContain("target");
+    expect(stored).not.toContain("class");
+    expect(stored).not.toContain('"type":null');
+    expect(stored).toContain('"textAlign":"center"');
+  });
+
+  it("a crafted attribute is still refused after the clean", async () => {
+    const res = await saveCardTemplate(web, {
+      ...baseSave,
+      body: {
+        type: "doc",
+        content: [
+          heading("Steps"),
+          { type: "paragraph", attrs: { class: "fixed inset-0" } },
+        ],
+      },
+    });
+    expect(res).toEqual({ error: "The template body is not valid." });
+    expect(h.insertValues).toHaveLength(0);
+  });
+
+  it("a document nested far past the limit is refused without throwing", async () => {
+    let inner: unknown = para("deep");
+    for (let i = 0; i < 1500; i++) {
+      inner = { type: "blockquote", content: [inner] };
+    }
+    const res = await saveCardTemplate(web, {
+      ...baseSave,
+      requiredSections: [],
+      body: { type: "doc", content: [heading("Steps"), inner] },
+    });
+    expect(res).toEqual({ error: "The template body is not valid." });
+    expect(h.insertValues).toHaveLength(0);
+  });
+
+  it("a body that cannot be serialized is refused without throwing", async () => {
+    const loop: Record<string, unknown> = { type: "doc" };
+    loop.content = [loop];
+    const res = await saveCardTemplate(web, {
+      ...baseSave,
+      requiredSections: [],
+      body: loop,
+    });
+    expect(res).toEqual({ error: "The template body is not valid." });
+  });
+
   it("a list-scoped custom field is refused", async () => {
     h.selectQueue.push([
       {

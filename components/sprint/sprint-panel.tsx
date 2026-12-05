@@ -39,6 +39,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { quickAddError } from "@/lib/card-templates";
 import { daysBetween, formatDay } from "@/lib/due-date";
 import { AddTasksToSprintModal } from "./add-tasks-to-sprint-modal";
 import { CloseSprintModal } from "./close-sprint-modal";
@@ -128,7 +129,7 @@ function QuickCreateSprintTask({
         title: trimmed,
       });
       if ("error" in res) {
-        toast.error(res.error);
+        toast.error(quickAddError(res.error));
         return;
       }
       const sprintRes = await addTaskToSprint(

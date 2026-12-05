@@ -13,6 +13,7 @@ import {
 } from "@/components/task/quick-task-meta";
 import { Button } from "@/components/ui/button";
 import { isWithinAnyOpenLayer } from "@/components/ui/overlay-stack";
+import { quickAddError } from "@/lib/card-templates";
 
 interface QuickCreateTaskProps {
   className?: string;
@@ -90,7 +91,7 @@ export function QuickCreateTask({
     });
     if (res && "error" in res) {
       // Keep the typed title/meta so nothing is lost (e.g. workspace task limit).
-      toast.error(res.error);
+      toast.error(quickAddError(res.error));
       setLoading(false);
       inputRef.current?.focus();
       return;

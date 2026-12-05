@@ -234,6 +234,54 @@ describe("description mode", () => {
     expect(validateTiptapDoc(item, { mode: "description" }).ok).toBe(true);
   });
 
+  it("accepts textAlign on paragraphs and headings only as left, center, right, justify or null", () => {
+    const aligned = (value: unknown) =>
+      doc(
+        { type: "paragraph", attrs: { textAlign: value }, content: [t("a")] },
+        {
+          type: "heading",
+          attrs: { level: 2, textAlign: value },
+          content: [t("b")],
+        }
+      );
+    for (const ok of ["left", "center", "right", "justify", null]) {
+      expect(validateTiptapDoc(aligned(ok), { mode: "description" }).ok).toBe(
+        true
+      );
+    }
+    for (const bad of ["start", "CENTER", "", 3, true, {}]) {
+      expect(validateTiptapDoc(aligned(bad), { mode: "description" }).ok).toBe(
+        false
+      );
+    }
+  });
+
+  it("does not accept textAlign in comment mode, and never accepts class", () => {
+    const aligned = doc({
+      type: "paragraph",
+      attrs: { textAlign: "center" },
+      content: [t("a")],
+    });
+    expect(validateTiptapDoc(aligned).ok).toBe(false);
+    const classed = doc({
+      type: "paragraph",
+      attrs: { class: "fixed inset-0" },
+      content: [t("a")],
+    });
+    expect(validateTiptapDoc(classed, { mode: "description" }).ok).toBe(false);
+    const link = doc(
+      p(
+        t("a", [
+          {
+            type: "link",
+            attrs: { href: "https://x.io", class: "fixed inset-0" },
+          },
+        ])
+      )
+    );
+    expect(validateTiptapDoc(link, { mode: "description" }).ok).toBe(false);
+  });
+
   it("rejects bad file chip attributes", () => {
     const bad = doc({
       type: "noteFile",

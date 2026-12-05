@@ -55,6 +55,7 @@ export function CustomFieldEditor({
       return (
         <InlineValueEditor
           disabled={disabled}
+          label={field.name}
           onChange={onChange}
           placeholder={emptyPlaceholder ?? (field.placeholder || "Set value")}
           type="text"
@@ -65,6 +66,7 @@ export function CustomFieldEditor({
       return (
         <InlineValueEditor
           disabled={disabled}
+          label={field.name}
           max={field.config.max}
           min={field.config.min}
           onChange={onChange}
@@ -77,6 +79,7 @@ export function CustomFieldEditor({
       return (
         <CheckboxEditor
           disabled={disabled}
+          label={field.name}
           onChange={onChange}
           value={!!value}
         />
@@ -106,6 +109,7 @@ export function CustomFieldEditor({
         <DateEditor
           disabled={disabled}
           emptyPlaceholder={emptyPlaceholder}
+          label={field.name}
           onChange={onChange}
           value={value as string | null}
         />
@@ -115,6 +119,7 @@ export function CustomFieldEditor({
         <PersonEditor
           disabled={disabled}
           emptyPlaceholder={emptyPlaceholder}
+          label={field.name}
           members={members}
           onChange={onChange}
           value={value as string | null}
@@ -131,12 +136,15 @@ function InlineValueEditor({
   value,
   onChange,
   disabled,
+  label,
   placeholder,
   type,
   min,
   max,
 }: {
   disabled: boolean;
+  /** The field's name: the input's name, and the start of the button's. */
+  label: string;
   max?: number;
   min?: number;
   onChange: (value: unknown) => Promise<void>;
@@ -147,6 +155,10 @@ function InlineValueEditor({
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState("");
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+  // Enter and Escape end the edit from the keyboard, so focus goes back to the
+  // value button the input replaced (it would otherwise fall to the page).
+  const refocusRef = React.useRef(false);
 
   function startEdit() {
     if (disabled) {
@@ -173,12 +185,16 @@ function InlineValueEditor({
   React.useEffect(() => {
     if (editing) {
       inputRef.current?.focus();
+    } else if (refocusRef.current) {
+      refocusRef.current = false;
+      buttonRef.current?.focus();
     }
   }, [editing]);
 
   if (editing) {
     return (
       <Input
+        aria-label={label}
         autoFocus
         className="h-7 text-xs"
         max={max}
@@ -188,9 +204,11 @@ function InlineValueEditor({
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
+            refocusRef.current = true;
             save();
           }
           if (e.key === "Escape") {
+            refocusRef.current = true;
             setEditing(false);
           }
         }}
@@ -203,12 +221,18 @@ function InlineValueEditor({
 
   return (
     <button
+      aria-label={`${label}: ${
+        value === null || value === undefined || value === ""
+          ? "not set"
+          : String(value)
+      }`}
       className={cn(
         "-mx-1 block w-full min-w-0 rounded px-1 py-0.5 text-left text-xs",
         disabled ? "cursor-default" : "cursor-text hover:bg-base-200"
       )}
       disabled={disabled}
       onClick={startEdit}
+      ref={buttonRef}
       type="button"
     >
       {value === null || value === undefined || value === "" ? (
@@ -226,14 +250,17 @@ function CheckboxEditor({
   value,
   onChange,
   disabled,
+  label,
 }: {
   disabled: boolean;
+  label: string;
   onChange: (value: unknown) => Promise<void>;
   value: boolean;
 }) {
   return (
     <div className="flex items-center gap-2">
       <Checkbox
+        aria-label={label}
         checked={value}
         disabled={disabled}
         onCheckedChange={(v) => onChange(!!v)}
@@ -294,6 +321,7 @@ function SingleSelectEditor({
     <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger asChild>
         <button
+          aria-label={`${field.name}: ${selected ? selected.label : "not set"}`}
           className="inline-flex min-w-0 max-w-full items-center rounded-md px-1 py-0.5 text-xs transition-colors hover:bg-base-200"
           type="button"
         >
@@ -359,6 +387,7 @@ function MultiSelectEditor({
           <span className="truncate">{o.label}</span>
           {!disabled && (
             <button
+              aria-label={`Remove ${o.label} from ${field.name}`}
               className="shrink-0 hover:opacity-70"
               onClick={() => onChange(value.filter((id) => id !== o.id))}
               type="button"
@@ -377,6 +406,7 @@ function MultiSelectEditor({
         <Popover>
           <PopoverTrigger asChild>
             <button
+              aria-label={`Add to ${field.name}`}
               className="flex size-5 items-center justify-center rounded-full border border-dashed border-base-300 text-base-content/60 transition-colors hover:border-primary hover:text-primary"
               type="button"
             >
@@ -409,9 +439,11 @@ function DateEditor({
   onChange,
   disabled,
   emptyPlaceholder,
+  label,
 }: {
   disabled: boolean;
   emptyPlaceholder?: string;
+  label: string;
   onChange: (value: unknown) => Promise<void>;
   value: string | null;
 }) {
@@ -432,6 +464,7 @@ function DateEditor({
     <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger asChild>
         <button
+          aria-label={`${label}: ${date ? format(date, "MMM d, yyyy") : "not set"}`}
           className="inline-flex items-center rounded-md border bg-base-100 px-2 py-1 text-xs transition-colors hover:bg-base-200"
           type="button"
         >
@@ -466,9 +499,11 @@ function PersonEditor({
   members,
   disabled,
   emptyPlaceholder,
+  label,
 }: {
   disabled: boolean;
   emptyPlaceholder?: string;
+  label: string;
   members: CustomFieldMember[];
   onChange: (value: unknown) => Promise<void>;
   value: string | null;
@@ -489,6 +524,7 @@ function PersonEditor({
       </span>
       {!disabled && (
         <button
+          aria-label={`Clear ${label}`}
           className="shrink-0 text-base-content/60 hover:text-base-content"
           onClick={() => onChange(null)}
           type="button"
@@ -513,6 +549,7 @@ function PersonEditor({
       <Popover onOpenChange={setOpen} open={open}>
         <PopoverTrigger asChild>
           <button
+            aria-label={`Choose ${label}`}
             className="flex size-5 items-center justify-center rounded-full border border-dashed border-base-300 text-base-content/60 transition-colors hover:border-primary hover:text-primary"
             type="button"
           >

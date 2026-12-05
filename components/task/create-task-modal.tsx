@@ -129,6 +129,7 @@ export function CreateTaskModal({
   onCreated,
   canManage,
 }: CreateTaskModalProps) {
+  const idBase = React.useId();
   const [localStatuses, setLocalStatuses] = React.useState(initialStatuses);
   const [manageStatusesOpen, setManageStatusesOpen] = React.useState(false);
   const today = useToday();
@@ -322,6 +323,7 @@ export function CreateTaskModal({
   const requiredText = enforcedTemplate
     ? requiredSummary(enforcedTemplate, fieldNames)
     : null;
+  const requiredSectionCount = enforcedTemplate?.requiredSections.length ?? 0;
   const requiredFieldDefs = enforcedTemplate
     ? enforcedTemplate.requiredFields
         .filter((key) => key.startsWith(CUSTOM_FIELD_KEY_PREFIX))
@@ -384,53 +386,68 @@ export function CreateTaskModal({
         (f) => fieldValues[f.id] !== undefined && fieldValues[f.id] !== null
       )
       .map((f) => ({ field: f.id, value: fieldValues[f.id] }));
-    const res = await createTask(workspaceId, spaceId, listId, {
-      title: title.trim(),
-      statusId,
-      priority,
-      type: taskType,
-      description: sendDescription,
-      dueDateEnd: dueDate ? dateToDay(dueDate) : null,
-      assigneeIds,
-      tagIds,
-      ...(epic ? { epicId: epic.id } : {}),
-      ...(customFields.length > 0 ? { customFields } : {}),
-    });
-    if ("error" in res) {
-      setLoading(false);
-      // A template refusal lists what is missing, so it shows twice: a toast
-      // for the moment and the line under the text, which stays.
-      toast.error(res.error);
-      setError(res.error);
-      return;
-    }
-
-    if (hasImages) {
-      const {
-        total,
-        uploaded,
-        failed,
-        doc: finalDoc,
-      } = await descImages.flushPending(res.taskId);
-      // Deep-clone to strip ProseMirror null-prototype attrs (React Flight drops them).
-      const finalDescription = finalDoc
-        ? (JSON.parse(JSON.stringify(finalDoc)) as unknown)
-        : undefined;
-      if (finalDescription && tiptapHasContent(finalDescription)) {
-        await updateTask(workspaceId, spaceId, listId, res.taskId, {
-          description: finalDescription,
-        });
+    // Set once the card exists, so a failure after that is told apart from one
+    // before it (retrying the second would make a duplicate).
+    let createdTaskId: string | null = null;
+    try {
+      const res = await createTask(workspaceId, spaceId, listId, {
+        title: title.trim(),
+        statusId,
+        priority,
+        type: taskType,
+        description: sendDescription,
+        dueDateEnd: dueDate ? dateToDay(dueDate) : null,
+        assigneeIds,
+        tagIds,
+        ...(epic ? { epicId: epic.id } : {}),
+        ...(customFields.length > 0 ? { customFields } : {}),
+      });
+      if ("error" in res) {
+        // A template refusal lists what is missing, so it shows twice: a toast
+        // for the moment and the line under the title, which stays.
+        toast.error(res.error);
+        setError(res.error);
+        return;
       }
-      if (failed > 0) {
+      createdTaskId = res.taskId;
+
+      if (hasImages) {
+        const {
+          total,
+          uploaded,
+          failed,
+          doc: finalDoc,
+        } = await descImages.flushPending(res.taskId);
+        // Deep-clone to strip ProseMirror null-prototype attrs (React Flight drops them).
+        const finalDescription = finalDoc
+          ? (JSON.parse(JSON.stringify(finalDoc)) as unknown)
+          : undefined;
+        if (finalDescription && tiptapHasContent(finalDescription)) {
+          await updateTask(workspaceId, spaceId, listId, res.taskId, {
+            description: finalDescription,
+          });
+        }
+        if (failed > 0) {
+          toast.error(
+            `${uploaded} of ${total} images uploaded. You can retry from the task description.`
+          );
+        }
+      }
+
+      await onCreated?.(res.taskId);
+      onOpenChange(false);
+    } catch {
+      if (createdTaskId) {
         toast.error(
-          `${uploaded} of ${total} images uploaded. You can retry from the task description.`
+          "The task was created, but finishing it failed. Open it from the list to check."
         );
+        onOpenChange(false);
+      } else {
+        toast.error("Couldn't create the task. Try again.");
       }
+    } finally {
+      setLoading(false);
     }
-
-    await onCreated?.(res.taskId);
-    setLoading(false);
-    onOpenChange(false);
   }
 
   const currentStatus = localStatuses.find((s) => s.id === statusId);
@@ -505,6 +522,7 @@ export function CreateTaskModal({
           <div className="px-6 py-4 space-y-3 flex-1 overflow-y-auto min-h-0">
             {/* Title */}
             <input
+              aria-label="Task name"
               autoFocus
               className="w-full text-xl font-semibold bg-transparent outline-none placeholder:text-base-content/40"
               onChange={(e) => setTitle(e.target.value)}
@@ -517,6 +535,63 @@ export function CreateTaskModal({
               placeholder="Task Name"
               value={title}
             />
+
+            {/* What an enforced template requires, right under the title where
+                it is read before the description is written, and the custom
+                fields it names. The built-in fields are the controls below. */}
+            {requiredText && (
+              <p className="text-base-content/60 text-xs">
+                Required: {requiredText}.
+                {requiredSectionCount > 0 &&
+                  " Add your own text under each required section; a screenshot alone does not count."}
+              </p>
+            )}
+            {requiredFieldDefs.length > 0 && (
+              <div className="space-y-2">
+                {requiredFieldDefs.map((field) => (
+                  // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the row; the group role names it the same way
+                  <div
+                    aria-labelledby={`${idBase}-field-${field.id}`}
+                    className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3"
+                    key={field.id}
+                    role="group"
+                  >
+                    <span
+                      className="min-w-0 break-words text-base-content/60 text-xs sm:w-32 sm:shrink-0"
+                      id={`${idBase}-field-${field.id}`}
+                    >
+                      {field.name}
+                    </span>
+                    {/* 36px to tap below sm, as on the task page */}
+                    <div className="min-w-0 max-sm:[&_button]:min-h-9 max-sm:[&_input]:min-h-9 sm:flex-1">
+                      <CustomFieldEditor
+                        disabled={loading}
+                        field={field}
+                        members={members.map((m) => ({
+                          userId: m.userId,
+                          name: m.name,
+                          image: m.image,
+                          email: null,
+                        }))}
+                        onChange={async (value) => {
+                          setFieldValues((prev) => ({
+                            ...prev,
+                            [field.id]: value,
+                          }));
+                        }}
+                        value={fieldValues[field.id] ?? null}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {error && (
+              <p className="text-sm text-error" role="alert">
+                {error}
+              </p>
+            )}
 
             {/* Description — rich text with inline image paste/drop (deferred
               upload: images upload after the task is created). Keyed on `open`
@@ -532,8 +607,6 @@ export function CreateTaskModal({
               workspaceId={workspaceId}
             />
 
-            {error && <p className="text-sm text-error">{error}</p>}
-
             {/* Quick fields row */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {/* Status */}
@@ -543,13 +616,16 @@ export function CreateTaskModal({
               >
                 <PopoverTrigger asChild>
                   <button
-                    className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors hover:bg-base-200"
-                    style={{
-                      borderColor: currentStatus?.color,
-                      color: currentStatus?.color,
-                    }}
+                    className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold text-base-content transition-colors hover:bg-base-200"
+                    style={{ borderColor: currentStatus?.color }}
                     type="button"
                   >
+                    {currentStatus && (
+                      <span
+                        className="size-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: currentStatus.color }}
+                      />
+                    )}
                     {currentStatus?.name ?? "Status"}
                   </button>
                 </PopoverTrigger>
@@ -899,52 +975,20 @@ export function CreateTaskModal({
               </Popover>
             </div>
 
-            {/* What an enforced template requires, and the custom fields it
-                names. The built-in fields are the controls above. */}
-            {requiredText && (
-              <p className="text-base-content/60 text-xs">
-                Required: {requiredText}
-              </p>
-            )}
-            {requiredFieldDefs.length > 0 && (
-              <div className="space-y-2">
-                {requiredFieldDefs.map((field) => (
-                  <div
-                    className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3"
-                    key={field.id}
-                  >
-                    <span className="min-w-0 break-words text-base-content/60 text-xs sm:w-32 sm:shrink-0">
-                      {field.name}
-                    </span>
-                    {/* 36px to tap below sm, as on the task page */}
-                    <div className="min-w-0 max-sm:[&_button]:min-h-9 max-sm:[&_input]:min-h-9 sm:flex-1">
-                      <CustomFieldEditor
-                        disabled={loading}
-                        field={field}
-                        members={members.map((m) => ({
-                          userId: m.userId,
-                          name: m.name,
-                          image: m.image,
-                          email: null,
-                        }))}
-                        onChange={async (value) => {
-                          setFieldValues((prev) => ({
-                            ...prev,
-                            [field.id]: value,
-                          }));
-                        }}
-                        value={fieldValues[field.id] ?? null}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
             {/* Epic */}
             {taskType !== "epic" && (
-              <div className="flex items-center gap-2">
-                <span className="text-base-content/60 text-xs">Epic</span>
+              // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the row; the group role names it the same way
+              <div
+                aria-labelledby={`${idBase}-epic`}
+                className="flex items-center gap-2"
+                role="group"
+              >
+                <span
+                  className="text-base-content/60 text-xs"
+                  id={`${idBase}-epic`}
+                >
+                  Epic
+                </span>
                 <EpicPicker
                   onChange={setEpic}
                   value={epic}

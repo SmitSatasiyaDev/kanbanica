@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  cleanTemplateBody,
   descriptionForType,
   editorSnapshot,
   requiredSummary,
@@ -222,92 +221,6 @@ describe("requiredSummary", () => {
   });
 });
 
-describe("cleanTemplateBody", () => {
-  it("drops the attributes the editor adds that a template body may not hold", () => {
-    const input = doc(
-      {
-        type: "heading",
-        attrs: { textAlign: null, level: 2 },
-        content: [{ type: "text", text: "Steps" }],
-      },
-      {
-        type: "paragraph",
-        attrs: { textAlign: null },
-        content: [
-          {
-            type: "text",
-            text: "docs",
-            marks: [
-              {
-                type: "link",
-                attrs: {
-                  href: "https://example.test",
-                  target: "_blank",
-                  rel: "noopener noreferrer nofollow",
-                  class: "text-primary",
-                },
-              },
-              { type: "bold" },
-            ],
-          },
-        ],
-      },
-      {
-        type: "orderedList",
-        attrs: { start: 1, type: null },
-        content: [{ type: "listItem", content: [para("one")] }],
-      }
-    );
-    expect(cleanTemplateBody(input)).toEqual(
-      doc(
-        heading("Steps"),
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "text",
-              text: "docs",
-              marks: [
-                { type: "link", attrs: { href: "https://example.test" } },
-                { type: "bold" },
-              ],
-            },
-          ],
-        },
-        {
-          type: "orderedList",
-          attrs: { start: 1 },
-          content: [{ type: "listItem", content: [para("one")] }],
-        }
-      )
-    );
-  });
-
-  it("keeps the attributes a template body may hold", () => {
-    const input = doc(
-      {
-        type: "codeBlock",
-        attrs: { language: null },
-        content: [{ type: "text", text: "x" }],
-      },
-      {
-        type: "taskList",
-        content: [
-          { type: "taskItem", attrs: { checked: false }, content: [para("a")] },
-        ],
-      }
-    );
-    expect(cleanTemplateBody(input)).toEqual(input);
-  });
-
-  it("does not change the document it is given", () => {
-    const input = doc({ type: "paragraph", attrs: { textAlign: null } });
-    const copy = JSON.stringify(input);
-    cleanTemplateBody(input);
-    expect(JSON.stringify(input)).toBe(copy);
-  });
-});
-
 describe("withoutUploads", () => {
   it("removes image and file nodes at any depth and keeps the rest", () => {
     const input = doc(
@@ -357,6 +270,45 @@ describe("editorSnapshot", () => {
       name: "Bug report",
     });
     expect(a).toBe(b);
+  });
+
+  it("treats the editor's body and the stored body as equal (an edit that is undone is not a change)", () => {
+    const editorBody = doc({
+      type: "paragraph",
+      attrs: { textAlign: null },
+      content: [
+        {
+          type: "text",
+          text: "docs",
+          marks: [
+            {
+              type: "link",
+              attrs: {
+                href: "https://example.test",
+                target: "_blank",
+                rel: "noopener noreferrer nofollow",
+                class: "text-primary",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const storedBody = doc({
+      type: "paragraph",
+      attrs: { textAlign: null },
+      content: [
+        {
+          type: "text",
+          text: "docs",
+          marks: [{ type: "link", attrs: { href: "https://example.test" } }],
+        },
+      ],
+    });
+    const rest = { name: "Bug", sections: [], fields: [], enforce: false };
+    expect(editorSnapshot({ ...rest, body: editorBody })).toBe(
+      editorSnapshot({ ...rest, body: storedBody })
+    );
   });
 
   it("changes when the name or the switch changes", () => {
