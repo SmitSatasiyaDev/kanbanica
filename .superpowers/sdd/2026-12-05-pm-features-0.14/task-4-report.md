@@ -75,3 +75,21 @@ export function loadTaskCustomFields(actor, ctx: TaskContext): Promise<TaskCusto
 - `lib/services/custom-field-service.ts`: one place for custom field values (web wrappers in `app/actions/custom-field.ts` pass `coerce: false`; MCP passes `coerce: true`), the create hook `prepareCustomFieldValues`, `insertCustomFieldValues`, `listApplicableFields`, `loadTaskCustomFields` and `queryFieldDefinitions` ("which fields apply here").
 - `lib/custom-fields/mcp-values.ts`: pure MCP value coercion (labels, YYYY-MM-DD, "me") and `FIELD_VALUE_MESSAGE_PATTERN`, the allow-list for validator messages shown to MCP.
 - Cleanup duty: a new path that writes a `custom_field_value` row must go through the service; a new validator message that may reach MCP must be added to `FIELD_VALUE_MESSAGE_PATTERN`.
+
+## Fix round 1
+
+Review items, all in tests; `custom-field-service.ts` is unchanged.
+
+1. **Slug-path scope SQL asserted** (`custom-field-service.test.ts`). The slug select's where is rendered: params are exactly `["ws-1", "severity", "sp-1", "l1"]`, with `space_id is null or space_id = $3` and `list_id is null or list_id = $4`. For a card with no list the params are `["ws-1", "severity", "sp-1"]` and the SQL has `list_id is null` and no `list_id =`.
+2. **Id path `listApplies`.** A list-scoped field of another list (`listId: "l-other"`, `spaceId: null`) gives `"Field not found"` with no write and no activity row, for MCP (after the slug select also finds nothing) and for the web path (one select only).
+3. **Real check on Postgres 16** (scratch container, all migrations applied by `pnpm db:migrate:prod`). New opt-in test `lib/services/custom-field-service.pg.test.ts`, off unless `CUSTOM_FIELD_PG_TEST=1` and `DATABASE_URL` are set (like `waiting-queue.pg.test.ts`). It runs the service on the real database, by slug, with a second field of the same slug scoped to another list (the slug scope SQL must pick one, no ambiguity):
+   - set "High" → `changed: true`, stored `o1`
+   - set "o1" again → `changed: false`, stored unchanged
+   - set "low" → `changed: true`, stored `o2`
+   - clear → `changed: true`, row gone; clear again → `changed: false`
+   - activity rows: 3 (set, set-changed, cleared), so the two no-ops logged nothing
+   - web path (`coerce: false`): two saves of the same value both report `changed: true` and log (5 rows total), as designed.
+
+   Result: passes. Mutation check: flipping `is distinct from` to `is not distinct from` and dropping the list branch of the slug select made three tests fail (the pg test and the two new unit assertions); both mutations were reverted. The container, network and volume were removed.
+
+Run results: `pnpm typecheck` clean; `pnpm test` (pg test skipped) 208 files passed, 2 skipped, 3865 tests passed, 2 skipped; with the pg flag, `lib/services/custom-field-service*` 53 passed. Biome on the two test files: only `useImportsFirst` (imports after `vi.mock`, as before).
