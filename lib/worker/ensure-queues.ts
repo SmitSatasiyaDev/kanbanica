@@ -47,6 +47,13 @@ export const QUEUE_OPTIONS: Record<
     policy: "exclusive",
     retryLimit: 0,
   },
+  // Up to 20 batches of 5,000 rows per run, so allow the same 15 minutes as the
+  // trash purge; the next cron slot is also 15 minutes away.
+  [JOB_NAMES.AGENT_SESSION_SWEEP]: {
+    expireInSeconds: 900,
+    policy: "exclusive",
+    retryLimit: 0,
+  },
   [JOB_NAMES.NOTIFICATION_CLEANUP]: {
     expireInSeconds: 300,
     policy: "exclusive",

@@ -1,4 +1,5 @@
 import { type Job, PgBoss } from "pg-boss";
+import { SESSION_SWEEP_CRON } from "@/lib/agent-limits";
 import { env } from "@/lib/env";
 import { sanitizeDatabaseUrl } from "@/lib/pg-connection";
 import { sleep } from "@/lib/utils";
@@ -93,7 +94,12 @@ export async function startWorker() {
     "@/lib/worker/handlers/rate-limit-cleanup"
   );
 
+  const { handleAgentSessionSweep } = await import(
+    "@/lib/worker/handlers/agent-session-sweep"
+  );
+
   await Promise.all([
+    work(JOB_NAMES.AGENT_SESSION_SWEEP, handleAgentSessionSweep),
     work(JOB_NAMES.TRASH_AUTO_PURGE, handleTrashAutoPurge),
     work(JOB_NAMES.RATE_LIMIT_CLEANUP, handleRateLimitCleanup),
     work(JOB_NAMES.EMAIL_SEND, handleEmailSend),
@@ -124,6 +130,7 @@ export async function startWorker() {
     RATE_LIMIT_CLEANUP_CRON,
     {}
   );
+  await boss.schedule(JOB_NAMES.AGENT_SESSION_SWEEP, SESSION_SWEEP_CRON, {});
 
   // Catch-up run: closes sprints that went overdue while the worker was down,
   // without waiting for the next cron slot. The queue's "exclusive" policy
@@ -131,6 +138,8 @@ export async function startWorker() {
   await boss.send(JOB_NAMES.SPRINT_AUTO_CLOSE, {});
   // Same for Trash: purge anything that expired while the worker was offline.
   await boss.send(JOB_NAMES.TRASH_AUTO_PURGE, {});
+  // Same for agent sessions: end and purge whatever aged out during downtime.
+  await boss.send(JOB_NAMES.AGENT_SESSION_SWEEP, {});
 
   console.log("[worker] handlers registered");
 }
