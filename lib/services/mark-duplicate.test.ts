@@ -164,7 +164,8 @@ beforeEach(() => {
   h.order.length = 0;
   h.selectQueue.length = 0;
   h.perms = { "sp-1": "edit" };
-  h.ctxs = { t1: ctx() };
+  // The original is in the same project as the duplicate.
+  h.ctxs = { t1: ctx(), t2: ctx({ taskId: "t2", title: "Original" }) };
   h.statusIdByRole.mockResolvedValue("cancel-1");
   h.linkTasks.mockResolvedValue({ ok: true, changed: true });
   h.setTaskStatus.mockResolvedValue({
@@ -343,6 +344,32 @@ describe("markDuplicate", () => {
       "ws-1",
       ["/ws-1/sp-1/list/l1"],
       { taskId: "t1" }
+    );
+  });
+
+  it("leaves the original's title and number out when it is in another project", async () => {
+    h.ctxs = {
+      t1: ctx(),
+      t2: ctx({ taskId: "t2", spaceId: "sp-2", title: "Secret plan" }),
+    };
+    await markDuplicate(actor(), INPUT);
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "marked_duplicate",
+      { source: "mcp", duplicateOfTaskId: "t2" }
+    );
+  });
+
+  it("leaves the names out when the original does not resolve", async () => {
+    h.ctxs = { t1: ctx() };
+    await markDuplicate(actor(), INPUT);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "marked_duplicate",
+      { source: "mcp", duplicateOfTaskId: "t2" }
     );
   });
 
