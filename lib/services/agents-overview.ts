@@ -7,12 +7,12 @@ import {
   inArray,
   isNotNull,
   isNull,
-  max,
+  lte,
   ne,
   or,
   sql,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import {
   activityLog,
   agent,
@@ -92,8 +92,11 @@ export type AgentsOverview = {
   done: OverviewDone[];
 };
 
-// Safety bound on the agent rows read for the (at most 200) assigned tasks.
-const ASSIGNED_AGENT_ROWS_CAP = 2000;
+// How many of the newest assignee rows the assigned list reads before it
+// keeps each task once (at most AGENTS_OVERVIEW_CAP tasks).
+const ASSIGNED_ROWS_SCAN = 2000;
+// Agents shown per assigned task; the rest are ranked out in SQL.
+const MAX_AGENTS_PER_TASK = 20;
 
 const parentAgent = alias(agent, "parent_agent");
 
@@ -192,6 +195,8 @@ function taskScope(workspaceId: string, spaceIds: string[]) {
     inArray(effectiveTaskSpaceId, spaceIds),
     notDeleted(),
     eq(task.isArchived, false),
+    // A task with no list stays; a task in an archived list is hidden.
+    or(isNull(list.id), eq(list.isArchived, false)),
   ];
 }
 
@@ -276,12 +281,14 @@ async function loadWorking(
   );
 }
 
-// Open tasks with at least one agent assignee, latest assignment first.
+// Open tasks with at least one agent assignee, latest assignment first. Reads
+// the newest ASSIGNED_ROWS_SCAN assignee rows (index on workspace, created_at
+// desc), then keeps each task once, in order of first appearance.
 async function loadAssignedTasks(
   workspaceId: string,
   spaceIds: string[]
 ): Promise<TaskRow[]> {
-  return await db
+  const rows = await db
     .select(taskColumns)
     .from(taskAgentAssignee)
     .innerJoin(task, eq(task.id, taskAgentAssignee.taskId))
@@ -295,9 +302,22 @@ async function loadAssignedTasks(
         statusNotClosed()
       )
     )
-    .groupBy(task.id, space.id, listStatus.id)
-    .orderBy(desc(max(taskAgentAssignee.createdAt)))
-    .limit(AGENTS_OVERVIEW_CAP);
+    .orderBy(desc(taskAgentAssignee.createdAt), desc(task.id))
+    .limit(ASSIGNED_ROWS_SCAN);
+
+  const seen = new Set<string>();
+  const tasks: TaskRow[] = [];
+  for (const r of rows) {
+    if (seen.has(r.taskId)) {
+      continue;
+    }
+    seen.add(r.taskId);
+    tasks.push(r);
+    if (tasks.length === AGENTS_OVERVIEW_CAP) {
+      break;
+    }
+  }
+  return tasks;
 }
 
 async function attachAgents(
@@ -307,6 +327,25 @@ async function attachAgents(
   if (tasks.length === 0) {
     return [];
   }
+  // Rank each task's assignee rows, live agents first then newest, so the
+  // per-task cap never drops a live agent and every task keeps a row.
+  const ranked = new QueryBuilder()
+    .select({
+      rowId: taskAgentAssignee.id,
+      rn: sql<number>`row_number() over (partition by ${taskAgentAssignee.taskId} order by (${agent.endedAt} is null) desc, ${taskAgentAssignee.createdAt} desc, ${taskAgentAssignee.id} desc)`.as(
+        "rn"
+      ),
+    })
+    .from(taskAgentAssignee)
+    .innerJoin(agent, eq(agent.id, taskAgentAssignee.agentId))
+    .where(
+      inArray(
+        taskAgentAssignee.taskId,
+        tasks.map((t) => t.taskId)
+      )
+    )
+    .as("ranked");
+
   const rows = await db
     .select({
       taskId: taskAgentAssignee.taskId,
@@ -316,16 +355,11 @@ async function attachAgents(
       lastSeenAt: taskAgentAssignee.lastSeenAt,
     })
     .from(taskAgentAssignee)
+    .innerJoin(ranked, eq(ranked.rowId, taskAgentAssignee.id))
     .innerJoin(agent, eq(agent.id, taskAgentAssignee.agentId))
     .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
-    .where(
-      inArray(
-        taskAgentAssignee.taskId,
-        tasks.map((t) => t.taskId)
-      )
-    )
-    .orderBy(asc(taskAgentAssignee.createdAt), asc(taskAgentAssignee.id))
-    .limit(ASSIGNED_AGENT_ROWS_CAP);
+    .where(lte(ranked.rn, MAX_AGENTS_PER_TASK))
+    .orderBy(asc(taskAgentAssignee.createdAt), asc(taskAgentAssignee.id));
 
   const byTask = new Map<string, typeof rows>();
   for (const r of rows) {

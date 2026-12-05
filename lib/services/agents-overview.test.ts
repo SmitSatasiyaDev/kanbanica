@@ -1,7 +1,12 @@
+import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ and: vi.fn(), inArray: vi.fn() }));
+const h = vi.hoisted(() => ({
+  and: vi.fn(),
+  inArray: vi.fn(),
+  lte: vi.fn(),
+}));
 
 // Record the conditions the read model builds; the real builders still run.
 // The shared db mock never evaluates WHERE, so the SQL guards (project scope,
@@ -10,7 +15,8 @@ vi.mock("drizzle-orm", async (orig) => {
   const actual = await orig<typeof import("drizzle-orm")>();
   h.and.mockImplementation(actual.and);
   h.inArray.mockImplementation(actual.inArray);
-  return { ...actual, and: h.and, inArray: h.inArray };
+  h.lte.mockImplementation(actual.lte);
+  return { ...actual, and: h.and, inArray: h.inArray, lte: h.lte };
 });
 vi.mock("@/lib/permissions", async () =>
   (await import("@/test/authz-mock")).permissionsMock()
@@ -122,6 +128,7 @@ beforeEach(() => {
   dbState.reset();
   h.and.mockClear();
   h.inArray.mockClear();
+  h.lte.mockClear();
   authz.memberships = { "ws-1": "MEMBER" };
   authz.spaces = { "sp-1": "ws-1", "sp-2": "ws-1", "sp-private": "ws-1" };
   authz.perms = { "ws-1/sp-1": "view", "ws-1/sp-2": "edit" };
@@ -173,6 +180,10 @@ describe("getAgentsOverview: project access", () => {
       expect(w.sql).toContain('"task"."deleted_at" is null');
       expect(w.sql).toContain('"task"."is_archived" = $');
       expect(w.params).toContain(false);
+      // Tasks in an archived list are hidden; a task with no list stays.
+      expect(w.sql).toContain(
+        '("list"."id" is null or "list"."is_archived" = $'
+      );
     }
     // Working and assigned skip closed tasks; done requires one.
     for (const w of [working, assigned]) {
@@ -577,36 +588,147 @@ describe("getAgentsOverview: done", () => {
   });
 });
 
-describe("getAgentsOverview: caps", () => {
-  it("working and assigned are capped at 200, done at 100", async () => {
-    queue({});
-    const limits: number[] = [];
-    vi.mocked(db.select).mockImplementation((() => {
-      const rows = dbState.selectQueue.shift() ?? [];
-      const chain: Record<string, unknown> = {};
-      for (const m of [
-        "from",
-        "where",
-        "orderBy",
-        "leftJoin",
-        "innerJoin",
-        "groupBy",
-      ]) {
-        chain[m] = () => chain;
-      }
-      chain.limit = (n: number) => {
-        limits.push(n);
+type Captured = {
+  joins: unknown[];
+  orderBy: unknown[];
+  limit: number | undefined;
+};
+
+// Replaces db.select with a chain that records each query's joins, order by
+// and limit (in call order) and still serves rows from the select queue.
+function captureSelects(): Captured[] {
+  const captured: Captured[] = [];
+  vi.mocked(db.select).mockImplementation((() => {
+    const rows = dbState.selectQueue.shift() ?? [];
+    const c: Captured = { joins: [], orderBy: [], limit: undefined };
+    captured.push(c);
+    const chain: Record<string, unknown> = {};
+    for (const m of ["from", "where", "groupBy"]) {
+      chain[m] = () => chain;
+    }
+    for (const m of ["leftJoin", "innerJoin"]) {
+      chain[m] = (table: unknown) => {
+        c.joins.push(table);
         return chain;
       };
-      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
-      chain.then = (resolve: (v: unknown) => unknown) =>
-        Promise.resolve(rows).then(resolve);
+    }
+    chain.orderBy = (...o: unknown[]) => {
+      c.orderBy = o;
       return chain;
-    }) as never);
+    };
+    chain.limit = (n: number) => {
+      c.limit = n;
+      return chain;
+    };
+    // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+    chain.then = (resolve: (v: unknown) => unknown) =>
+      Promise.resolve(rows).then(resolve);
+    return chain;
+  }) as never);
+  return captured;
+}
+
+const render = (x: unknown) => dialect.sqlToQuery(x as SQL);
+
+describe("getAgentsOverview: caps", () => {
+  it("working is capped at 200, done at 100, assigned scans 2000 assignee rows", async () => {
+    queue({});
+    const captured = captureSelects();
 
     await getAgentsOverview("viewer", "ws-1", NOW);
 
-    expect(limits).toEqual([200, 200, 100]);
+    expect(captured.map((c) => c.limit)).toEqual([200, 2000, 100]);
+  });
+
+  it("assigned orders the newest assignee rows first, then limits, before it dedupes", async () => {
+    queue({});
+    const captured = captureSelects();
+
+    await getAgentsOverview("viewer", "ws-1", NOW);
+
+    const orderBy = captured[1].orderBy.map((o) => render(o).sql);
+    expect(orderBy).toEqual([
+      '"task_agent_assignee"."created_at" desc',
+      '"task"."id" desc',
+    ]);
+    expect(captured[1].limit).toBe(2000);
+  });
+
+  it("assigned dedupes the scanned rows by task, newest first, down to 200", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => `t${i}`).flatMap(
+      (id) => [taskBits({ taskId: id }), taskBits({ taskId: id })]
+    );
+    queue({ tasks: rows, agents: [] });
+
+    await getAgentsOverview("viewer", "ws-1", NOW);
+
+    const call = h.inArray.mock.calls.find((c) =>
+      (c[1] as unknown[]).includes("t0")
+    );
+    const ids = call?.[1] as string[];
+    expect(ids).toHaveLength(200);
+    expect(ids[0]).toBe("t0");
+    expect(ids[199]).toBe("t199");
+  });
+});
+
+describe("getAgentsOverview: agents per assigned task", () => {
+  const MAX = 20;
+
+  it("keeps at most 20 agents per task, live agents first, in one window query", async () => {
+    queue({ tasks: [taskBits({ taskId: "t1" })], agents: [] });
+    const captured = captureSelects();
+
+    await getAgentsOverview("viewer", "ws-1", NOW);
+
+    // The agents select has no global limit; the cap is per task.
+    expect(captured[3].limit).toBeUndefined();
+    const ranked = captured[3].joins[0] as {
+      _: { sql: { getSQL(): SQL } };
+    };
+    const inner = render(ranked._.sql.getSQL());
+    expect(inner.sql).toContain(
+      'row_number() over (partition by "task_agent_assignee"."task_id" order by ("agent"."ended_at" is null) desc, "task_agent_assignee"."created_at" desc'
+    );
+    expect(inner.sql).toContain('"task_agent_assignee"."task_id" in (');
+    expect(inner.params).toContain("t1");
+    // The outer query keeps rows ranked 1..20 only.
+    const lte = h.lte.mock.calls.at(-1);
+    expect(lte?.[1]).toBe(MAX);
+  });
+
+  it("a task with more than 20 agents still shows its live agent and is working now", async () => {
+    // What the window query returns: 19 ended sessions and the live one (the
+    // rest of the task's agents are ranked out in SQL).
+    const ended = Array.from({ length: 19 }, (_, i) =>
+      assigneeRow({
+        agentId: `s-ended-${i}`,
+        agentOwnerUserId: "u-ended",
+        agentEndedAt: hoursAgo(2),
+      })
+    );
+    const live = assigneeRow({
+      agentId: "s-live",
+      agentOwnerUserId: "u-live",
+      workingSince: hoursAgo(1),
+      lastSeenAt: minutesAgo(2),
+    });
+    queue({
+      tasks: [taskBits({ taskId: "t1" })],
+      agents: [...ended, live],
+      owners: [owner("u-live", "Liv"), owner("u-ended", "Ed")],
+    });
+
+    const res = await getAgentsOverview("viewer", "ws-1", NOW);
+
+    expect(res.assigned).toHaveLength(1);
+    expect(res.assigned[0].agents).toHaveLength(20);
+    expect(res.assigned[0].agents.some((a) => a.agentId === "s-live")).toBe(
+      true
+    );
+    // lead and workingNow come from the kept rows
+    expect(res.assigned[0].ownerUserId).toBe("u-live");
+    expect(res.assigned[0].workingNow).toBe(true);
   });
 });
 
