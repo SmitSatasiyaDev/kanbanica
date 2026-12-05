@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { list, space } from "@/db/schema";
 import { db } from "@/lib/db";
+import { firstListOrder } from "@/lib/list-order";
 import { getAccessibleSpaceIds } from "@/lib/permissions";
 
 export type StatusCopySource = {
@@ -37,7 +38,7 @@ export async function loadStatusCopySources(
       .select({ spaceId: list.spaceId, name: list.name })
       .from(list)
       .where(and(inArray(list.spaceId, spaceIds), eq(list.isArchived, false)))
-      .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id)),
+      .orderBy(...firstListOrder()),
   ]);
 
   const firstListBySpace = new Map<string, string>();
