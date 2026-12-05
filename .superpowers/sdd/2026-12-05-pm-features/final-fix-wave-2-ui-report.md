@@ -43,6 +43,25 @@ The colored-text status pill in `components/my-tasks/my-tasks-view.tsx`, `compon
 
 The Agents page shows Todo, In Progress, In Review and Blocked, My Tasks the five open statuses; every shown pill is listed above with the same values on all three pages. At 1024 and 390 none of the three pages has horizontal overflow and no pill text is clipped. A few "Waiting on You" pills wrap to two lines in the narrowest cells at 1024 and 390; that wrapping is unchanged by this fix. Not changed: the closed Sprint tag pills (`tag.color` text on a tint), which are tags, not status or count pills.
 
+## Follow-up 2
+
+`feat/pm-card-model` (82f4186) merged first (fast-forward). Rendered on a fresh throwaway stack at 1440.
+
+1. **Options stays visible while its menu is open.** The Options container in `components/list/list-statuses-settings.tsx` also has `sm:has-[[aria-expanded=true]]:opacity-100`. Checked with the keyboard: container opacity is 0 when idle, 1 with the menu open and focus on "Edit" inside it, 1 after Escape with focus back on the Options button.
+2. **Tooltip Escape.** `components/ui/tooltip.tsx` closes the tooltip on every Escape and calls `stopPropagation` only when `triggerRef.current?.contains(document.activeElement)`. Checked: with a tooltip open from the mouse side and focus on a row elsewhere, Escape closes the tooltip and the List's own Escape still runs (focus leaves the row, active element `body`). With the keyboard on the Bug indicator, Escape closes the tooltip and focus stays on the indicator. (The browser tool's hover does not open a tooltip, so the mouse-parked state was set up by dispatching `mouseover` on the indicator; the tooltip then read "Bug" and `aria-describedby` was set.)
+3. **Group-header pills.** Text is `text-base-content` in `list-view.tsx` and `sprint-list-view.tsx`; the dot, tinted background and border tint stay. Same values on both views (text against the composited background; before = old status-colored text):
+
+   | Status | before dark | after dark | before light | after light |
+   |---|---|---|---|---|
+   | Todo | 5.02 | 11.37 | 2.41 | 17.89 |
+   | In Progress | 3.62 | 11.86 | 3.39 | 17.40 |
+   | In Review | 5.97 | 11.43 | 2.03 | 17.86 |
+   | Waiting on You | 3.39 | 11.97 | 3.63 | 17.32 |
+   | Blocked | 3.60 | 12.09 | 3.44 | 17.25 |
+   | Done | 5.63 | 11.44 | 2.15 | 17.77 |
+
+Checks: `pnpm typecheck` and `pnpm lint:tokens` clean, `pnpm test` 206 files and 3762 tests passed.
+
 ## Files outside `components/**`
 
 Items 7 and 10 needed `app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx` and `app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx` (class changes only). Item 3 touched `app/actions/task-dependency.ts` and its test as the brief allows.

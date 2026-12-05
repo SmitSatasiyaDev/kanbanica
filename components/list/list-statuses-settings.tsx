@@ -871,7 +871,7 @@ function SortableStatusRow({
       ) : null}
       {/* Hidden until hover from `sm` up, and shown while the keyboard is on
           a control inside it. */}
-      <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:has-[:focus-visible]:opacity-100">
+      <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:has-[:focus-visible]:opacity-100 sm:has-[[aria-expanded=true]]:opacity-100">
         {/* A menu, so the keyboard moves in on open (arrow keys, Home, End)
             and back to this button on close. */}
         <DropdownMenu>

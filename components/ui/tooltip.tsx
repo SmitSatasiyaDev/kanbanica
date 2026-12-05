@@ -177,12 +177,17 @@ function TooltipContent({
 
   React.useEffect(() => {
     if (!open) return
-    // Escape closes the open tooltip and stops there: a handler further up
-    // (the List's Escape clears the selection and blurs the focused element)
-    // must not also run, or focus leaves the control that opened it.
+    // Escape always closes the open tooltip. It stops there only when the
+    // trigger holds keyboard focus: a handler further up (the List's Escape
+    // clears the selection and blurs the focused element) must not also run,
+    // or focus leaves the control that opened it. A tooltip that only the
+    // mouse is parked on must not swallow an Escape meant for something else
+    // (the List selection, an inline edit, a mention list).
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        event.stopPropagation()
+        if (triggerRef.current?.contains(document.activeElement)) {
+          event.stopPropagation()
+        }
         setOpen(false)
       }
     }
