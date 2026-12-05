@@ -117,6 +117,11 @@ import {
   TaskListRow,
   type TaskListRowProps,
 } from "@/components/task/task-list-row";
+import {
+  TASK_TYPE_ACCENT,
+  TASK_TYPE_FILTER_OPTIONS,
+  TaskTypeBadge,
+} from "@/components/task/task-type-badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -176,7 +181,15 @@ import {
 import { PRIORITY_OPTIONS } from "@/lib/filters/options";
 import { filterTasks } from "@/lib/filters/task-filter";
 import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
+import type { StatusRole } from "@/lib/status-templates";
+import { landingStatusOf } from "@/lib/status-ui-picks";
 import { setTaskNavContext } from "@/lib/task-nav-context";
+import {
+  isTaskType,
+  TASK_TYPE_LABELS,
+  TASK_TYPES,
+  type TaskType,
+} from "@/lib/task-types";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 
@@ -197,6 +210,7 @@ interface Status {
   id: string;
   name: string;
   orderIndex: number;
+  role?: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 
@@ -214,6 +228,7 @@ interface Task {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd: string | null;
   dueDateStart: string | null;
+  externalRef?: string | null;
   id: string;
   isPinnedToList: boolean;
   orderIndex: number;
@@ -224,6 +239,7 @@ interface Task {
   tags: { id: string; name: string; color: string }[];
   title: string;
   trackedSeconds?: number;
+  type?: string;
 }
 
 interface ListViewProps {
@@ -543,6 +559,7 @@ type QuickCreateDefaults = {
   statusId?: string;
   priority?: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   assigneeIds?: string[];
+  type?: TaskType;
 };
 
 function QuickCreateRow({
@@ -693,8 +710,14 @@ function StatusGroup({
   visibleCustomFields,
   workspaceMembers,
   taskNavIds,
+  headerBadge,
+  hideStatusMenu,
 }: {
   status: Status;
+  /** Replaces the colored status pill, for groups that aren't statuses. */
+  headerBadge?: React.ReactNode;
+  /** Hides the rename / new status menu (the group isn't a status). */
+  hideStatusMenu?: boolean;
   tasks: Task[];
   workspaceId: string;
   spaceId: string;
@@ -792,7 +815,12 @@ function StatusGroup({
 
   return (
     <>
-      <div className="flex flex-col">
+      {/* The Assignee, Due Date, Priority and Actions cells are fixed width
+          (635px with the checkbox column). On a narrower group, such as 1024px
+          with the sidebar open, the Name cell shrank to a few characters.
+          Header and rows below keep a floor (`md:min-w-224`) that leaves Name
+          about 260px, and the group scrolls sideways when it is narrower. */}
+      <div className="flex flex-col overflow-x-auto">
         {/* Status Group Header */}
         {/* biome-ignore lint/a11y/useSemanticElements: wraps nested interactive controls (settings menu button), so it can't literally be a <button>; kept keyboard-accessible via role+tabIndex+onKeyDown */}
         <div
@@ -820,20 +848,22 @@ function StatusGroup({
           </div>
 
           {/* Pill Badge */}
-          <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border transition-all"
-            style={{
-              backgroundColor: `${status.color}12`,
-              color: status.color,
-              borderColor: `${status.color}25`,
-            }}
-          >
+          {headerBadge ?? (
             <span
-              className="size-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: status.color }}
-            />
-            {status.name}
-          </span>
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border transition-all"
+              style={{
+                backgroundColor: `${status.color}12`,
+                color: status.color,
+                borderColor: `${status.color}25`,
+              }}
+            >
+              <span
+                className="size-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: status.color }}
+              />
+              {status.name}
+            </span>
+          )}
 
           {/* Task count */}
           <span className="text-xs text-gray-400 font-semibold tabular-nums">
@@ -858,7 +888,10 @@ function StatusGroup({
             <Popover onOpenChange={setMenuOpen} open={menuOpen}>
               <PopoverTrigger asChild>
                 <button
-                  className="flex size-6 items-center justify-center rounded hover:bg-base-200 transition-colors cursor-pointer"
+                  className={cn(
+                    "flex size-6 items-center justify-center rounded hover:bg-base-200 transition-colors cursor-pointer",
+                    hideStatusMenu && "hidden"
+                  )}
                   type="button"
                 >
                   <DotsThreeIcon
@@ -937,7 +970,7 @@ function StatusGroup({
             strategy={verticalListSortingStrategy}
           >
             {/* Column Header (Desktop Only) */}
-            <div className="hidden md:flex items-center border-b border-base-300 text-2xs font-bold text-gray-400 select-none uppercase tracking-wider bg-elevated">
+            <div className="hidden md:flex md:min-w-224 items-center border-b border-base-300 text-2xs font-bold text-gray-400 select-none uppercase tracking-wider bg-elevated">
               <div className="w-0.75 self-stretch shrink-0 bg-transparent" />
               <div className="flex items-center pl-2 shrink-0 w-14">
                 <button
@@ -1003,7 +1036,7 @@ function StatusGroup({
             </div>
             <div
               className={cn(
-                "flex flex-col overflow-x-auto transition-all min-h-1",
+                "flex flex-col overflow-x-auto transition-all min-h-1 md:min-w-224",
                 isOver &&
                   "bg-base-200/20 border-y border-dashed border-base-300"
               )}
@@ -1833,13 +1866,16 @@ function BulkActionBar({
 // ─── View persistence ────────────────────────────────────────────────────────
 // Remember Group By / Sort / Filters per list across reloads (per-browser). Not
 // URL/backend — a full named-views system is out of scope.
+type GroupByKey = "status" | "priority" | "assignee" | "type";
+
 type ListViewPrefs = {
   sortBy: "name" | "due" | "priority" | null;
   sortOrder: "asc" | "desc";
-  groupBy: "status" | "priority" | "assignee";
+  groupBy: GroupByKey;
   priorityFilter: string[];
   assigneeFilter: string[];
   statusFilter: string[];
+  typeFilter: string[];
   customFieldFilters: CustomFieldFilters;
   collapsedGroupIds: string[];
 };
@@ -1938,9 +1974,7 @@ export function ListView({
     () => ({ sortBy, sortOrder, onSort: cycleSort }),
     [sortBy, sortOrder, cycleSort]
   );
-  const [groupBy, setGroupBy] = React.useState<
-    "status" | "priority" | "assignee"
-  >("status");
+  const [groupBy, setGroupBy] = React.useState<GroupByKey>("status");
   // Sort/Group By are single-select menus — picking an option closes the
   // popover immediately, same as FacetFilter's `single` mode.
   const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
@@ -1960,6 +1994,7 @@ export function ListView({
   const [priorityFilter, setPriorityFilter] = React.useState<string[]>([]);
   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
   const [statusFilter, setStatusFilter] = React.useState<string[]>([]);
+  const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
   const [customFieldFilters, setCustomFieldFilters] =
     React.useState<CustomFieldFilters>({});
   // Persisted alongside the other view prefs so collapsing a status group
@@ -1994,6 +2029,9 @@ export function ListView({
       if (p.statusFilter) {
         setStatusFilter(p.statusFilter);
       }
+      if (p.typeFilter) {
+        setTypeFilter(p.typeFilter.filter(isTaskType));
+      }
       if (p.customFieldFilters) {
         setCustomFieldFilters(p.customFieldFilters);
       }
@@ -2019,6 +2057,7 @@ export function ListView({
           priorityFilter,
           assigneeFilter,
           statusFilter,
+          typeFilter,
           customFieldFilters,
           collapsedGroupIds: [...collapsedGroupIds],
         })
@@ -2035,6 +2074,7 @@ export function ListView({
     priorityFilter,
     assigneeFilter,
     statusFilter,
+    typeFilter,
     customFieldFilters,
     collapsedGroupIds,
   ]);
@@ -2137,6 +2177,7 @@ export function ListView({
         statusFilter,
         priorityFilter,
         assigneeFilter,
+        typeFilter,
         customFieldFilters,
       },
       customFields,
@@ -2181,6 +2222,7 @@ export function ListView({
     priorityFilter,
     assigneeFilter,
     statusFilter,
+    typeFilter,
     customFieldFilters,
     customFields,
     members,
@@ -2197,6 +2239,7 @@ export function ListView({
     statusFilter.length > 0 ||
     priorityFilter.length > 0 ||
     assigneeFilter.length > 0 ||
+    typeFilter.length > 0 ||
     searchQuery.trim().length > 0 ||
     Object.keys(customFieldFilters).length > 0;
 
@@ -2207,12 +2250,14 @@ export function ListView({
     statusFilter.length +
     priorityFilter.length +
     assigneeFilter.length +
+    typeFilter.length +
     Object.keys(customFieldFilters).length;
 
   function resetMobileFilters() {
     setStatusFilter([]);
     setPriorityFilter([]);
     setAssigneeFilter([]);
+    setTypeFilter([]);
     setCustomFieldFilters({});
   }
 
@@ -2246,6 +2291,16 @@ export function ListView({
         name: p === "NONE" ? "NO PRIORITY" : p,
         color: priorityColors[p],
         tasks: processedTasks.filter((t) => t.priority === p),
+      }));
+    }
+    if (groupBy === "type") {
+      // One group per type, in TASK_TYPES order. Empty ones are dropped at
+      // render time, so a list with no bugs shows no Bug header.
+      return TASK_TYPES.map((type) => ({
+        id: type,
+        name: TASK_TYPE_LABELS[type],
+        color: TASK_TYPE_ACCENT[type],
+        tasks: processedTasks.filter((t) => (t.type ?? "task") === type),
       }));
     }
     if (groupBy === "assignee") {
@@ -2321,18 +2376,22 @@ export function ListView({
     return ids;
   }, [showArchived, archivedTasks, pinnedTasks, groupedGroups]);
 
-  // First OPEN workflow status — the sensible default for tasks created outside
-  // a status group (e.g. quick-add under a Priority / Assignee group). Never a
-  // closed/done status just because it happens to be first in the array.
-  const defaultOpenStatusId =
-    statuses.find((s) => s.type === "OPEN")?.id ??
-    statuses.find((s) => s.type !== "CLOSED")?.id ??
-    statuses[0]?.id;
+  // Where a task created outside a status group lands (quick-add under a
+  // Priority / Assignee / Type group, the Create Task buttons): the list's
+  // Todo status, else its first OPEN one. Never a closed status just because
+  // it happens to be first in the array.
+  const defaultOpenStatusId = landingStatusOf(statuses)?.id;
 
   // Correct create-payload for a group's "Add Task", based on the active Group By.
   function quickCreateDefaultsFor(groupId: string): QuickCreateDefaults {
     if (groupBy === "status") {
       return { statusId: groupId };
+    }
+    if (groupBy === "type") {
+      return {
+        type: isTaskType(groupId) ? groupId : undefined,
+        statusId: defaultOpenStatusId,
+      };
     }
     if (groupBy === "priority") {
       return {
@@ -2484,7 +2543,7 @@ export function ListView({
           e.preventDefault();
           // Open the full Create Task popup (same as the "Create Task" button),
           // not the inline add-row composer.
-          setCreateForStatusId(statuses[0]?.id || "");
+          setCreateForStatusId(landingStatusOf(statuses)?.id ?? "");
           break;
         }
         case "Escape": {
@@ -2512,6 +2571,9 @@ export function ListView({
     }
     if (groupBy === "priority") {
       return t.priority;
+    }
+    if (groupBy === "type") {
+      return t.type ?? "task";
     }
     if (groupBy === "assignee") {
       return t.assignees[0]?.userId || "unassigned";
@@ -2551,6 +2613,7 @@ export function ListView({
       ["URGENT", "HIGH", "MEDIUM", "LOW", "NONE", "NO PRIORITY"].includes(
         overId
       ) ||
+      isTaskType(overId) ||
       members.some((m) => m.userId === overId) ||
       overId === "unassigned";
 
@@ -2575,6 +2638,9 @@ export function ListView({
                 ? "NONE"
                 : (overGroup as Task["priority"]);
             return { ...t, priority: cleanPriority };
+          }
+          if (groupBy === "type" && isTaskType(overGroup)) {
+            return { ...t, type: overGroup };
           }
           if (groupBy === "assignee") {
             if (overGroup === "unassigned") {
@@ -2615,6 +2681,7 @@ export function ListView({
       ["URGENT", "HIGH", "MEDIUM", "LOW", "NONE", "NO PRIORITY"].includes(
         overId
       ) ||
+      isTaskType(overId) ||
       members.some((m) => m.userId === overId) ||
       overId === "unassigned";
 
@@ -2676,6 +2743,17 @@ export function ListView({
       });
       if ("error" in res) {
         setLocalTasks(tasks);
+      }
+    } else if (groupBy === "type") {
+      if (!isTaskType(newGroup) || newGroup === (origTask.type ?? "task")) {
+        return;
+      }
+      const res = await updateTask(workspaceId, spaceId, listId, activeId, {
+        type: newGroup,
+      });
+      if ("error" in res) {
+        setLocalTasks(tasks);
+        toast.error(res.error);
       }
     } else if (groupBy === "assignee") {
       const prevAssigneeIds = origTask.assignees.map((a) => a.userId);
@@ -2790,6 +2868,12 @@ export function ListView({
                       options={PRIORITY_OPTIONS}
                       selected={priorityFilter}
                     />
+                    <FacetFilter
+                      label="Type"
+                      onChange={setTypeFilter}
+                      options={TASK_TYPE_FILTER_OPTIONS}
+                      selected={typeFilter}
+                    />
                     {members.length > 0 && (
                       <FacetFilter
                         label="Assignee"
@@ -2816,6 +2900,13 @@ export function ListView({
                         options: PRIORITY_OPTIONS,
                         selected: priorityFilter,
                         onChange: setPriorityFilter,
+                      },
+                      {
+                        key: "type",
+                        label: "Type",
+                        options: TASK_TYPE_FILTER_OPTIONS,
+                        selected: typeFilter,
+                        onChange: setTypeFilter,
                       },
                       ...(members.length > 0
                         ? [
@@ -3001,6 +3092,19 @@ export function ListView({
                       >
                         Assignee
                       </button>
+                      <button
+                        className={cn(
+                          "px-2 py-1.5 text-xs font-semibold text-left rounded hover:bg-base-200/30 cursor-pointer",
+                          groupBy === "type" && "bg-base-200 text-base-content"
+                        )}
+                        onClick={() => {
+                          setGroupBy("type");
+                          setGroupByMenuOpen(false);
+                        }}
+                        type="button"
+                      >
+                        Type
+                      </button>
                     </PopoverContent>
                   </Popover>
 
@@ -3158,7 +3262,7 @@ export function ListView({
               {/* Right actions: Create Task button */}
               <button
                 className="flex items-center gap-1.5 h-8 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-content hover:bg-primary/95 transition-all shadow-sm shrink-0 cursor-pointer select-none"
-                onClick={() => setCreateForStatusId(statuses[0]?.id || "")}
+                onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
                 type="button"
               >
                 <PlusIcon className="size-3.5" weight="bold" />
@@ -3188,7 +3292,7 @@ export function ListView({
                 <button
                   aria-label="Create task"
                   className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-content shadow-sm transition-all hover:bg-primary/95"
-                  onClick={() => setCreateForStatusId(statuses[0]?.id || "")}
+                  onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
                   type="button"
                 >
                   <PlusIcon className="size-4.5" weight="bold" />
@@ -3244,6 +3348,17 @@ export function ListView({
                           onChange={setPriorityFilter}
                           options={PRIORITY_OPTIONS}
                           selected={priorityFilter}
+                        />
+                      </div>
+
+                      <div>
+                        <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                          Type
+                        </p>
+                        <FacetOptionList
+                          onChange={setTypeFilter}
+                          options={TASK_TYPE_FILTER_OPTIONS}
+                          selected={typeFilter}
                         />
                       </div>
 
@@ -3327,7 +3442,9 @@ export function ListView({
                           Group By
                         </p>
                         <div className="flex flex-col gap-0.5">
-                          {(["status", "priority", "assignee"] as const).map(
+                          {(
+                            ["status", "priority", "assignee", "type"] as const
+                          ).map(
                             (g) => (
                               <button
                                 className={cn(
@@ -3490,6 +3607,15 @@ export function ListView({
                       }
                     />
                   ))}
+                  {typeFilter.map((ty) => (
+                    <FilterChip
+                      key={ty}
+                      label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
+                      onRemove={() =>
+                        setTypeFilter(typeFilter.filter((v) => v !== ty))
+                      }
+                    />
+                  ))}
                   {assigneeFilter.map((aId) => {
                     const m = assigneeOptions.find((o) => o.value === aId);
                     return (
@@ -3609,7 +3735,7 @@ export function ListView({
 
           {/* Group Content Container */}
           <div className="flex flex-col gap-6">
-            {(hasActiveFilter
+            {(hasActiveFilter || groupBy === "type"
               ? groupedGroups.filter((group) => group.tasks.length > 0)
               : groupedGroups
             ).map((group) => (
@@ -3619,6 +3745,17 @@ export function ListView({
                 canPinToList={canPinToList}
                 collapsed={collapsedGroupIds.has(group.id)}
                 createDefaults={quickCreateDefaultsFor(group.id)}
+                headerBadge={
+                  groupBy === "type" ? (
+                    <TaskTypeBadge
+                      className="text-sm font-semibold"
+                      showTask
+                      type={group.id}
+                      withLabel
+                    />
+                  ) : undefined
+                }
+                hideStatusMenu={groupBy === "type"}
                 isAdmin={isAdmin}
                 key={group.id}
                 listId={listId}
@@ -3651,7 +3788,7 @@ export function ListView({
       {/* Floating Action Button (FAB) for mobile task creation */}
       <button
         className="md:hidden fixed bottom-6 right-6 z-40 flex size-14 items-center justify-center rounded-full bg-primary text-white shadow-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer"
-        onClick={() => setCreateForStatusId(statuses[0]?.id || "")}
+        onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
         title="Create Task"
         type="button"
       >

@@ -28,15 +28,37 @@ export function roleFromValue(value: string): StatusRole | null {
     : null;
 }
 
-// The role the select shows for the type being edited: the user's pick, else
-// the saved role, and None when that role does not fit the type.
+// The role the select shows for the type being edited. An explicit None stays
+// None. A pick that fits the type wins. Otherwise (no pick, or a pick the type
+// has moved away from) the saved role, when it fits: the save leaves the role
+// out in that case, so the server keeps it. None when nothing fits.
 export function shownRole(
   picked: StatusRole | null | undefined,
   saved: StatusRole | null,
   type: StatusType
 ): StatusRole | null {
-  const role = picked === undefined ? saved : picked;
-  return role && roleFitsType(role, type) ? role : null;
+  if (picked === null) {
+    return null;
+  }
+  if (picked !== undefined && roleFitsType(picked, type)) {
+    return picked;
+  }
+  return saved && roleFitsType(saved, type) ? saved : null;
+}
+
+// True when saving will clear the saved role: the save leaves the role out
+// (no pick, or a pick that no longer fits) and the saved role does not fit
+// the type, so the server sets it to None (`roleCleared`). An explicit None
+// or a pick that fits is the user's own choice and clears nothing.
+export function roleClearsOnSave(
+  picked: StatusRole | null | undefined,
+  saved: StatusRole | null,
+  type: StatusType
+): boolean {
+  if (picked === null || (picked !== undefined && roleFitsType(picked, type))) {
+    return false;
+  }
+  return saved !== null && !roleFitsType(saved, type);
 }
 
 // The role field of the save call. Left out until the user picks one, so the

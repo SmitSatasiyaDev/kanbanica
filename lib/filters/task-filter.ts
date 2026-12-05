@@ -19,6 +19,7 @@ export interface TaskFilterState {
   priorityFilter: string[]; // "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
   searchQuery: string;
   statusFilter: string[]; // status IDs
+  typeFilter?: string[]; // card types: "task" | "feature" | "bug" | ...
 }
 
 // The minimal task shape the filters read.
@@ -28,6 +29,8 @@ export type FilterableTask = {
   priority: string;
   assignees: { userId: string }[];
   customFieldValues?: Record<string, unknown>;
+  type?: string;
+  externalRef?: string | null;
 };
 
 type SearchMember = {
@@ -45,6 +48,7 @@ export function matchesTaskFilters(
   const query = f.searchQuery.trim().toLowerCase();
   if (query) {
     const titleMatch = t.title.toLowerCase().includes(query);
+    const refMatch = t.externalRef?.toLowerCase().includes(query) ?? false;
     const customFieldMatch = customFields.some((field) => {
       const text = describeCustomFieldValue(
         field,
@@ -53,11 +57,18 @@ export function matchesTaskFilters(
       );
       return text?.toLowerCase().includes(query);
     });
-    if (!titleMatch && !customFieldMatch) {
+    if (!(titleMatch || refMatch || customFieldMatch)) {
       return false;
     }
   }
   if (f.statusFilter.length > 0 && !f.statusFilter.includes(t.statusId ?? "")) {
+    return false;
+  }
+  if (
+    f.typeFilter &&
+    f.typeFilter.length > 0 &&
+    !f.typeFilter.includes(t.type ?? "task")
+  ) {
     return false;
   }
   if (f.priorityFilter.length > 0 && !f.priorityFilter.includes(t.priority)) {

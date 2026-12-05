@@ -116,7 +116,9 @@ Statuses belong to a list, and a list shows them in board order: the Todo-type s
 
 `create_project` and `create_list` take `statusTemplate`: `default` (Todo, In Progress, Review, Done) or `full_workflow` (Plans, Todo, On Hold, In Progress, In Review, Waiting on You, Blocked, Done, Cancelled). `create_list` can also copy the statuses of another project's first list with `copyStatusesFrom`. A task created without a status lands in the list's Todo-role status. `complete_task` moves a task to the Done-role status, never to Cancelled.
 
-## Types, references, tags and links
+## Board tools
+
+These tools let an agent run a board: give cards a type and a reference key, tag and link them, read the board back, and finish them. A worked flow follows the descriptions.
 
 **Type.** Every task has a type: `task` (the default), `feature`, `bug`, `chore`, `spike` or `epic`. A subtask can't be an epic. `create_task`, `create_subtask` and `update_task` take it, and `list_tasks` can filter on it.
 
@@ -129,6 +131,52 @@ Statuses belong to a list, and a list shows them in board order: the Todo-type s
 `add_external_link` attaches a pull request, branch, commit or any other web address to a task. GitHub and GitLab addresses are recognised, and adding the same address again updates the link. `remove_external_link` takes the `linkId` from `get_task`, or the address.
 
 **Listing tasks.** `list_tasks` takes exactly one of `listId`, `projectId` or `workspaceId`. By default it returns open top-level tasks, newest change first. Filters cover status, status role, type, assignee (`"me"` works), agent, tag, reference and `updatedSince`. Order by `position` to read one list in board order. An empty array in a filter means no filter.
+
+### A worked flow
+
+Say you ask an agent to set up a project for a plan file and work through it. The agent might run these calls. Ids are shortened.
+
+1. **Create the project.** Creating a project needs the Owner or Admin role, and a named agent can't do it. The template gives the board nine statuses with roles, and the first list's id comes back in the result.
+
+   ```text
+   create_project { workspaceId: "ws1", name: "Payments", statusTemplate: "full_workflow" }
+   -> { id: "p1", list: { id: "l1" }, statuses: [{ name: "Plans", role: "backlog" }, { name: "Todo", role: "todo" }, ...] }
+   ```
+
+2. **Create a card with a reference.** The reference is the agent's own key. If the call times out, the agent sends the same call again and gets the same card back, with `created: false`, instead of a second card. The card lands in the Todo status without a `statusId`, because that status has the `todo` role.
+
+   ```text
+   create_task { listId: "l1", title: "Add refund endpoint", type: "feature", externalRef: "plan.md#T3" }
+   -> { id: "t1", number: 41, type: "feature", externalRef: "plan.md#T3", status: { name: "Todo" }, created: true }
+   create_task { ...the same call... }
+   -> { id: "t1", ..., created: false }
+   ```
+
+3. **Read the board.** `list_tasks` returns what is open in the list, in board order. A later session can find its card again by reference, or ask only for what is stuck.
+
+   ```text
+   list_tasks { listId: "l1", orderBy: "position" }
+   list_tasks { workspaceId: "ws1", externalRef: "plan.md#T3" }
+   list_tasks { projectId: "p1", statusRoles: ["blocked", "waiting_on_owner"] }
+   ```
+
+4. **Start the work and link it.** The agent picks the In Progress status by its role from `list_task_statuses`, then links the card to the card it waits for. When the pull request opens, it attaches the address. GitHub addresses are recognised, so the kind is a pull request and the label reads `acme/web#12`. When the pull request is merged, the same call updates the link.
+
+   ```text
+   set_task_status { taskId: "t1", statusId: "<the status with role in_progress>" }
+   link_tasks { taskId: "t1", targetTaskId: "t0", type: "blocked_by" }
+   add_external_link { taskId: "t1", url: "https://github.com/acme/web/pull/12", state: "open" }
+   add_external_link { taskId: "t1", url: "https://github.com/acme/web/pull/12", state: "merged" }
+   -> { created: false, link: { kind: "pull_request", label: "acme/web#12", state: "merged" } }
+   ```
+
+5. **Finish.** `complete_task` moves the card to the status with the `done` role. It never picks Cancelled, even when Cancelled comes first on the board.
+
+   ```text
+   complete_task { taskId: "t1" }
+   ```
+
+Agents should read a card's `links` and `externalLinks` with `get_task` rather than guess. `unlink_tasks` and `remove_external_link` undo a link, and `update_task` with `externalRef: null` clears a reference.
 
 ## Agent sessions
 
