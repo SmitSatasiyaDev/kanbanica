@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { task } from "@/db/schema";
+import { listStatus, task } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { db } from "@/lib/db";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
@@ -28,9 +28,29 @@ import { notDeleted } from "@/lib/task-visibility";
 export const CANCELLED_STATUS_MISSING_ERROR =
   "This list has no Cancelled status. Give a closed status the role cancelled first.";
 
+// The status when it has the role `cancelled`, else null.
+async function cancelledStatusOf(
+  statusId: string
+): Promise<{ id: string; name: string; type: string } | null> {
+  const [row] = await db
+    .select({
+      id: listStatus.id,
+      name: listStatus.name,
+      type: listStatus.type,
+      role: listStatus.role,
+    })
+    .from(listStatus)
+    .where(eq(listStatus.id, statusId))
+    .limit(1);
+  return row?.role === "cancelled"
+    ? { id: row.id, name: row.name, type: row.type }
+    : null;
+}
+
 // Marks a task as a duplicate of another: links it `duplicate_of`, moves it to
 // the list's first status with the role `cancelled` (a duplicate is not
-// finished work), and posts an optional comment.
+// finished work), and posts an optional comment. A task already in a status
+// with the role `cancelled` is not moved.
 //
 // It composes three existing services and is not atomic. Each step is
 // idempotent, so a retry finishes a half-done call. The one exception is the
@@ -91,9 +111,15 @@ export async function markDuplicate(
     return link;
   }
 
-  const moved = await setTaskStatus(actor, input.taskId, cancelledId, {
-    sameListOnly: true,
-  });
+  // A task already in a cancelled-role status stays there, even when it is
+  // not the first one `statusIdByRole` answers: a list may have several, and a
+  // repeat must not move it between them.
+  const current = ctx.statusId ? await cancelledStatusOf(ctx.statusId) : null;
+  const moved = current
+    ? { ok: true as const, status: current, changed: false }
+    : await setTaskStatus(actor, input.taskId, cancelledId, {
+        sameListOnly: true,
+      });
   if ("error" in moved) {
     return moved;
   }
