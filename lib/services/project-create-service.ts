@@ -8,6 +8,7 @@ import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
 import { resolveSpaceContext } from "@/lib/services/resource-context";
 import type {
+  StatusSeed,
   StatusServiceError,
   StatusView,
 } from "@/lib/services/status-service";
@@ -15,6 +16,7 @@ import {
   DEFAULT_STATUSES,
   DUPLICATE_NAME_CODE,
   statusRowsFor,
+  statusSeedsFromProject,
 } from "@/lib/services/status-service";
 import { allowedWorkspaces } from "@/lib/services/task-context";
 import { authorizeWithGate } from "@/lib/services/workspace-gate";
@@ -31,6 +33,9 @@ export type CreateProjectInput = {
   color: string;
   isPrivate: boolean;
   logoEmoji?: string | null;
+  // A project in the same workspace: the new list gets that project's first
+  // list's statuses instead of the defaults.
+  copyStatusesFrom?: string | null;
 };
 
 export type CreateListInput = {
@@ -114,6 +119,14 @@ export async function createProject(
     };
   }
 
+  const copied = input.copyStatusesFrom
+    ? await statusSeedsFromProject(actor, workspaceId, input.copyStatusesFrom)
+    : null;
+  if (copied && !("ok" in copied)) {
+    return copied;
+  }
+  const seeds: readonly StatusSeed[] = copied?.seeds ?? DEFAULT_STATUSES;
+
   const [{ value: projectCount }] = await db
     .select({ value: count() })
     .from(space)
@@ -121,7 +134,7 @@ export async function createProject(
 
   const projectId = createId();
   const listId = createId();
-  const statusRows = statusRowsFor(listId, DEFAULT_STATUSES);
+  const statusRows = statusRowsFor(listId, seeds);
 
   await db.transaction(async (tx) => {
     await tx.insert(space).values({

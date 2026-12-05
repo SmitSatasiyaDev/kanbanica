@@ -1,7 +1,8 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
-import { listStatus, task } from "@/db/schema";
+import { list, listStatus, task } from "@/db/schema";
 import { db } from "@/lib/db";
+import { canAccessSpace } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
@@ -62,6 +63,12 @@ export const LAST_CLOSED_STATUS_ERROR =
   "A list must have at least one closed status";
 export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
   "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
+
+export const COPY_SOURCE_NOT_FOUND = "Project to copy statuses from not found";
+export const COPY_SOURCE_NO_LIST =
+  "That project has no lists to copy statuses from";
+export const COPY_SOURCE_NO_CLOSED =
+  "That project's first list has no closed status, so its statuses can't be copied";
 
 const LIST_NOT_FOUND = "List not found";
 const STATUS_NOT_FOUND = "Status not found";
@@ -139,6 +146,50 @@ async function hasOtherClosedStatus(
       )
     );
   return remaining > 0;
+}
+
+// ─── statusSeedsFromProject ───────────────────────────────────────────────────
+
+// Seeds for a new list taken from the source project's first active list (the
+// sidebar order), renumbered 1000, 2000, ... The caller needs View on the
+// source (canAccessSpace: same workspace, not archived, visible to them).
+export async function statusSeedsFromProject(
+  actor: Actor,
+  workspaceId: string,
+  sourceProjectId: string
+): Promise<{ ok: true; seeds: StatusSeed[] } | StatusServiceError> {
+  if (!(await canAccessSpace(actor.userId, workspaceId, sourceProjectId))) {
+    return { error: COPY_SOURCE_NOT_FOUND };
+  }
+
+  const [source] = await db
+    .select({ id: list.id })
+    .from(list)
+    .where(and(eq(list.spaceId, sourceProjectId), eq(list.isArchived, false)))
+    .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id))
+    .limit(1);
+  if (!source) {
+    return { error: COPY_SOURCE_NO_LIST };
+  }
+
+  const rows = await db
+    .select({
+      name: listStatus.name,
+      color: listStatus.color,
+      type: listStatus.type,
+      dashboardCategory: listStatus.dashboardCategory,
+    })
+    .from(listStatus)
+    .where(eq(listStatus.listId, source.id))
+    .orderBy(asc(listStatus.orderIndex), asc(listStatus.id));
+  if (!rows.some((row) => row.type === "CLOSED")) {
+    return { error: COPY_SOURCE_NO_CLOSED };
+  }
+
+  return {
+    ok: true,
+    seeds: rows.map((row, i) => ({ ...row, orderIndex: (i + 1) * 1000 })),
+  };
 }
 
 // ─── listStatuses ─────────────────────────────────────────────────────────────

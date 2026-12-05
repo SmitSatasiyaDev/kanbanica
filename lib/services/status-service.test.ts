@@ -26,6 +26,9 @@ import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
 import {
+  COPY_SOURCE_NO_CLOSED,
+  COPY_SOURCE_NO_LIST,
+  COPY_SOURCE_NOT_FOUND,
   createStatus,
   DEFAULT_STATUSES,
   deleteStatus,
@@ -33,6 +36,7 @@ import {
   listStatuses,
   STATUS_USED_BY_HIDDEN_TASKS_ERROR,
   statusRowsFor,
+  statusSeedsFromProject,
   updateStatus,
 } from "@/lib/services/status-service";
 import { authz, dbState, listRow, statusRow } from "@/test/authz-mock";
@@ -382,5 +386,76 @@ describe("deleteStatus", () => {
     expect(dbState.writes[0].table).toBe(listStatus);
     expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
     expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+  });
+});
+
+describe("statusSeedsFromProject", () => {
+  const backlog = {
+    name: "Backlog",
+    color: "#111111",
+    type: "OPEN",
+    dashboardCategory: "OPEN",
+    orderIndex: 5,
+  };
+  const shipped = {
+    name: "Shipped",
+    color: "#222222",
+    type: "CLOSED",
+    dashboardCategory: "COMPLETED",
+    orderIndex: 9,
+  };
+
+  beforeEach(() => {
+    authz.memberships = { "ws-1": "OWNER" };
+    authz.spaces = { "space-A": "ws-1", "space-S": "ws-1" };
+  });
+
+  it("copies the first active list's statuses in order, renumbered", async () => {
+    dbState.selectQueue.push([{ id: "list-S1" }], [backlog, shipped]);
+
+    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toEqual({
+      ok: true,
+      seeds: [
+        { ...backlog, orderIndex: 1000 },
+        { ...shipped, orderIndex: 2000 },
+      ],
+    });
+    expect(db.select).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a project in another workspace", async () => {
+    authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
+
+    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("refuses an archived project", async () => {
+    authz.archived = ["space-S"];
+
+    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("refuses a project with no active list", async () => {
+    dbState.selectQueue.push([]);
+
+    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toEqual({ error: COPY_SOURCE_NO_LIST });
+  });
+
+  it("refuses when the first list has no CLOSED status", async () => {
+    dbState.selectQueue.push([{ id: "list-S1" }], [backlog]);
+
+    const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toEqual({ error: COPY_SOURCE_NO_CLOSED });
   });
 });

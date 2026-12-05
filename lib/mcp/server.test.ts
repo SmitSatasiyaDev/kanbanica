@@ -83,6 +83,10 @@ vi.mock("@/lib/services/status-service", () => ({
   createStatus: mocks.createStatus,
   updateStatus: mocks.updateStatus,
   deleteStatus: mocks.deleteStatus,
+  COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
+  COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
+  COPY_SOURCE_NO_CLOSED:
+    "That project's first list has no closed status, so its statuses can't be copied",
   DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
   STATUS_IN_USE_CODE: "STATUS_IN_USE",
   LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
@@ -1873,6 +1877,41 @@ describe("project, list and status tools", () => {
       isError: true,
       text: "That name is already used here. Pick another name.",
     });
+  });
+
+  it("create_project passes copyStatusesFrom", async () => {
+    mocks.createProject.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      projectId: "p1",
+      listId: "l1",
+      listName: "List",
+      statuses: [statusRow],
+    });
+    const res = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+      copyStatusesFrom: "s9",
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.createProject).toHaveBeenCalledWith(
+      writeActor,
+      expect.objectContaining({ workspaceId: "w1", copyStatusesFrom: "s9" })
+    );
+  });
+
+  it.each([
+    "Project to copy statuses from not found",
+    "That project has no lists to copy statuses from",
+    "That project's first list has no closed status, so its statuses can't be copied",
+  ])("maps the copy error %j", async (message) => {
+    mocks.createProject.mockResolvedValue({ error: message });
+    const res = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+      copyStatusesFrom: "s9",
+    });
+    expect(res).toMatchObject({ isError: true, text: message });
   });
 
   it("maps the admin error", async () => {

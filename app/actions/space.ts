@@ -53,6 +53,7 @@ export async function createSpace(
     color: string;
     isPrivate: boolean;
     logoEmoji?: string | null;
+    copyStatusesFrom?: string | null;
   }
 ): Promise<{ spaceId: string; listId: string } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });

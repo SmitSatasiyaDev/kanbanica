@@ -17,7 +17,10 @@ import {
   nextListOrderIndex,
   PROJECT_ADMIN_ERROR,
 } from "@/lib/services/project-create-service";
-import { DEFAULT_STATUSES } from "@/lib/services/status-service";
+import {
+  COPY_SOURCE_NOT_FOUND,
+  DEFAULT_STATUSES,
+} from "@/lib/services/status-service";
 import { authz, dbState, spaceRow } from "@/test/authz-mock";
 
 const web = webActor({
@@ -173,6 +176,83 @@ describe("createProject", () => {
       expect(res.statuses).toHaveLength(4);
       expect(res.statuses[0]).not.toHaveProperty("listId");
     }
+  });
+
+  describe("copyStatusesFrom", () => {
+    const backlog = {
+      name: "Backlog",
+      color: "#111111",
+      type: "OPEN",
+      dashboardCategory: "OPEN",
+      orderIndex: 5,
+    };
+    const shipped = {
+      name: "Shipped",
+      color: "#222222",
+      type: "CLOSED",
+      dashboardCategory: "COMPLETED",
+      orderIndex: 9,
+    };
+
+    beforeEach(() => {
+      authz.memberships = { "ws-1": "OWNER" };
+      authz.spaces = { "space-A": "ws-1", "space-S": "ws-1" };
+    });
+
+    it("inserts the copied statuses instead of the defaults", async () => {
+      dbState.selectQueue.push(
+        [],
+        [{ id: "list-S1" }],
+        [backlog, shipped],
+        [{ value: 3 }]
+      );
+
+      const res = await createProject(web, {
+        ...projectInput,
+        copyStatusesFrom: "space-S",
+      });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      const rows = statusW?.args[1] as Record<string, unknown>[];
+      expect(rows.map((r) => r.name)).toEqual(["Backlog", "Shipped"]);
+      expect(rows.map((r) => r.orderIndex)).toEqual([1000, 2000]);
+      expect(rows.map((r) => r.dashboardCategory)).toEqual([
+        "OPEN",
+        "COMPLETED",
+      ]);
+      expect(res).toMatchObject({ ok: true });
+      if ("ok" in res) {
+        expect(res.statuses.map((s) => s.name)).toEqual(["Backlog", "Shipped"]);
+      }
+    });
+
+    it("a bad copy source writes nothing", async () => {
+      authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
+      dbState.selectQueue.push([]);
+
+      const res = await createProject(web, {
+        ...projectInput,
+        copyStatusesFrom: "space-S",
+      });
+
+      expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+      expect(dbState.writes).toEqual([]);
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it.each([null, undefined, ""])("%j keeps the defaults", async (value) => {
+      dbState.selectQueue.push([], [{ value: 3 }]);
+
+      const res = await createProject(web, {
+        ...projectInput,
+        copyStatusesFrom: value,
+      });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      expect(statusW?.args[1]).toHaveLength(4);
+      expect(res).toMatchObject({ ok: true });
+    });
   });
 
   it("MCP ADMIN creates a project", async () => {
