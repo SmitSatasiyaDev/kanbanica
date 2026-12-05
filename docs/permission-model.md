@@ -98,7 +98,7 @@ Other rules that matter:
 
 - A task attachment can be deleted by its uploader or by an Owner/Admin (`app/api/attachments/[id]/route.ts`).
 - Anyone who can view a task can read its comments. Commenting needs View, not Edit.
-- **Links.** Linking needs View on the target; `blocks` needs Edit on the target; links to projects you can't open are hidden. In detail: a link needs Edit on the task you link from, View on the other task, and both tasks in one workspace. `blocks` (and removing it) also needs Edit on the target, because it changes the target's blockers. Adding, updating or removing an external link needs Edit on its task. A target the caller can't see reads "Target task not found", before the workspace check. Linked tasks in projects the viewer can't open are left out of `get_task` and the task detail and counted in `hiddenCount`. Details: `docs/task-model.md`.
+- **Links.** Linking needs View on the target; `blocks` needs Edit on the target; links to projects you can't open are hidden. In detail: a link needs Edit on the task you link from, View on the other task, and both tasks in one workspace. Removing a `relates_to`, `duplicate_of` or `blocked_by` link needs only Edit on the task you remove it from. `blocks` (and removing it) also needs Edit on the target, because it changes the target's blockers. Adding, updating or removing an external link needs Edit on its task. A target the caller can't see reads "Target task not found", before the workspace check. Linked tasks in projects the viewer can't open are left out of `get_task` and the task detail and counted in `hiddenCount`. Details: `docs/task-model.md`.
 - Over MCP, Guests are excluded and read-scope tokens are refused on every mutation (see section 9).
 
 ## 3. The binding rule
@@ -288,7 +288,7 @@ Some changes cut access off:
 - A revoked or expired token is refused, and so is the token of a deleted agent.
 - Turning API access off refuses every token, agent tokens included.
 
-Named agents can't create projects or read notifications. Named agents can't create tags: `set_task_tags` with `createMissing` returns "Agents can't create tags. Use list_tags to find existing ones." They may attach tags that exist. A session on a personal token acts as the person and may create tags. Agents aren't members, so nobody can mention them, and people can't assign them: agents assign themselves (below).
+Named agents can't create projects or read notifications. Named agents can't create tags: `set_task_tags` with `createMissing: true` returns "Agents can't create tags. Use list_tags to find existing ones." when a name in `add` doesn't exist yet. They may attach tags that exist. A session on a personal token acts as the person and may create tags. Agents aren't members, so nobody can mention them, and people can't assign them: agents assign themselves (below).
 
 Services check access only through `lib/services/actor-access.ts`. A web actor gets the answer `lib/permissions` gives today. An agent gets the owner's answer, capped by its grant. See `docs/agents.md`.
 
