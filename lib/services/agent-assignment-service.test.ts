@@ -488,6 +488,17 @@ describe("loadAgentAssigneesByTask", () => {
     expect(res.get("t1")?.[0].working).toMatchObject({ live: false });
   });
 
+  it("a claim that was never seen has no last-seen time and is not live", async () => {
+    dbState.selectQueue.push([
+      assigneeRow({ workingSince: minutesAgo(5), lastSeenAt: null }),
+    ]);
+    const res = await loadAgentAssigneesByTask(["t1"], NOW);
+    expect(res.get("t1")?.[0].working).toMatchObject({
+      lastSeenAt: null,
+      live: false,
+    });
+  });
+
   it("orders live work first, then other work, then by creation time", async () => {
     const live = { workingSince: minutesAgo(5), lastSeenAt: minutesAgo(1) };
     const stale = { workingSince: minutesAgo(90), lastSeenAt: minutesAgo(80) };

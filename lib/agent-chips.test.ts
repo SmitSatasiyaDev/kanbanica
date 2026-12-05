@@ -85,6 +85,24 @@ describe("isAgentLive", () => {
     expect(isAgentLive({ ...agent, ended: true }, seen.getTime())).toBe(false);
   });
 
+  it("is not live when the claim was never seen, like the server", () => {
+    expect(
+      isAgentLive({ ended: false, working: { lastSeenAt: null } }, 0)
+    ).toBe(false);
+    expect(
+      toAgentChips([
+        {
+          agentId: "a",
+          name: "A",
+          ended: false,
+          working: { lastSeenAt: null },
+        },
+      ])
+    ).toEqual([
+      { agentId: "a", name: "A", ended: false, working: { lastSeenAt: null } },
+    ]);
+  });
+
   it("reads an ISO string and rejects a bad date", () => {
     expect(
       isAgentLive(

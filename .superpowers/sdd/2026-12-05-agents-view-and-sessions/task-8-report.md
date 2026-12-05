@@ -55,3 +55,20 @@ Checks (Docker): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 1
 Rendered (BrowserOS Neo, fresh stack kanbanica-t8 on 3940, seeded by SQL, torn down): list rows at 1440, 1024, 768, 390; board at 1440 and 390; task page at all four widths (no horizontal overflow, headings checked); the inbox drawer at 768 (sidebar block with "CA"/"CD") and 390 (sidebar hidden, no gap). Lapse check: a claim last seen 29 minutes 15 seconds before page load turned off "Working now" on its own at the next minute tick, with no reload; a seeded claim 2 hours stale shows no ring or dot.
 
 Not rendered: the Sprint list and board after this round (only typecheck and the shared component), light mode.
+
+## Fix round 2
+
+Merged 88d3059 (fast-forward from 9bdb28b) and ran the full check on the merged result.
+
+1. Corner marks hidden by the next chip: each avatar in a chip row gets a descending z-index (`stack`), so earlier chips sit on top and their robot mark (bottom right) and live dot (top right) are never painted over. Rendered by eye (zoomed clone of a Board card with two live chips and "+1") in dark and light: robot mark and dot visible on both chips.
+2. Enter, Space and click on a chip are swallowed (`stopPropagation`), so it only opens its tooltip. Verified by keyboard on the Backlog board and the Sprint board: the path stays put, the tooltip opens; click does nothing either.
+3. Screen readers: the button is labelled "Agents on this task" and `aria-describedby` points to an `sr-only` span inside it listing each agent and its state ("Claude Code (api), working; Claude Code (docs), working; Codex session"). I did not point at the tooltip itself because its content is not mounted while closed. The button stays a button (Biome).
+4. Hydration: `ServerNowProvider` (in `hooks/use-minute-tick.ts`, mounted in the workspace layout with the server's `Date.now()`) feeds `getServerSnapshot`, so the server render and the hydrating client render read the same clock instead of the client's own; after hydration the live clock takes over. The provider is a `createElement` call because the file is `.ts`. Not exercised: I did not watch the console for a hydration warning at the 30-minute edge.
+5. Fallback to `workingSince`: `isAgentLive` had none, but the loader did: `loadAgentAssigneesByTask` set `lastSeenAt: row.lastSeenAt ?? row.workingSince`, which made a never-seen claim look live to the client. The loader now keeps `lastSeenAt` as `Date | null`, `AgentAssigneeView`, `AgentChipData` and `TaskAgentRow` accept null, and `isAgentLive` returns false without it. Tests: a loader test (never-seen claim has `lastSeenAt: null`, `live: false`) and `isAgentLive` / `toAgentChips` with null.
+6. A fresh claim reads "Working now for less than a minute" (date-fns `formatDistance` through `formatWorkingFor`, the same helper as Task 7's "working for <duration>"); seen as "for 1 minute" on a rendered task. Left as is.
+7. The "+N" is its own focusable bubble with its own tooltip and label listing the hidden people, then the hidden agents ("agent", plus "working" or "ended"). `AgentAssigneeChips` takes `hiddenPeople: string[]` instead of `moreCount`; the list row passes the names. The bubble sits `ml-1.5` so the chip row does not cover the "+".
+
+Checks (Docker, merged): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 178 files / 2839 tests passed. Biome: new and changed lines clean (older findings in `task-list-row.tsx`, `agent-assignment-service.ts` and its test remain, none on lines I touched).
+
+Rendered (BrowserOS Neo, stack kanbanica-t8 on 3940, seeded by SQL, torn down): Backlog board dark and light (zoomed card), Sprint list light 1440, Sprint board light 1440 (chips right edge inside the card, no page overflow), keyboard on board cards (Backlog and Sprint), task page at 390 (no overflow).
+Not rendered: 768 and 1024 this round (unchanged layout from round 1), dark Sprint view.

@@ -6,22 +6,21 @@ const TICK_MS = 60_000;
 
 // One interval for the whole page, however many chips or blocks listen: it
 // starts with the first subscriber and stops with the last. The value is the
-// current time rounded down to the minute, so the server render and the first
-// client render agree.
+// current time rounded down to the minute.
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
-let current = minuteNow();
+let current = minuteOf(Date.now());
 
-function minuteNow(): number {
-  return Math.floor(Date.now() / TICK_MS) * TICK_MS;
+function minuteOf(ms: number): number {
+  return Math.floor(ms / TICK_MS) * TICK_MS;
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (timer === null) {
-    current = minuteNow();
+    current = minuteOf(Date.now());
     timer = setInterval(() => {
-      current = minuteNow();
+      current = minuteOf(Date.now());
       for (const l of listeners) {
         l();
       }
@@ -37,10 +36,34 @@ function subscribe(listener: () => void): () => void {
 }
 
 // With nobody listening the stored value goes stale, so read the clock.
-const getSnapshot = () => (timer === null ? minuteNow() : current);
-const getServerSnapshot = () => minuteNow();
+const getSnapshot = () => (timer === null ? minuteOf(Date.now()) : current);
+
+// The server's clock when it rendered the page. The server render and the
+// hydrating client render both read this instead of their own clock, so a
+// claim at the 30-minute edge cannot print differently on the two sides. After
+// hydration the live clock takes over.
+const ServerNowContext = React.createContext<number | null>(null);
+
+export function ServerNowProvider({
+  nowMs,
+  children,
+}: {
+  nowMs: number;
+  children: React.ReactNode;
+}) {
+  return React.createElement(
+    ServerNowContext.Provider,
+    { value: nowMs },
+    children
+  );
+}
 
 /** The current time in ms, re-rendering the caller once a minute. */
 export function useMinuteTick(): number {
+  const serverNow = React.useContext(ServerNowContext);
+  const getServerSnapshot = React.useCallback(
+    () => minuteOf(serverNow ?? Date.now()),
+    [serverNow]
+  );
   return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }

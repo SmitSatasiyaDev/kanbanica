@@ -17,6 +17,7 @@ import {
   workspace,
   workspaceMember,
 } from "@/db/schema";
+import { ServerNowProvider } from "@/hooks/use-minute-tick";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { isMcpEnabled } from "@/lib/integration-settings";
@@ -346,6 +347,7 @@ export default async function WorkspaceLayout({
         autoDetect={(currentUserRow?.timezone ?? "UTC") === "UTC"}
         timezone={currentUserRow?.timezone ?? "UTC"}
       >
+        <ServerNowProvider nowMs={Date.now()}>
         <RealtimeProvider workspaceId={workspaceId}>
           <WorkspaceShell
             archivedSpaces={archivedSpaces.map((s) => ({
@@ -385,6 +387,7 @@ export default async function WorkspaceLayout({
             {children}
           </WorkspaceShell>
         </RealtimeProvider>
+        </ServerNowProvider>
       </TimezoneProvider>
     </ThemeProvider>
   );

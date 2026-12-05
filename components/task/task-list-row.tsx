@@ -805,8 +805,10 @@ export function TaskListRow({
       {agentChips.length > 0 ? (
         <AgentAssigneeChips
           agents={agentChips}
+          hiddenPeople={task.assignees
+            .slice(bubbles.people)
+            .map((a) => a.name)}
           max={bubbles.agents}
-          moreCount={task.assignees.length - bubbles.people}
         />
       ) : null}
     </div>
@@ -1825,8 +1827,10 @@ export function TaskListRow({
           {agentChips.length > 0 ? (
             <AgentAssigneeChips
               agents={agentChips}
+              hiddenPeople={task.assignees
+                .slice(cardBubbles.people)
+                .map((a) => a.name)}
               max={cardBubbles.agents}
-              moreCount={task.assignees.length - cardBubbles.people}
             />
           ) : null}
         </div>

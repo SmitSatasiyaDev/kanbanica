@@ -82,7 +82,8 @@ export type AgentAssigneeView = {
   ended: boolean;
   working: {
     since: Date;
-    lastSeenAt: Date;
+    // Null when the claim was never seen, which is never live.
+    lastSeenAt: Date | null;
     note: string | null;
     // Seen recently enough, on a session that has not ended.
     live: boolean;
@@ -596,7 +597,7 @@ export async function loadAgentAssigneesByTask(
       working: row.workingSince
         ? {
             since: row.workingSince,
-            lastSeenAt: row.lastSeenAt ?? row.workingSince,
+            lastSeenAt: row.lastSeenAt,
             note: row.note,
             live: !ended && isWorkLive(row.lastSeenAt, row.workingSince, now),
           }

@@ -35,7 +35,7 @@ export type TaskAgentRow = {
   // `live` is not read: whether a claim still counts as live depends on the
   // clock, so it is worked out here from `lastSeenAt`.
   working: {
-    lastSeenAt: Date | string;
+    lastSeenAt: Date | string | null;
     note: string | null;
     since: Date | string;
   } | null;
