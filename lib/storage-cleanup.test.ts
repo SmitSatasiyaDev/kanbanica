@@ -32,6 +32,16 @@ describe("deleteAttachmentFiles", () => {
     expect(console.error).toHaveBeenCalled();
   });
 
+  it("names the row an attachment in the log, not an inline image", async () => {
+    // The sweep also covers comment and task attachments, not only inline images.
+    h.storageDelete.mockRejectedValueOnce(new Error("down"));
+    await deleteAttachmentFiles([rows[0]]);
+    expect(console.error).toHaveBeenCalledWith(
+      "[storage] could not delete attachment a1; keeping its row",
+      expect.any(Error)
+    );
+  });
+
   it("handles a storage delete that throws synchronously, per row", () => {
     h.storageDelete.mockImplementation((key: string) => {
       if (key === "k1") {

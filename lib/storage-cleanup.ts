@@ -21,7 +21,6 @@ export async function deleteAttachmentFiles(
 ): Promise<string[]> {
   const results = await Promise.allSettled(
     // An async callback turns a synchronous throw into a rejection for that row.
-    // An async callback turns a synchronous throw into a rejection for that row.
     rows.map(async (row) => storage.delete(row.fileUrl))
   );
   const removable: string[] = [];
@@ -31,7 +30,7 @@ export async function deleteAttachmentFiles(
       return;
     }
     console.error(
-      `[storage] could not delete inline image ${rows[i].id}; keeping its row`,
+      `[storage] could not delete attachment ${rows[i].id}; keeping its row`,
       result.reason
     );
   });

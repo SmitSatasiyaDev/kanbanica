@@ -111,7 +111,7 @@ jobs:
       # skipped run exits 0, so the JSON report must show it really passed.
       - name: Run the waiting-queue test against the migrated database
         run: |
-          WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts --reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"
+          WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"
           node -e '
             const r = require(process.argv[1]);
             console.log(`waiting-queue pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
