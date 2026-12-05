@@ -1,0 +1,879 @@
+# Review package: abaf660..3501e66
+
+## Commits
+3501e66 fix(agents): Agents page review round 1
+
+## Files changed
+ app/(app)/[workspaceId]/agents/page.tsx     |  23 +------
+ components/agents/agent-task-row.tsx        |  25 +++----
+ components/agents/agents-model.test.ts      | 103 ++++++++++++++++++++++++++++
+ components/agents/agents-model.ts           |  69 +++++++++++++++++++
+ components/agents/agents-view.tsx           |  65 ++++++------------
+ components/agents/format-agent-time.test.ts |  13 +++-
+ components/agents/format-agent-time.ts      |   5 ++
+ components/agents/owner-group.tsx           |  10 +--
+ lib/page-guards.test.ts                     |  43 ++++++++++++
+ lib/page-guards.ts                          |  23 +++++++
+ 10 files changed, 293 insertions(+), 86 deletions(-)
+
+## Diff
+diff --git a/app/(app)/[workspaceId]/agents/page.tsx b/app/(app)/[workspaceId]/agents/page.tsx
+index ad04d77..7fa8dea 100644
+--- a/app/(app)/[workspaceId]/agents/page.tsx
++++ b/app/(app)/[workspaceId]/agents/page.tsx
+@@ -1,44 +1,27 @@
+-import { headers } from "next/headers";
+-import { notFound, redirect } from "next/navigation";
+ import { AgentsView } from "@/components/agents/agents-view";
+-import { auth } from "@/lib/auth";
+-import { isMcpEnabled } from "@/lib/integration-settings";
+-import { getWorkspaceMembership } from "@/lib/permissions";
++import { requireAgentsPage } from "@/lib/page-guards";
+ import { getAgentsOverview } from "@/lib/services/agents-overview";
+ 
+ interface Props {
+   params: Promise<{ workspaceId: string }>;
+ }
+ 
+ export const metadata = { title: "Agents" };
+ 
+ export default async function AgentsPage({ params }: Props) {
+   const { workspaceId } = await params;
+-
+-  const session = await auth.api.getSession({ headers: await headers() });
+-  if (!session) {
+-    redirect("/login");
+-  }
+-
+-  if (!(await isMcpEnabled())) {
+-    notFound();
+-  }
+-
+-  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+-  if (!membership || membership.role === "GUEST") {
+-    redirect(`/${workspaceId}`);
+-  }
++  const { userId } = await requireAgentsPage(workspaceId);
+ 
+   // One clock for the query and for every relative time on the page, so the
+   // server render and the hydrated page print the same text.
+   const now = new Date();
+-  const overview = await getAgentsOverview(session.user.id, workspaceId, now);
++  const overview = await getAgentsOverview(userId, workspaceId, now);
+ 
+   return (
+     <AgentsView
+       generatedAt={now.toISOString()}
+       overview={overview}
+       workspaceId={workspaceId}
+     />
+   );
+ }
+diff --git a/components/agents/agent-task-row.tsx b/components/agents/agent-task-row.tsx
+index 3eadb69..8e3147e 100644
+--- a/components/agents/agent-task-row.tsx
++++ b/components/agents/agent-task-row.tsx
+@@ -1,60 +1,56 @@
+ "use client";
+ 
+ import Link from "next/link";
+ import * as React from "react";
+ import { AgentBadge } from "@/components/common/agent-badge";
+ import { useTimezone } from "@/components/common/timezone-provider";
+ import { Badge } from "@/components/ui/badge";
+ import type {
+   OverviewAgentRef,
+-  OverviewAssigned,
+   OverviewDone,
+   OverviewTask,
+   OverviewWorking,
+ } from "@/lib/services/agents-overview";
+ import { cn } from "@/lib/utils";
+-import { formatAgentTime } from "./format-agent-time";
++import type { AgentTaskRowData } from "./agents-model";
++import { formatAgentTime, formatWorkingFor } from "./format-agent-time";
+ 
+ // Agents beyond this many on one task sit behind a "Show more" button.
+ const AGENTS_SHOWN = 3;
+ 
+-export type AgentTaskRowData =
+-  | { kind: "working"; row: OverviewWorking }
+-  | { kind: "assigned"; row: OverviewAssigned }
+-  | { kind: "done"; row: OverviewDone };
+-
+ interface AgentTaskRowProps {
+   data: AgentTaskRowData;
+   now: Date;
+   workspaceId: string;
+ }
+ 
+ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
+   const task: OverviewTask = data.row;
+   const timeZone = useTimezone();
+   const [expanded, setExpanded] = React.useState(false);
++  const showAll = React.useCallback(() => setExpanded(true), []);
+ 
+   const agents: OverviewAgentRef[] =
+     data.kind === "assigned" ? data.row.agents : [data.row];
+   const hidden = expanded ? 0 : Math.max(0, agents.length - AGENTS_SHOWN);
+   const visibleAgents = hidden > 0 ? agents.slice(0, AGENTS_SHOWN) : agents;
+ 
+   return (
+-    <li className="grid gap-x-6 gap-y-2.5 px-4 py-3 transition-colors hover:bg-base-200/30 sm:grid-cols-[minmax(0,1fr)_minmax(0,21rem)]">
++    <li className="grid gap-x-6 gap-y-2.5 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,21rem)]">
+       <div className="min-w-0">
+         <div className="flex min-w-0 items-baseline gap-2">
+           <span className="shrink-0 text-xs text-base-content/60 tabular-nums">
+             #{task.seqNumber}
+           </span>
+           <Link
+-            className="min-w-0 truncate rounded-sm font-medium text-sm outline-none hover:underline focus-visible:underline"
++            className="line-clamp-2 min-w-0 rounded-sm font-medium text-sm outline-none transition-[box-shadow] hover:underline focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
+             href={`/${workspaceId}/task/${task.taskId}`}
+             title={task.title}
+           >
+             {task.title}
+           </Link>
+         </div>
+         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-base-content/60 text-xs">
+           <span className="min-w-0 max-w-full truncate">{task.spaceName}</span>
+           {task.status ? (
+             <span
+@@ -66,21 +62,21 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
+             >
+               <span
+                 className="size-1.5 rounded-full"
+                 style={{ backgroundColor: task.status.color }}
+               />
+               {task.status.name}
+             </span>
+           ) : null}
+           {data.kind === "assigned" && data.row.workingNow ? (
+             <Badge
+-              className="rounded-md bg-success px-1.5 py-0.5 font-medium text-2xs text-success-content leading-none"
++              className="rounded-md bg-success px-1.5 py-0.5 font-medium text-success-content text-xs leading-none"
+               variant="default"
+             >
+               Working now
+             </Badge>
+           ) : null}
+         </div>
+       </div>
+ 
+       <div className="min-w-0 space-y-2">
+         {visibleAgents.map((agent) => (
+@@ -88,22 +84,22 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
+             {data.kind === "working" && (
+               <WorkingMeta now={now} row={data.row} timeZone={timeZone} />
+             )}
+             {data.kind === "done" && (
+               <DoneMeta now={now} row={data.row} timeZone={timeZone} />
+             )}
+           </AgentLine>
+         ))}
+         {hidden > 0 && (
+           <button
+-            className="rounded-sm text-base-content/60 text-xs outline-none hover:text-base-content hover:underline focus-visible:text-base-content focus-visible:underline"
+-            onClick={() => setExpanded(true)}
++            className="rounded-sm text-base-content/60 text-xs outline-none transition-[box-shadow] hover:text-base-content hover:underline focus-visible:text-base-content focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
++            onClick={showAll}
+             type="button"
+           >
+             Show {hidden} more
+           </button>
+         )}
+       </div>
+     </li>
+   );
+ }
+ 
+@@ -119,21 +115,21 @@ function AgentLine({
+       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+         <span
+           className="min-w-0 max-w-full truncate font-medium text-sm"
+           title={agent.name}
+         >
+           {agent.name}
+         </span>
+         <AgentBadge />
+         {agent.ended ? (
+           <Badge
+-            className="rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-2xs text-base-content/60 leading-none"
++            className="rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-base-content/60 text-xs leading-none"
+             variant="outline"
+           >
+             Ended
+           </Badge>
+         ) : null}
+         {agent.via ? (
+           <span className="min-w-0 truncate text-base-content/60 text-xs">
+             via {agent.via}
+           </span>
+         ) : null}
+@@ -154,25 +150,26 @@ function AgentLine({
+ function WorkingMeta({
+   row,
+   now,
+   timeZone,
+ }: {
+   row: OverviewWorking;
+   now: Date;
+   timeZone: string;
+ }) {
+   const since = formatAgentTime(row.since, now, timeZone);
++  const workingFor = formatWorkingFor(row.since, now);
+   return (
+     <>
+       <p className="mt-1 flex items-center gap-1.5 text-xs">
+         <span aria-hidden="true" className="size-2 rounded-full bg-success" />
+-        <span title={since.title}>since {since.text}</span>
++        <span title={`Since ${since.title}`}>working for {workingFor}</span>
+       </p>
+       {row.note ? (
+         <p
+           className="mt-0.5 truncate text-base-content/60 text-xs"
+           title={row.note}
+         >
+           {row.note}
+         </p>
+       ) : null}
+     </>
+diff --git a/components/agents/agents-model.test.ts b/components/agents/agents-model.test.ts
+new file mode 100644
+index 0000000..5f13e18
+--- /dev/null
++++ b/components/agents/agents-model.test.ts
+@@ -0,0 +1,103 @@
++import { describe, expect, it } from "vitest";
++import type {
++  OverviewOwner,
++  OverviewWorking,
++} from "@/lib/services/agents-overview";
++import type { AgentTaskRowData } from "./agents-model";
++import { filterByOwner, groupByOwner, ownerGroupTitle } from "./agents-model";
++
++const me: OverviewOwner = {
++  userId: "u-me",
++  name: "Olivia",
++  image: null,
++  isMe: true,
++};
++const mia: OverviewOwner = {
++  userId: "u-mia",
++  name: "Mia",
++  image: null,
++  isMe: false,
++};
++const gone: OverviewOwner = {
++  userId: "u-gone",
++  name: null,
++  image: null,
++  isMe: false,
++};
++
++function working(taskId: string, ownerUserId: string): AgentTaskRowData {
++  const row = {
++    taskId,
++    ownerUserId,
++    agentId: `ag-${taskId}`,
++  } as unknown as OverviewWorking;
++  return { kind: "working", row };
++}
++
++describe("ownerGroupTitle", () => {
++  it("says Your agents for the viewer", () => {
++    expect(ownerGroupTitle(me)).toBe("Your agents");
++  });
++
++  it("uses the owner's name", () => {
++    expect(ownerGroupTitle(mia)).toBe("Mia's agents");
++  });
++
++  it("falls back to Deleted User for a missing name", () => {
++    expect(ownerGroupTitle(gone)).toBe("Deleted User's agents");
++  });
++});
++
++describe("groupByOwner", () => {
++  it("groups rows by owner in the order owners are listed", () => {
++    const rows = [
++      working("t1", "u-mia"),
++      working("t2", "u-me"),
++      working("t3", "u-mia"),
++    ];
++    const groups = groupByOwner([me, mia], rows);
++    expect(groups.map((g) => g.owner.userId)).toEqual(["u-me", "u-mia"]);
++    expect(groups[1].rows.map((r) => r.row.taskId)).toEqual(["t1", "t3"]);
++  });
++
++  it("skips owners with no rows", () => {
++    const groups = groupByOwner([me, mia, gone], [working("t1", "u-mia")]);
++    expect(groups.map((g) => g.owner.userId)).toEqual(["u-mia"]);
++  });
++
++  it("keeps rows of an owner the overview did not list, last", () => {
++    const groups = groupByOwner(
++      [me],
++      [working("t1", "u-x"), working("t2", "u-me")]
++    );
++    expect(groups.map((g) => g.owner.userId)).toEqual(["u-me", "u-x"]);
++    expect(groups[1].owner.name).toBeNull();
++    expect(groups[1].owner.isMe).toBe(false);
++  });
++
++  it("returns no groups for no rows", () => {
++    expect(groupByOwner([me, mia], [])).toEqual([]);
++  });
++});
++
++describe("filterByOwner", () => {
++  const rows = [
++    { ownerUserId: "u-me", id: 1 },
++    { ownerUserId: "u-mia", id: 2 },
++    { ownerUserId: "u-me", id: 3 },
++  ];
++
++  it("Everyone keeps every row", () => {
++    expect(filterByOwner(rows, "everyone", "u-me")).toBe(rows);
++  });
++
++  it("Only mine keeps the viewer's rows", () => {
++    expect(filterByOwner(rows, "mine", "u-me").map((r) => r.id)).toEqual([
++      1, 3,
++    ]);
++  });
++
++  it("Only mine keeps nothing when the viewer has no owner entry", () => {
++    expect(filterByOwner(rows, "mine", null)).toEqual([]);
++  });
++});
+diff --git a/components/agents/agents-model.ts b/components/agents/agents-model.ts
+new file mode 100644
+index 0000000..fcc00fb
+--- /dev/null
++++ b/components/agents/agents-model.ts
+@@ -0,0 +1,69 @@
++import type {
++  OverviewAssigned,
++  OverviewDone,
++  OverviewOwner,
++  OverviewWorking,
++} from "@/lib/services/agents-overview";
++
++// Pure helpers for the Agents page: no React, no db.
++
++export type AgentTaskRowData =
++  | { kind: "working"; row: OverviewWorking }
++  | { kind: "assigned"; row: OverviewAssigned }
++  | { kind: "done"; row: OverviewDone };
++
++export type OwnerFilter = "everyone" | "mine";
++
++export interface OwnerGroupData {
++  owner: OverviewOwner;
++  rows: AgentTaskRowData[];
++}
++
++export function ownerGroupTitle(owner: OverviewOwner): string {
++  if (owner.isMe) {
++    return "Your agents";
++  }
++  return `${owner.name ?? "Deleted User"}'s agents`;
++}
++
++// "Only mine" keeps rows whose owner is the viewer. A viewer with no owner
++// entry (no agents anywhere) has nothing of their own.
++export function filterByOwner<T extends { ownerUserId: string }>(
++  rows: T[],
++  filter: OwnerFilter,
++  viewerId: string | null
++): T[] {
++  if (filter === "everyone") {
++    return rows;
++  }
++  return rows.filter((row) => row.ownerUserId === viewerId);
++}
++
++// One group per owner, in the order the overview lists owners (you first).
++// An owner the overview did not list still gets a group, after the listed ones.
++export function groupByOwner(
++  owners: OverviewOwner[],
++  rows: AgentTaskRowData[]
++): OwnerGroupData[] {
++  const byOwner = new Map<string, AgentTaskRowData[]>();
++  for (const data of rows) {
++    const list = byOwner.get(data.row.ownerUserId) ?? [];
++    list.push(data);
++    byOwner.set(data.row.ownerUserId, list);
++  }
++  const groups: OwnerGroupData[] = [];
++  for (const owner of owners) {
++    const list = byOwner.get(owner.userId);
++    if (list) {
++      groups.push({ owner, rows: list });
++      byOwner.delete(owner.userId);
++    }
++  }
++  for (const [userId, list] of byOwner) {
++    groups.push({
++      owner: { userId, name: null, image: null, isMe: false },
++      rows: list,
++    });
++  }
++  return groups;
++}
+diff --git a/components/agents/agents-view.tsx b/components/agents/agents-view.tsx
+index 776655e..90e6883 100644
+--- a/components/agents/agents-view.tsx
++++ b/components/agents/agents-view.tsx
+@@ -7,100 +7,74 @@ import {
+   Select,
+   SelectContent,
+   SelectItem,
+   SelectTrigger,
+   SelectValue,
+ } from "@/components/ui/select";
+ import type {
+   AgentsOverview,
+   OverviewOwner,
+ } from "@/lib/services/agents-overview";
+-import type { AgentTaskRowData } from "./agent-task-row";
++import type { AgentTaskRowData, OwnerFilter } from "./agents-model";
++import { filterByOwner, groupByOwner } from "./agents-model";
+ import { OwnerGroup } from "./owner-group";
+ 
+ const REFRESH_MS = 60_000;
+ 
+-type OwnerFilter = "everyone" | "mine";
+-
+ interface AgentsViewProps {
+   /** ISO time the server built `overview`; relative times count from it. */
+   generatedAt: string;
+   overview: AgentsOverview;
+   workspaceId: string;
+ }
+ 
+ interface SectionProps {
+   emptyEveryone: string;
+   emptyMine: string;
+   filter: OwnerFilter;
+   id: string;
+   now: Date;
+   owners: OverviewOwner[];
+   rows: AgentTaskRowData[];
+   title: string;
+   workspaceId: string;
+ }
+ 
+-// One group per owner, in the order the overview lists owners (you first).
+-function groupByOwner(owners: OverviewOwner[], rows: AgentTaskRowData[]) {
+-  const byOwner = new Map<string, AgentTaskRowData[]>();
+-  for (const data of rows) {
+-    const list = byOwner.get(data.row.ownerUserId) ?? [];
+-    list.push(data);
+-    byOwner.set(data.row.ownerUserId, list);
+-  }
+-  const groups: { owner: OverviewOwner; rows: AgentTaskRowData[] }[] = [];
+-  for (const owner of owners) {
+-    const list = byOwner.get(owner.userId);
+-    if (list) {
+-      groups.push({ owner, rows: list });
+-      byOwner.delete(owner.userId);
+-    }
+-  }
+-  // An owner the overview did not list still shows their rows.
+-  for (const [userId, list] of byOwner) {
+-    groups.push({
+-      owner: { userId, name: null, image: null, isMe: false },
+-      rows: list,
+-    });
+-  }
+-  return groups;
+-}
+-
+ function Section({
+   id,
+   title,
+   rows,
+   owners,
+   filter,
+   now,
+   workspaceId,
+   emptyEveryone,
+   emptyMine,
+ }: SectionProps) {
+   const groups = groupByOwner(owners, rows);
++  const emptyText = filter === "mine" ? emptyMine : emptyEveryone;
+   return (
+     <section
+       aria-labelledby={id}
+       className="overflow-hidden rounded-xl border border-base-300 bg-elevated"
+     >
+       <div className="flex items-baseline gap-2 border-base-300 border-b px-4 py-3">
+         <h2 className="font-semibold text-sm" id={id}>
+           {title}
+         </h2>
+         <span className="text-base-content/60 text-sm tabular-nums">
+           {rows.length}
+         </span>
+       </div>
+       {groups.length === 0 ? (
+         <p className="px-4 py-8 text-center text-base-content/60 text-sm">
+-          {filter === "mine" ? emptyMine : emptyEveryone}
++          {emptyText}
+         </p>
+       ) : (
+         <div className="divide-y divide-base-300">
+           {groups.map((group) => (
+             <OwnerGroup
+               key={group.owner.userId}
+               now={now}
+               owner={group.owner}
+               rows={group.rows}
+               workspaceId={workspaceId}
+@@ -116,40 +90,48 @@ export function AgentsView({
+   workspaceId,
+   overview,
+   generatedAt,
+ }: AgentsViewProps) {
+   const router = useRouter();
+   const [filter, setFilter] = React.useState<OwnerFilter>("everyone");
+   const now = React.useMemo(() => new Date(generatedAt), [generatedAt]);
+ 
+   // Workspace changes arrive through RealtimeProvider. This poll also catches
+   // an agent that goes quiet: "working now" expires with no write to broadcast.
++  // It also refreshes when the tab comes back, since the poll skips hidden tabs.
+   React.useEffect(() => {
+-    const timer = setInterval(() => {
++    const refreshIfVisible = () => {
+       if (document.visibilityState === "visible") {
+         router.refresh();
+       }
+-    }, REFRESH_MS);
+-    return () => clearInterval(timer);
++    };
++    const timer = setInterval(refreshIfVisible, REFRESH_MS);
++    document.addEventListener("visibilitychange", refreshIfVisible);
++    return () => {
++      clearInterval(timer);
++      document.removeEventListener("visibilitychange", refreshIfVisible);
++    };
+   }, [router]);
+ 
+-  const viewerId = overview.owners.find((o) => o.isMe)?.userId ?? null;
+-  const keep = <T extends { ownerUserId: string }>(rows: T[]) =>
+-    filter === "mine" ? rows.filter((r) => r.ownerUserId === viewerId) : rows;
++  const changeFilter = React.useCallback(
++    (value: string) => setFilter(value as OwnerFilter),
++    []
++  );
+ 
+-  const working = keep(overview.working).map(
++  const viewerId = overview.owners.find((o) => o.isMe)?.userId ?? null;
++  const working = filterByOwner(overview.working, filter, viewerId).map(
+     (row): AgentTaskRowData => ({ kind: "working", row })
+   );
+-  const assigned = keep(overview.assigned).map(
++  const assigned = filterByOwner(overview.assigned, filter, viewerId).map(
+     (row): AgentTaskRowData => ({ kind: "assigned", row })
+   );
+-  const done = keep(overview.done).map(
++  const done = filterByOwner(overview.done, filter, viewerId).map(
+     (row): AgentTaskRowData => ({ kind: "done", row })
+   );
+ 
+   const shared = {
+     filter,
+     now,
+     owners: overview.owners,
+     workspaceId,
+   };
+ 
+@@ -160,24 +142,21 @@ export function AgentsView({
+           <div className="flex items-center gap-2">
+             <RobotIcon className="size-5 text-primary" weight="fill" />
+             <h1 className="font-semibold text-lg">Agents</h1>
+           </div>
+           <p className="max-w-2xl text-base-content/60 text-sm">
+             What agents are working on, what is assigned to them and what they
+             finished. Agents register themselves when they connect. Only
+             projects you can open are shown.
+           </p>
+         </div>
+-        <Select
+-          onValueChange={(value) => setFilter(value as OwnerFilter)}
+-          value={filter}
+-        >
++        <Select onValueChange={changeFilter} value={filter}>
+           <SelectTrigger aria-label="Whose agents" className="w-36" size="sm">
+             <SelectValue />
+           </SelectTrigger>
+           <SelectContent align="end">
+             <SelectItem value="everyone">Everyone</SelectItem>
+             <SelectItem value="mine">Only mine</SelectItem>
+           </SelectContent>
+         </Select>
+       </header>
+ 
+diff --git a/components/agents/format-agent-time.test.ts b/components/agents/format-agent-time.test.ts
+index 52ffe60..0fe4f05 100644
+--- a/components/agents/format-agent-time.test.ts
++++ b/components/agents/format-agent-time.test.ts
+@@ -1,12 +1,12 @@
+ import { describe, expect, it } from "vitest";
+-import { formatAgentTime } from "./format-agent-time";
++import { formatAgentTime, formatWorkingFor } from "./format-agent-time";
+ 
+ const now = new Date("2026-12-05T12:00:00.000Z");
+ 
+ describe("formatAgentTime", () => {
+   it("is relative inside the last 24 hours", () => {
+     const t = formatAgentTime("2026-12-05T11:48:00.000Z", now, "UTC");
+     expect(t.text).toBe("12 minutes ago");
+   });
+ 
+   it("is a date and time after 24 hours, in the viewer's time zone", () => {
+@@ -18,10 +18,21 @@ describe("formatAgentTime", () => {
+       "Asia/Tokyo"
+     );
+     expect(tokyo.text).toContain("Dec 3");
+   });
+ 
+   it("puts the full date and year in the title", () => {
+     const t = formatAgentTime("2026-12-02T23:30:00.000Z", now, "UTC");
+     expect(t.title).toContain("2026");
+   });
+ });
++
++describe("formatWorkingFor", () => {
++  it("gives a duration with no suffix", () => {
++    expect(formatWorkingFor("2026-12-05T11:48:00.000Z", now)).toBe(
++      "12 minutes"
++    );
++    expect(formatWorkingFor("2026-12-05T08:00:00.000Z", now)).toBe(
++      "about 4 hours"
++    );
++  });
++});
+diff --git a/components/agents/format-agent-time.ts b/components/agents/format-agent-time.ts
+index b8a7d35..cc206f9 100644
+--- a/components/agents/format-agent-time.ts
++++ b/components/agents/format-agent-time.ts
+@@ -30,10 +30,15 @@ export function formatAgentTime(
+ 
+   const text = new Intl.DateTimeFormat("en-US", {
+     month: "short",
+     day: "numeric",
+     hour: "numeric",
+     minute: "2-digit",
+     timeZone,
+   }).format(date);
+   return { text, title };
+ }
++
++// "12 minutes", "about 4 hours": how long a claim has run, for "working for <duration>".
++export function formatWorkingFor(sinceIso: string, now: Date): string {
++  return formatDistance(new Date(sinceIso), now);
++}
+diff --git a/components/agents/owner-group.tsx b/components/agents/owner-group.tsx
+index 2d891eb..d48035c 100644
+--- a/components/agents/owner-group.tsx
++++ b/components/agents/owner-group.tsx
+@@ -1,29 +1,23 @@
+ import { UserAvatar } from "@/components/common/user-avatar";
+ import type { OverviewOwner } from "@/lib/services/agents-overview";
+-import type { AgentTaskRowData } from "./agent-task-row";
+ import { AgentTaskRow } from "./agent-task-row";
++import type { AgentTaskRowData } from "./agents-model";
++import { ownerGroupTitle } from "./agents-model";
+ 
+ interface OwnerGroupProps {
+   now: Date;
+   owner: OverviewOwner;
+   rows: AgentTaskRowData[];
+   workspaceId: string;
+ }
+ 
+-export function ownerGroupTitle(owner: OverviewOwner): string {
+-  if (owner.isMe) {
+-    return "Your agents";
+-  }
+-  return `${owner.name ?? "Deleted User"}'s agents`;
+-}
+-
+ export function OwnerGroup({ owner, rows, now, workspaceId }: OwnerGroupProps) {
+   const title = ownerGroupTitle(owner);
+   return (
+     <div>
+       <div className="flex items-center gap-2 border-base-300 border-b bg-base-200/40 px-4 py-2">
+         <UserAvatar image={owner.image} name={owner.name} size="xs" />
+         <h3 className="min-w-0 truncate font-medium text-xs">{title}</h3>
+         <span className="text-base-content/60 text-xs tabular-nums">
+           {rows.length}
+         </span>
+diff --git a/lib/page-guards.test.ts b/lib/page-guards.test.ts
+index 53bd249..d3ef841 100644
+--- a/lib/page-guards.test.ts
++++ b/lib/page-guards.test.ts
+@@ -1,45 +1,52 @@
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ import { authz, dbState } from "@/test/authz-mock";
+ import {
+   canManageListSettings,
++  requireAgentsPage,
+   requireListSettingsPage,
+   requireSpaceSettingsPage,
+   requireWorkspaceAdminPage,
+ } from "./page-guards";
+ 
+ vi.mock("next/navigation", () => ({
+   redirect: (url: string) => {
+     throw new Error(`REDIRECT:${url}`);
+   },
+   notFound: () => {
+     throw new Error("NOT_FOUND");
+   },
+ }));
+ vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
++vi.mock("@/lib/integration-settings", () => ({ isMcpEnabled: vi.fn() }));
+ vi.mock("@/lib/permissions", async () =>
+   (await import("@/test/authz-mock")).permissionsMock()
+ );
+ 
+ import { auth } from "@/lib/auth";
++import { isMcpEnabled } from "@/lib/integration-settings";
+ 
+ const getSession = auth.api.getSession as unknown as ReturnType<typeof vi.fn>;
+ 
++const mcpEnabled = isMcpEnabled as unknown as ReturnType<typeof vi.fn>;
++
+ function signedIn() {
+   getSession.mockResolvedValue({ user: { id: "user-1" } });
+ }
+ 
+ beforeEach(() => {
+   authz.reset();
+   dbState.reset();
+   getSession.mockReset();
++  mcpEnabled.mockReset();
++  mcpEnabled.mockResolvedValue(true);
+ });
+ 
+ describe("requireWorkspaceAdminPage", () => {
+   it("requireWorkspaceAdminPage: no session redirects to /login", async () => {
+     getSession.mockResolvedValue(null);
+     await expect(requireWorkspaceAdminPage("ws-1")).rejects.toThrow(
+       "REDIRECT:/login"
+     );
+   });
+ 
+@@ -171,10 +178,46 @@ describe("canManageListSettings", () => {
+     authz.memberships = { "ws-1": "MEMBER" };
+     authz.perms = { "ws-1/space-A": "edit", "ws-1/space-B": "full_access" };
+     await expect(canManageListSettings("user-1", "ws-1", "space-A")).resolves.toBe(
+       false
+     );
+     await expect(canManageListSettings("user-1", "ws-1", "space-B")).resolves.toBe(
+       true
+     );
+   });
+ });
++
++describe("requireAgentsPage", () => {
++  it("requireAgentsPage: no session redirects to /login", async () => {
++    getSession.mockResolvedValue(null);
++    await expect(requireAgentsPage("ws-1")).rejects.toThrow("REDIRECT:/login");
++  });
++
++  it("requireAgentsPage: MCP off is not found", async () => {
++    signedIn();
++    authz.memberships = { "ws-1": "OWNER" };
++    mcpEnabled.mockResolvedValue(false);
++    await expect(requireAgentsPage("ws-1")).rejects.toThrow("NOT_FOUND");
++  });
++
++  it("requireAgentsPage: GUEST redirects to the workspace home", async () => {
++    signedIn();
++    authz.memberships = { "ws-1": "GUEST" };
++    await expect(requireAgentsPage("ws-1")).rejects.toThrow("REDIRECT:/ws-1");
++  });
++
++  it("requireAgentsPage: non-member redirects to the workspace home", async () => {
++    signedIn();
++    await expect(requireAgentsPage("ws-1")).rejects.toThrow("REDIRECT:/ws-1");
++  });
++
++  it.each(["OWNER", "ADMIN", "MEMBER"] as const)(
++    "requireAgentsPage: %s gets in",
++    async (role) => {
++      signedIn();
++      authz.memberships = { "ws-1": role };
++      await expect(requireAgentsPage("ws-1")).resolves.toEqual({
++        userId: "user-1",
++      });
++    }
++  );
++});
+diff --git a/lib/page-guards.ts b/lib/page-guards.ts
+index 6d6445a..b4a7db9 100644
+--- a/lib/page-guards.ts
++++ b/lib/page-guards.ts
+@@ -1,13 +1,14 @@
+ import { headers } from "next/headers";
+ import { notFound, redirect } from "next/navigation";
+ import { auth } from "@/lib/auth";
++import { isMcpEnabled } from "@/lib/integration-settings";
+ import {
+   getSpacePermission,
+   getWorkspaceMembership,
+   spaceInWorkspace,
+ } from "@/lib/permissions";
+ 
+ // Page-level auth guards. A page segment can render without its layout
+ // re-running, so pages whose layout is the only auth check call these
+ // themselves. The redirects match the layouts' own checks.
+ 
+@@ -20,20 +21,42 @@ export async function requireWorkspaceAdminPage(
+   }
+ 
+   const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+   if (!membership || (membership.role !== "OWNER" && membership.role !== "ADMIN")) {
+     redirect(`/${workspaceId}`);
+   }
+ 
+   return { userId: session.user.id, role: membership.role };
+ }
+ 
++// The Agents page: not signed in goes to /login; MCP switched off is not
++// found; guests and non-members go back to the workspace home.
++export async function requireAgentsPage(
++  workspaceId: string
++): Promise<{ userId: string }> {
++  const session = await auth.api.getSession({ headers: await headers() });
++  if (!session) {
++    redirect("/login");
++  }
++
++  if (!(await isMcpEnabled())) {
++    notFound();
++  }
++
++  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
++  if (!membership || membership.role === "GUEST") {
++    redirect(`/${workspaceId}`);
++  }
++
++  return { userId: session.user.id };
++}
++
+ // Mirrors `[workspaceId]/[spaceId]/settings/layout.tsx`: not signed in goes to
+ // /login; no workspace membership, or a space that is not in this workspace,
+ // is not found; anything below Full Access goes back to the workspace home.
+ export async function requireSpaceSettingsPage(
+   workspaceId: string,
+   spaceId: string
+ ): Promise<{ userId: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     redirect("/login");
