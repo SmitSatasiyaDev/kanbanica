@@ -7,10 +7,16 @@ import { toast } from "sonner";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 
+const USER_AVATAR_URL = "/api/user/avatar";
+
 interface AvatarUploadProps {
   currentImageKey: string | null;
   email: string;
+  /** Heading above the buttons. Defaults to "Profile photo". */
+  label?: string;
   name: string | null;
+  /** Endpoint for POST (upload) and DELETE (remove). Defaults to the user's own avatar. */
+  uploadUrl?: string;
 }
 
 function getInitials(name: string | null, email: string) {
@@ -29,6 +35,8 @@ export function AvatarUpload({
   currentImageKey,
   name,
   email,
+  label = "Profile photo",
+  uploadUrl = USER_AVATAR_URL,
 }: AvatarUploadProps) {
   const router = useRouter();
   const fileRef = React.useRef<HTMLInputElement>(null);
@@ -58,7 +66,7 @@ export function AvatarUpload({
     try {
       const body = new FormData();
       body.append("image", file);
-      const res = await fetch("/api/user/avatar", { method: "POST", body });
+      const res = await fetch(uploadUrl, { method: "POST", body });
       const data = await res.json();
 
       if (!res.ok) {
@@ -69,8 +77,11 @@ export function AvatarUpload({
 
       // Swap the temporary blob preview for the persistent server URL before
       // the blob is revoked, so the avatar doesn't flash blank after upload.
+      // The user route returns `url`; the agent route returns the storage key.
       if (data.url) {
         setPreviewUrl(data.url);
+      } else if (data.image) {
+        setPreviewUrl(`/api/files/${data.image}`);
       }
       toast.success("Avatar updated");
       router.refresh();
@@ -86,13 +97,20 @@ export function AvatarUpload({
   async function handleRemove() {
     setRemoving(true);
     try {
-      const res = await fetch("/api/user/avatar", { method: "DELETE" });
+      const res = await fetch(uploadUrl, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json();
         toast.error(data.error ?? "Failed to remove avatar");
         return;
       }
       setPreviewUrl(null);
+      if (uploadUrl !== USER_AVATAR_URL) {
+        // Not the signed-in user's own avatar: no cached session to outrun, and
+        // a reload would drop whatever the surrounding dialog has unsaved.
+        toast.success("Avatar removed");
+        router.refresh();
+        return;
+      }
       // Full reload so every avatar (header/sidebar included) re-reads from the
       // server and shows the name initial — a soft router.refresh() can keep a
       // stale cached image, leaving a blank until the user reloads manually.
@@ -122,7 +140,7 @@ export function AvatarUpload({
       </div>
 
       <div className="min-w-0 space-y-1.5">
-        <p className="text-sm font-medium">Profile photo</p>
+        <p className="text-sm font-medium">{label}</p>
         <p className="text-xs text-base-content/60">
           JPEG, PNG, WebP or GIF · max 2 MB
         </p>

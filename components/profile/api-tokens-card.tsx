@@ -1,6 +1,6 @@
 "use client";
 
-import { CopyIcon, KeyIcon, TrashIcon } from "@phosphor-icons/react";
+import { KeyIcon, TrashIcon } from "@phosphor-icons/react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -41,6 +41,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatDateTime } from "@/lib/utils";
+import { TokenRevealDialog } from "./token-reveal-dialog";
 
 export interface ApiTokenRow {
   expiresAt: string | null;
@@ -105,7 +106,6 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
 
   function closeCreate() {
     setCreateOpen(false);
-    setRevealedToken(null);
     resetCreateForm();
   }
 
@@ -126,21 +126,13 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
         toast.error(result.error);
         return;
       }
+      closeCreate();
       setRevealedToken(result.token);
       router.refresh();
     } catch {
       toast.error("Network error. Please try again.");
     } finally {
       setCreating(false);
-    }
-  }
-
-  async function handleCopy(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast.success("Copied");
-    } catch {
-      toast.error("Could not copy. Select the text and copy it manually.");
     }
   }
 
@@ -164,10 +156,6 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
       setRevoking(false);
     }
   }
-
-  const setupCommand = revealedToken
-    ? `claude mcp add --transport http kanbanica ${appUrl}/api/mcp --header "Authorization: Bearer ${revealedToken}"`
-    : "";
 
   return (
     <Card>
@@ -259,174 +247,104 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
         )}
       </CardContent>
 
-      {/* Create + one-time reveal. While the token is shown, only the explicit
-          button closes the dialog: Escape, the overlay and the X are ignored. */}
+      {/* Create form. The one-time reveal is its own dialog below. */}
       <Dialog
         onOpenChange={(next) => {
-          if (next) {
-            return;
+          if (!next) {
+            closeCreate();
           }
-          if (revealedToken) {
-            return;
-          }
-          closeCreate();
         }}
         open={createOpen}
       >
-        <DialogContent
-          className="sm:max-w-lg"
-          onEscapeKeyDown={(event) => {
-            if (revealedToken) {
-              event.preventDefault();
-            }
-          }}
-          showCloseButton={!revealedToken}
-        >
-          {revealedToken ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>Copy your token</DialogTitle>
-                <DialogDescription>
-                  This is the only time the token is shown. Store it somewhere
-                  safe before closing.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div className="flex gap-2">
-                  <Input
-                    aria-label="API token"
-                    className="font-mono text-xs"
-                    onFocus={(event) => event.currentTarget.select()}
-                    readOnly
-                    value={revealedToken}
-                  />
-                  <Button
-                    aria-label="Copy token"
-                    onClick={() => handleCopy(revealedToken)}
-                    size="icon"
-                    variant="outline"
-                  >
-                    <CopyIcon className="size-4" />
-                  </Button>
-                </div>
-                <p className="rounded-md bg-warning/10 px-3 py-2 text-base-content/80 text-xs">
-                  Treat this like a password. Anyone with it can act as you
-                  within the scope you chose. You won't be able to see it again;
-                  if you lose it, revoke it and create a new one.
-                </p>
-                <div className="space-y-2">
-                  <Label className="text-base-content/60 text-xs">
-                    Connect Claude Code
-                  </Label>
-                  <div className="flex items-start gap-2">
-                    <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-md border border-base-300 bg-base-200 px-3 py-2 font-mono text-xs">
-                      {setupCommand}
-                    </pre>
-                    <Button
-                      aria-label="Copy setup command"
-                      onClick={() => handleCopy(setupCommand)}
-                      size="icon"
-                      variant="outline"
-                    >
-                      <CopyIcon className="size-4" />
-                    </Button>
-                  </div>
-                </div>
-              </div>
-              <DialogFooter>
-                <Button onClick={closeCreate}>I've copied it</Button>
-              </DialogFooter>
-            </>
-          ) : (
-            <>
-              <DialogHeader>
-                <DialogTitle>Create API token</DialogTitle>
-                <DialogDescription>
-                  The token is shown once after you create it.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="api-token-name">Name</Label>
-                  <Input
-                    id="api-token-name"
-                    maxLength={100}
-                    onChange={(event) => setName(event.target.value)}
-                    placeholder="Claude Code on laptop"
-                    value={name}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>Access</Label>
-                  <Select
-                    onValueChange={(value) =>
-                      setScope(value === "write" ? "write" : "read")
-                    }
-                    value={scope}
-                  >
-                    <SelectTrigger aria-label="Token scope" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="p-1.5">
-                      <SelectItem value="read">Read only</SelectItem>
-                      <SelectItem value="write">Read & write</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Workspace</Label>
-                  <Select onValueChange={setWorkspaceId} value={workspaceId}>
-                    <SelectTrigger
-                      aria-label="Token workspace"
-                      className="w-full"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="p-1.5">
-                      <SelectItem value={ALL_WORKSPACES}>
-                        All my workspaces
-                      </SelectItem>
-                      {eligibleWorkspaces.map((workspace) => (
-                        <SelectItem key={workspace.id} value={workspace.id}>
-                          {workspace.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Expires</Label>
-                  <Select onValueChange={setExpiry} value={expiry}>
-                    <SelectTrigger aria-label="Token expiry" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="p-1.5">
-                      {EXPIRY_OPTIONS.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <DialogFooter>
-                <Button
-                  disabled={creating}
-                  onClick={closeCreate}
-                  variant="outline"
-                >
-                  Cancel
-                </Button>
-                <Button disabled={creating} onClick={handleCreate}>
-                  {creating && <Spinner className="size-4" />}
-                  Create token
-                </Button>
-              </DialogFooter>
-            </>
-          )}
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Create API token</DialogTitle>
+            <DialogDescription>
+              The token is shown once after you create it.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="api-token-name">Name</Label>
+              <Input
+                id="api-token-name"
+                maxLength={100}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Claude Code on laptop"
+                value={name}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Access</Label>
+              <Select
+                onValueChange={(value) =>
+                  setScope(value === "write" ? "write" : "read")
+                }
+                value={scope}
+              >
+                <SelectTrigger aria-label="Token scope" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="p-1.5">
+                  <SelectItem value="read">Read only</SelectItem>
+                  <SelectItem value="write">Read & write</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Workspace</Label>
+              <Select onValueChange={setWorkspaceId} value={workspaceId}>
+                <SelectTrigger aria-label="Token workspace" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="p-1.5">
+                  <SelectItem value={ALL_WORKSPACES}>
+                    All my workspaces
+                  </SelectItem>
+                  {eligibleWorkspaces.map((workspace) => (
+                    <SelectItem key={workspace.id} value={workspace.id}>
+                      {workspace.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Expires</Label>
+              <Select onValueChange={setExpiry} value={expiry}>
+                <SelectTrigger aria-label="Token expiry" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="p-1.5">
+                  {EXPIRY_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button disabled={creating} onClick={closeCreate} variant="outline">
+              Cancel
+            </Button>
+            <Button disabled={creating} onClick={handleCreate}>
+              {creating && <Spinner className="size-4" />}
+              Create token
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* One-time reveal. The plain token lives only in `revealedToken` and is
+          dropped when the dialog is dismissed. */}
+      <TokenRevealDialog
+        appUrl={appUrl}
+        onDone={() => setRevealedToken(null)}
+        open={revealedToken !== null}
+        token={revealedToken}
+      />
 
       {/* Revoke confirmation */}
       <Dialog
