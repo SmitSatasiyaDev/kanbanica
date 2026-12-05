@@ -30,6 +30,55 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
+### Added
+- `whoami` tells an MCP client who it acts as: the person, the named agent, the
+  session, the token's scope and its workspace restriction.
+- `get_task` marks each comment author with `isMe`, `isOwner` and `sameOwner`, and
+  `update_comment` edits a comment the agent wrote itself. Images on the comment stay,
+  and people newly mentioned are notified. A client that keeps no session acts as the
+  person, so `isMe` also covers comments the person wrote by hand, and it can edit them.
+- `edit_task_description` adds to a description or replaces or extends one section
+  under a heading, without sending the rest. Two partial edits made at the same time
+  never overwrite each other. A full `update_task` takes no lock, so it can still
+  overwrite a concurrent edit.
+- A "Waiting on you" queue. A move into a status with the role Waiting on You notifies
+  the task's assignees, and the owner when an agent made the move. The queue shows as
+  the first group on My Tasks and as a count on My Tasks in the sidebar. `list_my_tasks`
+  takes `waitingOnMe` to read it and `statusRoles` to filter by role. The new
+  notification is "Waiting on you" in Notification settings and in the Inbox filters.
+- `notify: false` on `create_task` and `create_subtask` creates quietly: no notice to
+  project members, assignees or people mentioned in the description. The activity entry
+  and the live board update still happen.
+
+### Changed
+- Editing a comment on the web now notifies people newly mentioned in it, as posting a
+  comment does.
+- Editing a deleted comment is refused ("Comment not found").
+- A person who is both an assignee and a watcher gets "Waiting on you" instead of
+  "status changed" for that move. People who get "Waiting on you" for a move no longer
+  also get "status changed" for the same move.
+- MCP create tools are also capped at 300 per hour per user, on top of 30 per minute.
+  Refused calls count toward the cap. The server now has 43 tools.
+
+### Fixed
+- A failed web comment edit, reply or new comment keeps its text and shows the error,
+  instead of clearing the editor.
+- Inline images and attachments are deleted from storage before their rows. A file
+  that can't be deleted keeps its row, and the daily trash job retries the files of
+  deleted comments.
+- A deleted comment's files are no longer listed or readable over MCP or the API.
+- A failure while sending notifications after a status change no longer makes the
+  committed change look failed.
+
+### Upgrade notes
+- No migration.
+- The `trash.auto-purge` job now also retries the kept files of deleted comments, up to
+  500 a day. Nothing to configure.
+- "Waiting on you" is on by default for in-app, push and email, and off for sound, for
+  people who never saved a preference for it. See `DEPLOYMENT.md`.
+
 ## [0.12.0] - 2026-12-05
 
 ### Added

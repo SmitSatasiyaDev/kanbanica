@@ -637,6 +637,14 @@ One behavior changes for boards that kept the old default statuses. Because the 
 
 A local development database that applied an earlier draft of 0046 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran. It gained `task_external_link_task_external_id_unique` and no longer creates the two workspace-wide `task` indexes. Installs that never ran a pre-release 0046 are not affected.
 
+### Upgrading to 0.13.0 (no migration)
+
+Back up as usual (§ 7). Release 0.13.0 has no schema change, so there is no migration to wait for and no new lock: `pnpm db:migrate:prod` finds nothing to apply. The worker must be running. A few things to know:
+
+- The new "Waiting on you" notification has defaults for people who never saved a preference for it: in-app, push and email are on, sound is off. Anyone who is assigned to a task, or whose agent moves a task into a status with the role Waiting on You, gets an email unless they turn it off in their notification settings (or you turn off notification emails platform-wide in Orbit → Settings → Notifications).
+- The daily `trash.auto-purge` job now also retries the files of deleted comments. When a comment is deleted and a file can't be removed from storage, its attachment row is kept (and hidden) instead of being lost, and the next daily run tries that file again, up to 500 per run. Nothing to configure. If your storage is down, expect failed-delete lines in the worker log each day until it is back.
+- MCP create tools are now capped at 300 per hour per user, on top of the 30 per minute. See `docs/mcp.md`.
+
 ---
 
 ## 9. Operational notes & limits
