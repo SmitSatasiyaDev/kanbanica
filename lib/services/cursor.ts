@@ -23,7 +23,8 @@ export type CursorKind =
   | "tags"
   | "tasks_updated"
   | "tasks_created"
-  | "tasks_position";
+  | "tasks_position"
+  | "waiting";
 
 export function encodeCursor(kind: CursorKind, position: object): string {
   return Buffer.from(JSON.stringify({ k: kind, ...position }), "utf8").toString(
@@ -176,6 +177,9 @@ export const cursorShapes = {
   tasks_created: z.object({ c: instantString, id: idString }),
   // Board order: status order index, task order index, task id.
   tasks_position: z.object({ s: sortInt, o: sortInt, id: idString }),
+  // The waiting-on-owner queue, oldest wait first: the wait start as epoch
+  // milliseconds (digits only), task id.
+  waiting: z.object({ w: z.string().regex(/^\d{1,16}$/u), id: idString }),
 } as const;
 
 // Decodes a cursor of the given kind with its own shape.

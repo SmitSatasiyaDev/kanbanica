@@ -98,6 +98,8 @@ Other rules that matter:
 
 - A task attachment can be deleted by its uploader or by an Owner/Admin (`app/api/attachments/[id]/route.ts`).
 - Anyone who can view a task can read its comments. Commenting needs View, not Edit.
+- **Editing a comment** (`editComment`, `lib/services/comment-service.ts`) needs View on the task's project and an author match, and the match differs by caller. On the web, the comment's author column (`comment.author_id`) must be yours, so a person edits the comments their own agents wrote as well, because an agent's comment keeps its owner in that column. Over MCP, `commentMarkers(...).isMe` must be true: the comment carries the caller's own agent id (a session or a named agent), or, for a personal token without a session, it was written by the person as a person. A session can't edit its owner's human comment or a sibling session's. The refusal text is "You can only edit your own comments" (over MCP: "You can only edit your own comments: those with author.isMe true in get_task."). A deleted or missing comment reads "Comment not found" for every caller, and a comment in a project the caller can't open reads "Unauthorized" on the web and "Comment not found" over MCP. Deleting other people's comments still needs Full access.
+- **Editing a description in parts** (`edit_task_description`) needs Edit, like `update_task`. Only MCP has it.
 - **Links.** Linking needs View on the target; `blocks` needs Edit on the target; links to projects you can't open are hidden. In detail: a link needs Edit on the task you link from, View on the other task, and both tasks in one workspace. Removing a `relates_to`, `duplicate_of` or `blocked_by` link needs only Edit on the task you remove it from. `blocks` (and removing it) also needs Edit on the target, because it changes the target's blockers. Adding, updating or removing an external link needs Edit on its task. A target the caller can't see reads "Target task not found", before the workspace check. Linked tasks in projects the viewer can't open are left out of `get_task` and the task detail. MCP `get_task` counts every hidden link in `links.hiddenCount`, blockers included. The web Links section shows `hiddenLinkCount` as "+N in projects you can't open": hidden related and duplicate links only, because blockers show in Dependencies. The activity rows of a link or dependency name the other task only when it is in the same project (link rows with `target_title` and `target_number`, dependency rows with `depends_on_task_title`), and the feeds drop those keys for a target the viewer can't open. Details: `docs/task-model.md`.
 - Over MCP, Guests are excluded and read-scope tokens are refused on every mutation (see section 9).
 
@@ -301,6 +303,8 @@ Every MCP connection runs as an agent session. A session's access is exactly its
 - A session has no grants of its own. To limit what an agent can reach, give it a named agent's token.
 - Agents assign themselves with `create_task`, `start_work` and `assign_agent`, and each needs Edit on the project, as `assign_task` does for people. `stop_work` needs only View. A read-scope token is refused on all of them.
 - A person with Edit on the project can remove an agent from a task. People can't add one.
+- A session or named agent can edit only its own comments (`isMe`), with View on the project. Its edit leaves no activity row; the comment's "edited" mark is the only trace. `whoami` and the `isMe`, `isOwner` and `sameOwner` markers on `get_task` authors change nothing about access: they only tell the agent which comments are its own.
+- `list_my_tasks` with `waitingOnMe` and the waiting queue read only projects the caller can open, capped by the agent's grants. See `docs/agents.md`.
 - The Agents page is open to active members who are not guests. It shows only tasks in projects the viewer can open, whichever agent worked on them, so an agent's reach never widens what the viewer sees. A task in a private project the viewer can't open is absent from every section.
 
 ## 10. Rules for new code
@@ -322,6 +326,8 @@ Every MCP connection runs as an agent session. A session's access is exactly its
 | Agent sessions, assignment and the Agents page | `lib/agent-sessions.test.ts`, `lib/services/agent-assignment-service.test.ts`, `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts` |
 | Resolvers and authorizers | `lib/services/resource-context.test.ts`, `lib/services/task-context.test.ts` |
 | Links, external links and tags | `lib/services/task-link-service.test.ts`, `app/actions/task-link-scope.test.ts`, `lib/services/tag-service.test.ts` |
+| Comment editing and markers | `lib/services/comment-service.test.ts`, `lib/author.test.ts`, `app/actions/comment-edit.test.ts` |
+| Waiting queue and description edits | `lib/services/waiting-queue.test.ts`, `lib/services/task-description-service.test.ts` |
 | Page guards and titles | `lib/page-guards.test.ts`, `lib/page-metadata.test.ts`, `app/page-auth-guards.test.ts` |
 | Per-action binding | `app/actions/*-scope.test.ts` (space, list, sprint, task, checklist, custom field, channel, tag, dependency, bulk) |
 | Channels | `app/actions/channel-access.test.ts` |

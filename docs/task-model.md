@@ -1,8 +1,8 @@
 # Task model: card types, refs, links and status roles
 
-Status: built for release 0.12.0. The services, the MCP tools, the status screens and the card views (type, ref, links, filters) are in place.
+Status: built for release 0.12.0. The services, the MCP tools, the status screens and the card views (type, ref, links, filters) are in place. Release 0.13.0 adds what the `waiting_on_owner` role does and how a description can be edited in parts (both below). It has no migration.
 
-This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15. The agent side is in `docs/agents.md`.
+This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15 and §16. The agent side is in `docs/agents.md`.
 
 ## The pieces
 
@@ -73,6 +73,26 @@ The web UI uses the same rule through `lib/status-ui-picks.ts`, a client-safe wr
 - Reopening a finished card on the Board with the card's Complete/Reopen toggle goes to the landing status, so a reopened card lands in Todo, not Plans. If the list has no open status, it goes to the first ACTIVE status. Dragging a card is different: it goes to the column it is dropped on.
 - Marking a card done with the same toggle goes to the done status (`doneStatusOf`): Done, never Cancelled, as long as a status has the `done` role. Without one, the first CLOSED status is used.
 - "Mark all done" in the close-sprint dialog (`markAllSprintTasksDone`) uses the same done status of the list (`doneStatusId`), so a Cancelled status that sits before Done on the board is not picked.
+
+### The `waiting_on_owner` role (0.13.0)
+
+A status with this role means "the work is stopped until a person acts". The Full workflow template names it "Waiting on You", and an admin can give the role to any ACTIVE status. Release 0.13.0 reads it in three places:
+
+| Where | What it does |
+|---|---|
+| `setTaskStatus` and the web `bulkUpdateStatus` | A move that really changes the status into one with this role sends the notification `waiting_on_you` to the task's human assignees. When the actor is an agent or a token, the actor's own user (the owner) gets it too. The same people don't also get "status changed". Setting the same status again, `moveTask` and `bulkMoveTasks` send nothing. |
+| `lib/services/waiting-queue.ts` | The "waiting on you" queue (`list_my_tasks` with `waitingOnMe`, the My Tasks group, the sidebar count). |
+| `list_my_tasks` with `statusRoles` | Lists the person's assigned tasks by role, `waiting_on_owner` among them, like `list_tasks` does for a list, project or workspace. |
+
+The queue is derived, never stored. A task is in a person's queue when it is open (not in the Trash, not archived, in a list that is not archived), is in a status with this role, and either the person is a human assignee or an agent acting for the person made the latest move into that status. The move is the latest `status_changed` row whose `to` equals the task's current status, read from `activity_log`. The row counts when it was written by the person's user id with an agent id, or with `source: "mcp"` (a personal token without a session). The task's `since` time is that row's time, else the task's last update.
+
+Three rules follow from reading `status_changed` rows:
+
+- Every status write that should count must keep logging `status_changed` with `to`. `setTaskStatus` and `bulkUpdateStatus` do. A list move writes `task_moved` only, and a newer `task_moved` row ends the agent-moved entry, so the card leaves the owner's queue unless they are assigned. Adding `status_changed` rows to list moves was rejected because completion counts read those rows and a moved finished card would count as a new completion.
+- A person's own manual move into the status doesn't put the task in their own queue. Someone who parks a card there usually means someone else, and assignees still see it.
+- Cards created straight into a waiting status, duplicates, imports and a role given to a status later leave no move row and send no notice. They are in the queue only for their human assignees. An agent that wants the owner told moves the card with `set_task_status`.
+
+The alternative was a stored column on `task` (for example `waiting_on_user_id`). Every path that changes a status would have to set and clear it, and a missed path leaves a stale entry. If the derived queue proves too weak, the column plus a backfill from the same activity rows is the way out.
 
 ### Templates
 
@@ -231,10 +251,31 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
 | `link_added`, `link_removed` | `{ kind, targetTaskId, target_title, target_number }` | `taskId` only |
 | `external_link_added`, `external_link_updated`, `external_link_removed` | `{ kind, url, label }` | the task |
 | `dependency_added`, `dependency_removed` | `{ dependsOnTaskId, depends_on_task_title }` | the dependent task |
+| `status_changed` | `{ from, to, from_status_name, to_status_name }`. `to` is what the waiting queue reads (0.13.0). | the task. Written by `setTaskStatus`, `bulkUpdateStatus` and the sprint "mark all done", not by list moves |
+| `description_updated` | none for a full edit. 0.13.0 partial edits add `{ edit: "append" }` or `{ edit: "section", heading, outcome }` | the task |
 
 Link rows name the other task with `target_title` and `target_number`. Dependency rows name it with `depends_on_task_title` alone. Each writes its name keys only when the other task is in the same project as the task. Otherwise the keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop the name keys when the viewer can't open the other task's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match `target_title`, `target_number` or `depends_on_task_title` on `link_*` and `dependency_*` rows. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
 
-Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger can be added later as an entry in `NOTIFICATION_TRIGGERS`, with no migration.
+Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
+
+## Description edits (0.13.0)
+
+A description is a Tiptap document. The column holds an object (MCP writes one) or a JSON string (the web editor saves one), and every reader goes through `asDoc` (`lib/description-sections.ts`). A partial edit changes part of it without the caller sending the rest. The MCP tool is `edit_task_description`. Release 0.13.0 has no web control for it.
+
+The merge rules are pure (`lib/description-sections.ts`). The service (`updateTaskDescription`, `lib/services/task-description-service.ts`) reads the row, merges and writes.
+
+- **Whole-document append.** The blocks go after the last one. A document that is one empty paragraph is replaced instead.
+- **Heading key.** Leading `#` characters and spaces are dropped, whitespace is collapsed, the text is trimmed and lowercased. A heading node's text joins its text nodes and the label of each mention. A heading with an empty key, or one over 200 characters, is refused: "The section heading must have 1 to 200 characters of text."
+- **Section.** Only top-level blocks count. A section starts after the first heading, of any level, with the given key, and runs to just before the next top-level heading of the same or a higher level (a lower number). A deeper heading stays inside it. Headings inside lists or quotes never start a section.
+- **Replace** (the default) swaps the section's blocks and keeps the heading. **Append** adds at the end of the section.
+- **Missing section.** The service adds a level-2 heading, with the caller's spelling, and the blocks at the end of the document (replacing a lone empty paragraph). With no blocks to add, nothing is created.
+- **Repeated heading.** A first content block that is a heading with the same key is dropped, so an agent that repeats the heading doesn't duplicate it.
+- **Safety.** The row is read `FOR UPDATE` and written in one transaction (with `notDeleted()`), so partial edits run one after the other: two appends both keep their text, but if both replace the same section the later one wins. The previous description is saved as the task's snapshot. A merge that equals the stored document writes nothing. The merged document may serialize to at most 1,000,000 characters. A stored value that isn't a document reads "This description can't be edited in parts. Replace it with update_task." The lock covers partial edits only: a full `updateTask` takes no such lock, and a stale web editor can still overwrite a concurrent partial edit.
+- **Attachments.** Inline images and files linked only from the removed blocks, and not from anywhere in the new document, are deleted after the commit, storage first. An append deletes nothing, and pending uploads elsewhere are never touched.
+
+## Quiet create (0.13.0)
+
+`createTask` and `createSubtask` take `notify` (default `true`). With `false` they send none of `task_created`, `task_assigned` and `mention_description`, and skip the project-member lookup. The activity row, the refresh, self-assignment and the assignees' rows are unchanged. Only MCP passes it, through `create_task` and `create_subtask`.
 
 ## Copying, import, export and the Trash
 
@@ -309,10 +350,12 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 | CSV export and import | `lib/import-export/export-tasks.test.ts`, `lib/import-export/validate-row.test.ts`, `lib/import-export/column-mapping.test.ts`, `lib/import-export/bulk-import-tasks.test.ts` |
 | Activity text | `lib/activity-descriptions.test.ts` |
 | MCP tools and the tool count | `lib/mcp/server.test.ts`, `app/api/mcp/route.test.ts` |
+| Waiting queue, its notice and count | `lib/services/waiting-queue.test.ts`, `lib/services/task-service-write.test.ts`, `app/actions/task-bulk-waiting.test.ts`, `app/actions/my-tasks-waiting.test.ts`, `app/api/me/waiting-on-me/route.test.ts`, `lib/my-tasks-waiting.test.ts` |
+| Description edits | `lib/description-sections.test.ts`, `lib/services/task-description-service.test.ts` |
 
 ## Not in 0.12.0
 
-- Epic membership (`epic_id`), the "waiting on owner" queue, `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.13.0 and 0.14.0.
+- Epic membership (`epic_id`), `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.14.0. (The "waiting on owner" queue shipped in 0.13.0, above.)
 - Applying a template to an existing list.
 - Type badges, refs and link data in Sprint rows, My Tasks, Calendar and the search palette.
 - Webhook upserts. The `external_id` column and its index are there for them.

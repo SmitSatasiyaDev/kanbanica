@@ -1,13 +1,12 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
 import { comment, commentReaction, taskAttachment } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { extractInlineAttachmentIds } from "@/lib/notes";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
   canAccessSpace,
@@ -19,13 +18,14 @@ import { webActor } from "@/lib/services/actor";
 import {
   type CommentWithReplies,
   createComment as createCommentService,
+  editComment as editCommentService,
   listComments,
 } from "@/lib/services/comment-service";
 import {
   resolveCommentContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
-import { storage } from "@/lib/storage";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -127,79 +127,10 @@ export async function editComment(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the comment's task.
-  const existing = await resolveCommentContext(commentId);
-  if (!existing) {
-    return { error: "Comment not found" };
+  const res = await editCommentService(webActor(session), commentId, body);
+  if ("error" in res) {
+    return { error: res.error };
   }
-
-  const err = await requireSpaceAccess(
-    session.user.id,
-    existing.workspaceId,
-    existing.spaceId
-  );
-  if (err) {
-    return err;
-  }
-
-  if (existing.authorId !== session.user.id) {
-    return { error: "You can only edit your own comments" };
-  }
-
-  await db
-    .update(comment)
-    .set({ body, editedAt: new Date(), updatedAt: new Date() })
-    .where(eq(comment.id, commentId));
-
-  // Reconcile inline images. Link any newly-added ones (uploaded during the
-  // edit, still unlinked) to this comment.
-  const newImageIds = extractInlineAttachmentIds(body);
-  if (newImageIds.length > 0) {
-    await db
-      .update(taskAttachment)
-      .set({ commentId })
-      .where(
-        and(
-          eq(taskAttachment.isInline, true),
-          isNull(taskAttachment.commentId),
-          inArray(taskAttachment.id, newImageIds)
-        )
-      );
-  }
-
-  // Delete inline images that were removed from the body (their storage object
-  // + row). Scoped to THIS comment's inline images only — never touches other
-  // images or file attachments.
-  const orphanRows = await db
-    .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
-    .from(taskAttachment)
-    .where(
-      and(
-        eq(taskAttachment.commentId, commentId),
-        eq(taskAttachment.isInline, true),
-        ...(newImageIds.length > 0
-          ? [notInArray(taskAttachment.id, newImageIds)]
-          : [])
-      )
-    );
-  if (orphanRows.length > 0) {
-    await Promise.all(
-      orphanRows.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort: a missing storage file must not block the edit.
-        }
-      })
-    );
-    await db.delete(taskAttachment).where(
-      inArray(
-        taskAttachment.id,
-        orphanRows.map((a) => a.id)
-      )
-    );
-  }
-
-  revalidateTask(existing);
   return { ok: true };
 }
 
@@ -250,22 +181,21 @@ export async function deleteComment(
     .from(taskAttachment)
     .where(eq(taskAttachment.commentId, commentId));
 
+  // Only rows whose file is gone are deleted. A row kept after a failed file
+  // delete still references the comment, so the comment turns into a tombstone
+  // below instead of being hard-deleted.
+  let keptAttachments = 0;
   if (attachments.length > 0) {
-    await Promise.all(
-      attachments.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort: a missing storage file must not block comment deletion.
-        }
-      })
-    );
-    await db
-      .delete(taskAttachment)
-      .where(eq(taskAttachment.commentId, commentId));
+    const removable = await deleteAttachmentFiles(attachments);
+    keptAttachments = attachments.length - removable.length;
+    if (removable.length > 0) {
+      await db
+        .delete(taskAttachment)
+        .where(inArray(taskAttachment.id, removable));
+    }
   }
 
-  // Check if has replies
+  // Check if has replies (a comment that still has attachment rows is kept too)
   const [replyRow] = await db
     .select({ id: comment.id })
     .from(comment)
@@ -274,7 +204,7 @@ export async function deleteComment(
     )
     .limit(1);
 
-  if (replyRow) {
+  if (replyRow || keptAttachments > 0) {
     // Soft delete — keep a tombstone row. `body` is NOT NULL, so clear it to an
     // empty doc (the UI shows "[Comment deleted]" based on isDeleted, not body).
     await db

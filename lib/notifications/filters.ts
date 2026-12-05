@@ -15,6 +15,11 @@ export const EVENT_FILTERS: {
   triggers: string[];
 }[] = [
   { value: "assigned", label: "Assigned", triggers: ["task_assigned"] },
+  {
+    value: "waiting",
+    label: "Waiting on you",
+    triggers: ["waiting_on_you"],
+  },
   { value: "unassigned", label: "Unassigned", triggers: ["task_unassigned"] },
   {
     value: "mentioned",

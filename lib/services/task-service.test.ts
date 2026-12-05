@@ -392,6 +392,38 @@ describe("listTaskStatuses", () => {
 });
 
 describe("getTask", () => {
+  it("leaves out the attachments of a deleted comment, as get_attachment does", async () => {
+    h.resolveTaskContext.mockResolvedValue(
+      ctx({ listId: null, statusId: null })
+    );
+    h.selectQueue.push(
+      [{ id: "t1", listId: null, parentTaskId: null, title: "Task" }], // task row
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [], // 9 detail queries (listless: no statuses)
+      [], // agent assignees
+      [], // task_link rows
+      [], // external links
+      [], // comments
+      []
+    );
+
+    await getTask(actor(), { taskId: "t1" });
+
+    // The attachment listing is the last query getTask runs.
+    const { sql, params } = render(h.wheres[h.wheres.length - 1]);
+    expect(sql).toContain('"task_attachment"."task_id" = $1');
+    expect(sql).toContain('"task_attachment"."comment_id" is null');
+    expect(sql).toContain('"comment"."is_deleted" = $2');
+    expect(params).toEqual(["t1", false]);
+  });
+
   it("finds a task by its per-workspace number", async () => {
     h.resolveTaskContext.mockResolvedValue(
       ctx({ listId: null, statusId: null })
@@ -1027,6 +1059,54 @@ describe("listMyTasks", () => {
     arrange();
     await listMyTasks(actor(), { includeCompleted: true });
     expect(render(h.wheres[2]).params).not.toContain("CLOSED");
+  });
+
+  it("listMyTasks returns status.role", async () => {
+    h.accessibleSpaces = { "ws-1": ["sp-1"] };
+    h.selectQueue.push(
+      memberOf(["ws-1", "MEMBER"]),
+      [{ taskId: "t1" }, { taskId: "t2" }],
+      [
+        { ...taskRow("t1"), statusRole: "waiting_on_owner" },
+        { ...taskRow("t2"), statusRole: null },
+      ],
+      []
+    );
+    const res = await listMyTasks(actor(), {});
+    expect(res).toMatchObject({
+      ok: true,
+      tasks: [
+        { id: "t1", status: { role: "waiting_on_owner" } },
+        { id: "t2", status: { role: null } },
+      ],
+    });
+    const fields = vi.mocked(db.select).mock.calls[2][0] as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(fields)).toContain("statusRole");
+  });
+
+  it("statusRoles filters by role and drops the not-CLOSED default", async () => {
+    arrange();
+    await listMyTasks(actor(), {
+      statusRoles: ["waiting_on_owner", "in_review"],
+    });
+    const q = render(h.wheres[2]);
+    expect(q.sql).toContain('"list_status"."role" in');
+    expect(q.params).toEqual(
+      expect.arrayContaining(["waiting_on_owner", "in_review"])
+    );
+    expect(q.sql).not.toContain("<>");
+    expect(q.params).not.toContain("CLOSED");
+  });
+
+  it("an empty statusRoles list keeps the default filter", async () => {
+    arrange();
+    await listMyTasks(actor(), { statusRoles: [] });
+    const q = render(h.wheres[2]);
+    expect(q.sql).toContain("<>");
+    expect(q.params).toContain("CLOSED");
   });
 });
 

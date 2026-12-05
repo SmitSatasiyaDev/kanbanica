@@ -67,8 +67,18 @@ export function describeEvent(
       return `changed status from ${meta.from_status_name ?? "—"} → ${meta.to_status_name ?? "—"}`;
     case "priority_changed":
       return `changed priority to ${meta.to}`;
-    case "description_updated":
+    case "description_updated": {
+      if (meta.edit === "append") {
+        return "added to the description";
+      }
+      const heading = text(meta.heading);
+      if (meta.edit === "section" && heading) {
+        return meta.outcome === "created"
+          ? `added a "${heading}" section to the description`
+          : `updated the "${heading}" section of the description`;
+      }
       return "updated the description";
+    }
     case "assignee_added":
       return `assigned ${meta.user_name ?? "someone"}`;
     case "assignee_removed":

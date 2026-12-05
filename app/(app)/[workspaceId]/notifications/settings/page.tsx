@@ -72,6 +72,7 @@ const TRIGGER_LABELS: Record<string, string> = {
   sprint_ending_soon: "Sprint ending soon",
   sprint_closed: "Sprint closed",
   sprint_auto_created: "Sprint auto-created",
+  waiting_on_you: "Waiting on you",
 };
 
 interface NotifPref {

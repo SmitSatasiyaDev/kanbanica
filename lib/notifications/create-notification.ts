@@ -42,6 +42,10 @@ export interface CreateNotificationParams {
   body?: string;
   entityId: string;
   entityType: "TASK" | "COMMENT" | "SPACE" | "WORKSPACE" | "SPRINT";
+  // When true, `actorId` is not dropped from the recipients. For a request
+  // aimed at the actor's own user (an agent or token asking its owner to act).
+  // Mute and preference checks still apply.
+  includeActorUser?: boolean;
   muteCheckEntityIds?: string[];
   pushBody?: string;
   // Push-specific overrides — separate from in-app title/body
@@ -65,6 +69,7 @@ async function _create(params: CreateNotificationParams) {
     workspaceId,
     actorId,
     actorAgentId,
+    includeActorUser,
     recipientIds,
     triggerType,
     entityType,
@@ -83,10 +88,14 @@ async function _create(params: CreateNotificationParams) {
   // exception: an agent's actorId is its owner, and when the agent addresses
   // the owner directly (an assignment or a mention) the owner is still told.
   // Watcher and broadcast traffic from the owner's own agent stays filtered.
-  const addressesOwner =
-    Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType);
+  // `includeActorUser` keeps the actor for any trigger the caller says is aimed
+  // at them (`waiting_on_you`). The mute check and preferences below still
+  // apply to the actor like any other recipient.
+  const keepActor =
+    includeActorUser === true ||
+    (Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType));
   const eligibleIds = [
-    ...new Set(recipientIds.filter((id) => addressesOwner || id !== actorId)),
+    ...new Set(recipientIds.filter((id) => keepActor || id !== actorId)),
   ];
   if (eligibleIds.length === 0) {
     return;

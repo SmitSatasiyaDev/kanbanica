@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   txInserts: [] as { table: unknown; values: unknown }[],
   inserts: [] as unknown[],
   deletes: [] as unknown[],
+  deleteWheres: [] as unknown[],
   order: [] as string[],
   // Users who can see the project (everyone else cannot).
   canSee: new Set<string>(),
@@ -120,13 +121,17 @@ vi.mock("@/lib/db", () => ({
     update: vi.fn(() => writeChain([])),
     delete: vi.fn(() => {
       const chain = writeChain(h.deletes);
+      chain.where = (w: unknown) => {
+        h.deleteWheres.push(w);
+        return chain;
+      };
       return chain;
     }),
     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
   },
 }));
 
-import { task, taskAgentAssignee, taskTag } from "@/db/schema";
+import { task, taskAgentAssignee, taskAssignee, taskTag } from "@/db/schema";
 import { db } from "@/lib/db";
 import {
   EXTERNAL_REF_INVALID_ERROR,
@@ -151,6 +156,7 @@ import {
   searchTasks,
   setTaskStatus,
   updateTask,
+  waitingActorName,
 } from "@/lib/services/task-service";
 import { EPIC_SUBTASK_ERROR, INVALID_TYPE_ERROR } from "@/lib/task-types";
 
@@ -192,10 +198,12 @@ beforeEach(() => {
   h.txInserts.length = 0;
   h.inserts.length = 0;
   h.deletes.length = 0;
+  h.deleteWheres.length = 0;
   h.order.length = 0;
   h.canSee = new Set(["u1", "u2", "u3"]);
   h.memberships = { "ws-1": { role: "MEMBER", status: "ACTIVE" } };
   h.requireEditAccess.mockResolvedValue(null);
+  h.storageDelete.mockResolvedValue(undefined);
   h.requireTaskCapacity.mockImplementation(async () => {
     h.order.push("capacity");
     return { seqBase: 41 };
@@ -602,6 +610,88 @@ describe("updateTask", () => {
     expect(where.sql).toContain('"comment_id" is null');
     expect(where.sql).toContain("not in");
     expect(where.params).toContain("kept");
+  });
+
+  describe("a failed storage delete on a dropped inline image", () => {
+    const kept = {
+      type: "doc",
+      content: [
+        { type: "noteImage", attrs: { attachmentId: "kept", fileKey: "k" } },
+      ],
+    };
+
+    it("keeps that row; the update still succeeds and logs", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "bad", fileUrl: "attachments/ws-1/t1/bad/a.png" },
+        { id: "ok", fileUrl: "attachments/ws-1/t1/ok/b.png" },
+      ]);
+      h.storageDelete.mockImplementation(async (key: string) => {
+        if (key.includes("/bad/")) {
+          throw new Error("storage down");
+        }
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await updateTask(actor(), "t1", {
+        description: kept,
+        title: "Renamed",
+      });
+
+      expect(res).not.toHaveProperty("error");
+      expect(errorSpy).toHaveBeenCalled();
+      expect(h.deleteWheres).toHaveLength(1);
+      const where = render(h.deleteWheres[0]);
+      expect(where.params).toContain("ok");
+      expect(where.params).not.toContain("bad");
+      expect(h.writeActivityLog).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("deletes no row when every storage delete fails", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "bad", fileUrl: "attachments/ws-1/t1/bad/a.png" },
+      ]);
+      h.storageDelete.mockRejectedValue(new Error("storage down"));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      await updateTask(actor(), "t1", { description: kept });
+
+      expect(db.delete).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("a failing row delete after the update is logged; the activity logs still run", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
+      ]);
+      vi.mocked(db.delete).mockImplementationOnce(() => {
+        throw new Error("db down");
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await updateTask(actor(), "t1", {
+        description: kept,
+        title: "Renamed",
+      });
+
+      expect(res).not.toHaveProperty("error");
+      expect(errorSpy).toHaveBeenCalled();
+      expect(h.writeActivityLog).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("treats an already-missing object as removed", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
+      ]);
+      h.storageDelete.mockRejectedValue(
+        Object.assign(new Error("nf"), { code: "NotFound" })
+      );
+
+      await updateTask(actor(), "t1", { description: kept });
+
+      expect(render(h.deleteWheres[0]).params).toContain("gone");
+    });
   });
 
   it("logs the activity with the source for MCP only", async () => {
@@ -2118,5 +2208,299 @@ describe("completeTask picks the done role", () => {
       `case when "list_status"."role" = 'done' then 0 else 1 end`
     );
     expect(order[1]).toContain('"list_status"."order_index"');
+  });
+});
+
+describe("moving a task into a waiting_on_owner status", () => {
+  const WAITING = {
+    id: "s2",
+    name: "Waiting on You",
+    type: "ACTIVE",
+    role: "waiting_on_owner",
+  };
+  const returning = (rows: unknown[]) => {
+    const chain: Record<string, unknown> = {};
+    for (const m of ["set", "where"]) {
+      chain[m] = () => chain;
+    }
+    chain.returning = () => Promise.resolve(rows);
+    return chain as never;
+  };
+  const botActor = () =>
+    actor({
+      agent: {
+        id: "ag-1",
+        name: "Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { "sp-1": "full_access" },
+      },
+    });
+  // The agent cap needs the real level ladder and a readable owner level.
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions"
+      );
+    vi.mocked(hasPermissionLevel).mockImplementation(actual.hasPermissionLevel);
+    vi.mocked(getSpacePermission).mockResolvedValue("full_access");
+  });
+  afterEach(() => {
+    vi.mocked(hasPermissionLevel).mockReset();
+    vi.mocked(getSpacePermission).mockReset();
+  });
+  const waitingCall = () =>
+    h.createNotifications.mock.calls
+      .map(([c]) => c)
+      .find((c) => c.triggerType === "waiting_on_you");
+  const statusCall = () =>
+    h.createNotifications.mock.calls
+      .map(([c]) => c)
+      .find((c) => c.triggerType === "task_status_changed");
+
+  // Select order: new status, old status name, watchers, then (only for the
+  // waiting role) the assignees.
+  function arrange(opts: {
+    status?: Record<string, unknown>;
+    watchers?: string[];
+    assignees?: string[];
+  }) {
+    h.resolveTaskContext.mockResolvedValue({
+      taskId: "t1",
+      workspaceId: "ws-1",
+      spaceId: "sp-1",
+      listId: "l1",
+      statusId: "s1",
+      title: "Fix login",
+    });
+    h.selectQueue.push(
+      [opts.status ?? WAITING],
+      [{ name: "Todo" }],
+      (opts.watchers ?? []).map((userId) => ({ userId })),
+      (opts.assignees ?? []).map((userId) => ({ userId }))
+    );
+    vi.mocked(db.update).mockReturnValueOnce(returning([{ id: "t1" }]));
+  }
+  const move = (who: Actor, statusId = "s2") =>
+    setTaskStatus(who, "t1", statusId, { sameListOnly: true });
+
+  it("moving into a waiting_on_owner status notifies human assignees with waiting_on_you", async () => {
+    arrange({ assignees: ["a1", "a2"] });
+    await move(web());
+    expect(waitingCall()).toEqual({
+      workspaceId: "ws-1",
+      actorId: "u1",
+      actorAgentId: undefined,
+      recipientIds: ["a1", "a2"],
+      includeActorUser: false,
+      triggerType: "waiting_on_you",
+      entityType: "TASK",
+      entityId: "t1",
+      title: 'Dana is waiting on you: "Fix login"',
+      muteCheckEntityIds: ["t1"],
+    });
+  });
+
+  it("an agent's move also notifies its owner with includeActorUser", async () => {
+    arrange({ assignees: ["a1"] });
+    await move(botActor());
+    const sent = waitingCall();
+    expect(sent.recipientIds).toEqual(["a1", "u1"]);
+    expect(sent.includeActorUser).toBe(true);
+    expect(sent.actorAgentId).toBe("ag-1");
+    expect(sent.title).toBe('Bot (agent) is waiting on you: "Fix login"');
+  });
+
+  it("an MCP move without a session names the person as an agent", async () => {
+    arrange({ assignees: [] });
+    await move(actor({ name: "Rohit" }));
+    const sent = waitingCall();
+    expect(sent.recipientIds).toEqual(["u1"]);
+    expect(sent.includeActorUser).toBe(true);
+    expect(sent.title).toBe('Rohit (agent) is waiting on you: "Fix login"');
+  });
+
+  it("a session's move names the session, like other notifications", async () => {
+    arrange({ assignees: ["a1"] });
+    await move(
+      actor({
+        name: "Rohit",
+        session: {
+          id: "se-1",
+          name: "Laptop",
+          label: null,
+          parentAgentId: null,
+          hasWritten: true,
+        },
+      })
+    );
+    const sent = waitingCall();
+    expect(sent.actorAgentId).toBe("se-1");
+    expect(sent.title).toBe(
+      'Laptop (agent for Rohit) is waiting on you: "Fix login"'
+    );
+  });
+
+  it("a web person's move passes includeActorUser false", async () => {
+    // The mover is an assignee too: the web self-filter still drops them.
+    arrange({ assignees: ["u1", "a1"] });
+    await move(web());
+    const sent = waitingCall();
+    expect(sent.includeActorUser).toBe(false);
+    expect(sent.recipientIds).toEqual(["u1", "a1"]);
+  });
+
+  it("waiting recipients don't also get task_status_changed", async () => {
+    arrange({ watchers: ["a1", "u1", "w1"], assignees: ["a1"] });
+    await move(botActor());
+    expect(statusCall().recipientIds).toEqual(["w1"]);
+    expect(waitingCall().recipientIds).toEqual(["a1", "u1"]);
+  });
+
+  it("no task_status_changed goes out when every watcher is a waiting recipient", async () => {
+    arrange({ watchers: ["a1"], assignees: ["a1"] });
+    await move(web());
+    expect(statusCall()).toBeUndefined();
+    expect(waitingCall().recipientIds).toEqual(["a1"]);
+  });
+
+  it("a waiting move with nobody to tell sends no waiting_on_you", async () => {
+    arrange({ watchers: [], assignees: [] });
+    await move(web());
+    expect(waitingCall()).toBeUndefined();
+  });
+
+  it("a status without the role makes no assignee select", async () => {
+    arrange({
+      status: { id: "s2", name: "Review", type: "ACTIVE", role: "in_review" },
+      watchers: ["w1"],
+      assignees: ["a1"],
+    });
+    await move(web());
+    expect(vi.mocked(db.select)).toHaveBeenCalledTimes(3);
+    expect(h.selectQueue).toHaveLength(1);
+    expect(waitingCall()).toBeUndefined();
+    expect(statusCall().recipientIds).toEqual(["w1"]);
+  });
+
+  it("a failure while notifying is logged; the committed move still reports ok and refreshes", async () => {
+    arrange({
+      status: { id: "s2", name: "Done", type: "CLOSED", role: "done" },
+      watchers: ["w1"],
+    });
+    // Status look-up and old-status name read normally; the watcher select fails.
+    const real = vi.mocked(db.select).getMockImplementation() as never;
+    vi.mocked(db.select)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce((() => {
+        throw new Error("select failed");
+      }) as never);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await move(web());
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(errorSpy).toHaveBeenCalled();
+    expect(h.refreshWorkspace).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("re-setting the same waiting status sends nothing", async () => {
+    arrange({ status: { ...WAITING, id: "s1" }, assignees: ["a1"] });
+    const res = await move(web(), "s1");
+    expect(res).toMatchObject({ ok: true, changed: false });
+    expect(vi.mocked(db.select)).toHaveBeenCalledTimes(1);
+    expect(h.createNotifications).not.toHaveBeenCalled();
+  });
+});
+
+describe("waitingActorName", () => {
+  it("names a web person plainly", () => {
+    expect(waitingActorName(web())).toBe("Dana");
+  });
+  it("falls back to the email for an MCP person without a name", () => {
+    expect(waitingActorName(actor({ name: null }))).toBe("dana@x.io (agent)");
+  });
+});
+
+describe("createTask and createSubtask with notify false", () => {
+  const description = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "mention", attrs: { id: "u3", label: "Mo" } }],
+      },
+    ],
+  };
+
+  it("createTask with notify false sends no notification and skips the project member lookup", async () => {
+    h.selectQueue.push([{ userId: "u2", name: "Eli", email: "e@x.io" }]);
+    const res = await createTask(actor(), {
+      ...base,
+      assigneeIds: ["u2"],
+      description,
+      notify: false,
+    });
+    expect(res).toHaveProperty("taskId");
+    expect(h.createNotifications).not.toHaveBeenCalled();
+    expect(h.spaceRecipients).not.toHaveBeenCalled();
+    // The assignee is still recorded.
+    expect(h.txInserts.some((i) => i.table === taskAssignee)).toBe(true);
+  });
+
+  it("createTask with notify false still logs task_created and refreshes", async () => {
+    h.selectQueue.push([{ id: "l1" }], [{ id: "open1" }]);
+    await createTask(actor(), { ...base, listId: "l1", notify: false });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      expect.any(String),
+      "u1",
+      "task_created",
+      { title: "New task", source: "mcp" }
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalledWith(
+      "ws-1",
+      ["/ws-1/sp-1/list/l1"],
+      { taskId: expect.any(String) }
+    );
+  });
+
+  it("createTask without notify still notifies", async () => {
+    h.selectQueue.push([{ userId: "u2", name: "Eli", email: "e@x.io" }]);
+    await createTask(actor(), { ...base, assigneeIds: ["u2"] });
+    expect(h.createNotifications).toHaveBeenCalled();
+    expect(h.spaceRecipients).toHaveBeenCalled();
+  });
+
+  it("createSubtask with notify false sends nothing", async () => {
+    h.selectQueue.push(
+      [
+        {
+          id: "p1",
+          listId: null,
+          spaceId: "sp-1",
+          workspaceId: "ws-1",
+          parentTaskId: null,
+        },
+      ],
+      [{ userId: "u2", name: "Eli", email: "e@x.io" }]
+    );
+    const res = await createSubtask(actor(), {
+      parentTaskId: "p1",
+      title: "Sub",
+      assigneeIds: ["u2"],
+      description,
+      notify: false,
+    });
+    expect(res).toHaveProperty("taskId");
+    expect(h.createNotifications).not.toHaveBeenCalled();
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      expect.any(String),
+      "u1",
+      "subtask_created",
+      { title: "Sub", parentTaskId: "p1", source: "mcp" }
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalled();
   });
 });

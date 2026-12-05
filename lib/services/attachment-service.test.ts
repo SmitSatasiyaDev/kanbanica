@@ -347,6 +347,23 @@ describe("readAttachment", () => {
     expect(h.download).not.toHaveBeenCalled();
   });
 
+  it("says 'Attachment not found' for a file of a deleted comment, without detail", async () => {
+    // The comment was deleted but a failed file delete kept the row.
+    h.selectQueue.push([{ ...row, commentId: "c1", commentIsDeleted: true }]);
+    expect(await readAttachment(actor(), "a1")).toEqual({
+      error: "Attachment not found",
+    });
+    expect(h.download).not.toHaveBeenCalled();
+  });
+
+  it("still returns a file of a live comment", async () => {
+    h.selectQueue.push([{ ...row, commentId: "c1", commentIsDeleted: false }]);
+    h.download.mockResolvedValue({
+      arrayBuffer: async () => new Uint8Array([1]).buffer,
+    });
+    expect(await readAttachment(actor(), "a1")).toMatchObject({ ok: true });
+  });
+
   it("refuses a file over maxBytes before downloading it", async () => {
     h.selectQueue.push([{ ...row, fileSize: 6_000_000 }]);
     expect(

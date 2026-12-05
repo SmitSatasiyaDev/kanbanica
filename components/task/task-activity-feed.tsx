@@ -294,7 +294,9 @@ function CommentEditor({
   taskId,
 }: {
   placeholder?: string;
-  onSubmit: (content: unknown, files: File[]) => Promise<void>;
+  // Resolves false when the save failed (the caller already showed the error),
+  // so the editor keeps what the person typed.
+  onSubmit: (content: unknown, files: File[]) => Promise<boolean>;
   onCancel?: () => void;
   initialContent?: unknown;
   autoFocus?: boolean;
@@ -451,7 +453,10 @@ function CommentEditor({
       // null-prototype attrs objects into plain objects — React Flight (server
       // action transport) drops null-prototype object properties silently.
       const body = JSON.parse(JSON.stringify(editor.getJSON())) as unknown;
-      await onSubmit(body, pendingFiles);
+      const saved = await onSubmit(body, pendingFiles);
+      if (!saved) {
+        return;
+      }
       editor.commands.clearContent();
       setPendingFiles([]);
       setEditorEmpty(true);
@@ -884,15 +889,38 @@ function CommentItem({
   }
 
   async function handleReply(body: unknown, _files: File[]) {
-    await createComment(workspaceId, spaceId, listId, taskId, body, comment.id);
+    const res = await createComment(
+      workspaceId,
+      spaceId,
+      listId,
+      taskId,
+      body,
+      comment.id
+    );
+    if ("error" in res) {
+      toast.error(res.error);
+      return false;
+    }
     setReplying(false);
     onRefresh();
+    return true;
   }
 
   async function handleEdit(body: unknown, _files: File[]) {
-    await editComment(workspaceId, spaceId, listId, comment.id, body);
+    const res = await editComment(
+      workspaceId,
+      spaceId,
+      listId,
+      comment.id,
+      body
+    );
+    if ("error" in res) {
+      toast.error(res.error);
+      return false;
+    }
     setEditing(false);
     onRefresh();
+    return true;
   }
 
   async function handleResolve() {
@@ -1469,7 +1497,11 @@ export const TaskActivityFeed = function TaskActivityFeed({
 
   async function handleNewComment(body: unknown, files: File[]) {
     const res = await createComment(workspaceId, spaceId, listId, taskId, body);
-    if (files.length > 0 && "commentId" in res) {
+    if ("error" in res) {
+      toast.error(res.error);
+      return false;
+    }
+    if (files.length > 0) {
       await Promise.all(
         files.map((file) => {
           const fd = new FormData();
@@ -1483,6 +1515,7 @@ export const TaskActivityFeed = function TaskActivityFeed({
       );
     }
     void load();
+    return true;
   }
 
   const header = hideHeader ? null : (

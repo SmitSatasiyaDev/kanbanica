@@ -1,6 +1,6 @@
 # MCP Server (External Agent Access)
 
-Status: **built (Phases 0–5, 2026-10-27)** on branch `feat/mcp-server`. Tested end to end with the official MCP SDK client against a local instance. User guide: `docs/mcp-user-guide.md`. Revision 2 of this spec was checked line by line against the code at `3eca52d` (see §10 verification log). Differences found while building are noted in place. Named agents (0.10.0) are in section 13, and agent sessions (0.11.0) are in section 14.
+Status: **built (Phases 0–5, 2026-10-27)** on branch `feat/mcp-server`. Tested end to end with the official MCP SDK client against a local instance. User guide: `docs/mcp-user-guide.md`. Revision 2 of this spec was checked line by line against the code at `3eca52d` (see §10 verification log). Differences found while building are noted in place. Named agents (0.10.0) are in section 13, agent sessions (0.11.0) are in section 14, the card model tools (0.12.0) are in section 15, and the PM agent workflow tools (0.13.0) are in section 16.
 
 Kanbanica exposes a [Model Context Protocol](https://modelcontextprotocol.io) server so a user can work on their Kanbanica tasks from an outside tool — Claude Code, Cursor, or any other MCP client. From that tool the user (or their agent) can:
 
@@ -233,12 +233,12 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | Tool | Input | Returns | Needs |
 |------|-------|---------|-------|
 | `list_workspaces` | — | `[{ id, name }]`. ACTIVE memberships in ACTIVE workspaces, after the token restriction. | read |
-| `list_my_tasks` | `workspaceId?`, `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [{ id, number, title, type, status{ id, name, type }, priority, dueDate, project, list, workspace, url }], nextCursor }` (since Phase 5; was a bare array; `type` since 0.12.0) | read · view |
+| `list_my_tasks` | `workspaceId?`, `includeCompleted?` (false), `statusRoles?` (1-9 roles), `waitingOnMe?`, `limit?` (50, max 200), `cursor?` | `{ items: [{ id, number, title, type, status{ id, name, type, role }, priority, dueDate, project, list, workspace, url }], nextCursor }` (since Phase 5; was a bare array; `type` since 0.12.0; `status.role`, `statusRoles` and `waitingOnMe` since 0.13.0, §16.3). With `waitingOnMe`, each item also has `waiting` | read · view |
 | `search_tasks` | `workspaceId`, `query` (≥ 2 chars; also matches the external ref), `projectId?`, `includeArchived?` (false), `limit?` (25, max 100), `cursor?` | `{ items, nextCursor }`, same item shape plus `externalRef` | read · view |
-| `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, `type`, `externalRef`, description (Markdown), status (`{ id, name, type, role }`), priority, due dates, assignees, `agentAssignees` (§14), subtasks, tags, `links` and `externalLinks` (§15), 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url` | read · view |
+| `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, `type`, `externalRef`, description (Markdown), status (`{ id, name, type, role }`), priority, due dates, assignees, `agentAssignees` (§14), subtasks, tags, `links` and `externalLinks` (§15), 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url`. Every comment author (and reply author) also has `isMe`, `isOwner` and `sameOwner` (§16.1) | read · view |
 | `get_attachment` | `attachmentId` | images → MCP `image` content (base64). Other files → `resource` content (base64 blob) up to 5 MB, else an error with the file name and size. | read · view |
 | `list_task_statuses` | `taskId` | the task's list statuses, `[{ id, name, type, role }]`, ordered by `orderIndex` | read · view |
-| `set_task_status` | `taskId`, `statusId` | new status | write · **edit** |
+| `set_task_status` | `taskId`, `statusId` | new status. A move into a status with role `waiting_on_owner` sends the "Waiting on you" notification (§16.8) | write · **edit** |
 | `complete_task` | `taskId` | new status: the first status with role `done` by `orderIndex` of the task's list, else the first `CLOSED` status (so a Cancelled status that sits earlier on the board no longer wins). Every list has at least one `CLOSED` status (new lists are seeded with one, and `lib/services/status-service.ts` refuses to retype or delete the last one, under a lock on the list row). | write · **edit** |
 | `assign_task` | `taskId`, `userId?` (default me), `unassign?` | assignee list | write · edit |
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
@@ -256,8 +256,11 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `unlink_tasks` | same as `link_tasks` | `{ changed, links }` | write · same as `link_tasks` |
 | `add_external_link` | `taskId`, `url`, `kind?`, `title?`, `state?` | `{ created, link }` | write · **edit** |
 | `remove_external_link` | `taskId`, exactly one of `linkId`, `url` | `{ removed }` | write · **edit** |
+| `whoami` | — | `{ user: { id, name, email }, agent: { id, name } \| null, session: { id, name, label, parentAgentId } \| null, scope, workspaceId }` | read (any token) |
+| `update_comment` | `commentId`, `text` (Markdown, 1-50,000) | `{ commentId, changed, url }` | write · view · own comments only |
+| `edit_task_description` | `taskId`, exactly one of `append` (Markdown) or `section: { heading, content, mode? }` | `{ changed, outcome, url }` | write · **edit** |
 
-Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27. Release 0.11.0 adds the six agent session tools (§14), for 33 tools in all. Release 0.12.0 adds the last seven rows of the table above (`list_tasks`, `list_tags`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link`, `remove_external_link`, specified in §15), for **40 tools in all**.
+Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27. Release 0.11.0 adds the six agent session tools (§14), for 33 tools in all. Release 0.12.0 adds the last seven rows of the table above (`list_tasks`, `list_tags`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link`, `remove_external_link`, specified in §15), for 40 tools. Release 0.13.0 adds the last three rows (`whoami`, `update_comment`, `edit_task_description`, specified in §16), for **43 tools in all**.
 
 Notes:
 
@@ -270,13 +273,14 @@ Notes:
 - **`searchTasks`:** built from `globalSearch` (`app/actions/search.ts:120`). Today it has a hard-coded 25 cap, top-level tasks only, includes archived tasks, and filters by `filters.space`. The service adds `limit` and `includeArchived`.
 - **Task numbers:** `seqNumber` is allocated per workspace under a row lock (`lib/workspace-limits.ts:76`), so it is unique in practice, but there is no DB unique index. Add an index on `(workspace_id, seq_number)` in the Phase 1 migration (non-unique, safe), so `get_task` by number is not a scan. The UI shows numbers as `#123`, and responses use the same form.
 - **`url`:** `${env.APP_URL}/${workspaceId}/task/${taskId}`.
+- **Files of a deleted comment:** when a comment is deleted but one of its files could not be removed from storage, the attachment row is kept. `get_task` does not list that file, and `get_attachment` answers "Attachment not found" for it. The daily `trash.auto-purge` job retries the removal (`docs/trash.md`).
 - **Phase 2 candidates:** timer tools. (`create_task` and `update_task` shipped in Phase 5.)
 - **Never exposed:** bulk operations, the Trash and settings. Delete and archive tools exist only where they enforce exactly the matching web action's permission and safeguards (today: `delete_status`, section 12). Members are read-only through `list_members`.
-- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6). `set_task_tags` with `createMissing: true` also counts against `mcp:create`.
+- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6). `set_task_tags` with `createMissing: true` also counts against `mcp:create` and `mcp:create-hour`.
 
 ### 5.2 Tool descriptions and annotations
 
-Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `assign_agent`, `start_work`, `stop_work`, `end_session`, `update_task`, `update_status`, `mark_notifications_read`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
+Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `assign_agent`, `start_work`, `stop_work`, `end_session`, `update_task`, `update_status`, `mark_notifications_read`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link`, `remove_external_link` and `update_comment` `idempotentHint: true`. `edit_task_description` is a write tool with `destructiveHint: false` and **no** `idempotentHint`: a second append adds the text again. `whoami` is a read tool (`readOnlyHint`). A write tool called with a `read` token returns `isError` "This token is read-only."
 
 ### 5.3 Text format (Markdown ↔ Tiptap)
 
@@ -469,15 +473,15 @@ Each phase ships on its own and is additive. Every phase ends with `pnpm test`, 
 | `list_projects` | `workspaceId?`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, workspaceId, isPrivate, isArchived }], nextCursor }`, i.e. the projects the actor can see (`getAccessibleSpaceIds`; archived via `archivedOnly`) | read · view |
 | `list_lists` | `projectId`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, projectId, isArchived }], nextCursor }` | read · view |
 | `list_members` | `workspaceId`, `query?` (name/email contains), `cursor?`, `limit?` | `{ items: [{ userId, name, email, role }], nextCursor }`: ACTIVE members, same data the web members list shows | read · member of the workspace |
-| `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `type?`, `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14). `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the task card (`id`, `number`, `numberLabel`, `title`, `type`, `externalRef`, `archived`, `status`, `priority`, `startDate`, `dueDate`, `project`, `list`, `workspace`, `url`) plus `created` | write · edit on the list's project |
-| `create_subtask` | `parentTaskId`, `title`, `description?`, `statusId?`, `type?`, `priority?`, `startDate?`, `dueDate?`, `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14). `statusId`, `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the new subtask, same shape as `create_task` | write · edit |
+| `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `type?`, `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14), `notify?` (default true, §16.4). `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the task card (`id`, `number`, `numberLabel`, `title`, `type`, `externalRef`, `archived`, `status`, `priority`, `startDate`, `dueDate`, `project`, `list`, `workspace`, `url`) plus `created` | write · edit on the list's project |
+| `create_subtask` | `parentTaskId`, `title`, `description?`, `statusId?`, `type?`, `priority?`, `startDate?`, `dueDate?`, `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14), `notify?` (default true, §16.4). `statusId`, `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the new subtask, same shape as `create_task` | write · edit |
 | `update_task` | `taskId` + any of `title`, `description` (Markdown, replaces the whole description), `type`, `priority`, `startDate`, `dueDate` (`null` clears), `externalRef` (`null` clears) | the updated task card | write · edit |
 | `list_notifications` | `unreadOnly?` (true), `workspaceId?`, `cursor?`, `limit?` | `{ items: [{ id, type, title, body, isRead, createdAt, workspaceId, task: { id, number, url } \| null }], nextCursor }` for the actor only, honouring the token's workspace restriction and the guest rule | read |
 | `mark_notifications_read` | `ids?` or `all: true` (+ `workspaceId?`) | `{ marked }`, only the actor's own notifications | write |
 | `get_current_sprint` | `projectId`, `cursor?`, `limit?` | `{ sprint: { id, name, goal, startDate, endDate, status } \| null, tasks: { items, nextCursor } }`. "Current" = the project's `ACTIVE` sprint; if none, `sprint: null` and the next `PLANNED` sprint by `startDate` in `upcoming` | read · view |
 
 Rules:
-- `create_task` / `create_subtask` reuse the web `createTask` / `createSubtask` core through new services (`task-service.createTask`, `createSubtask`). That includes **`requireTaskCapacity` as the first statement of the inserting transaction**, assignee validation, the `task_created` fan-out (opt-in trigger), `task_assigned` for assignees and `mention_description` for mentions. The web actions become thin wrappers like in Phase 2.
+- `create_task` / `create_subtask` reuse the web `createTask` / `createSubtask` core through new services (`task-service.createTask`, `createSubtask`). That includes **`requireTaskCapacity` as the first statement of the inserting transaction**, assignee validation, the `task_created` fan-out (opt-in trigger), `task_assigned` for assignees and `mention_description` for mentions. Since 0.13.0, `notify: false` skips all three notices (§16.4). The web actions become thin wrappers like in Phase 2.
 - Status and assignees are not part of `update_task`; `set_task_status` and `assign_task` do that.
 - Dates are calendar days (`docs/due-dates.md`): validate `YYYY-MM-DD` with the existing helpers, never `new Date("YYYY-MM-DD")`.
 - `update_task.description` replaces the description. Saving a description deletes inline attachments it no longer references (`updateTask` sweep). So the Markdown converter must turn `![alt](attachment:<id>)` back into a `noteImage` node and `[name](attachment:<id>)` into a `noteFile` node, for ids that are inline attachments **of the same task**. Unknown ids are dropped to plain text. An agent that reads a description with `get_task` and writes it back unchanged must keep every image. Descriptions also allow `taskList`/`taskItem` (`- [ ]` / `- [x]`). Comments still don't.
@@ -502,15 +506,18 @@ The Phase 3 limiter was in memory: per process, reset on restart, and per token 
 
 - New table `rate_limit_counter (key text, window_start timestamptz, count int, primary key (key, window_start))`. `lib/rate-limit-db.ts` does a fixed-window `INSERT … ON CONFLICT DO UPDATE SET count = count + 1 RETURNING count` (one round trip, correct across processes and restarts).
 - Rows older than 1 hour are deleted by the existing worker (`lib/worker/`, a small periodic job) and opportunistically.
-- Limits per minute:
+- Limits per minute, and one per hour:
 
   | Key | Limit | Applies to |
   |---|---|---|
-  | `mcp:token:<id>` | 120 | every request (HTTP 429 + `Retry-After`) |
-  | `mcp:user:<id>` | 300 | every request, across all of a user's tokens (429) |
-  | `mcp:write:<userId>` | 60 | every write tool (`isError` "Rate limit reached, try again in N seconds") |
-  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` when `createMissing` is true |
-  | `task-attachment:<userId>` | 60 | per uploaded file, MCP uploads only (the web upload route keeps its in-memory limiter) |
+  | `mcp:token:<id>` | 120 a minute | every request (HTTP 429 + `Retry-After`) |
+  | `mcp:user:<id>` | 300 a minute | every request, across all of a user's tokens (429) |
+  | `mcp:write:<userId>` | 60 a minute | every write tool (`isError` "Rate limit reached, try again in N seconds") |
+  | `mcp:create:<userId>` | 30 a minute | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` when `createMissing` is true |
+  | `mcp:create-hour:<userId>` | 300 an hour | the same tools as `mcp:create`, on top of it (0.13.0, `CREATE_LIMIT_PER_HOUR` in `lib/mcp/server.ts`) |
+  | `task-attachment:<userId>` | 60 a minute | per uploaded file, MCP uploads only (the web upload route keeps its in-memory limiter) |
+
+- **A refused call still counts.** Every bucket of a call is incremented even when another bucket refuses it, and so is a call that is refused. A client that retries a create right after a per-minute refusal spends hourly budget without creating anything: back off for the number of seconds the error names. The hourly cap covers the five create tools and `set_task_tags` with `createMissing` together, so a plan import of 100 cards with 4 subtasks each (500 creates) cannot finish inside one hour; batch it and expect the refusal "Rate limit reached, try again in N seconds" with N up to 3600.
 
 - If the database limiter errors, fail **open** for reads and **closed** for writes, and log it.
 - The web's existing in-memory limits are unchanged.
@@ -600,7 +607,7 @@ Seven tools (`reorder_statuses` was added in 0.10.0). The logic lives in `lib/se
 - Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
 - The last `OPEN` status may be deleted, as on the web: `createTask` falls back to the list's first status.
 
-**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) as well as `mcp:write` (60 a minute). `update_status`, `reorder_statuses` and `delete_status` count against `mcp:write` only.
+**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) and `mcp:create-hour` (300 an hour, §11.4) as well as `mcp:write` (60 a minute). `update_status`, `reorder_statuses` and `delete_status` count against `mcp:write` only.
 
 **Side effects.** No activity log entries and no notifications, like the web actions. Every mutation calls `refreshWorkspace`, so open browser tabs update live.
 
@@ -615,13 +622,13 @@ The product side of agents is in `docs/agents.md`. This section covers what the 
 - **Token path.** `resolveApiToken` (`lib/api-token.ts`) left-joins `agent` for a token with `agent_id`. It returns `null` when the agent row is gone. It then reads the agent's grants from `agent_space_grant` in one query and returns an `Actor` with `userId` set to the owner and `agent: { id, name, image, workspaceId, grants }`. The scope and workspace come from the agent row on every request. A personal token makes no extra query and gets no `agent` key.
 - **Actor helpers.** `ActorAgent` and `actorAgentId`, `actorDisplayName` (`"<name> (agent)"`) and `withActorSource` live in `lib/services/actor.ts`. `withActorSource` adds `agentId` to activity meta for agent actors, and `writeActivityLog` moves it into `activity_log.agent_id`.
 - **Access wrappers.** Services check access through `lib/services/actor-access.ts` (`actorCanAccessSpace`, `actorCheckSpaceAccess`, `actorAccessibleSpaceIds` and the rest). Each wrapper calls the owner's `lib/permissions` function once and caps the answer by the agent's grant. A project without a grant is treated as missing, with no query. `resolveTaskContext` and `getListLocation` return `null` for such projects, so `create_task` on a list in one answers like a missing list. `getListLocation` now checks `actorCanAccessSpace` for every actor, so a list in a project the owner can't reach also answers "List not found". A Forbidden from `createTask` reaches the model as "You need Edit permission on this project to create tasks." `actorAccessibleSpaceIds` keeps only the owner's project ids that the agent holds a grant on. The project, list, sprint, search and my-tasks services use it.
-- **Refusals.** `create_project` returns `"Agents can't create projects."` (`AGENT_PROJECT_ERROR`, in `SAFE_ERRORS`), before any query. `list_notifications` and `mark_notifications_read` return `"Agents have no inbox."` (`AGENT_NO_INBOX_ERROR`), before the service call. The three refusals are set as `agentRefusal` on the tool definition in `lib/mcp/server.ts`. `define` returns them for an agent actor before `writeBlocked`, so a refused call consumes no `mcp:write` or `mcp:create` budget. The read-only check still comes first, and the service-level refusals remain.
+- **Refusals.** `create_project` returns `"Agents can't create projects."` (`AGENT_PROJECT_ERROR`, in `SAFE_ERRORS`), before any query. `list_notifications` and `mark_notifications_read` return `"Agents have no inbox."` (`AGENT_NO_INBOX_ERROR`), before the service call. The three refusals are set as `agentRefusal` on the tool definition in `lib/mcp/server.ts`. `define` returns them for an agent actor before `writeBlocked`, so a refused call consumes none of the `mcp:write`, `mcp:create` and `mcp:create-hour` budgets. The read-only check still comes first, and the service-level refusals remain.
 - **Notifications.** An agent's notification keeps the owner in `actor_id` and the agent in `actor_agent_id`. The owner is dropped from the recipients of the owner's own agent's actions, except for direct address: `createNotifications` keeps the owner as a recipient when `actorAgentId` is set and the trigger is `task_assigned`, `mention_comment` or `mention_description`. `assignTask`, `createTask` and `createSubtask` therefore no longer skip the owner when the actor is an agent. Watcher and broadcast triggers stay filtered.
 - **Read-only.** A read-scope agent is refused on every mutation, the same as a read-scope person. The check reads the agent's scope from its row.
 - **Defaults that name the owner.** `assign_task` without `userId` assigns the owner. `list_members` is not capped by grants and returns every active workspace member.
 - **Author output.** `get_task` marks each comment author as a person or an agent. An agent comment has `author: { type: "agent", id: <agentId>, name, onBehalfOf: { id: <ownerUserId>, name } }`. A person has `{ type: "human", id, name }`. A deleted agent's name is `"Deleted agent"`. Replies use the same shape. Since 0.11.0 an agent author also carries `via` (the named agent a session ran under, or `null`) and `session` (`true` for a connection session).
 - **Log line.** Each call logs `[mcp] tool=<name> token=<tokenId|-> agent=<agentId|-> session=<sessionId|-> user=<ownerUserId> ms=<n> result=<ok|error>`.
-- **Rate limits.** An agent token has its own `mcp:token:<tokenId>` bucket and shares the owner's `mcp:user:<userId>`, `mcp:write:<userId>` and `mcp:create:<userId>` buckets.
+- **Rate limits.** An agent token has its own `mcp:token:<tokenId>` bucket and shares the owner's `mcp:user:<userId>`, `mcp:write:<userId>`, `mcp:create:<userId>` and `mcp:create-hour:<userId>` buckets.
 
 ---
 
@@ -663,7 +670,7 @@ The product side is in `docs/agents.md`. This section covers the MCP route and t
 
 ### 14.3 Tools
 
-Six tools, which made 33 in all in 0.11.0 (40 since 0.12.0, §15; counted from `define(...)` in `lib/mcp/server.ts`).
+Six tools, which made 33 in all in 0.11.0 (40 since 0.12.0, §15, and 43 since 0.13.0, §16; counted from `define(...)` in `lib/mcp/server.ts`).
 
 - `start_session({ name?, label? })`. Names the connection's session. `name` is 1 to 60 characters and `label` up to 200. Both are cleaned: whitespace collapses, and control characters, text-direction marks and zero-width characters are removed. The name and label are shown on every task this session is on, to everyone who can see that task, so write nothing in them that should stay private to one project or workspace. Before the session has written anything it is renamed in place. After that, the session ends and a new one starts on the same connection, so past history keeps the old name. Two parallel calls on one connection converge on one new session (the loser gets the winner's, `renamed: false`). Returns `{ sessionId, name, label, renamed }`. Without a session it returns the "no agent session" error below.
 - `end_session()`. Ends the session now. It stops showing as working, and its assignments stay. Returns `{ ended }`. The next call starts a new session.
@@ -820,6 +827,140 @@ A status may carry a role, which says what it means apart from its name: `backlo
 
 ### 15.6 Gates and limits
 
-The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). Only `set_task_tags` with `createMissing: true` also counts against `mcp:create` (30 a minute), because it can create tags for the whole workspace; without `createMissing` it counts against `mcp:write` only, like the other four write tools, which create at most a link or an external link on an existing task. `list_tasks` with `agentAssigneeId: "me"` is refused with the attach text when the session could not be attached. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
+The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). Only `set_task_tags` with `createMissing: true` also counts against `mcp:create` (30 a minute) and, since 0.13.0, `mcp:create-hour` (300 an hour), because it can create tags for the whole workspace; without `createMissing` it counts against `mcp:write` only, like the other four write tools, which create at most a link or an external link on an existing task. `list_tasks` with `agentAssigneeId: "me"` is refused with the attach text when the session could not be attached. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
 
 Tool flags: `list_tasks` and `list_tags` are read tools (`readOnlyHint`). `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` are write tools with `destructiveHint: false` and `idempotentHint: true`.
+
+---
+
+## 16. PM agent workflow tools (0.13.0)
+
+Three new tools (43 in all) and changes to five existing ones: new parameters on `list_my_tasks`, `create_task` and `create_subtask`, new output fields on `get_task`, and a new sentence in the `update_task` description. The logic is in `lib/services/` (`comment-service.ts` for `editComment`, `task-description-service.ts` for `updateTaskDescription`, `waiting-queue.ts` for the waiting queue, `task-service.ts` for `notify` and `statusRoles`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §16.6. The release adds no migration: the waiting queue is derived from `activity_log` and `task_assignee`, and `waiting_on_you` is a text trigger.
+
+| Tool | Annotations | Params | Result |
+|---|---|---|---|
+| `whoami` (new) | read, `needsSession` | none | `{ user: { id, name, email }, agent: { id, name } \| null, session: { id, name, label, parentAgentId } \| null, scope: "read" \| "write", workspaceId: string \| null }` |
+| `update_comment` (new) | write, idempotent | `commentId`, `text` (Markdown, 1 to 50,000 characters) | `{ commentId, changed, url }` |
+| `edit_task_description` (new) | write, **not** idempotent | `taskId`, and exactly one of `append` (Markdown, 1 to 100,000 characters) or `section: { heading (1 to 200), content (up to 100,000), mode? ("replace" default, or "append") }` | `{ changed, outcome: "appended" \| "replaced" \| "created" \| "unchanged", url }` |
+| `get_task` (changed) | read | unchanged | `comments[].author` and `replies[].author` gain `isMe`, `isOwner`, `sameOwner` (booleans) |
+| `list_my_tasks` (changed) | read | adds `statusRoles` (1 to 9 roles) and `waitingOnMe` | items gain `status.role`. With `waitingOnMe`, each item gains `waiting: { since, assignedToMe, movedBy: { type: "human" \| "agent", id, name } \| null }` |
+| `create_task` (changed) | write, creates | adds `notify` (boolean, default true) | unchanged |
+| `create_subtask` (changed) | write, creates | adds `notify` (boolean, default true) | unchanged |
+| `update_task` (changed) | write, idempotent | unchanged | unchanged. Its description points to `edit_task_description` |
+
+The tool count is 43: the 40 of 0.12.0 plus three.
+
+### 16.1 `whoami` and comment markers
+
+`whoami` takes no arguments and answers from the connection's own `Actor`:
+
+```json
+{
+  "user": { "id": "…", "name": "…", "email": "…" },
+  "agent": { "id": "…", "name": "…" },
+  "session": { "id": "…", "name": "…", "label": null, "parentAgentId": null },
+  "scope": "write",
+  "workspaceId": null
+}
+```
+
+- `user` is the person the token belongs to, or acts for when the token is an agent's (the agent's owner). `agent` is the named agent of an agent token, else `null`. `session` is this connection's agent session (§14), else `null`. `scope` is `read` or `write`. `workspaceId` is the token's workspace restriction, else `null`.
+- It is a read tool: a read-only token may call it, and it adds nothing to the write or create budgets (the per-request limits of §3 still apply). It is marked `needsSession`, so a connection whose session could not be attached gets "Could not attach this connection's agent session. Try again." instead of `session: null`, which would read as "this connection has no session".
+- `get_task` marks every comment author, and every reply author, with three booleans computed for the caller by `commentMarkers` (`lib/author.ts`): `isMe` (written by this same identity: the session, else the named agent, else the person on a token without one), `isOwner` (written by `user`, the person, by hand; an agent or session never sees `isOwner` on its own comments), and `sameOwner` (written by another agent or session acting for the same person). At most one of the three is true. Nothing new is stored.
+
+  | Viewer | `isMe` | `isOwner` | `sameOwner` |
+  |---|---|---|---|
+  | An agent identity (a session, or a named agent's token) | the comment carries the viewer's agent id | the person wrote it by hand | another agent id, same person |
+  | A personal token without a session | the person wrote it by hand (on the web, or through this token) | always false | any of the person's agents wrote it |
+
+- A session that ran `start_session` after it wrote, or a new connection, is a new identity. Its earlier comments read `sameOwner`, and `author.via` and `author.session` still describe them.
+
+### 16.2 `update_comment`
+
+`update_comment({ commentId, text })` replaces the text of one of the caller's own comments.
+
+- `text` is Markdown as in `add_comment` (1 to 50,000 characters after trimming). The tool converts it in `comment` mode, with `<@userId>` mentions resolved against the comment's own task (`resolveTaskMentionTargets`), then calls `editComment(actor, commentId, doc, { keepImages: true })`.
+- **Own comments only** for an MCP actor: `commentMarkers(...).isMe` must be true. A session can't edit its owner's human comment or a sibling session's. A personal token without a session acts as the person, so it can edit the person's own comments, including ones written on the web. The web rule is unchanged: a person edits every comment whose author column is theirs, including comments their own agents wrote (`docs/permission-model.md`).
+- `keepImages`: the old body's top-level image and file nodes are appended after the new text, so editing the text never deletes a screenshot `add_comment` attached. The service returns a body that is not a document unchanged and would then delete those images as orphans, so the tool checks first that the converted body is a document with content, and refuses anything else with "The comment text could not be converted." before calling the service.
+- A body equal to the old one writes nothing and returns `changed: false` (no `editedAt` change). Only mentions that were not in the old body are notified (`mention_comment`), for web edits as well. No activity row is written, and the old text is not kept: the "edited" mark on the comment is the only trace of an edit.
+- The shared service is `editComment` in `lib/services/comment-service.ts`; the web action of the same name is a wrapper around it. Since 0.13.0 the web refuses to edit a deleted comment ("Comment not found"), where it used to edit the tombstone.
+- A comment that doesn't exist, was deleted or sits in a project the caller can't open reads "Comment not found". Result: `{ commentId, changed, url }`.
+
+### 16.3 `list_my_tasks`: `statusRoles` and `waitingOnMe`
+
+- Items gain `status.role`.
+- `statusRoles` (1 to 9 of the nine roles) keeps tasks whose status has one of those roles. When given, the default "open tasks only" filter is dropped and the roles decide (so `done` lists finished tasks).
+- `waitingOnMe: true` returns the waiting queue instead (`listWaitingOnMe`): open tasks in a status with role `waiting_on_owner` that are assigned to the user, or that an agent acting for the user moved there (the latest `status_changed` row into the current status has the user as `user_id` and an agent id, or `source: "mcp"`). Oldest wait first. `includeCompleted` is ignored. "Me" is `actor.userId`, so an agent sees what waits on its owner. `workspaceId`, `limit` (50, max 200) and `cursor` work as in the normal list; its cursor kind is `waiting`.
+- Each waiting item adds `waiting: { since, assignedToMe, movedBy: { type: "human" | "agent", id, name } | null }`. `since` is the time of that move, else the task's last update. A personal token without a session counts as the person's agent, so its move reads `movedBy.type: "human"`. A card created directly into a waiting status, or moved between lists, has no move row: it is in the queue only of its human assignees.
+- `waitingOnMe` together with `statusRoles` returns "Use waitingOnMe or statusRoles, not both."
+- The queue rules are in §16.7.
+
+### 16.4 `notify` on `create_task` and `create_subtask`
+
+`notify` (boolean, default `true`). `false` creates quietly: no `task_created` fan-out to project members, no `task_assigned` to the assignees, no `mention_description` for people mentioned in the description. The activity row, the live board update and self-assignment still happen, and assignees still see the task in My Tasks. With `false` the project-member lookup is skipped. The web actions never pass it.
+
+Silencing assignee and mention notices is deliberate: `task_created` is an opt-in trigger that `create_subtask` never sends, so a flag that skipped only that notice would have changed almost nothing. The cost is that a person assigned by a quiet create gets no push or email. They can't replay the missed notice, and the task still shows in their My Tasks. Re-enabling assignee notices later is one condition in `createTask` and `createSubtask`.
+
+### 16.5 `edit_task_description`
+
+`edit_task_description({ taskId, append? , section? })` changes part of a description. Exactly one of `append` or `section` is required ("Pass exactly one of append or section."). The tool converts the Markdown in `description` mode (mentions through `resolveProjectUsers`, attachments through `listDescriptionAttachments`, so `![alt](attachment:<id>)` links resolve only to this task's own inline files and any other id stays plain text; the converted document is then checked against the description allowlist by `validateTiptapDoc`), and passes the document's blocks to `updateTaskDescription`.
+
+- `append` (1 to 100,000 characters): added at the end. A description that is one empty paragraph is replaced instead.
+- `section: { heading, content, mode? }`: `heading` (1 to 200 characters) matches the first top-level heading with that text, at any level, case-insensitively, ignoring leading `#`. The section runs to the next heading of the same or a higher level; a deeper heading stays inside it. `mode` `replace` (default) swaps the blocks and keeps the heading; `append` adds to the end of the section. A leading heading in `content` with the same text is dropped, so repeating the heading does not duplicate it.
+- **Missing section:** added at the end under a new level-2 heading, spelled as the caller wrote it. A description that is one empty paragraph has that paragraph replaced instead. With empty `content`, or content that only repeats the heading, nothing is added and the call is a no-op (`changed: false`, `outcome: "unchanged"`).
+- **Empty `content` with `mode: "replace"`** clears the section and keeps its heading.
+- Images and files linked only from a replaced part are deleted (after the commit, storage first); appends delete nothing.
+- The service reads the task row `FOR UPDATE` (trashed tasks excluded) and merges inside one transaction, so two `edit_task_description` calls at the same moment are applied one after the other. Two appends both keep their text. If both replace the same section, the later one wins. The transaction also saves the previous description as the task's description snapshot, as `update_task` does. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor. The lock protects partial edits from each other only.
+- The stored description may be an object (MCP) or a JSON string (the web editor). The service reads both and always writes an object. A stored value that is not a document reads "This description can't be edited in parts. Replace it with update_task."
+- Needs Edit on the project. After a real change the service writes the activity row `description_updated`, sends `mention_description` to newly added mentions, and refreshes the workspace. The activity feed reads "added to the description" for `append`, `updated the "<heading>" section of the description` for a replaced or extended section, and `added a "<heading>" section to the description` for a created one. The agent's id is stamped on the row.
+- A merge that equals the stored document writes nothing and returns `changed: false`; that check runs before the size cap. The merged document may serialize to at most 1,000,000 characters.
+- Result: `{ changed, outcome: "appended" | "replaced" | "created" | "unchanged", url }`. `changed: false` means nothing was written, and the tool then always reports `outcome: "unchanged"`: a replace with identical text, an append that adds nothing, or a missing section with nothing to add. (The service names the outcome it would have had; the tool maps it so a no-op never reads as a change.) Not idempotent (no `idempotentHint`): a second append adds the text again.
+
+### 16.6 Gates, limits and fixed errors
+
+All three tools go through `define()`. `whoami` is read-only. `update_comment` and `edit_task_description` are refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached, then counted against `mcp:write` (60 a minute) only. None of the three counts against `mcp:create` or `mcp:create-hour`. `edit_task_description` names a `taskId`, so it keeps an agent's working-now claim alive.
+
+Every tool that counts against `mcp:create` (the five create tools `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` with `createMissing: true`) now also consumes `mcp:create-hour:<userId>` (300 an hour, §11.4). Rejected calls count, and the cap covers all of those calls together.
+
+| Text | When |
+|---|---|
+| "Pass exactly one of append or section." | `edit_task_description` with neither or both. |
+| "Use waitingOnMe or statusRoles, not both." | `list_my_tasks` with both. |
+| "Comment not found" | `update_comment` for a missing or deleted comment, or one in a project the caller can't open. |
+| "You can only edit your own comments: those with author.isMe true in get_task." | `update_comment` on a comment written by another identity (the service's text is "You can only edit your own comments"). |
+| "The comment text could not be converted." | `update_comment` whose Markdown does not become a comment document with content. |
+| "The description would be over 1,000,000 characters. Shorten it, or replace it with update_task." | `edit_task_description` whose result is too large. |
+| "This description can't be edited in parts. Replace it with update_task." | `edit_task_description` on a stored description that is not a readable document. |
+| "The section heading must have 1 to 200 characters of text." | `edit_task_description` with a heading that is empty after normalization or over 200 characters. |
+
+All of them are in `SAFE_ERRORS` (or fixed in `lib/mcp/server.ts`), as is "Invalid cursor" for a bad `waiting` cursor.
+
+### 16.7 The waiting queue
+
+The queue of a person holds the tasks that wait on them. It is derived on every read (`lib/services/waiting-queue.ts`); no column stores it, and 0.13.0 has no migration. A task is in the queue of person P when all of these hold:
+
+- It is not in the Trash, not archived, and its list is not archived.
+- Its project is one the caller can open (`actorAccessibleSpaceIds`, so a named agent only sees projects it holds a grant on).
+- Its status has the role `waiting_on_owner`.
+- P is a human assignee of the task, **or** the latest `status_changed` row of the task whose `to` is the task's current status was written by P through an agent. That means the row has an agent id, or its `source` is `mcp`. A personal token without a session counts as P's agent.
+
+How it behaves:
+
+- A person's own move on the web does not put the task in their own queue. Someone who parks a card in "Waiting on You" usually means someone else, and the assignees still see it. The latest move decides: if P's agent moves a card in, P moves it out by hand and back in by hand, P's agent no longer holds it.
+- `waiting.since` is the time of that move. With no move row it is the task's last update, so a later edit, assignment or restore from the Trash makes the wait look shorter, and the `(since, id)` cursor can skip or repeat a row between two pages.
+- Order: oldest wait first, then task id. Scope: every workspace the caller may use, like My Tasks; `workspaceId` narrows it.
+- `setTaskStatus` (MCP `set_task_status`, and the web status change) and the web `bulkUpdateStatus` log `status_changed` with `to`. A list move (`moveTask`, `bulkMoveTasks`) writes only `task_moved`, which ends the agent-moved queue entry: the card leaves the owner's queue unless they are assigned, and then it shows with no `movedBy` and `since` set to the last update.
+- A card an agent creates straight into a waiting status (`create_task` with a `statusId`), a duplicate, an import, and a status that gets the role later have no move row and send no notice. They are in the queue only for their human assignees. To queue a card for the owner, the agent moves it with `set_task_status`.
+
+The same read model feeds `list_my_tasks` with `waitingOnMe`, the "Waiting on you" group at the top of My Tasks, and the sidebar count on My Tasks. The count comes from `GET /api/me/waiting-on-me`, which answers `{ count }` for the signed-in person across all their workspaces, or `401 { "error": "Unauthorized" }` without a session. The sidebar refreshes it every 30 seconds and on live updates. The My Tasks page refreshes quietly on live updates for the open workspace; other workspaces update on the next visit.
+
+### 16.8 The "Waiting on you" notification
+
+- **Trigger.** `waiting_on_you`, labeled "Waiting on you" in the notification settings and as an Inbox filter. In-app, push and email default on, sound off. It is not an opt-in trigger. People's saved preferences and muted tasks still apply.
+- **When.** A task's status really changes into a status with role `waiting_on_owner`. Setting the same status again sends nothing. The callers are `setTaskStatus` (MCP `set_task_status` and the web status change) and the web `bulkUpdateStatus`. `moveTask` and `bulkMoveTasks` don't send it: a move between lists is not a request.
+- **Who.**
+  - `setTaskStatus`: the task's human assignees, plus the actor's own user when the actor is not the web. An agent that moves a task into a waiting status therefore tells its owner.
+  - `bulkUpdateStatus`: each changed task's human assignees, grouped per recipient, so a person with several tasks gets one notification.
+- **Self-filter exception.** `createNotifications` normally drops the actor from the recipients. `includeActorUser: true` keeps the actor's own user. Only `setTaskStatus` passes it, and only for a non-web actor. Mute and preference checks still apply.
+- **No double notice.** People who get `waiting_on_you` for a move are left out of that move's `task_status_changed` (or `task_completed`) notification, so a watcher who is also an assignee gets one notice.
+- **Titles.** `<name> is waiting on you: "<task title>"`. The name follows the other notification titles: a person's own name for a web move, `<agent> (agent)` for a named agent, `<session> (agent for <owner>)` for a session. A personal token without a session reads `<person> (agent)`, so it does not look like the person asked in person. A bulk move of several tasks reads `<name> is waiting on you for N tasks`, with the first five task titles joined by ", " (and "…" after five) as the body.

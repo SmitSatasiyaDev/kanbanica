@@ -25,6 +25,9 @@ export type CommentContext = TaskContext & {
   authorId: string;
   parentCommentId: string | null;
   isDeleted: boolean;
+  // Set when an agent wrote the comment; `authorId` is then its owner.
+  agentId: string | null;
+  body: unknown;
 };
 
 // SQL for "the space this task lives in": the list's space when it has a list,
@@ -137,6 +140,8 @@ export async function resolveCommentContext(
       authorId: comment.authorId,
       parentCommentId: comment.parentCommentId,
       isDeleted: comment.isDeleted,
+      agentId: comment.agentId,
+      body: comment.body,
     })
     .from(comment)
     .where(eq(comment.id, commentId))
@@ -155,6 +160,8 @@ export async function resolveCommentContext(
     authorId: row.authorId,
     parentCommentId: row.parentCommentId,
     isDeleted: row.isDeleted,
+    agentId: row.agentId,
+    body: row.body,
   };
 }
 

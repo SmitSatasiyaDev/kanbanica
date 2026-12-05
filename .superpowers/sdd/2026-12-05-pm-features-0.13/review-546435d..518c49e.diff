@@ -1,0 +1,366 @@
+# Review package: 546435d..518c49e
+
+## Commits
+518c49e fix(my-tasks): settle both fetches, cache date formatter, focus ring on group header
+
+## Files changed
+ .../2026-12-05-pm-features-0.13/task-7-report.md   | 14 ++++++
+ components/my-tasks/my-tasks-view.tsx              | 29 ++++++-----
+ components/workspace/workspace-shell.tsx           |  1 -
+ lib/my-tasks-waiting.test.ts                       | 58 +++++++++++++++++++++-
+ lib/my-tasks-waiting.ts                            | 32 ++++++++++++
+ 5 files changed, 119 insertions(+), 15 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.13/task-7-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.13/task-7-report.md
+index e8d7dd9..689dfd6 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.13/task-7-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.13/task-7-report.md
+@@ -38,10 +38,24 @@ Seed: owner "Maya Torres", teammate "Jonas Weber", one project, a `waiting_on_ow
+ 
+ ## Concerns
+ 
+ - Pre-existing, not changed: the group header button in `my-tasks-view.tsx` has no `:focus-visible` style of its own.
+ - The sub-line uses the middle dot join as the brief specifies verbatim.
+ - F5 (Task 3 narrowing the queue in SQL) keeps the same `WaitingTask` shape, so nothing here depends on it.
+ 
+ ## Cleanup
+ 
+ Preview stack, its postgres, its volumes and the per-task `kanbanica-13t7-node-modules` volume are removed. No remote host used. No background tasks remain.
++
++## Fix round 1
++
++Review minors, all fixed on top of `546435d`:
++
++1. **Fetch no longer drops a half.** `Promise.all` became `Promise.allSettled`. New pure helper `tasksFromSettled(result)` in `lib/my-tasks-waiting.ts` returns the tasks of a fulfilled result, or `null` for a rejected call or an `{ error }` answer; the view then keeps the previous data for that half. No unhandled rejection on the realtime path.
++2. **One date formatter per time zone.** New `formatWaitingDate(iso, timeZone)` in `lib/my-tasks-waiting.ts` caches `Intl.DateTimeFormat` in a module-level Map; `WaitingSubLine` uses it instead of building one per row per render.
++3. **Group header focus ring.** The group header button has `rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100`.
++4. **Sidebar link `title` removed.** The badge keeps its `title`; the sr-only span still gives the name.
++5. **Dropped the redundant `groups.length === 0`** from the "Clear search" condition (it sits inside the empty-groups branch).
++
++Tests (written first, 5 failed for the missing exports, then passed): `lib/my-tasks-waiting.test.ts` now has 12 tests, adding three for `tasksFromSettled` (fulfilled, error result, rejected) and two for `formatWaitingDate` (zone conversion, one formatter reused per zone). `pnpm typecheck` clean, `pnpm lint:tokens` clean, biome clean on the two lib files with the same findings as before in the view, full `pnpm test` 203 files and 3759 tests passed.
++
++Re-rendered at 1440 dark on a fresh preview stack (torn down afterward): Tab from the Group By button lands on the "Waiting on you" header and shows a 2 px ring (`rgb(240, 242, 245)` with a 1 px offset gap), no outline. The sidebar link name reads "My Tasks 5 waiting on you", the link has no `title`, and the badge `title` is "5 waiting on you".
+diff --git a/components/my-tasks/my-tasks-view.tsx b/components/my-tasks/my-tasks-view.tsx
+index 0ca2060..12d8c56 100644
+--- a/components/my-tasks/my-tasks-view.tsx
++++ b/components/my-tasks/my-tasks-view.tsx
+@@ -32,21 +32,26 @@ import {
+   PopoverTrigger,
+ } from "@/components/ui/popover";
+ import { SearchInput } from "@/components/ui/search-input";
+ import {
+   Tooltip,
+   TooltipContent,
+   TooltipProvider,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import { formatDay, toDay, weekRange } from "@/lib/due-date";
+-import { splitWaitingFirst, waitingSubLine } from "@/lib/my-tasks-waiting";
++import {
++  formatWaitingDate,
++  splitWaitingFirst,
++  tasksFromSettled,
++  waitingSubLine,
++} from "@/lib/my-tasks-waiting";
+ import { setTaskNavContext, type TaskNavContext } from "@/lib/task-nav-context";
+ import { cn } from "@/lib/utils";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ interface MyTasksViewProps {
+   workspaceId: string;
+ }
+ 
+ interface Group {
+@@ -500,21 +505,21 @@ function TaskGroup({
+   group: Group;
+   taskNav: TaskNavContext;
+ }) {
+   const [collapsed, setCollapsed] = React.useState(false);
+ 
+   return (
+     <>
+       <tr className="bg-base-200/20">
+         <td className="py-2 pl-4 pr-3" colSpan={4}>
+           <button
+-            className="flex items-center gap-2 select-none"
++            className="flex items-center gap-2 rounded-md select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
+             onClick={() => setCollapsed((v) => !v)}
+             type="button"
+           >
+             {collapsed ? (
+               <CaretRightIcon className="size-3.5 text-base-content/60 shrink-0" />
+             ) : (
+               <CaretDownIcon className="size-3.5 text-base-content/60 shrink-0" />
+             )}
+             {group.icon}
+             <span className={cn("text-sm font-semibold", group.accent)}>
+@@ -544,25 +549,21 @@ function TaskGroup({
+ // "Moved here by Priya · 3 hours ago", with the Agent badge after an agent's
+ // name. The full date and time sits in the tooltip, in the user's time zone.
+ function WaitingSubLine({
+   waiting,
+   timezone,
+ }: {
+   waiting: WaitingTask["waiting"];
+   timezone: string;
+ }) {
+   const line = waitingSubLine(waiting);
+-  const absolute = new Intl.DateTimeFormat("en-US", {
+-    dateStyle: "medium",
+-    timeStyle: "short",
+-    timeZone: timezone,
+-  }).format(new Date(waiting.since));
++  const absolute = formatWaitingDate(waiting.since, timezone);
+   return (
+     <span
+       className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 text-xs text-base-content/60"
+       title={absolute}
+     >
+       {line.byAgent ? (
+         <>
+           <span>{line.lead}</span>
+           <AgentBadge className="shrink-0" />
+           <span className="whitespace-nowrap">· {line.tail}</span>
+@@ -606,32 +607,35 @@ export function MyTasksView(_props: MyTasksViewProps) {
+ 
+   // Only the first load shows the skeleton. Later loads (a live update from
+   // the workspace) swap the data in place, so open and collapsed groups stay
+   // as the person left them. Each failed half keeps its previous data. A
+   // counter drops a slow answer that a newer request has already replaced.
+   const requestId = React.useRef(0);
+   const fetchTasks = React.useCallback(async () => {
+     requestId.current += 1;
+     const mine = requestId.current;
+     try {
+-      const [res, waitingRes] = await Promise.all([
++      // allSettled: one call that throws must not discard the other's data.
++      const [res, waitingRes] = await Promise.allSettled([
+         getMyTasks({ showCompleted }),
+         getWaitingOnMe(),
+       ]);
+       if (mine !== requestId.current) {
+         return;
+       }
+-      if (!("error" in res)) {
+-        setTasks(res.tasks);
++      const nextTasks = tasksFromSettled(res);
++      if (nextTasks) {
++        setTasks(nextTasks);
+       }
+-      if (!("error" in waitingRes)) {
+-        setWaitingTasks(waitingRes.tasks);
++      const nextWaiting = tasksFromSettled(waitingRes);
++      if (nextWaiting) {
++        setWaitingTasks(nextWaiting);
+       }
+     } finally {
+       if (mine === requestId.current) {
+         setLoading(false);
+       }
+     }
+   }, [showCompleted]);
+ 
+   React.useEffect(() => {
+     void fetchTasks();
+@@ -811,21 +815,20 @@ export function MyTasksView(_props: MyTasksViewProps) {
+                   ? "No tasks assigned to you"
+                   : "You're all caught up!"}
+           </p>
+           {!showCompleted && totalCount === 0 && (
+             <p className="text-xs text-base-content/60">
+               Tasks assigned to you will appear here
+             </p>
+           )}
+           {!showCompleted &&
+             totalCount > 0 &&
+-            groups.length === 0 &&
+             search && (
+               <button
+                 className="text-xs text-primary hover:underline"
+                 onClick={() => setSearch("")}
+                 type="button"
+               >
+                 Clear search
+               </button>
+             )}
+         </div>
+diff --git a/components/workspace/workspace-shell.tsx b/components/workspace/workspace-shell.tsx
+index a8c66cd..3b86a58 100644
+--- a/components/workspace/workspace-shell.tsx
++++ b/components/workspace/workspace-shell.tsx
+@@ -653,21 +653,20 @@ function WorkspaceShellInner({
+                 <Link
+                   className={cn(
+                     "relative flex items-center gap-2.5 rounded-md px-3 py-1.5 text-[13px] transition-colors select-none",
+                     active
+                       ? "bg-(--bg-sidebar-item-active) text-(--text-sidebar-active) font-medium overflow-hidden after:absolute after:left-0 after:inset-y-0 after:w-0.75 after:bg-primary"
+                       : "text-(--text-sidebar) hover:bg-(--bg-sidebar-item-hover) hover:text-(--text-sidebar-active)"
+                   )}
+                   href={href}
+                   key={href}
+                   onClick={() => setSidebarOpen(false)}
+-                  title={badgeLabel ?? undefined}
+                 >
+                   {icon}
+                   <span className="flex-1">{label}</span>
+                   {badge !== null && (
+                     <span
+                       aria-hidden={badgeLabel ? true : undefined}
+                       className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-(--brand) px-1 text-2xs font-semibold text-white leading-none"
+                       title={badgeLabel ?? undefined}
+                     >
+                       {badge > 99 ? "99+" : badge}
+diff --git a/lib/my-tasks-waiting.test.ts b/lib/my-tasks-waiting.test.ts
+index 7a0c767..43c1810 100644
+--- a/lib/my-tasks-waiting.test.ts
++++ b/lib/my-tasks-waiting.test.ts
+@@ -1,12 +1,17 @@
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+-import { splitWaitingFirst, waitingSubLine } from "@/lib/my-tasks-waiting";
++import {
++  formatWaitingDate,
++  splitWaitingFirst,
++  tasksFromSettled,
++  waitingSubLine,
++} from "@/lib/my-tasks-waiting";
+ 
+ describe("splitWaitingFirst", () => {
+   it("waiting tasks come first and leave the rest", () => {
+     const waiting = [{ id: "b", since: 1 }];
+     const tasks = [{ id: "a" }, { id: "b" }, { id: "c" }];
+ 
+     const out = splitWaitingFirst(waiting, tasks);
+ 
+     expect(out.waiting).toEqual([{ id: "b", since: 1 }]);
+     expect(out.rest).toEqual([{ id: "a" }, { id: "c" }]);
+@@ -34,20 +39,71 @@ describe("splitWaitingFirst", () => {
+   });
+ 
+   it("keeps a waiting task that is not in the assigned list", () => {
+     const out = splitWaitingFirst([{ id: "agent-task" }], [{ id: "a" }]);
+ 
+     expect(out.waiting).toEqual([{ id: "agent-task" }]);
+     expect(out.rest).toEqual([{ id: "a" }]);
+   });
+ });
+ 
++describe("tasksFromSettled", () => {
++  it("returns the tasks of a fulfilled result", () => {
++    const out = tasksFromSettled({
++      status: "fulfilled",
++      value: { tasks: [{ id: "a" }] },
++    });
++
++    expect(out).toEqual([{ id: "a" }]);
++  });
++
++  it("returns null for an error result so the caller keeps its data", () => {
++    const out = tasksFromSettled<{ id: string }>({
++      status: "fulfilled",
++      value: { error: "Unauthorized" },
++    });
++
++    expect(out).toBeNull();
++  });
++
++  it("returns null for a rejected call", () => {
++    const out = tasksFromSettled<{ id: string }>({
++      status: "rejected",
++      reason: new Error("network"),
++    });
++
++    expect(out).toBeNull();
++  });
++});
++
++describe("formatWaitingDate", () => {
++  it("formats the instant in the given time zone", () => {
++    const since = "2026-12-05T23:30:00.000Z";
++
++    expect(formatWaitingDate(since, "UTC")).toBe("Dec 5, 2026, 11:30 PM");
++    expect(formatWaitingDate(since, "Asia/Kolkata")).toBe(
++      "Dec 6, 2026, 5:00 AM"
++    );
++  });
++
++  it("reuses one formatter per time zone", () => {
++    const spy = vi.spyOn(Intl, "DateTimeFormat");
++    const zone = "America/Denver";
++
++    formatWaitingDate("2026-12-05T10:00:00.000Z", zone);
++    formatWaitingDate("2026-12-05T11:00:00.000Z", zone);
++
++    expect(spy).toHaveBeenCalledTimes(1);
++    spy.mockRestore();
++  });
++});
++
+ describe("waitingSubLine", () => {
+   beforeEach(() => {
+     vi.useFakeTimers();
+     vi.setSystemTime(new Date("2026-12-05T12:00:00.000Z"));
+   });
+   afterEach(() => {
+     vi.useRealTimers();
+   });
+ 
+   it("names the person who moved it and how long ago", () => {
+diff --git a/lib/my-tasks-waiting.ts b/lib/my-tasks-waiting.ts
+index fa9f917..7a005f3 100644
+--- a/lib/my-tasks-waiting.ts
++++ b/lib/my-tasks-waiting.ts
+@@ -12,20 +12,52 @@ export function splitWaitingFirst<
+   W extends { id: string },
+   T extends { id: string },
+ >(waiting: W[], tasks: T[]): { waiting: W[]; rest: T[] } {
+   if (waiting.length === 0) {
+     return { waiting: [], rest: tasks };
+   }
+   const waitingIds = new Set(waiting.map((w) => w.id));
+   return { waiting, rest: tasks.filter((t) => !waitingIds.has(t.id)) };
+ }
+ 
++/**
++ * The tasks of one settled server-action call, or null when it threw or
++ * answered with an error, so the caller keeps what it already shows.
++ */
++export function tasksFromSettled<T>(
++  result: PromiseSettledResult<{ tasks: T[] } | { error: string }>
++): T[] | null {
++  if (result.status === "rejected" || "error" in result.value) {
++    return null;
++  }
++  return result.value.tasks;
++}
++
++const dateFormatters = new Map<string, Intl.DateTimeFormat>();
++
++/**
++ * "Dec 5, 2026, 11:30 PM" in the user's time zone, for the tooltip of a
++ * waiting row. One formatter per zone, shared by every row.
++ */
++export function formatWaitingDate(iso: string, timeZone: string): string {
++  let formatter = dateFormatters.get(timeZone);
++  if (!formatter) {
++    formatter = new Intl.DateTimeFormat("en-US", {
++      dateStyle: "medium",
++      timeStyle: "short",
++      timeZone,
++    });
++    dateFormatters.set(timeZone, formatter);
++  }
++  return formatter.format(new Date(iso));
++}
++
+ export interface WaitingSubLine {
+   // True when an agent moved the task into the waiting status.
+   byAgent: boolean;
+   // The first part, up to and including the mover's name.
+   lead: string;
+   // The relative time after the dot; null when the lead already holds it.
+   tail: string | null;
+   // The whole line as plain text.
+   text: string;
+ }

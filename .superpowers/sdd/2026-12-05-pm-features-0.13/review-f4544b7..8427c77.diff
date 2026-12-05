@@ -1,0 +1,818 @@
+# Review package: f4544b7..8427c77
+
+## Commits
+8427c77 docs(agents): agent workflow tools, waiting queue and description edits
+
+## Files changed
+ .../2026-12-05-pm-features-0.13/task-8-report.md   | 124 +++++++++++++++++++++
+ docs/agents.md                                     |  51 ++++++++-
+ docs/mcp-user-guide.md                             |  37 ++++--
+ docs/mcp.md                                        |  84 +++++++++++---
+ docs/permission-model.md                           |   6 +
+ docs/task-model.md                                 |  51 ++++++++-
+ 6 files changed, 322 insertions(+), 31 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.13/task-8-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.13/task-8-report.md
+new file mode 100644
+index 0000000..939050c
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.13/task-8-report.md
+@@ -0,0 +1,124 @@
++# Task 8 report: docs for 0.13.0
++
++Branch `wt-13-task8`, cut from `915d583`, then fast-forwarded to `f4544b7` (`feat/pm-agent-workflow` with the Task 6 fix `64d2aed`, which makes every no-op `edit_task_description` read `outcome: "unchanged"`). No code changed. No migration.
++
++## Files changed
++
++- `docs/mcp.md`
++- `docs/mcp-user-guide.md`
++- `docs/agents.md`
++- `docs/task-model.md`
++- `docs/permission-model.md`
++
++## What changed, by file
++
++**`docs/mcp.md`**
++- Header line names sections 15 and 16. §5.1 `set_task_status` row points at the waiting notice. §11.1 says `notify: false` skips all three create notices. §14.3 gives the tool count for 0.13.0 (43).
++- §16 gets the signature table from the Task 6 report at the top, the comment-marker table (agent viewer and personal token without a session), the personal-token rule for `update_comment`, the "edited mark is the only trace" sentence, the deleted-comment change, the `notify` rationale and cost, and the `edit_task_description` details (lock, snapshot, stored shape, activity texts, size cap, every no-op reads `unchanged`).
++- New §16.7 (the waiting queue: rules, since fallback, list move ends agent attribution, cards created in a waiting status are not queued, the count route) and §16.8 (the `waiting_on_you` notification: when, who, `includeActorUser`, no double notice, titles).
++- §16.1: `whoami` no longer says it "counts against no rate limit"; the per-request limits still apply.
++- §11.4 and §16.6 already had the `mcp:create-hour:<userId>` row (300 an hour), "rejected calls count" and the covered tools; checked against `writeBlocked` and left.
++
++**`docs/mcp-user-guide.md`**
++- New "## Working with your owner": `whoami`; `isMe` / `isOwner` / `sameOwner`; `update_comment`; asking for input with `set_task_status` to a `waiting_on_owner` status; `list_my_tasks` `waitingOnMe` and `statusRoles`; `edit_task_description` for notes; `notify: false` for bulk creates. The three loose paragraphs Task 6 had placed after "Descriptions" moved into it.
++- Limits paragraph now names `set_task_tags` with `createMissing: true` (lead item 1). Intro bullets mention comment edits, partial description edits and asking for input. The Descriptions paragraph says what a no-op returns.
++
++**`docs/agents.md`**
++- New "## PM workflow and agents (0.13.0)" with "What agents can do", "Comment identity" and "Waiting on owner". There was no "What agents can do" heading in the file, so `update_comment` lives in that new subsection.
++- F2 (a list move ends the agent-moved queue entry), F17 (a card created directly in Waiting on You is not queued; move it with `set_task_status`) and F19 (no activity row for agent comment edits; the "edited" mark is the only trace) are written in.
++- Line 161 now lists `mcp:create-hour`. Line 280 now reads "Only `set_task_tags` with `createMissing: true` counts against the create limits." (lead item 2; same meaning as the 0.12.0 fix).
++- The Notifications section names `waiting_on_you` as a second exception to the self-filter. Test table has three new rows. Status line mentions 0.13.0.
++
++**`docs/task-model.md`**
++- "The `waiting_on_owner` role (0.13.0)" under Status roles, "Description edits (0.13.0)", "Quiet create (0.13.0)", two new activity rows (`status_changed`, `description_updated`), the notification sentence, the "Not in 0.12.0" bullet (the queue is no longer planned), and test rows.
++
++**`docs/permission-model.md`**
++- Comment-edit rule (web author column vs MCP `isMe`), description partial-edit level, two agent bullets, test rows.
++
++## Verification
++
++- `docker run --rm --name kanbanica-test-wt-13-task8 -v "$PWD":/w -w /w node:26-bookworm-slim node scripts/sync-readme.mjs --check`: "README's image-tag block is already in sync with package.json." (This is what `pnpm docs:check` runs.)
++- Every behavior was read in code on `f4544b7`: `lib/services/waiting-queue.ts`, `lib/services/task-service.ts` (`setTaskStatus`, `waitingActorName`, `createTask` notify), `app/actions/task.ts` (`bulkUpdateStatus`), `lib/services/task-description-service.ts`, `lib/description-sections.ts`, `lib/services/comment-service.ts` (`editComment`), `lib/author.ts` (`commentMarkers`), `lib/mcp/server.ts`, `app/api/me/waiting-on-me/route.ts`, `lib/notifications/*`, `lib/activity-descriptions.ts`. Tool count: 43 `define(` calls.
++- Test files named in the docs exist (`ls`).
++
++## Where the code differs from the plan (the code wins in the docs)
++
++1. `edit_task_description` `outcome` has a fourth value, `"unchanged"`, for every no-op (`64d2aed`). The plan table had three.
++2. `update_comment` has one more fixed error: "The comment text could not be converted." (in `SAFE_ERRORS`).
++3. The queue ignores a `status_changed` row when a newer `task_moved` row exists (F2 fix round). The plan's Ruling 5 did not say so.
++4. `whoami` is `needsSession` (F14). The plan's table did not show it.
++5. The agent's `update_comment` and `edit_task_description` count against `mcp:write` only. Only `set_task_tags` with `createMissing` joins the create buckets.
++6. F18 (a toast on `res.error` at the web `editComment` call site, `components/task/task-activity-feed.tsx:893`) is not in the code yet, so the docs do not mention it.
++7. `docs/task-model.md` still holds two `<!-- CHECK AFTER TASKS 7-8 MERGE -->` comments (lines 70 and 201 before my edits). They belong to the 0.12.0 docs work and are untouched.
++
++## CLAUDE.md block for the lead (do not apply from here)
++
++The section "### Card Type, Refs, Links and Status Roles" does not exist in `CLAUDE.md` on this branch. It comes from the 0.12.0 Task 10 block. If it is still missing when you apply this, create it with the three bullets below.
++
++In "### Notifications", after the per-trigger defaults bullet:
++
++```markdown
++- **Self-filter exception:** `createNotifications({ includeActorUser: true })` keeps the actor's own user as a recipient (mute and preference checks still apply). Only `setTaskStatus` passes it, for a non-web actor: an agent moving a task to a `waiting_on_owner`-role status tells its owner with `waiting_on_you`. Recipients of `waiting_on_you` (human assignees, plus the owner for a non-web actor) are left out of that move's `task_status_changed` / `task_completed`. Web `bulkUpdateStatus` sends it to each task's assignees only. `moveTask` and `bulkMoveTasks` never send it. Defaults: in-app, push and email on, sound off.
++```
++
++In "### My Tasks (global)":
++
++```markdown
++- My Tasks opens with a **"Waiting on you"** group (`getWaitingOnMe`, `app/actions/my-tasks.ts`, backed by `lib/services/waiting-queue.ts`); those tasks are left out of the groups below it, and a `?focus=` link hides the group. The sidebar My Tasks item shows the queue count as a badge, read from `GET /api/me/waiting-on-me` (`{ count }`, refreshed every 30 s and on realtime `data_changed`). Not on the Workspace Overview.
++```
++
++In "### Agents as Authors":
++
++```markdown
++- **Comment identity:** `commentMarkers` (`lib/author.ts`) decides `isMe` / `isOwner` / `sameOwner` for `get_task` comment authors (`whoami` says who the connection is). Over MCP only `isMe` comments can be edited (`update_comment`, `editComment` in `comment-service.ts`); on the web a person edits comments whose author column is theirs, including their agents'. An agent's edit writes no activity row: the web "edited" mark is the only trace.
++```
++
++In "### MCP Server & API Tokens", in the Rules bullet:
++
++```markdown
++Every create tool (`create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` with `createMissing`) also consumes `mcp:create-hour:<userId>` (300 an hour, `CREATE_LIMIT_PER_HOUR` in `lib/mcp/server.ts`). Rejected calls count.
++```
++
++In "### Card Type, Refs, Links and Status Roles":
++
++```markdown
++- **Waiting queue:** derived, never stored (`lib/services/waiting-queue.ts`): open tasks in a `waiting_on_owner`-role status where the person is a human assignee or an agent acting for them made the latest move into that status. `setTaskStatus` and `bulkUpdateStatus` log `status_changed` with `to`; a list move writes none, so it ends the agent-moved queue entry. A card created straight into a waiting status is not queued: move it with `set_task_status`.
++- **Description edits:** partial edits go through `updateTaskDescription` (`lib/services/task-description-service.ts`), which merges under a row lock; pure rules in `lib/description-sections.ts`. Never merge description content outside that lock. A full `updateTask` takes no such lock, so the lock protects partial edits from each other only.
++- **Quiet create:** `notify: false` on `createTask` / `createSubtask` silences every create notification (`task_created`, `task_assigned`, `mention_description`); activity and refresh still run.
++```
++
++Optionally in "### Task Descriptions": "- Partial edits (`edit_task_description`) are covered under Card Type, Refs, Links and Status Roles."
++
++## Suggested CHANGELOG lines for 0.13.0
++
++Per the plan, 0.13.0 has no migration. Base for the changelog is `v0.12.0`.
++
++```markdown
++### Added
++- `whoami` tells an MCP client who it acts as: the person, the named agent, the session, the token's scope and its workspace restriction.
++- `get_task` marks each comment author with `isMe`, `isOwner` and `sameOwner`, and `update_comment` edits a comment the agent wrote itself. Images on the comment stay, and people newly mentioned are notified.
++- `edit_task_description` adds to a description or replaces or extends one section under a heading, without sending the rest. Edits made at the same time never overwrite each other.
++- A "Waiting on you" queue. A move into a status with the role `waiting_on_owner` notifies the task's assignees, and the owner when an agent made the move. The queue shows as the first group on My Tasks and as a count on My Tasks in the sidebar. `list_my_tasks` takes `waitingOnMe` to read it and `statusRoles` to filter by role. The new notification is "Waiting on you" in Notification settings and in the Inbox filters.
++- `notify: false` on `create_task` and `create_subtask` creates quietly: no notice to project members, assignees or people mentioned in the description. The activity entry and the live board update still happen.
++
++### Changed
++- Editing a comment on the web now notifies people newly mentioned in it, as posting a comment does.
++- Editing a deleted comment is refused ("Comment not found").
++- People who get "Waiting on you" for a move no longer also get "status changed" for the same move.
++- MCP create tools are also capped at 300 per hour per user, on top of 30 per minute. Refused calls count toward the cap.
++
++### Upgrade notes
++- No migration.
++```
++
++On the F1 "Changed" line: `notify` is new in 0.13.0, so "`notify: false` now also silences assignee and mention notices" describes a change from the unreleased outline, not from anything a user on 0.12.0 had. The Added entry above already says all three are silenced. If you still want the Changed line, use: "- `notify: false` on `create_task` and `create_subtask` also silences the assignee and mention notices, not only the project-wide "task created" notice." It reads as new behavior to someone on 0.12.0, so I left it out of Changed.
++
++## Open questions
++
++- F1 Changed line: see above. Add it or fold it into Added (my default)?
++- `docs/mcp.md` §16.2 documents a personal token without a session as able to edit the person's own comments, including web comments (`commentMarkers` with no agent id makes `isMe` true for them). The plan says "MCP only when isMe", so this follows, but you may want it called out in the user guide too. It is in `docs/mcp.md` and `docs/permission-model.md` only.
++
++## Worth remembering (project map)
++
++- Suggested line: "The waiting queue is `lib/services/waiting-queue.ts` (derived from `status_changed` rows with `meta.to` and `task_assignee`; feeds `list_my_tasks` `waitingOnMe`, the My Tasks group and `GET /api/me/waiting-on-me`). Partial description edits are `lib/services/task-description-service.ts` with pure rules in `lib/description-sections.ts`. Comment markers are `commentMarkers` in `lib/author.ts`; comment edits go through `editComment` in `lib/services/comment-service.ts`."
++- The project map file is missing in this worktree: Read of `.claude/memory/reference-project-map.md` failed with "File does not exist." Map lines go here.
+diff --git a/docs/agents.md b/docs/agents.md
+index cb209df..cd07b53 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -1,13 +1,13 @@
+ # Agents (MCP authors)
+ 
+-Status: built for release 0.11.0, documented 2026-12-05. Named agents shipped in 0.10.0, with the server side, the Workspace Settings screen and the author labels in place. Sessions, agent assignment, the working-now state and the Agents page are new in 0.11.0.
++Status: built for release 0.11.0, documented 2026-12-05. Named agents shipped in 0.10.0, with the server side, the Workspace Settings screen and the author labels in place. Sessions, agent assignment, the working-now state and the Agents page are new in 0.11.0. Comment identity, the "Waiting on you" queue and notice, comment editing and partial description edits are new in 0.13.0 (see "PM workflow and agents").
+ 
+ An agent is an identity for an MCP client, such as Claude Code or a bot that triages tasks. An agent acts for one person, its owner, and every change it makes is marked as the agent's work, shown as "for `<owner>`". There are two kinds:
+ 
+ - A session is the default. Every MCP connection registers one by itself, with no setup and no admin. It is disposable and can be renamed by the agent.
+ - A named agent is an identity an admin creates in Workspace Settings → Agents. It has its own token, avatar and per-project grants. It is optional and meant for long-lived bots with restricted access.
+ 
+ Both live in the `agent` table (`db/schema/agent.ts`) and are told apart by `kind`: `session` or `agent`. They are not Better Auth users, so neither has a seat, a sign-in or a workspace membership.
+ 
+ ## Sessions: self-registered agents
+ 
+@@ -151,21 +151,21 @@ Services check access only through `lib/services/actor-access.ts`. For a web act
+ 
+ ### Tokens, scope and limits
+ 
+ - A named agent has one active token. Issuing a new token revokes the old one in the same transaction.
+ - The token format and storage match personal tokens: a `kbn_` prefix, a SHA-256 hash in the database, and a one-time reveal.
+ - An agent token is always restricted to the agent's workspace.
+ - The expiry choices are 30, 90 and 365 days, or never.
+ - The token's own scope column is informational only. The agent's scope decides, and it is read live.
+ - Agent tokens don't appear on the personal API tokens page, don't count toward its 20-token cap, and can't be revoked from there.
+ - A workspace holds at most 25 named agents. The count runs under the workspace row lock, so two concurrent creates can't go past the limit. Sessions are not counted.
+-- Rate limits: each token, agent tokens included, has its own per-token bucket (`mcp:token:<tokenId>`). It shares its owner's per-user budgets (`mcp:user`, `mcp:write` and `mcp:create`), so one busy agent can use up the owner's budget. Sessions use their token's bucket and the owner's budgets, and add no limits for tools.
++- Rate limits: each token, agent tokens included, has its own per-token bucket (`mcp:token:<tokenId>`). It shares its owner's per-user budgets (`mcp:user`, `mcp:write`, `mcp:create` and, since 0.13.0, `mcp:create-hour`), so one busy agent can use up the owner's budget. Sessions use their token's bucket and the owner's budgets, and add no limits for tools.
+ 
+ ### Avatar
+ 
+ - An agent's avatar is optional. Without one, the agent shows its initials, as a user without a photo does. Sessions have no avatar.
+ - The pipeline is the same as for user avatars: JPEG, PNG, WebP or GIF up to 2 MB, resized by Sharp to 256 × 256 WebP at quality 85.
+ - Files are stored at `avatars/agents/{agentId}/{uuid}.webp`. The database keeps the key. `setAgentImage` runs in a transaction that locks the agent row, reads the previous key and writes the new one, and returns the previous key. The route deletes that returned key after the new one is saved, so two uploads at the same time each delete the file they replaced. A failed delete doesn't fail the upload.
+ - If saving the new key fails, the route deletes the new file it just stored and rethrows the error. When the agent was deleted in the meantime, the route deletes the new file and answers 404.
+ - Uploads are limited to 20 per user per minute.
+ - Owners and Admins only. The route returns 401 without a session, 404 while API access is off or for an agent outside the workspace, and 403 for members.
+ 
+@@ -270,29 +270,67 @@ Four more points:
+ - `list_my_tasks` returns the tasks assigned to the owner, limited to the projects the agent holds grants on.
+ 
+ ## Card model tools and agents
+ 
+ Release 0.12.0 added seven MCP tools and new parameters for tasks, links, tags and statuses (`docs/mcp.md` §15, `docs/task-model.md`). What they mean for agents:
+ 
+ - Access is unchanged. Every tool checks the owner's live level capped by the agent's grants, through the `actor*` wrappers. `list_tasks` with a `listId` in a project outside the grants answers "List not found", and with a `workspaceId` it returns only tasks in granted projects.
+ - `list_tasks` can find an agent's own work. `agentAssigneeId: "me"` means the calling agent identity (the session first, then the named agent). Without an agent identity it returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token." Any other value is an agent id. Each item lists `agentAssignees` as `[{ id, name, working }]`. `list_agent_tasks` items carry `type`.
+ - `create_task` and `create_subtask` with an `externalRef` make retries safe. When the ref is already in the list, the call returns the existing task with `created: false` and assigns nothing.
+ - A named agent can't create tags (see "What agents can't do"). The other new tools are open to agents within their grants: `set_task_tags` (existing tags), `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` need Edit, like `assign_agent`. `list_tasks` and `list_tags` are read tools.
+-- None of the seven tools counts against `mcp:create`. They all count against `mcp:write`, except the two read tools. They go through `define()`, so a read-scope token is refused, and a connection whose session could not be attached is refused on the write tools.
++- Only `set_task_tags` with `createMissing: true` counts against the create limits. All seven count against `mcp:write`, except the two read tools. They go through `define()`, so a read-scope token is refused, and a connection whose session could not be attached is refused on the write tools.
+ - Agent-written rows are stamped. `link_added`, `link_removed`, `external_link_added`, `external_link_updated`, `external_link_removed`, `type_changed`, `external_ref_changed`, `tag_added` and `tag_removed` carry the agent id through `withActorSource`. `task_link.created_by_agent_id` and `task_external_link.created_by_agent_id` hold it too, as plain text with no foreign key. None of these events notify anyone.
+ - Naming `taskId` in any of the new calls keeps the agent's working-now claim alive, like every other call.
+ 
++## PM workflow and agents (0.13.0)
++
++Release 0.13.0 gives an agent a way to know which comments are its own, to ask its owner for input, and to keep running notes on a task. The tools are in `docs/mcp.md` §16.
++
++### What agents can do
++
++- `whoami` tells the agent who it acts as: the owner (`user`), the named agent, the session, its scope and its workspace restriction. Any token may call it, a read-only one included.
++- `update_comment` edits the text of a comment the agent wrote itself. Over MCP, `commentMarkers(...).isMe` must be true; see "Comment identity". The comment's images stay, and only newly mentioned people are notified. It needs View on the project, like commenting does, so a named agent with a View grant can edit its own comments. A read-scope token is refused.
++- `edit_task_description` appends to a description or replaces or extends one section, without sending the rest. It needs Edit. Concurrent edits are merged under a row lock, so two agents appending at the same moment both keep their text. It writes a `description_updated` row stamped with the agent, and newly added mentions notify. Inline images and files linked only from a replaced part are deleted. `update_task` stays the tool for replacing a whole description.
++- `list_my_tasks` takes `statusRoles` and `waitingOnMe`. "Me" is the owner, limited to the projects the agent holds a grant on.
++- `create_task` and `create_subtask` take `notify: false` for quiet bulk creation. The agent's own activity row and the board refresh still happen.
++- `update_comment`, `edit_task_description` and every create tool count against `mcp:write`. The create tools also count against `mcp:create` and, since 0.13.0, `mcp:create-hour` (300 an hour, shared by all of a person's agents and tokens). Rejected calls count too.
++
++### Comment identity
++
++`get_task` marks every comment author, and every reply author, with `isMe`, `isOwner` and `sameOwner`. `commentMarkers` (`lib/author.ts`) computes them for the viewer. At most one is true.
++
++| Viewer | `isMe` | `isOwner` | `sameOwner` |
++|---|---|---|---|
++| A session, or a named agent's token | The comment carries the viewer's agent id | The owner wrote it as a person (no agent id) | Another agent id wrote it for the same owner |
++| A personal token without a session | The person wrote it as a person (no agent id) | Always false | Any of the person's agents wrote it |
++
++The identity is the agent id the comment is stamped with (`actorAgentId`). A session that calls `start_session` after it has written, or a connection that is new, has a new id, so its earlier comments read `sameOwner` there, and `author.via` and `author.session` still describe them. Nothing new is stored.
++
++Editing follows the identity. Over MCP only `isMe` comments can be edited, so a session can't change its owner's human comment or a sibling session's. The web keeps its older rule: a person edits every comment whose author column is theirs, which includes the comments their own agents wrote, because an agent's comment keeps the owner's id in `comment.author_id`. The same `editComment` service (`lib/services/comment-service.ts`) enforces both.
++
++An agent's edit leaves no activity row and no copy of the old text. The "edited" mark on the comment (`editedAt`) is the only trace. Web edits write none either. Editing now also notifies newly mentioned people, on the web as well as over MCP, and refuses a deleted comment ("Comment not found").
++
++### Waiting on owner
++
++A status with the role `waiting_on_owner` (the "Waiting on You" status of the full workflow template) is how an agent asks its owner for input. The agent moves the card there with `set_task_status`, after choosing the status by role from `list_task_statuses`.
++
++- **The owner is told.** The move sends the notification `waiting_on_you`, titled `<agent> is waiting on you: "<task>"` (a session reads `<session> (agent for <owner>)`). Its recipients are the task's human assignees and the owner. The owner is the notification's actor, and the usual filter that skips the actor is turned off for this one move (`includeActorUser`). Those recipients don't also get "status changed" for the same move.
++- **The queue.** The owner's "Waiting on you" queue holds the open tasks in such a status that the owner is assigned to, or that an agent acting for the owner moved there. It shows as the first group on My Tasks and as a count on the My Tasks item in the sidebar, and `list_my_tasks` with `waitingOnMe: true` returns it, with `waiting.since` and `waiting.movedBy`. Nothing is stored: the queue is read from the task's status, its human assignees and the activity log's `status_changed` rows. See `docs/mcp.md` §16.7.
++- **Agent-moved attribution.** The latest `status_changed` row into the task's current status decides who moved it. A person's own manual move doesn't queue the card for that person unless they are assigned. A list move writes no `status_changed` row (only `task_moved`), so it ends the agent-moved queue entry: the card then stays only for its human assignees.
++- **Not queued: cards created in the waiting status.** An agent that creates a card directly in Waiting on You is not queued, and sends no notice. A duplicate, an import and a status that gets the role later behave the same. The agent should create the card and then move it with `set_task_status`.
++- **Cut-offs.** The queue only shows tasks in projects the viewer can open, and a named agent only reads what its grants reach. A guest has no token access. Muting a task stops its `waiting_on_you` notices.
++
+ ## Notifications
+ 
+ - A notification keeps the owner in `actor_id` and records the agent in `actor_agent_id`.
+ - Titles use the agent's name with "(agent)", for example "Release Bot (agent) assigned you to "Fix login"". A session's title names its owner too: "Claude Code laptop · 3fa2 (agent for Dana) assigned you to "Fix login"". Email, push and the live toast use the stored title. An in-app row that shows the Agent badge and "for `<owner>`" cuts that suffix, so the name isn't repeated (`notificationTitle`, `components/notifications/notification-author.tsx`). The stored title is never changed.
+-- The self-notification filter compares against the owner's id, so by default the owner is not notified of the owner's own agent's actions. There is one exception: when an agent addresses its owner directly, the owner is notified. The direct-address triggers are `task_assigned` (an assignment, including `assign_task` without a `userId`, which assigns the owner) and the mention triggers `mention_comment` and `mention_description`. Watcher and broadcast traffic from the owner's own agent (comment, status, priority and due date changes, `task_created`) stays filtered. A person who assigns or mentions themselves still gets nothing.
++- The self-notification filter compares against the owner's id, so by default the owner is not notified of the owner's own agent's actions. There is one exception: when an agent addresses its owner directly, the owner is notified. The direct-address triggers are `task_assigned` (an assignment, including `assign_task` without a `userId`, which assigns the owner) and the mention triggers `mention_comment` and `mention_description`. Watcher and broadcast traffic from the owner's own agent (comment, status, priority and due date changes, `task_created`) stays filtered. A person who assigns or mentions themselves still gets nothing. A second exception is `waiting_on_you`: when an agent or a token moves a task into a `waiting_on_owner` status, `setTaskStatus` passes `includeActorUser`, so the owner is told too (see "Waiting on owner"). A move by a person on the web never notifies that person.
+ - `/api/me/notifications` items include `actorType` (`human` or `agent`), `actorAgentId`, `actorAgentName`, `actorAgentImage` and `actorAgentVia`.
+ - The `actor` query filter matches the owner's id, so an agent's actions appear under its owner's filter.
+ - Inbox search (`q`) matches the title, the body, the actor's person name, the agent's name and the workspace name. The list and both count queries join `agent`, so the counts match the search. Project activity search matches agent names too.
+ 
+ ## What gets stamped
+ 
+ Stamped with the agent id (the session id when the call has a session):
+ 
+ - Comments and replies (`comment.agent_id`).
+ - Every activity row the agent writes: task created, subtask created, title, priority and description edits, status changes, assignments, attachments, comments, type, ref, tag and link changes, and the four agent events (`agent_assignee_added`, `agent_assignee_removed`, `agent_work_started`, `agent_work_stopped`). Date edits are not stamped.
+@@ -457,13 +495,16 @@ The four author columns have no FK because deleting an agent must not delete wha
+ | Actor, author helpers, activity lift | `lib/services/actor.test.ts`, `lib/author.test.ts`, `lib/activity-log.test.ts`, `lib/agent-limits.test.ts` |
+ | Agent management and tokens | `lib/agents.test.ts`, `lib/api-token.test.ts`, `app/actions/agent.test.ts`, `app/actions/workspace-remove-member.test.ts` |
+ | Access cap | `lib/services/actor-access.test.ts`, `lib/services/task-context.test.ts`, `lib/services/project-create-service.test.ts` |
+ | Connection sessions | `lib/agent-sessions.test.ts`, `app/api/mcp/route.test.ts` |
+ | Owner cut-offs (member removed, demoted to guest, account deleted) | `lib/agent-owner-cleanup.test.ts`, `lib/user-deletion.test.ts`, `app/actions/workspace-remove-member.test.ts`, `app/actions/workspace-member-limits.test.ts` |
+ | Assignment and working now | `lib/services/agent-assignment-service.test.ts`, `app/actions/agent-assignee.test.ts`, `lib/services/task-service-write.test.ts` |
+ | Session sweep | `lib/agent-session-sweep.test.ts`, `lib/worker/handlers/agent-session-sweep.test.ts`, `lib/worker/job-types.test.ts` |
+ | Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts`, `components/common/agent-assignee-chips.test.ts` |
+ | Authorship and MCP output | `lib/services/comment-service.test.ts`, `lib/services/task-service.test.ts`, `lib/mcp/server.test.ts`, `app/actions/task-activity-agent.test.ts`, `app/actions/space-activity-agent.test.ts`, `app/actions/workspace-overview-agent.test.ts` |
+ | Card model tools (grants, tags, `list_tasks` agent filter) | `lib/services/task-list-service.test.ts`, `lib/services/tag-service.test.ts`, `lib/services/task-link-service.test.ts`, `lib/mcp/server.test.ts` |
+-| Notifications | `lib/notifications/create-notification.test.ts`, `app/api/me/notifications/route.test.ts` |
++| Notifications | `lib/notifications/create-notification.test.ts`, `lib/notifications/types.test.ts`, `app/api/me/notifications/route.test.ts` |
++| Comment identity and editing | `lib/author.test.ts`, `lib/services/comment-service.test.ts`, `lib/services/task-context.test.ts`, `app/actions/comment-edit.test.ts` |
++| Waiting queue and notice | `lib/services/waiting-queue.test.ts` (and `waiting-queue.pg.test.ts`, which needs `WAITING_QUEUE_PG_TEST=1` and a migrated scratch `DATABASE_URL`), `app/api/me/waiting-on-me/route.test.ts`, `app/actions/my-tasks-waiting.test.ts`, `app/actions/task-bulk-waiting.test.ts`, `lib/services/task-service-write.test.ts`, `lib/my-tasks-waiting.test.ts` |
++| Description edits | `lib/description-sections.test.ts`, `lib/services/task-description-service.test.ts`, `lib/activity-descriptions.test.ts` |
+ | Avatar and workspace delete | `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts`, `app/api/admin/workspaces/[id]/route.test.ts` |
+ | Activity feeds | `app/actions/activity-agent-joins.test.ts`, `app/actions/task-activity-agent.test.ts` |
+diff --git a/docs/mcp-user-guide.md b/docs/mcp-user-guide.md
+index cf52fa1..fc5e578 100644
+--- a/docs/mcp-user-guide.md
++++ b/docs/mcp-user-guide.md
+@@ -2,21 +2,22 @@
+ 
+ Kanbanica has an MCP server. MCP is the protocol tools like Claude Code and Cursor use to talk to other apps. Once connected, your agent can:
+ 
+ - list the tasks assigned to you, across your workspaces
+ - browse projects, lists and workspace members, and see the active sprint
+ - read a task: description, status, subtasks, comments and images
+ - create tasks and subtasks, and change a task's title, description, type, priority and dates
+ - list the tasks of a list, a project or a whole workspace with filters (status, role, type, assignee, tag, reference, last change)
+ - give a task a type (bug, feature, ...), your own reference key, tags, links to other tasks, and links to pull requests, branches and commits
+ - assign a task to you, change its status, or mark it done
+-- post a comment, with up to 5 images (screenshots work well), and mention teammates
++- post a comment, with up to 5 images (screenshots work well), and mention teammates, and edit the comments it wrote itself
++- add to a description or change one section of it, and ask you for input by moving a card to a "Waiting on You" status
+ - attach a file to a task
+ - create projects, lists and statuses, rename, recolor, retype or reorder statuses. With a **Read & write** token it can also permanently delete a status, but only when no task uses it
+ - read your notifications and mark them as read
+ 
+ The agent acts **as you**. It can only see and do what you can in the web app. Task changes show in the activity feed and notify watchers, the same as when you do them yourself. Changes to projects, lists and statuses write no activity entries and send no notifications, the same as in the web app. All changes update open boards live.
+ 
+ Your teammates can tell your agent's work from yours. Each connection works as an agent session, and its comments and changes show the session's name with an Agent badge and "for you" (see [Agent sessions](#agent-sessions)).
+ 
+ ## 1. Create a token
+ 
+@@ -93,29 +94,25 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
+ | `stop_work` | Say you stopped working on a task. The assignment stays | write |
+ | `assign_agent` | Assign this session to a task, or remove it | write |
+ | `list_agent_tasks` | The tasks assigned to this session | read |
+ 
+ **Paging.** Every tool that returns a list gives `{ items, nextCursor }`. When `nextCursor` is not null, the agent calls the tool again with `cursor` set to it to get the next page. `get_task` pages older comments the same way with `commentsCursor`.
+ 
+ **Mentions.** To mention a teammate the agent writes `<@userId>` (the id comes from `list_members`) in a comment or description. The person is notified only if they are an active member of the workspace and can see the task's project; otherwise the text stays plain. A plain `@name` mentions nobody.
+ 
+ **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
+ 
+-To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two edits made at the same time never overwrite each other. A second `append` adds the text again, so the agent should not repeat one.
++To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two edits made at the same time never overwrite each other. A second `append` adds the text again, so the agent should not repeat one. When an edit would change nothing (the same text again, or an empty `content` for a missing section), the reply says `changed: false` and `outcome: "unchanged"`.
+ 
+-**Editing a comment.** `update_comment` changes the text of a comment the agent wrote itself. In `get_task`, each comment author has `isMe` (written by this same agent session), `isOwner` (written by you, by hand) and `sameOwner` (written by another of your agents or sessions); only `isMe` comments can be edited. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". `whoami` tells an agent which identity it is.
++The sections "Descriptions" above and [Working with your owner](#working-with-your-owner) below cover editing comments and descriptions, the waiting list and quiet creates.
+ 
+-**What is waiting on you.** A status can have the role `waiting_on_owner` (the "Waiting on You" status of the full workflow). When an agent moves a task there, you are notified ("`<agent>` is waiting on you"), and the task shows in your **Waiting on you** list. `list_my_tasks` with `waitingOnMe: true` returns that list for the agent: open tasks in such a status that are assigned to you, or that one of your agents moved there, oldest first, each with when the wait began and who moved it. A task a person put there by hand and did not assign to you is not in your list. `statusRoles` on `list_my_tasks` lists your assigned tasks by role instead, such as `["in_progress", "blocked"]`; it can't be combined with `waitingOnMe`.
+-
+-**Quiet creates.** `create_task` and `create_subtask` take `notify: false` to create without notifying anyone: not the project's members, not the assignees, and not people mentioned in the description. The task is still logged and shows up on the board. Use it for bulk work, such as creating a plan's cards.
+-
+-**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. Creating is also capped at 300 an hour, across all five create tools. A call that is refused still counts, so an agent that is told to wait should wait that long before it tries again. The agent is told how many seconds to wait. A large import, such as 500 cards and subtasks, has to be spread over more than one hour. Creating a task is also refused when the workspace has reached its task limit.
++**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, subtasks, projects, lists or statuses (or new tags, with `set_task_tags` and `createMissing: true`), and 300 requests a minute in total across all their tokens. Creating is also capped at 300 an hour, across the same calls. A call that is refused still counts, so an agent that is told to wait should wait that long before it tries again. The agent is told how many seconds to wait. A large import, such as 500 cards and subtasks, has to be spread over more than one hour. Creating a task is also refused when the workspace has reached its task limit.
+ 
+ Statuses belong to a list, and a list shows them in board order: the Todo-type statuses first, then the in-progress ones, then the done ones. A new status goes at the end of its type group (a new done status goes last), unless the agent passes a `position`. Changing a status's type moves it to the end of its new group the same way. `reorder_statuses` takes every status id of the list exactly once, in the order you want; it is refused if an id is missing, extra or repeated. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+ 
+ **Status roles and templates.** A status can have a role that says what it means, whatever its name. Not started: `backlog`, `todo`, `on_hold`. Under way: `in_progress`, `in_review`, `waiting_on_owner`, `blocked`. Finished: `done`, `cancelled`. A role fits one status type only, and changing a status's type clears a role that no longer fits (the result says `roleCleared: true`). The agent should pick a status by its role instead of matching names.
+ 
+ `create_project` and `create_list` take `statusTemplate`: `default` (Todo, In Progress, Review, Done) or `full_workflow` (Plans, Todo, On Hold, In Progress, In Review, Waiting on You, Blocked, Done, Cancelled). `create_list` can also copy the statuses of another project's first list with `copyStatusesFrom`. A task created without a status lands in the list's Todo-role status. `complete_task` moves a task to the Done-role status, never to Cancelled.
+ 
+ ## Board tools
+ 
+ These tools let an agent run a board: give cards a type and a reference key, tag and link them, read the board back, and finish them. A worked flow follows the descriptions.
+@@ -171,20 +168,44 @@ Say you ask an agent to set up a project for a plan file and work through it. Th
+    ```
+ 
+ 5. **Finish.** `complete_task` moves the card to the status with the `done` role. It never picks Cancelled, even when Cancelled comes first on the board.
+ 
+    ```text
+    complete_task { taskId: "t1" }
+    ```
+ 
+ Agents should read a card's `links` and `externalLinks` with `get_task` rather than guess. `unlink_tasks` and `remove_external_link` undo a link, and `update_task` with `externalRef: null` clears a reference.
+ 
++## Working with your owner
++
++This section is for the agent, and for you when you read what it did. Your agent acts for you, so it can ask you for input, keep notes on a task, and tell its own comments from yours.
++
++**Know who you are.** `whoami` answers with the person the token belongs to (`user`), the named agent if there is one (`agent`), this connection's session if there is one (`session`), whether the token can write (`scope`) and its workspace restriction (`workspaceId`). An agent should call it once at the start, and again after it renames its session with `start_session`.
++
++**Tell comments apart.** In `get_task`, each comment author (and each reply author) has three markers:
++
++- `isMe`: written by this same identity. For a session that is this session. A new session or a renamed one after writing is a new identity, so its earlier comments read `sameOwner`.
++- `isOwner`: written by you, by hand.
++- `sameOwner`: written by another of your agents or sessions.
++
++At most one is true. The agent should not treat `isOwner` text as its own, and should not edit it. `update_comment` changes the text of a comment the agent wrote itself (`isMe` is true) and refuses the others. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". The old text is not kept.
++
++**Ask for input.** When the agent needs a decision or a missing piece before it can go on, it moves the card to a status with the role `waiting_on_owner` (the "Waiting on You" status of the full workflow) with `set_task_status`, and says what it needs in a comment, or in a note on the task (see below). The agent finds that status with `list_task_statuses`, which shows each status's role. You are notified ("`<agent>` is waiting on you: ..."), and the task shows at the top of **My Tasks** under "Waiting on you", with a count on My Tasks in the sidebar. When you answer, move the card out again.
++
++A card the agent creates straight into the waiting status, instead of moving it there, is not queued for you and sends no notice. The agent should create it and then move it with `set_task_status`.
++
++**Read the waiting list.** `list_my_tasks` with `waitingOnMe: true` returns what is waiting on you: open tasks in such a status that are assigned to you, or that one of your agents moved there, oldest first, each with `waiting.since` (when the wait began) and `waiting.movedBy`. A task a person put there by hand and did not assign to you is not in your list. Moving the card to another list drops it from your agents' queue unless you are assigned. Use `statusRoles` instead to list your assigned tasks by role, such as `["in_progress", "blocked"]`. The two options can't be combined.
++
++**Keep notes on a task.** `edit_task_description` adds to a description without sending the rest, so it is the right tool for running notes: `append` for a new entry, or a `section` such as "Progress" or "Open questions" to keep one block up to date. Use `update_task` only when it has read the whole description and means to replace all of it.
++
++**Create quietly.** `create_task` and `create_subtask` take `notify: false` to create without notifying anyone: not the project's members, not the assignees, and not people mentioned in the description. The task is still logged and shows up on the board, and an assignee still finds it in My Tasks. Use it for bulk work, such as creating all the cards of a plan, and keep the 300-an-hour create limit in mind (see Limits).
++
+ ## Agent sessions
+ 
+ You have nothing to set up. Each connection your tool makes becomes an agent session the first time it calls a tool. Nobody creates a session by hand, and no page lists them. They are disposable.
+ 
+ The agent's work shows under the session's name, with an "Agent" badge and "for you", wherever it appears: comments, a task's activity feed, the inbox and the task's reporter. Your own work still shows under your name. Changes made in the web app are always yours.
+ 
+ **Name the session.** A new session is named after your token plus four characters, such as "Claude Code laptop · 3fa2". The agent can pick a better name with `start_session`. For example:
+ 
+ > Call `start_session` with the name "Checkout fixes" and the label "Fixing the empty cart bug". Then take task #42 with `start_work` and a short note, fix it, and finish with `complete_task`.
+ 
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 34640ee..b3e46e7 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -1,13 +1,13 @@
+ # MCP Server (External Agent Access)
+ 
+-Status: **built (Phases 0–5, 2026-10-27)** on branch `feat/mcp-server`. Tested end to end with the official MCP SDK client against a local instance. User guide: `docs/mcp-user-guide.md`. Revision 2 of this spec was checked line by line against the code at `3eca52d` (see §10 verification log). Differences found while building are noted in place. Named agents (0.10.0) are in section 13, and agent sessions (0.11.0) are in section 14.
++Status: **built (Phases 0–5, 2026-10-27)** on branch `feat/mcp-server`. Tested end to end with the official MCP SDK client against a local instance. User guide: `docs/mcp-user-guide.md`. Revision 2 of this spec was checked line by line against the code at `3eca52d` (see §10 verification log). Differences found while building are noted in place. Named agents (0.10.0) are in section 13, agent sessions (0.11.0) are in section 14, the card model tools (0.12.0) are in section 15, and the PM agent workflow tools (0.13.0) are in section 16.
+ 
+ Kanbanica exposes a [Model Context Protocol](https://modelcontextprotocol.io) server so a user can work on their Kanbanica tasks from an outside tool — Claude Code, Cursor, or any other MCP client. From that tool the user (or their agent) can:
+ 
+ - see the tasks assigned to them, across workspaces
+ - read a task: description, status, subtasks, comments, images
+ - take a task (assign it to themselves)
+ - change its status or mark it done
+ - add a comment, optionally with images
+ - upload a file to the task
+ 
+@@ -231,21 +231,21 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
+ ### 5.1 Tool list
+ 
+ | Tool | Input | Returns | Needs |
+ |------|-------|---------|-------|
+ | `list_workspaces` | — | `[{ id, name }]`. ACTIVE memberships in ACTIVE workspaces, after the token restriction. | read |
+ | `list_my_tasks` | `workspaceId?`, `includeCompleted?` (false), `statusRoles?` (1-9 roles), `waitingOnMe?`, `limit?` (50, max 200), `cursor?` | `{ items: [{ id, number, title, type, status{ id, name, type, role }, priority, dueDate, project, list, workspace, url }], nextCursor }` (since Phase 5; was a bare array; `type` since 0.12.0; `status.role`, `statusRoles` and `waitingOnMe` since 0.13.0, §16.3). With `waitingOnMe`, each item also has `waiting` | read · view |
+ | `search_tasks` | `workspaceId`, `query` (≥ 2 chars; also matches the external ref), `projectId?`, `includeArchived?` (false), `limit?` (25, max 100), `cursor?` | `{ items, nextCursor }`, same item shape plus `externalRef` | read · view |
+ | `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, `type`, `externalRef`, description (Markdown), status (`{ id, name, type, role }`), priority, due dates, assignees, `agentAssignees` (§14), subtasks, tags, `links` and `externalLinks` (§15), 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url`. Every comment author (and reply author) also has `isMe`, `isOwner` and `sameOwner` (§16.1) | read · view |
+ | `get_attachment` | `attachmentId` | images → MCP `image` content (base64). Other files → `resource` content (base64 blob) up to 5 MB, else an error with the file name and size. | read · view |
+ | `list_task_statuses` | `taskId` | the task's list statuses, `[{ id, name, type, role }]`, ordered by `orderIndex` | read · view |
+-| `set_task_status` | `taskId`, `statusId` | new status | write · **edit** |
++| `set_task_status` | `taskId`, `statusId` | new status. A move into a status with role `waiting_on_owner` sends the "Waiting on you" notification (§16.8) | write · **edit** |
+ | `complete_task` | `taskId` | new status: the first status with role `done` by `orderIndex` of the task's list, else the first `CLOSED` status (so a Cancelled status that sits earlier on the board no longer wins). Every list has at least one `CLOSED` status (new lists are seeded with one, and `lib/services/status-service.ts` refuses to retype or delete the last one, under a lock on the list row). | write · **edit** |
+ | `assign_task` | `taskId`, `userId?` (default me), `unassign?` | assignee list | write · edit |
+ | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
+ | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
+ | `start_session` | `name?` (1-60), `label?` (up to 200) | `{ sessionId, name, label, renamed }` | write token · a session (§14) |
+ | `end_session` | — | `{ ended }` | write token (§14) |
+ | `assign_agent` | `taskId`, `unassign?` | `{ changed, agentAssignees }` | write · edit · an agent identity (§14) |
+ | `list_agent_tasks` | `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [list_my_tasks fields + working], nextCursor }`; the items carry `type` since 0.12.0 | read · an agent identity (§14) |
+ | `start_work` | `taskId`, `note?` (up to 280) | `{ resumed }` | write · **edit** · an agent identity (§14) |
+ | `stop_work` | `taskId` | `{ stopped }` | write · view · an agent identity (§14) |
+@@ -473,21 +473,21 @@ Each phase ships on its own and is additive. Every phase ends with `pnpm test`,
+ | `list_lists` | `projectId`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, projectId, isArchived }], nextCursor }` | read · view |
+ | `list_members` | `workspaceId`, `query?` (name/email contains), `cursor?`, `limit?` | `{ items: [{ userId, name, email, role }], nextCursor }`: ACTIVE members, same data the web members list shows | read · member of the workspace |
+ | `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `type?`, `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14), `notify?` (default true, §16.4). `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the task card (`id`, `number`, `numberLabel`, `title`, `type`, `externalRef`, `archived`, `status`, `priority`, `startDate`, `dueDate`, `project`, `list`, `workspace`, `url`) plus `created` | write · edit on the list's project |
+ | `create_subtask` | `parentTaskId`, `title`, `description?`, `statusId?`, `type?`, `priority?`, `startDate?`, `dueDate?`, `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14), `notify?` (default true, §16.4). `statusId`, `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the new subtask, same shape as `create_task` | write · edit |
+ | `update_task` | `taskId` + any of `title`, `description` (Markdown, replaces the whole description), `type`, `priority`, `startDate`, `dueDate` (`null` clears), `externalRef` (`null` clears) | the updated task card | write · edit |
+ | `list_notifications` | `unreadOnly?` (true), `workspaceId?`, `cursor?`, `limit?` | `{ items: [{ id, type, title, body, isRead, createdAt, workspaceId, task: { id, number, url } \| null }], nextCursor }` for the actor only, honouring the token's workspace restriction and the guest rule | read |
+ | `mark_notifications_read` | `ids?` or `all: true` (+ `workspaceId?`) | `{ marked }`, only the actor's own notifications | write |
+ | `get_current_sprint` | `projectId`, `cursor?`, `limit?` | `{ sprint: { id, name, goal, startDate, endDate, status } \| null, tasks: { items, nextCursor } }`. "Current" = the project's `ACTIVE` sprint; if none, `sprint: null` and the next `PLANNED` sprint by `startDate` in `upcoming` | read · view |
+ 
+ Rules:
+-- `create_task` / `create_subtask` reuse the web `createTask` / `createSubtask` core through new services (`task-service.createTask`, `createSubtask`). That includes **`requireTaskCapacity` as the first statement of the inserting transaction**, assignee validation, the `task_created` fan-out (opt-in trigger), `task_assigned` for assignees and `mention_description` for mentions. The web actions become thin wrappers like in Phase 2.
++- `create_task` / `create_subtask` reuse the web `createTask` / `createSubtask` core through new services (`task-service.createTask`, `createSubtask`). That includes **`requireTaskCapacity` as the first statement of the inserting transaction**, assignee validation, the `task_created` fan-out (opt-in trigger), `task_assigned` for assignees and `mention_description` for mentions. Since 0.13.0, `notify: false` skips all three notices (§16.4). The web actions become thin wrappers like in Phase 2.
+ - Status and assignees are not part of `update_task`; `set_task_status` and `assign_task` do that.
+ - Dates are calendar days (`docs/due-dates.md`): validate `YYYY-MM-DD` with the existing helpers, never `new Date("YYYY-MM-DD")`.
+ - `update_task.description` replaces the description. Saving a description deletes inline attachments it no longer references (`updateTask` sweep). So the Markdown converter must turn `![alt](attachment:<id>)` back into a `noteImage` node and `[name](attachment:<id>)` into a `noteFile` node, for ids that are inline attachments **of the same task**. Unknown ids are dropped to plain text. An agent that reads a description with `get_task` and writes it back unchanged must keep every image. Descriptions also allow `taskList`/`taskItem` (`- [ ]` / `- [x]`). Comments still don't.
+ 
+ ### 11.2 Real mentions
+ 
+ - Syntax in `add_comment.text` and in descriptions: `<@userId>`, with the id taken from `list_members`. The converter emits a `mention` node `{ id, label: user's name, mentionSuggestionChar: "@" }` only if the user is an ACTIVE member of the task's workspace **and** can see the task's project (`canAccessSpace`). Otherwise it emits plain text `@name` (or the raw text), so nobody outside the task is notified.
+ - Notifications then come from the existing paths: `extractMentionIds` → `mention_comment` / `mention_description`.
+ - A bare `@name` stays plain text. Tool descriptions tell the agent to look up `list_members` and use `<@userId>`.
+ - `get_task` output renders mentions as `<@userId|Name>`, so a round trip keeps them.
+@@ -662,21 +662,21 @@ The product side is in `docs/agents.md`. This section covers the MCP route and t
+ | `actor.session` | The connection's session: `{ id, name, label, parentAgentId, hasWritten }` | Identity only. It never changes what a call can reach. |
+ 
+ - A session on a personal token reaches what the person reaches. A session on a named agent's token is capped by that agent's grants. `parentAgentId` is the named agent.
+ - Because the project and inbox refusals key on `actor.agent`, a session on a personal token isn't refused them.
+ - `actorAgentId(actor)` returns `actor.session?.id ?? actor.agent?.id`. Every stamp (comment, activity row, notification, task reporter) records that id, and `withActorSource` puts it in activity meta as `agentId`. `actorDisplayName` uses the session name, shown as "`<session name>` (agent for `<owner>`)" in notification titles (a named agent stays "`<name>` (agent)"). The owner suffix is there because anyone with a write token picks the session name, and the title is all that email, push and the digest show.
+ - With no session (the client drops the header, or the session limit is hit), a personal token's calls write under the person, and a named agent token's calls write under the named agent, as in 0.10.0.
+ - Only the connection id and the token matter. The web app never has a session.
+ 
+ ### 14.3 Tools
+ 
+-Six tools, which made 33 in all in 0.11.0 (40 since 0.12.0, §15; counted from `define(...)` in `lib/mcp/server.ts`).
++Six tools, which made 33 in all in 0.11.0 (40 since 0.12.0, §15, and 43 since 0.13.0, §16; counted from `define(...)` in `lib/mcp/server.ts`).
+ 
+ - `start_session({ name?, label? })`. Names the connection's session. `name` is 1 to 60 characters and `label` up to 200. Both are cleaned: whitespace collapses, and control characters, text-direction marks and zero-width characters are removed. The name and label are shown on every task this session is on, to everyone who can see that task, so write nothing in them that should stay private to one project or workspace. Before the session has written anything it is renamed in place. After that, the session ends and a new one starts on the same connection, so past history keeps the old name. Two parallel calls on one connection converge on one new session (the loser gets the winner's, `renamed: false`). Returns `{ sessionId, name, label, renamed }`. Without a session it returns the "no agent session" error below.
+ - `end_session()`. Ends the session now. It stops showing as working, and its assignments stay. Returns `{ ended }`. The next call starts a new session.
+ - `assign_agent({ taskId, unassign? })`. Adds or removes the calling agent identity on a task. It needs Edit. Returns `{ changed, agentAssignees }`.
+ - `list_agent_tasks({ includeCompleted?, limit?, cursor? })`. The tasks assigned to the calling agent identity, in projects the token can reach, with the `list_my_tasks` fields plus `working` (a live claim on a task that isn't closed). A new connection starts a new session with no assignments, so it returns nothing from before a reconnect. It skips archived and trashed tasks, and tasks in archived lists. Paged like the other lists (cursor kind `agent_tasks`). When the connection's session could not be attached it is refused with the "Could not attach..." text, like a write tool, rather than listing the named agent's tasks.
+ - `start_work({ taskId, note? })`. Assigns the task if needed and starts a working-now claim. It needs Edit. At most 10 live claims per agent identity, counting only claims on open, non-trashed tasks, under a per-agent advisory lock. A note is up to 280 characters and is cleaned like a session name. Returns `{ resumed }`, true when the claim was already live. A live claim only refreshes its heartbeat and note and writes no activity row.
+ - `stop_work({ taskId })`. Clears the claim and keeps the assignment. View is enough. Returns `{ stopped }`.
+ 
+ `start_session`, `end_session`, `assign_agent`, `start_work` and `stop_work` are write tools: a read-scope token is refused with "This token is read-only.", and each counts against `mcp:write`. `start_session` needs a session. `assign_agent`, `start_work`, `stop_work` and `list_agent_tasks` need an agent identity, which is a session or a named agent's token. Without one they return the "no agent session" error. `end_session` without a session returns `{ ended: false }`.
+ 
+@@ -827,83 +827,139 @@ A status may carry a role, which says what it means apart from its name: `backlo
+ ### 15.6 Gates and limits
+ 
+ The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). Only `set_task_tags` with `createMissing: true` also counts against `mcp:create` (30 a minute), because it can create tags for the whole workspace; without `createMissing` it counts against `mcp:write` only, like the other four write tools, which create at most a link or an external link on an existing task. `list_tasks` with `agentAssigneeId: "me"` is refused with the attach text when the session could not be attached. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
+ 
+ Tool flags: `list_tasks` and `list_tags` are read tools (`readOnlyHint`). `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` are write tools with `destructiveHint: false` and `idempotentHint: true`.
+ 
+ ---
+ 
+ ## 16. PM agent workflow tools (0.13.0)
+ 
+-Three new tools (43 in all) and new parameters on four existing ones. The logic is in `lib/services/` (`comment-service.ts` for `editComment`, `task-description-service.ts` for `updateTaskDescription`, `waiting-queue.ts` for the waiting queue, `task-service.ts` for `notify` and `statusRoles`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §16.6.
++Three new tools (43 in all) and new parameters on four existing ones. The logic is in `lib/services/` (`comment-service.ts` for `editComment`, `task-description-service.ts` for `updateTaskDescription`, `waiting-queue.ts` for the waiting queue, `task-service.ts` for `notify` and `statusRoles`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §16.6. The release adds no migration: the waiting queue is derived from `activity_log` and `task_assignee`, and `waiting_on_you` is a text trigger.
++
++| Tool | Annotations | Params | Result |
++|---|---|---|---|
++| `whoami` (new) | read, `needsSession` | none | `{ user: { id, name, email }, agent: { id, name } \| null, session: { id, name, label, parentAgentId } \| null, scope: "read" \| "write", workspaceId: string \| null }` |
++| `update_comment` (new) | write, idempotent | `commentId`, `text` (Markdown, 1 to 50,000 characters) | `{ commentId, changed, url }` |
++| `edit_task_description` (new) | write, **not** idempotent | `taskId`, and exactly one of `append` (Markdown, 1 to 100,000 characters) or `section: { heading (1 to 200), content (up to 100,000), mode? ("replace" default, or "append") }` | `{ changed, outcome: "appended" \| "replaced" \| "created" \| "unchanged", url }` |
++| `get_task` (changed) | read | unchanged | `comments[].author` and `replies[].author` gain `isMe`, `isOwner`, `sameOwner` (booleans) |
++| `list_my_tasks` (changed) | read | adds `statusRoles` (1 to 9 roles) and `waitingOnMe` | items gain `status.role`. With `waitingOnMe`, each item gains `waiting: { since, assignedToMe, movedBy: { type: "human" \| "agent", id, name } \| null }` |
++| `create_task` (changed) | write, creates | adds `notify` (boolean, default true) | unchanged |
++| `create_subtask` (changed) | write, creates | adds `notify` (boolean, default true) | unchanged |
++| `update_task` (changed) | write, idempotent | unchanged | unchanged. Its description points to `edit_task_description` |
++
++The tool count is 43: the 40 of 0.12.0 plus three.
+ 
+ ### 16.1 `whoami` and comment markers
+ 
+ `whoami` takes no arguments and answers from the connection's own `Actor`:
+ 
+ ```json
+ {
+   "user": { "id": "…", "name": "…", "email": "…" },
+   "agent": { "id": "…", "name": "…" },
+   "session": { "id": "…", "name": "…", "label": null, "parentAgentId": null },
+   "scope": "write",
+   "workspaceId": null
+ }
+ ```
+ 
+ - `user` is the person the token belongs to, or acts for when the token is an agent's (the agent's owner). `agent` is the named agent of an agent token, else `null`. `session` is this connection's agent session (§14), else `null`. `scope` is `read` or `write`. `workspaceId` is the token's workspace restriction, else `null`.
+-- It is a read tool: a read-only token may call it, and it counts against no rate limit. It is marked `needsSession`, so a connection whose session could not be attached gets "Could not attach this connection's agent session. Try again." instead of `session: null`, which would read as "this connection has no session".
+-- `get_task` marks every comment author, and every reply author, with three booleans computed for the caller by `commentMarkers` (`lib/author.ts`): `isMe` (written by this same identity: the session, else the named agent, else the person on a token without one), `isOwner` (written by `user`, the person, by hand; an agent or session never sees `isOwner` on its own comments), and `sameOwner` (written by another agent or session acting for the same person). Nothing new is stored.
++- It is a read tool: a read-only token may call it, and it adds nothing to the write or create budgets (the per-request limits of §3 still apply). It is marked `needsSession`, so a connection whose session could not be attached gets "Could not attach this connection's agent session. Try again." instead of `session: null`, which would read as "this connection has no session".
++- `get_task` marks every comment author, and every reply author, with three booleans computed for the caller by `commentMarkers` (`lib/author.ts`): `isMe` (written by this same identity: the session, else the named agent, else the person on a token without one), `isOwner` (written by `user`, the person, by hand; an agent or session never sees `isOwner` on its own comments), and `sameOwner` (written by another agent or session acting for the same person). At most one of the three is true. Nothing new is stored.
++
++  | Viewer | `isMe` | `isOwner` | `sameOwner` |
++  |---|---|---|---|
++  | An agent identity (a session, or a named agent's token) | the comment carries the viewer's agent id | the person wrote it by hand | another agent id, same person |
++  | A personal token without a session | the person wrote it by hand (on the web, or through this token) | always false | any of the person's agents wrote it |
++
++- A session that ran `start_session` after it wrote, or a new connection, is a new identity. Its earlier comments read `sameOwner`, and `author.via` and `author.session` still describe them.
+ 
+ ### 16.2 `update_comment`
+ 
+ `update_comment({ commentId, text })` replaces the text of one of the caller's own comments.
+ 
+ - `text` is Markdown as in `add_comment` (1 to 50,000 characters after trimming). The tool converts it in `comment` mode, with `<@userId>` mentions resolved against the comment's own task (`resolveTaskMentionTargets`), then calls `editComment(actor, commentId, doc, { keepImages: true })`.
+-- **Own comments only** for an MCP actor: `commentMarkers(...).isMe` must be true. A session can't edit its owner's human comment or a sibling session's. The web person can still edit comments their own agents wrote (the web rule is unchanged).
++- **Own comments only** for an MCP actor: `commentMarkers(...).isMe` must be true. A session can't edit its owner's human comment or a sibling session's. A personal token without a session acts as the person, so it can edit the person's own comments, including ones written on the web. The web rule is unchanged: a person edits every comment whose author column is theirs, including comments their own agents wrote (`docs/permission-model.md`).
+ - `keepImages`: the old body's top-level image and file nodes are appended after the new text, so editing the text never deletes a screenshot `add_comment` attached. The service returns a body that is not a document unchanged and would then delete those images as orphans, so the tool checks first that the converted body is a document with content, and refuses anything else with "The comment text could not be converted." before calling the service.
+-- A body equal to the old one writes nothing and returns `changed: false` (no `editedAt` change). Only mentions that were not in the old body are notified (`mention_comment`). No activity row is written; the web "edited" mark is the only trace of an edit.
++- A body equal to the old one writes nothing and returns `changed: false` (no `editedAt` change). Only mentions that were not in the old body are notified (`mention_comment`), for web edits as well. No activity row is written, and the old text is not kept: the "edited" mark on the comment is the only trace of an edit.
++- The shared service is `editComment` in `lib/services/comment-service.ts`; the web action of the same name is a wrapper around it. Since 0.13.0 the web refuses to edit a deleted comment ("Comment not found"), where it used to edit the tombstone.
+ - A comment that doesn't exist, was deleted or sits in a project the caller can't open reads "Comment not found". Result: `{ commentId, changed, url }`.
+ 
+ ### 16.3 `list_my_tasks`: `statusRoles` and `waitingOnMe`
+ 
+ - Items gain `status.role`.
+ - `statusRoles` (1 to 9 of the nine roles) keeps tasks whose status has one of those roles. When given, the default "open tasks only" filter is dropped and the roles decide (so `done` lists finished tasks).
+ - `waitingOnMe: true` returns the waiting queue instead (`listWaitingOnMe`): open tasks in a status with role `waiting_on_owner` that are assigned to the user, or that an agent acting for the user moved there (the latest `status_changed` row into the current status has the user as `user_id` and an agent id, or `source: "mcp"`). Oldest wait first. `includeCompleted` is ignored. "Me" is `actor.userId`, so an agent sees what waits on its owner. `workspaceId`, `limit` (50, max 200) and `cursor` work as in the normal list; its cursor kind is `waiting`.
+ - Each waiting item adds `waiting: { since, assignedToMe, movedBy: { type: "human" | "agent", id, name } | null }`. `since` is the time of that move, else the task's last update. A personal token without a session counts as the person's agent, so its move reads `movedBy.type: "human"`. A card created directly into a waiting status, or moved between lists, has no move row: it is in the queue only of its human assignees.
+ - `waitingOnMe` together with `statusRoles` returns "Use waitingOnMe or statusRoles, not both."
++- The queue rules are in §16.7.
+ 
+ ### 16.4 `notify` on `create_task` and `create_subtask`
+ 
+-`notify` (boolean, default `true`). `false` creates quietly: no `task_created` fan-out to project members, no `task_assigned` to the assignees, no `mention_description` for people mentioned in the description. The activity row, the live board update and self-assignment still happen. Assignees still see the task in My Tasks. A deliberate change from the 0.13.0 outline, which silenced only `task_created` (an opt-in trigger that `create_subtask` never sends, so the flag would have done almost nothing).
++`notify` (boolean, default `true`). `false` creates quietly: no `task_created` fan-out to project members, no `task_assigned` to the assignees, no `mention_description` for people mentioned in the description. The activity row, the live board update and self-assignment still happen, and assignees still see the task in My Tasks. With `false` the project-member lookup is skipped. The web actions never pass it.
++
++Silencing assignee and mention notices is deliberate: `task_created` is an opt-in trigger that `create_subtask` never sends, so a flag that skipped only that notice would have changed almost nothing. The cost is that a person assigned by a quiet create gets no push or email. They can't replay the missed notice, and the task still shows in their My Tasks. Re-enabling assignee notices later is one condition in `createTask` and `createSubtask`.
+ 
+ ### 16.5 `edit_task_description`
+ 
+ `edit_task_description({ taskId, append? , section? })` changes part of a description. Exactly one of `append` or `section` is required ("Pass exactly one of append or section."). The tool converts the Markdown in `description` mode (mentions through `resolveProjectUsers`, attachments through `listDescriptionAttachments`, so `![alt](attachment:<id>)` links resolve only to this task's own inline files and any other id stays plain text; the converted document is then checked against the description allowlist by `validateTiptapDoc`), and passes the document's blocks to `updateTaskDescription`.
+ 
+ - `append` (1 to 100,000 characters): added at the end. A description that is one empty paragraph is replaced instead.
+ - `section: { heading, content, mode? }`: `heading` (1 to 200 characters) matches the first top-level heading with that text, at any level, case-insensitively, ignoring leading `#`. The section runs to the next heading of the same or a higher level; a deeper heading stays inside it. `mode` `replace` (default) swaps the blocks and keeps the heading; `append` adds to the end of the section. A leading heading in `content` with the same text is dropped, so repeating the heading does not duplicate it.
+-- **Missing section:** added at the end under a new level-2 heading. With empty `content` nothing is added: the call returns `changed: false` and `outcome: "unchanged"`.
++- **Missing section:** added at the end under a new level-2 heading, spelled as the caller wrote it. A description that is one empty paragraph has that paragraph replaced instead. With empty `content`, or content that only repeats the heading, nothing is added and the call is a no-op (`changed: false`, `outcome: "unchanged"`).
+ - **Empty `content` with `mode: "replace"`** clears the section and keeps its heading.
+ - Images and files linked only from a replaced part are deleted (after the commit, storage first); appends delete nothing.
+-- The service reads the description row `FOR UPDATE` and merges inside one transaction, so two `edit_task_description` calls at the same moment run one after the other and neither loses the other's text. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor.
+-- Needs Edit on the project. Activity `description_updated` (with the matched heading), `mention_description` for newly added mentions, and a live refresh follow a real change. A merge that equals the stored document writes nothing and returns `changed: false`. The merged document may serialize to at most 1,000,000 characters.
+-- Result: `{ changed, outcome: "appended" | "replaced" | "created" | "unchanged", url }`. Not idempotent (no `idempotentHint`): a second append adds the text again.
++- The service reads the task row `FOR UPDATE` (trashed tasks excluded) and merges inside one transaction, so two `edit_task_description` calls at the same moment run one after the other and neither loses the other's text. The transaction also saves the previous description as the task's description snapshot, as `update_task` does. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor. The lock protects partial edits from each other only.
++- The stored description may be an object (MCP) or a JSON string (the web editor). The service reads both and always writes an object. A stored value that is not a document reads "This description can't be edited in parts. Replace it with update_task."
++- Needs Edit on the project. After a real change the service writes the activity row `description_updated`, sends `mention_description` to newly added mentions, and refreshes the workspace. The activity feed reads "added to the description" for `append`, `updated the "<heading>" section of the description` for a replaced or extended section, and `added a "<heading>" section to the description` for a created one. The agent's id is stamped on the row.
++- A merge that equals the stored document writes nothing and returns `changed: false`; that check runs before the size cap. The merged document may serialize to at most 1,000,000 characters.
++- Result: `{ changed, outcome: "appended" | "replaced" | "created" | "unchanged", url }`. `changed: false` means nothing was written, and the tool then always reports `outcome: "unchanged"`: a replace with identical text, an append that adds nothing, or a missing section with nothing to add. (The service names the outcome it would have had; the tool maps it so a no-op never reads as a change.) Not idempotent (no `idempotentHint`): a second append adds the text again.
+ 
+ ### 16.6 Gates, limits and fixed errors
+ 
+ All three tools go through `define()`. `whoami` is read-only. `update_comment` and `edit_task_description` are refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached, then counted against `mcp:write` (60 a minute) only. None of the three counts against `mcp:create` or `mcp:create-hour`. `edit_task_description` names a `taskId`, so it keeps an agent's working-now claim alive.
+ 
+ Every tool that counts against `mcp:create` (the five create tools `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` with `createMissing: true`) now also consumes `mcp:create-hour:<userId>` (300 an hour, §11.4). Rejected calls count, and the cap covers all of those calls together.
+ 
+ | Text | When |
+ |---|---|
+ | "Pass exactly one of append or section." | `edit_task_description` with neither or both. |
+ | "Use waitingOnMe or statusRoles, not both." | `list_my_tasks` with both. |
+ | "Comment not found" | `update_comment` for a missing or deleted comment, or one in a project the caller can't open. |
+ | "You can only edit your own comments: those with author.isMe true in get_task." | `update_comment` on a comment written by another identity (the service's text is "You can only edit your own comments"). |
+ | "The comment text could not be converted." | `update_comment` whose Markdown does not become a comment document with content. |
+ | "The description would be over 1,000,000 characters. Shorten it, or replace it with update_task." | `edit_task_description` whose result is too large. |
+ | "This description can't be edited in parts. Replace it with update_task." | `edit_task_description` on a stored description that is not a readable document. |
+ | "The section heading must have 1 to 200 characters of text." | `edit_task_description` with a heading that is empty after normalization or over 200 characters. |
+ 
+ All of them are in `SAFE_ERRORS` (or fixed in `lib/mcp/server.ts`), as is "Invalid cursor" for a bad `waiting` cursor.
++
++### 16.7 The waiting queue
++
++The queue of a person holds the tasks that wait on them. It is derived on every read (`lib/services/waiting-queue.ts`); no column stores it, and 0.13.0 has no migration. A task is in the queue of person P when all of these hold:
++
++- It is not in the Trash, not archived, and its list is not archived.
++- Its project is one the caller can open (`actorAccessibleSpaceIds`, so a named agent only sees projects it holds a grant on).
++- Its status has the role `waiting_on_owner`.
++- P is a human assignee of the task, **or** the latest `status_changed` row of the task whose `to` is the task's current status was written by P through an agent. That means the row has an agent id, or its `source` is `mcp`. A personal token without a session counts as P's agent.
++
++How it behaves:
++
++- A person's own move on the web does not put the task in their own queue. Someone who parks a card in "Waiting on You" usually means someone else, and the assignees still see it. The latest move decides: if P's agent moves a card in, P moves it out by hand and back in by hand, P's agent no longer holds it.
++- `waiting.since` is the time of that move. With no move row it is the task's last update, so a later edit, assignment or restore from the Trash makes the wait look shorter, and the `(since, id)` cursor can skip or repeat a row between two pages.
++- Order: oldest wait first, then task id. Scope: every workspace the caller may use, like My Tasks; `workspaceId` narrows it.
++- `setTaskStatus` (MCP `set_task_status`, and the web status change) and the web `bulkUpdateStatus` log `status_changed` with `to`. A list move (`moveTask`, `bulkMoveTasks`) writes only `task_moved`, which ends the agent-moved queue entry: the card leaves the owner's queue unless they are assigned, and then it shows with no `movedBy` and `since` set to the last update.
++- A card an agent creates straight into a waiting status (`create_task` with a `statusId`), a duplicate, an import, and a status that gets the role later have no move row and send no notice. They are in the queue only for their human assignees. To queue a card for the owner, the agent moves it with `set_task_status`.
++
++The same read model feeds `list_my_tasks` with `waitingOnMe`, the "Waiting on you" group at the top of My Tasks, and the sidebar count on My Tasks. The count comes from `GET /api/me/waiting-on-me`, which answers `{ count }` for the signed-in person across all their workspaces, or `401 { "error": "Unauthorized" }` without a session. The sidebar refreshes it every 30 seconds and on live updates. The My Tasks page refreshes quietly on live updates for the open workspace; other workspaces update on the next visit.
++
++### 16.8 The "Waiting on you" notification
++
++- **Trigger.** `waiting_on_you`, labeled "Waiting on you" in the notification settings and as an Inbox filter. In-app, push and email default on, sound off. It is not an opt-in trigger. People's saved preferences and muted tasks still apply.
++- **When.** A task's status really changes into a status with role `waiting_on_owner`. Setting the same status again sends nothing. The callers are `setTaskStatus` (MCP `set_task_status` and the web status change) and the web `bulkUpdateStatus`. `moveTask` and `bulkMoveTasks` don't send it: a move between lists is not a request.
++- **Who.**
++  - `setTaskStatus`: the task's human assignees, plus the actor's own user when the actor is not the web. An agent that moves a task into a waiting status therefore tells its owner.
++  - `bulkUpdateStatus`: each changed task's human assignees, grouped per recipient, so a person with several tasks gets one notification.
++- **Self-filter exception.** `createNotifications` normally drops the actor from the recipients. `includeActorUser: true` keeps the actor's own user. Only `setTaskStatus` passes it, and only for a non-web actor. Mute and preference checks still apply.
++- **No double notice.** People who get `waiting_on_you` for a move are left out of that move's `task_status_changed` (or `task_completed`) notification, so a watcher who is also an assignee gets one notice.
++- **Titles.** `<name> is waiting on you: "<task title>"`. The name follows the other notification titles: a person's own name for a web move, `<agent> (agent)` for a named agent, `<session> (agent for <owner>)` for a session. A personal token without a session reads `<person> (agent)`, so it does not look like the person asked in person. A bulk move of several tasks reads `<name> is waiting on you for N tasks`, with the first five task titles joined by ", " (and "…" after five) as the body.
+diff --git a/docs/permission-model.md b/docs/permission-model.md
+index 172dfe2..0feab9f 100644
+--- a/docs/permission-model.md
++++ b/docs/permission-model.md
+@@ -91,20 +91,22 @@ Project-level actions. "Edit" includes everything "View" allows, and "Full acces
+ |---|---|
+ | **View** | See the project, its lists, tasks, sprints and activity. Export tasks to CSV. Comment, react and edit your own comments. Delete your own comments if you hold a `space_member` row: `deleteComment` uses `getSpacePermission`, so a Member with no row in a public project can comment but can't delete their own comment. Watch a task yourself. Pin a task for yourself. Upload attachments and inline comment images, unless you are a Guest. |
+ | **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Remove an agent from a task. Add tags, checklists, dependencies and custom field values. Set a task's type and external ref. Link tasks (relates to, duplicate of, blocks, blocked by) and add external links (pull requests, branches, commits, URLs). Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
+ | **Full access** | Delete tasks (they go to the Trash). Create, edit, archive and duplicate lists. Manage list statuses and set status roles. Create, start, close and delete sprints; remove tasks from a sprint; edit sprint settings and story points. Manage space-scoped custom fields. Delete other people's comments. Edit other people's time entries. Open the project settings pages. |
+ | Owner/Admin only | Everything in the workspace table above. Owners and Admins hold `full_access` in every project without a `space_member` row. |
+ 
+ Other rules that matter:
+ 
+ - A task attachment can be deleted by its uploader or by an Owner/Admin (`app/api/attachments/[id]/route.ts`).
+ - Anyone who can view a task can read its comments. Commenting needs View, not Edit.
++- **Editing a comment** (`editComment`, `lib/services/comment-service.ts`) needs View on the task's project and an author match, and the match differs by caller. On the web, the comment's author column (`comment.author_id`) must be yours, so a person edits the comments their own agents wrote as well, because an agent's comment keeps its owner in that column. Over MCP, `commentMarkers(...).isMe` must be true: the comment carries the caller's own agent id (a session or a named agent), or, for a personal token without a session, it was written by the person as a person. A session can't edit its owner's human comment or a sibling session's. The refusal text is "You can only edit your own comments" (over MCP: "You can only edit your own comments: those with author.isMe true in get_task."). A deleted or missing comment reads "Comment not found" for every caller, and a comment in a project the caller can't open reads "Unauthorized" on the web and "Comment not found" over MCP. Deleting other people's comments still needs Full access.
++- **Editing a description in parts** (`edit_task_description`) needs Edit, like `update_task`. Only MCP has it.
+ - **Links.** Linking needs View on the target; `blocks` needs Edit on the target; links to projects you can't open are hidden. In detail: a link needs Edit on the task you link from, View on the other task, and both tasks in one workspace. `blocks` (and removing it) also needs Edit on the target, because it changes the target's blockers. Adding, updating or removing an external link needs Edit on its task. A target the caller can't see reads "Target task not found", before the workspace check. Linked tasks in projects the viewer can't open are left out of `get_task` and the task detail and counted in `hiddenCount`. Details: `docs/task-model.md`.
+ - Over MCP, Guests are excluded and read-scope tokens are refused on every mutation (see section 9).
+ 
+ ## 3. The binding rule
+ 
+ Before the hardening release, many actions trusted the `workspaceId`, `spaceId` or `listId` that the browser sent. A user with rights in one workspace could name that workspace together with an id from another. The fix is one rule:
+ 
+ > **Derive a resource's location from its own database row. Ignore any workspace, space or list id the caller sends.**
+ 
+ How it is applied:
+@@ -294,20 +296,22 @@ Services check access only through `lib/services/actor-access.ts`. A web actor g
+ 
+ ### Sessions (0.11.0)
+ 
+ Every MCP connection runs as an agent session. A session's access is exactly its token's. `actor.session` is identity only: it decides whose name is stamped on a comment, change or notification, and never what a call can reach.
+ 
+ - A session on a personal token gets what that person gets, with the MCP rules on top. The refusals for projects and the inbox check `actor.agent`, so a session on a personal token isn't refused them.
+ - A session on a named agent's token gets the owner's level capped by that agent's grant, the same as the agent without a session. A project without a grant answers "not found".
+ - A session has no grants of its own. To limit what an agent can reach, give it a named agent's token.
+ - Agents assign themselves with `create_task`, `start_work` and `assign_agent`, and each needs Edit on the project, as `assign_task` does for people. `stop_work` needs only View. A read-scope token is refused on all of them.
+ - A person with Edit on the project can remove an agent from a task. People can't add one.
++- A session or named agent can edit only its own comments (`isMe`), with View on the project. Its edit leaves no activity row; the comment's "edited" mark is the only trace. `whoami` and the `isMe`, `isOwner` and `sameOwner` markers on `get_task` authors change nothing about access: they only tell the agent which comments are its own.
++- `list_my_tasks` with `waitingOnMe` and the waiting queue read only projects the caller can open, capped by the agent's grants. See `docs/agents.md`.
+ - The Agents page is open to active members who are not guests. It shows only tasks in projects the viewer can open, whichever agent worked on them, so an agent's reach never widens what the viewer sees. A task in a private project the viewer can't open is absent from every section.
+ 
+ ## 10. Rules for new code
+ 
+ - Start from the resource's own row (`resolve*Context`, `authorize*`), not from ids the client sent.
+ - Use the lowest level that fits: View to read, Edit to change task content, Full access to change structure (lists, statuses, sprints, custom fields, deletes).
+ - Return "not found" when a resource is invisible to the caller, and "forbidden" only when the caller can see it but lacks the level.
+ - A new page under `settings/` calls its guard from `lib/page-guards.ts`. A new `generateMetadata` uses `lib/page-metadata.ts`.
+ - A new path that adds a seat or a task goes through `requireMemberCapacity` or `requireTaskCapacity`.
+ - Every API route checks the session first and returns 401 if it is missing.
+@@ -315,17 +319,19 @@ Every MCP connection runs as an agent session. A session's access is exactly its
+ 
+ ## Where it is tested
+ 
+ | Area | Test files |
+ |---|---|
+ | Project permission helpers | `lib/permissions.test.ts` |
+ | Agent access cap | `lib/services/actor-access.test.ts`, `lib/agents.test.ts`, `lib/api-token.test.ts` |
+ | Agent sessions, assignment and the Agents page | `lib/agent-sessions.test.ts`, `lib/services/agent-assignment-service.test.ts`, `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts` |
+ | Resolvers and authorizers | `lib/services/resource-context.test.ts`, `lib/services/task-context.test.ts` |
+ | Links, external links and tags | `lib/services/task-link-service.test.ts`, `app/actions/task-link-scope.test.ts`, `lib/services/tag-service.test.ts` |
++| Comment editing and markers | `lib/services/comment-service.test.ts`, `lib/author.test.ts`, `app/actions/comment-edit.test.ts` |
++| Waiting queue and description edits | `lib/services/waiting-queue.test.ts`, `lib/services/task-description-service.test.ts` |
+ | Page guards and titles | `lib/page-guards.test.ts`, `lib/page-metadata.test.ts`, `app/page-auth-guards.test.ts` |
+ | Per-action binding | `app/actions/*-scope.test.ts` (space, list, sprint, task, checklist, custom field, channel, tag, dependency, bulk) |
+ | Channels | `app/actions/channel-access.test.ts` |
+ | Member removal, ownership transfer | `app/actions/workspace-remove-member.test.ts`, `app/actions/workspace-transfer-ownership.test.ts` |
+ | Seats, invite link | `app/actions/workspace-member-limits.test.ts`, `app/actions/workspace-invite-link.test.ts`, `lib/workspace-limits.test.ts`, `lib/invite-link-server.test.ts` |
+ | Files | `lib/file-access.test.ts` |
+ | Notification recipients | `lib/space-recipients.test.ts` |
+diff --git a/docs/task-model.md b/docs/task-model.md
+index f816955..5651496 100644
+--- a/docs/task-model.md
++++ b/docs/task-model.md
+@@ -1,15 +1,15 @@
+ # Task model: card types, refs, links and status roles
+ 
+-Status: built for release 0.12.0. The services, the MCP tools and the status screens are in place. The card views (type badge, ref field, Links section, filters) are described from the plan of the two UI tasks and are marked in the text.
++Status: built for release 0.12.0. The services, the MCP tools and the status screens are in place. The card views (type badge, ref field, Links section, filters) are described from the plan of the two UI tasks and are marked in the text. Release 0.13.0 adds what the `waiting_on_owner` role does and how a description can be edited in parts (both below). It has no migration.
+ 
+-This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15. The agent side is in `docs/agents.md`.
++This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15 and §16. The agent side is in `docs/agents.md`.
+ 
+ ## The pieces
+ 
+ | Piece | Stored in | Changed through |
+ |---|---|---|
+ | Card type | `task.type` | `createTask`, `createSubtask`, `updateTask` (web actions), `create_task`, `create_subtask`, `update_task` (MCP) |
+ | External ref | `task.external_ref` | the same calls |
+ | Blocks and blocked by | `task_dependency` (unchanged) | the dependency actions, `link_tasks` |
+ | Relates to and duplicate of | `task_link` | `app/actions/task-link.ts`, `link_tasks` |
+ | Pull request, branch, commit and URL links | `task_external_link` | `app/actions/task-link.ts`, `add_external_link` |
+@@ -63,20 +63,40 @@ In the status settings (List settings, Statuses), each status has a "Role" selec
+ | Which status does a task get when none is named? | The first status with role `todo` in board order, else the first OPEN status, else the first status. | `landingStatusId` (`lib/status-landing.ts`), `pickLandingStatus` (`lib/status-templates.ts`) |
+ | Which status does `complete_task` use? | The first status with role `done`, else the first CLOSED status. A Cancelled status that sits earlier on the board no longer wins. | `doneStatusId`, `pickDoneStatus` |
+ 
+ The landing rule applies to `create_task` and `create_subtask`, the web create paths, the fallback of `moveTask` and `bulkMoveTasks` when the target list has no status of the same name, and the default status of a CSV import. A list without roles behaves as before: the first OPEN status. With the Full workflow template, new tasks land in Todo, not Plans.
+ 
+ The two SQL helpers order by `id COLLATE "C"` as the last tie-break, so they agree with the JavaScript pickers.
+ 
+ <!-- CHECK AFTER TASKS 7-8 MERGE: the create-task dialog, the list quick-add default, the Sprint create path and the board's reopen target should all use pickLandingStatus. -->
+ The create-task dialog, the quick-add row in the List view and the board's "reopen" move use the same landing rule, so a reopened card goes to Todo, not Plans.
+ 
++### The `waiting_on_owner` role (0.13.0)
++
++A status with this role means "the work is stopped until a person acts". The Full workflow template names it "Waiting on You", and an admin can give the role to any ACTIVE status. Release 0.13.0 reads it in three places:
++
++| Where | What it does |
++|---|---|
++| `setTaskStatus` and the web `bulkUpdateStatus` | A move that really changes the status into one with this role sends the notification `waiting_on_you` to the task's human assignees. When the actor is an agent or a token, the actor's own user (the owner) gets it too. The same people don't also get "status changed". Setting the same status again, `moveTask` and `bulkMoveTasks` send nothing. |
++| `lib/services/waiting-queue.ts` | The "waiting on you" queue (`list_my_tasks` with `waitingOnMe`, the My Tasks group, the sidebar count). |
++| `list_my_tasks` with `statusRoles` | Lists the person's assigned tasks by role, `waiting_on_owner` among them, like `list_tasks` does for a list, project or workspace. |
++
++The queue is derived, never stored. A task is in a person's queue when it is open (not in the Trash, not archived, in a list that is not archived), is in a status with this role, and either the person is a human assignee or an agent acting for the person made the latest move into that status. The move is the latest `status_changed` row whose `to` equals the task's current status, read from `activity_log`. The row counts when it was written by the person's user id with an agent id, or with `source: "mcp"` (a personal token without a session). The task's `since` time is that row's time, else the task's last update.
++
++Three rules follow from reading `status_changed` rows:
++
++- Every status write that should count must keep logging `status_changed` with `to`. `setTaskStatus` and `bulkUpdateStatus` do. A list move writes `task_moved` only, and a newer `task_moved` row ends the agent-moved entry, so the card leaves the owner's queue unless they are assigned. Adding `status_changed` rows to list moves was rejected because completion counts read those rows and a moved finished card would count as a new completion.
++- A person's own manual move into the status doesn't put the task in their own queue. Someone who parks a card there usually means someone else, and assignees still see it.
++- Cards created straight into a waiting status, duplicates, imports and a role given to a status later leave no move row and send no notice. They are in the queue only for their human assignees. An agent that wants the owner told moves the card with `set_task_status`.
++
++The alternative was a stored column on `task` (for example `waiting_on_user_id`). Every path that changes a status would have to set and clear it, and a missed path leaves a stale entry. If the derived queue proves too weak, the column plus a backfill from the same activity rows is the way out.
++
+ ### Templates
+ 
+ A new project or list can start from a template, or copy the statuses of another project. The seeds are in `lib/status-templates.ts` (`STATUS_TEMPLATES`).
+ 
+ `default` (label "Default (Todo, In Progress, Review, Done)"), the statuses every new list got before 0.12.0, now with roles:
+ 
+ | Order | Name | Type | Color | Dashboard category | Role |
+ |---|---|---|---|---|---|
+ | 1000 | Todo | OPEN | `#6B7280` | OPEN | `todo` |
+ | 2000 | In Progress | ACTIVE | `#3B82F6` | WORKING | `in_progress` |
+@@ -211,22 +231,43 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
+ ## Activity and notifications
+ 
+ | Event | Meta | Logged on |
+ |---|---|---|
+ | `type_changed` | `{ from, to }` | the task |
+ | `external_ref_changed` | `{ from, to }` | the task |
+ | `external_ref_cleared_on_restore` | `{ ref }` | the restored task |
+ | `link_added`, `link_removed` | `{ kind, targetTaskId, target_title, target_number }` | `taskId` only |
+ | `external_link_added`, `external_link_updated`, `external_link_removed` | `{ kind, url, label }` | the task |
+ | `dependency_added`, `dependency_removed` | as before | the dependent task |
++| `status_changed` | `{ from, to, from_status_name, to_status_name }`. `to` is what the waiting queue reads (0.13.0). | the task. Written by `setTaskStatus`, `bulkUpdateStatus` and the sprint "mark all done", not by list moves |
++| `description_updated` | none for a full edit. 0.13.0 partial edits add `{ edit: "append" }` or `{ edit: "section", heading, outcome }` | the task |
++
++Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
++
++## Description edits (0.13.0)
++
++A description is a Tiptap document. The column holds an object (MCP writes one) or a JSON string (the web editor saves one), and every reader goes through `asDoc` (`lib/description-sections.ts`). A partial edit changes part of it without the caller sending the rest. The MCP tool is `edit_task_description`. Release 0.13.0 has no web control for it.
++
++The merge rules are pure (`lib/description-sections.ts`). The service (`updateTaskDescription`, `lib/services/task-description-service.ts`) reads the row, merges and writes.
++
++- **Whole-document append.** The blocks go after the last one. A document that is one empty paragraph is replaced instead.
++- **Heading key.** Leading `#` characters and spaces are dropped, whitespace is collapsed, the text is trimmed and lowercased. A heading node's text joins its text nodes and the label of each mention. A heading with an empty key, or one over 200 characters, is refused: "The section heading must have 1 to 200 characters of text."
++- **Section.** Only top-level blocks count. A section starts after the first heading, of any level, with the given key, and runs to just before the next top-level heading of the same or a higher level (a lower number). A deeper heading stays inside it. Headings inside lists or quotes never start a section.
++- **Replace** (the default) swaps the section's blocks and keeps the heading. **Append** adds at the end of the section.
++- **Missing section.** The service adds a level-2 heading, with the caller's spelling, and the blocks at the end of the document (replacing a lone empty paragraph). With no blocks to add, nothing is created.
++- **Repeated heading.** A first content block that is a heading with the same key is dropped, so an agent that repeats the heading doesn't duplicate it.
++- **Safety.** The row is read `FOR UPDATE` and written in one transaction (with `notDeleted()`), so partial edits run one after the other and none loses another's text. The previous description is saved as the task's snapshot. A merge that equals the stored document writes nothing. The merged document may serialize to at most 1,000,000 characters. A stored value that isn't a document reads "This description can't be edited in parts. Replace it with update_task." The lock covers partial edits only: a full `updateTask` takes no such lock, and a stale web editor can still overwrite a concurrent partial edit.
++- **Attachments.** Inline images and files linked only from the removed blocks, and not from anywhere in the new document, are deleted after the commit, storage first. An append deletes nothing, and pending uploads elsewhere are never touched.
++
++## Quiet create (0.13.0)
+ 
+-Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger can be added later as an entry in `NOTIFICATION_TRIGGERS`, with no migration.
++`createTask` and `createSubtask` take `notify` (default `true`). With `false` they send none of `task_created`, `task_assigned` and `mention_description`, and skip the project-member lookup. The activity row, the refresh, self-assignment and the assignees' rows are unchanged. Only MCP passes it, through `create_task` and `create_subtask`.
+ 
+ ## Copying, import, export and the Trash
+ 
+ - `duplicateTask`: copies the type. The copy gets no ref, no `task_link` rows and no external links.
+ - `duplicateList`: copies the type and the status roles. It copies `task_link` rows whose two ends are both copied, under the same "copy dependencies" option as dependencies. External links and refs are not copied, because they point at the original's pull requests and keys.
+ - CSV export adds "Type" (after "Priority") and "External Ref" (after "Parent Task").
+ - CSV import reads an optional Type column (headers `type`, `task type`, `issue type`, `card type`, case-insensitive). A blank value means `task`. An unknown value is a row error, and so is `epic` on a row that has a parent. Imported tasks get no ref. See `docs/import-export.md`.
+ - Trash: restore clears a clashing ref and logs it. See `docs/trash.md`.
+ 
+ ## Agents
+@@ -284,17 +325,19 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
+ | Status roles and templates (web) | `lib/status-choice.test.ts`, `lib/status-role-options.test.ts` |
+ | Task create, update, ref rules, subtask status, `complete_task` | `lib/services/task-service-write.test.ts`, `lib/services/task-service.test.ts`, `lib/services/task-context.test.ts` |
+ | Ref rules on moves | `app/actions/task-move-ref.test.ts` |
+ | Trash restore | `lib/trash.test.ts`, `app/actions/trash.test.ts` |
+ | Tags | `lib/services/tag-service.test.ts`, `lib/tags.test.ts` |
+ | Links and external links | `lib/services/task-link-service.test.ts`, `app/actions/task-link-scope.test.ts`, `lib/task-dependency-cycle.test.ts`, `app/actions/task-dependency-scope.test.ts` |
+ | `list_tasks` | `lib/services/task-list-service.test.ts`, `lib/services/cursor.test.ts` |
+ | CSV export and import | `lib/import-export/export-tasks.test.ts`, `lib/import-export/validate-row.test.ts`, `lib/import-export/column-mapping.test.ts`, `lib/import-export/bulk-import-tasks.test.ts` |
+ | Activity text | `lib/activity-descriptions.test.ts` |
+ | MCP tools and the tool count | `lib/mcp/server.test.ts`, `app/api/mcp/route.test.ts` |
++| Waiting queue, its notice and count | `lib/services/waiting-queue.test.ts`, `lib/services/task-service-write.test.ts`, `app/actions/task-bulk-waiting.test.ts`, `app/actions/my-tasks-waiting.test.ts`, `app/api/me/waiting-on-me/route.test.ts`, `lib/my-tasks-waiting.test.ts` |
++| Description edits | `lib/description-sections.test.ts`, `lib/services/task-description-service.test.ts` |
+ 
+ ## Not in 0.12.0
+ 
+-- Epic membership (`epic_id`), the "waiting on owner" queue, `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.13.0 and 0.14.0.
++- Epic membership (`epic_id`), `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.14.0. (The "waiting on owner" queue shipped in 0.13.0, above.)
+ - Applying a template to an existing list.
+ - Type, ref and link data in Sprint views, My Tasks, Calendar and the search palette.
+ - Webhook upserts. The `external_id` column and its index are there for them.

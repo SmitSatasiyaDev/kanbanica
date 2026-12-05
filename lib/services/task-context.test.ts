@@ -114,6 +114,8 @@ describe("resolveCommentContext", () => {
     authorId: "u9",
     parentCommentId: "c0",
     isDeleted: false,
+    agentId: null,
+    body: { type: "doc", content: [] },
   };
 
   it("adds the comment fields to the task context", async () => {
@@ -130,7 +132,20 @@ describe("resolveCommentContext", () => {
       authorId: "u9",
       parentCommentId: "c0",
       isDeleted: false,
+      agentId: null,
+      body: { type: "doc", content: [] },
     });
+  });
+
+  it("resolveCommentContext returns agentId and body from the same select", async () => {
+    const body = { type: "doc", content: [] };
+    h.selectQueue.push([{ ...commentRow, agentId: "sess-1", body }], [row()]);
+    expect(await resolveCommentContext("c1")).toMatchObject({
+      commentId: "c1",
+      agentId: "sess-1",
+      body,
+    });
+    expect(h.selectQueue).toHaveLength(0);
   });
 
   it("returns null when the comment does not exist", async () => {
