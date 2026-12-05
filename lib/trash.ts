@@ -141,13 +141,19 @@ async function restoreOnce(
     WHERE task.id = clash.id
     RETURNING clash.id, clash.ref
   `);
-  const restored = await tx
-    .update(task)
-    .set({ deletedAt: null, deletedBy: null, updatedAt: now })
-    .where(and(inArray(task.id, taskIds), isNotNull(task.deletedAt)))
-    .returning({ id: task.id });
-  const restoredIds = restored.map((r) => r.id);
-  if (restoredIds.length > 0) {
+  // The updates below bind one parameter per id, so they run in batches to stay
+  // under the same limit however many tasks are restored. All batches share
+  // this transaction, so the restore is still all or nothing.
+  const restoredIds: string[] = [];
+  for (const batch of chunk(taskIds, RESTORE_BATCH_SIZE)) {
+    const restored = await tx
+      .update(task)
+      .set({ deletedAt: null, deletedBy: null, updatedAt: now })
+      .where(and(inArray(task.id, batch), isNotNull(task.deletedAt)))
+      .returning({ id: task.id });
+    restoredIds.push(...restored.map((r) => r.id));
+  }
+  for (const batch of chunk(restoredIds, RESTORE_BATCH_SIZE)) {
     await tx
       .update(task)
       .set({
@@ -158,12 +164,24 @@ async function restoreOnce(
       })
       .where(
         and(
-          inArray(task.deletedWithParentId, restoredIds),
+          inArray(task.deletedWithParentId, batch),
           isNotNull(task.deletedAt)
         )
       );
   }
   return { restored: restoredIds, clearedRefs: Array.from(cleared) };
+}
+
+// Ids per Drizzle update in a restore. Each id is one bind parameter and
+// Postgres allows 65,535 per statement.
+const RESTORE_BATCH_SIZE = 5000;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
 }
 
 // Deletes every stored attachment object (file attachments + inline images) for

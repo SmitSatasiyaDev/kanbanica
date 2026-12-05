@@ -208,7 +208,8 @@ export async function getSpaceActivity(
   // closed to the viewer.
   const page = await redactHiddenActivityTargets(
     hasMore ? rows.slice(0, PAGE_SIZE) : rows,
-    () => getAccessibleSpaceIds(session.user.id, workspaceId)
+    () => getAccessibleSpaceIds(session.user.id, workspaceId),
+    spaceId
   );
 
   // Resolve the target status's category for this page's `status_changed`

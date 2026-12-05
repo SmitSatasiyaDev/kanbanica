@@ -1027,8 +1027,10 @@ export async function getTaskActivity(
 
   // Rows written before 0.12.0 name a linked task even when its project is
   // closed to the viewer.
-  const visibleLogs = await redactHiddenActivityTargets(logs, () =>
-    getAccessibleSpaceIds(session.user.id, workspaceId)
+  const visibleLogs = await redactHiddenActivityTargets(
+    logs,
+    () => getAccessibleSpaceIds(session.user.id, workspaceId),
+    spaceId
   );
 
   return {
