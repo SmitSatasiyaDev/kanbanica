@@ -114,6 +114,10 @@ import {
 } from "@/components/task/quick-task-meta";
 import type { TaskDependencyIndicator } from "@/components/task/task-dependency-badge";
 import {
+  TASK_LINK_FILTER_LABELS,
+  TASK_LINK_FILTER_OPTIONS,
+} from "@/components/task/task-link-indicators";
+import {
   TaskListRow,
   type TaskListRowProps,
 } from "@/components/task/task-list-row";
@@ -179,7 +183,12 @@ import {
   type DashboardCategory,
 } from "@/lib/dashboard-category";
 import { PRIORITY_OPTIONS } from "@/lib/filters/options";
-import { filterTasks } from "@/lib/filters/task-filter";
+import {
+  filterTasks,
+  isLinkFilterOption,
+  type LinkFilterOption,
+} from "@/lib/filters/task-filter";
+import type { LinkSummary } from "@/lib/services/task-link-service";
 import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
 import type { StatusRole } from "@/lib/status-templates";
 import { landingStatusOf } from "@/lib/status-ui-picks";
@@ -231,6 +240,7 @@ interface Task {
   externalRef?: string | null;
   id: string;
   isPinnedToList: boolean;
+  linkSummary?: LinkSummary;
   orderIndex: number;
   pinnedToListOrder: number | null;
   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
@@ -1876,6 +1886,7 @@ type ListViewPrefs = {
   assigneeFilter: string[];
   statusFilter: string[];
   typeFilter: string[];
+  linkFilter: string[];
   customFieldFilters: CustomFieldFilters;
   collapsedGroupIds: string[];
 };
@@ -1995,6 +2006,7 @@ export function ListView({
   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
   const [statusFilter, setStatusFilter] = React.useState<string[]>([]);
   const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
+  const [linkFilter, setLinkFilter] = React.useState<LinkFilterOption[]>([]);
   const [customFieldFilters, setCustomFieldFilters] =
     React.useState<CustomFieldFilters>({});
   // Persisted alongside the other view prefs so collapsing a status group
@@ -2032,6 +2044,9 @@ export function ListView({
       if (p.typeFilter) {
         setTypeFilter(p.typeFilter.filter(isTaskType));
       }
+      if (p.linkFilter) {
+        setLinkFilter(p.linkFilter.filter(isLinkFilterOption));
+      }
       if (p.customFieldFilters) {
         setCustomFieldFilters(p.customFieldFilters);
       }
@@ -2058,6 +2073,7 @@ export function ListView({
           assigneeFilter,
           statusFilter,
           typeFilter,
+          linkFilter,
           customFieldFilters,
           collapsedGroupIds: [...collapsedGroupIds],
         })
@@ -2075,6 +2091,7 @@ export function ListView({
     assigneeFilter,
     statusFilter,
     typeFilter,
+    linkFilter,
     customFieldFilters,
     collapsedGroupIds,
   ]);
@@ -2178,6 +2195,7 @@ export function ListView({
         priorityFilter,
         assigneeFilter,
         typeFilter,
+        linkFilter,
         customFieldFilters,
       },
       customFields,
@@ -2223,6 +2241,7 @@ export function ListView({
     assigneeFilter,
     statusFilter,
     typeFilter,
+    linkFilter,
     customFieldFilters,
     customFields,
     members,
@@ -2240,6 +2259,7 @@ export function ListView({
     priorityFilter.length > 0 ||
     assigneeFilter.length > 0 ||
     typeFilter.length > 0 ||
+    linkFilter.length > 0 ||
     searchQuery.trim().length > 0 ||
     Object.keys(customFieldFilters).length > 0;
 
@@ -2251,13 +2271,20 @@ export function ListView({
     priorityFilter.length +
     assigneeFilter.length +
     typeFilter.length +
+    linkFilter.length +
     Object.keys(customFieldFilters).length;
+
+  // The facet hands back plain strings; keep only the options we know.
+  function changeLinkFilter(next: string[]) {
+    setLinkFilter(next.filter(isLinkFilterOption));
+  }
 
   function resetMobileFilters() {
     setStatusFilter([]);
     setPriorityFilter([]);
     setAssigneeFilter([]);
     setTypeFilter([]);
+    setLinkFilter([]);
     setCustomFieldFilters({});
   }
 
@@ -2874,6 +2901,12 @@ export function ListView({
                       options={TASK_TYPE_FILTER_OPTIONS}
                       selected={typeFilter}
                     />
+                    <FacetFilter
+                      label="Links"
+                      onChange={changeLinkFilter}
+                      options={TASK_LINK_FILTER_OPTIONS}
+                      selected={linkFilter}
+                    />
                     {members.length > 0 && (
                       <FacetFilter
                         label="Assignee"
@@ -2907,6 +2940,13 @@ export function ListView({
                         options: TASK_TYPE_FILTER_OPTIONS,
                         selected: typeFilter,
                         onChange: setTypeFilter,
+                      },
+                      {
+                        key: "links",
+                        label: "Links",
+                        options: TASK_LINK_FILTER_OPTIONS,
+                        selected: linkFilter,
+                        onChange: changeLinkFilter,
                       },
                       ...(members.length > 0
                         ? [
@@ -3362,6 +3402,17 @@ export function ListView({
                         />
                       </div>
 
+                      <div>
+                        <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                          Links
+                        </p>
+                        <FacetOptionList
+                          onChange={changeLinkFilter}
+                          options={TASK_LINK_FILTER_OPTIONS}
+                          selected={linkFilter}
+                        />
+                      </div>
+
                       {members.length > 0 && (
                         <div>
                           <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
@@ -3613,6 +3664,15 @@ export function ListView({
                       label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
                       onRemove={() =>
                         setTypeFilter(typeFilter.filter((v) => v !== ty))
+                      }
+                    />
+                  ))}
+                  {linkFilter.map((option) => (
+                    <FilterChip
+                      key={option}
+                      label={TASK_LINK_FILTER_LABELS[option]}
+                      onRemove={() =>
+                        setLinkFilter(linkFilter.filter((v) => v !== option))
                       }
                     />
                   ))}

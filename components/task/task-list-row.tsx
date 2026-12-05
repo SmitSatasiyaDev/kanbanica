@@ -55,6 +55,7 @@ import {
   TaskDependencyBadge,
   type TaskDependencyIndicator,
 } from "@/components/task/task-dependency-badge";
+import { TaskLinkIndicators } from "@/components/task/task-link-indicators";
 import { TaskTypeBadge } from "@/components/task/task-type-badge";
 import { TrackedTimeBadge } from "@/components/task/tracked-time-badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -92,6 +93,7 @@ import {
   PRIORITY_CONFIG,
   userInitials,
 } from "@/lib/priority-config";
+import type { LinkSummary } from "@/lib/services/task-link-service";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 
@@ -107,6 +109,7 @@ export interface TaskListRowData {
   externalRef?: string | null;
   id: string;
   isPinnedToList?: boolean;
+  linkSummary?: LinkSummary;
   listId?: string | null;
   priority: string | null;
   seqNumber: number;
@@ -1546,6 +1549,10 @@ export function TaskListRow({
               total={task.dependencyInfo.total}
             />
           )}
+          <TaskLinkIndicators
+            className="shrink-0"
+            summary={task.linkSummary}
+          />
           <TrackedTimeBadge
             className="shrink-0"
             seconds={task.trackedSeconds}
@@ -1617,6 +1624,7 @@ export function TaskListRow({
               </span>
               <TaskTypeBadge type={task.type} />
               {task.externalRef && <ExternalRefChip value={task.externalRef} />}
+              <TaskLinkIndicators summary={task.linkSummary} />
               {localPriority !== "NONE" && (
                 <span
                   className={cn(

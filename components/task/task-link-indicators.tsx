@@ -1,0 +1,165 @@
+"use client";
+
+import {
+  CopyIcon,
+  GitPullRequestIcon,
+  LinkSimpleIcon,
+} from "@phosphor-icons/react";
+import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import type { LinkFilterOption } from "@/lib/filters/task-filter";
+import type { LinkSummary } from "@/lib/services/task-link-service";
+import type { PrState } from "@/lib/task-links";
+import { cn } from "@/lib/utils";
+
+export const PR_STATE_LABELS: Record<PrState, string> = {
+  open: "Open",
+  draft: "Draft",
+  merged: "Merged",
+  closed: "Closed",
+};
+
+// Text color per pull request state, from the theme tokens so it follows light
+// and dark. A draft stays neutral, like a card with no state.
+export const PR_STATE_TEXT: Record<PrState, string> = {
+  open: "text-success",
+  draft: "text-base-content/60",
+  merged: "text-primary",
+  closed: "text-error",
+};
+
+export const TASK_LINK_FILTER_LABELS: Record<LinkFilterOption, string> = {
+  has_pr: "Has pull request",
+  has_links: "Has linked tasks",
+  duplicate: "Duplicate",
+};
+
+// Options for the "Links" facet on List and Board.
+export const TASK_LINK_FILTER_OPTIONS = (
+  [
+    {
+      value: "has_pr",
+      icon: <GitPullRequestIcon className="size-3.5 text-base-content/60" />,
+    },
+    {
+      value: "has_links",
+      icon: <LinkSimpleIcon className="size-3.5 text-base-content/60" />,
+    },
+    {
+      value: "duplicate",
+      icon: <CopyIcon className="size-3.5 text-base-content/60" />,
+    },
+  ] as const
+).map((option) => ({
+  ...option,
+  label: TASK_LINK_FILTER_LABELS[option.value],
+}));
+
+function plural(count: number, one: string, many: string) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function pullRequestLabel(count: number, state: PrState | null) {
+  const base = plural(count, "pull request", "pull requests");
+  if (!state) {
+    return base;
+  }
+  const stateLabel = PR_STATE_LABELS[state].toLowerCase();
+  return count === 1
+    ? `${base}, ${stateLabel}`
+    : `${base}, best is ${stateLabel}`;
+}
+
+function duplicateLabel(number: number | null) {
+  return number === null
+    ? "Duplicate of a task in a project you can't open"
+    : `Duplicate of #${number}`;
+}
+
+/**
+ * What a List row or Board card shows about its links: a pull request count
+ * colored by the best state, a linked task count, and a "Duplicate" mark.
+ * Renders nothing when the card has none of them.
+ */
+export function TaskLinkIndicators({
+  summary,
+  className,
+}: {
+  summary: LinkSummary | null | undefined;
+  className?: string;
+}) {
+  if (
+    !summary ||
+    (summary.pullRequests === 0 &&
+      summary.linkedTasks === 0 &&
+      !summary.isDuplicate)
+  ) {
+    return null;
+  }
+
+  return (
+    <span className={cn("inline-flex items-center gap-1.5", className)}>
+      {summary.pullRequests > 0 && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              aria-label={pullRequestLabel(
+                summary.pullRequests,
+                summary.prState
+              )}
+              className={cn(
+                "inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums",
+                summary.prState
+                  ? PR_STATE_TEXT[summary.prState]
+                  : "text-base-content/60"
+              )}
+              role="img"
+            >
+              <GitPullRequestIcon aria-hidden="true" className="size-3" />
+              {summary.pullRequests}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {pullRequestLabel(summary.pullRequests, summary.prState)}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {summary.linkedTasks > 0 && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              aria-label={`Linked to ${plural(summary.linkedTasks, "task", "tasks")}`}
+              className="inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums text-base-content/60"
+              role="img"
+            >
+              <LinkSimpleIcon aria-hidden="true" className="size-3" />
+              {summary.linkedTasks}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            Linked to {plural(summary.linkedTasks, "task", "tasks")}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {summary.isDuplicate && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge
+              className="rounded-md border-base-300 px-1.5 py-0.5 text-2xs font-medium text-base-content/60"
+              variant="outline"
+            >
+              Duplicate
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>
+            {duplicateLabel(summary.duplicateOfNumber)}
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </span>
+  );
+}

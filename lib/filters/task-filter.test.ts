@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CustomFieldRow } from "@/app/actions/custom-field";
+import type { LinkSummary } from "@/lib/services/task-link-service";
 import { filterTasks } from "./task-filter";
 
 function makeField(overrides: Partial<CustomFieldRow>): CustomFieldRow {
@@ -33,6 +34,7 @@ function makeTask(overrides: {
   customFieldValues?: Record<string, unknown>;
   type?: string;
   externalRef?: string | null;
+  linkSummary?: LinkSummary;
 }) {
   return {
     title: overrides.title ?? "Untitled",
@@ -42,6 +44,18 @@ function makeTask(overrides: {
     customFieldValues: overrides.customFieldValues,
     type: overrides.type,
     externalRef: overrides.externalRef,
+    linkSummary: overrides.linkSummary,
+  };
+}
+
+function makeSummary(overrides: Partial<LinkSummary>): LinkSummary {
+  return {
+    pullRequests: 0,
+    prState: null,
+    linkedTasks: 0,
+    isDuplicate: false,
+    duplicateOfNumber: null,
+    ...overrides,
   };
 }
 
@@ -190,6 +204,66 @@ describe("filterTasks — card type and external ref", () => {
 
     expect(filterTasks(tasks, base)).toHaveLength(2);
     expect(filterTasks(tasks, { ...base, typeFilter: [] })).toHaveLength(2);
+  });
+});
+
+describe("filterTasks — link filter", () => {
+  const base = {
+    searchQuery: "",
+    statusFilter: [],
+    priorityFilter: [],
+    assigneeFilter: [],
+  };
+  const tasks = [
+    makeTask({
+      title: "Has PR",
+      linkSummary: makeSummary({ pullRequests: 2, prState: "open" }),
+    }),
+    makeTask({
+      title: "Has related",
+      linkSummary: makeSummary({ linkedTasks: 1 }),
+    }),
+    makeTask({
+      title: "Is duplicate",
+      linkSummary: makeSummary({
+        isDuplicate: true,
+        duplicateOfNumber: 4,
+        linkedTasks: 1,
+      }),
+    }),
+    makeTask({
+      title: "Hidden original",
+      linkSummary: makeSummary({ isDuplicate: true }),
+    }),
+    makeTask({ title: "Plain" }),
+  ];
+  const titles = (linkFilter: ("has_pr" | "has_links" | "duplicate")[]) =>
+    filterTasks(tasks, { ...base, linkFilter }).map((t) => t.title);
+
+  it("linkFilter has_pr, has_links and duplicate match the summary", () => {
+    expect(titles(["has_pr"])).toEqual(["Has PR"]);
+    expect(titles(["has_links"])).toEqual(["Has related", "Is duplicate"]);
+    expect(titles(["duplicate"])).toEqual(["Is duplicate", "Hidden original"]);
+    // Several picked options match when the task meets any of them.
+    expect(titles(["has_pr", "duplicate"])).toEqual([
+      "Has PR",
+      "Is duplicate",
+      "Hidden original",
+    ]);
+  });
+
+  it("a task without a summary never matches a linkFilter", () => {
+    expect(titles(["has_pr", "has_links", "duplicate"])).not.toContain("Plain");
+    const onlyPlain = filterTasks([makeTask({ title: "Plain" })], {
+      ...base,
+      linkFilter: ["has_links"],
+    });
+    expect(onlyPlain).toEqual([]);
+  });
+
+  it("no linkFilter changes nothing", () => {
+    expect(filterTasks(tasks, base)).toHaveLength(5);
+    expect(filterTasks(tasks, { ...base, linkFilter: [] })).toHaveLength(5);
   });
 });
 

@@ -21,6 +21,7 @@ import {
   GitBranchIcon,
   type Icon,
   LinkIcon,
+  LinkSimpleIcon,
   ListChecksIcon,
   PaperclipIcon,
   PlusIcon,
@@ -91,6 +92,11 @@ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskExternalRef } from "@/components/task/task-external-ref";
+import {
+  countTaskLinks,
+  hasLinksToShow,
+  TaskLinks,
+} from "@/components/task/task-links";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
 import {
   TaskTypeBadge,
@@ -786,6 +792,9 @@ export function TaskDetailPage({
     if (data.blockedBy.length + data.blocks.length > 0) {
       open.push("dependencies");
     }
+    if (countTaskLinks(data.links, data.externalLinks) > 0) {
+      open.push("links");
+    }
     if (data.checklists.length > 0) {
       open.push("checklist");
     }
@@ -811,6 +820,9 @@ export function TaskDetailPage({
       }
       if (section === "dependencies") {
         return data.blockedBy.length + data.blocks.length > 0;
+      }
+      if (section === "links") {
+        return countTaskLinks(data.links, data.externalLinks) > 0;
       }
       if (section === "checklist") {
         return data.checklists.length > 0;
@@ -1029,6 +1041,8 @@ export function TaskDetailPage({
     checklists,
     blockedBy,
     blocks,
+    links,
+    externalLinks,
     timeEntries,
     canEdit,
     statuses,
@@ -2728,6 +2742,34 @@ export function TaskDetailPage({
                     />
                   </AccordionContent>
                 </AccordionItem>
+
+                {/* Links — related and duplicate tasks, pull requests and
+                  URLs. Hidden when there is nothing to list and the viewer
+                  can't add one. */}
+                {hasLinksToShow(links, externalLinks, canEditNow) && (
+                  <AccordionItem value="links">
+                    <AccordionTrigger className="hover:no-underline">
+                      <SectionHeader
+                        count={countTaskLinks(links, externalLinks)}
+                        description="Related tasks, duplicates, pull requests and URLs."
+                        icon={LinkSimpleIcon}
+                        title="Links"
+                      />
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <TaskLinks
+                        canEdit={canEditNow}
+                        externalLinks={externalLinks}
+                        hideHeader
+                        links={links}
+                        onChanged={load}
+                        spaceId={spaceId}
+                        taskId={taskId}
+                        workspaceId={workspaceId}
+                      />
+                    </AccordionContent>
+                  </AccordionItem>
+                )}
 
                 {/* Checklist */}
                 <AccordionItem value="checklist">
