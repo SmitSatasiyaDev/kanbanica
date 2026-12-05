@@ -1,0 +1,1487 @@
+# Review package: e05208e..fe4ad0d
+
+## Commits
+fe4ad0d fix(tasks): hide epic titles from viewers who can't open the epic
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-5-report.md   |  20 +-
+ app/actions/epic-activity-redaction.test.ts        | 159 ++++++++++++
+ app/actions/epic-scope.test.ts                     |  17 ++
+ app/actions/list-duplicate-limit.test.ts           |  38 +++
+ app/actions/list.ts                                |  23 +-
+ app/actions/space-activity.ts                      |  10 +-
+ app/actions/task.ts                                |  18 +-
+ app/actions/workspace-overview.ts                  |   8 +-
+ lib/services/epic-service.pg.test.ts               | 266 +++++++++++++++++++++
+ lib/services/epic-service.test.ts                  |  98 ++++++++
+ lib/services/epic-service.ts                       |  79 +++++-
+ lib/services/task-service-epic.test.ts             |  25 +-
+ lib/services/task-service.ts                       |  13 +-
+ 13 files changed, 755 insertions(+), 19 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-5-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-5-report.md
+index 6d896ea..c5742d0 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-5-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-5-report.md
+@@ -57,21 +57,21 @@ export function noEpicSql(accessibleSpaceIds): SQL;          // task.epic_id is
+ `app/actions/task.ts`: `updateTask` data type gains `epicId?: string | null`.
+ 
+ ## Behavior notes
+ 
+ - Visibility (PF-10): every reader left-joins `list` and filters on the list's project (`effectiveTaskSpaceId`, or the same `coalesce` on the epic alias inside `epicIsVisibleSql`). Location and permission for the member and the epic come from `resolveTaskContext(id, actor)` then the `actor*` wrappers, so a named agent without a grant gets "Epic not found". Test: "an epic moved to a private project is hidden from a viewer of the old project".
+ - Two-phase update (PF-16): `updateTask` runs every epic check (`becomes epic with an epic_id`, `leaves epic with live members`, `checkEpicChange`) right after the ref clash check, before the description snapshot or any update. The membership write is the last write, after the activity logs. Test: a bad `epicId` writes nothing (not even the description snapshot).
+ - Member cap (PF-15): the detail payload lists at most 200 members, open then active then closed (statusless cards count as open), then by number. `totalMembers` comes from the count query. The count and the list share the live, non-archived rule. The member query is skipped when no member is visible.
+ - `none` filter (PF-39a): `task.epic_id is null or not exists(live visible epic)`. A specific `epicId` also requires the epic to read as visible, so a hidden epic's membership cannot be probed.
+ - Copies (PF-39b): `duplicateTask` keeps `epic_id` only when `loadTaskEpic` finds the epic for the copier; subtasks never get one. `duplicateList` remaps to the copied epic, keeps an epic outside the copy only if one `loadEpicSummaries` call (the copier's accessible projects) returns it, else null.
+ - Type change: to `epic` with an `epic_id` set (after the same patch) -> `EPIC_IN_EPIC_ERROR`; `{ type: "epic", epicId: null }` is allowed. From `epic` with live members (archived ones count, trashed ones do not) -> `EPIC_HAS_TASKS_ERROR` before any write. With only trashed members the epic changes type, then `clearTrashedEpicMembers` runs right after the main update.
+-- Select order for web actors is unchanged unless `epicId` is given, the type leaves `epic`, `epic_id` is set (one epic select at the end of `loadTaskDetail`) or the task is an epic (count plus members). The epic fixtures in existing tests did not move.
++- Select order for web actors is unchanged unless `epicId` is given, the type leaves `epic`, `epic_id` is set (the epic read at the end of `loadTaskDetail`; see Fix round 1 for its real cost) or the task is an epic (count plus members). The epic fixtures in existing tests did not move.
+ - Refreshes: `writeEpicChange` refreshes the old and new epics (layout-wide, `{ taskId }`); `updateTask`'s own final refresh covers the card, so nothing is refreshed twice.
+ - Activity `epic_changed` titles come from `loadTaskEpic`, so an epic the actor cannot open is logged by id only.
+ 
+ ## Concerns
+ 
+ - PF-39c says to reuse `matchesTaskTextSearch` for LIKE escaping. That function does not escape (it takes a pre-wrapped pattern) and also searches descriptions and custom field values, which is wrong for a picker. `searchEpics` matches the title only (plus `#number` or a bare number), with `\`, `%` and `_` escaped (Postgres' default escape). Same intent, different means.
+ - `TaskListItem.epicId` is null for an epic the viewer cannot see, so it costs one `loadEpicSummaries` select (and, for a project or list scope, the accessible-project lookup) per page that has any `epic_id`. Pages with none cost nothing.
+ - `duplicateTask` and `duplicateList` do not check the epic's archived flag (only visibility, per PF-39b).
+ - `checkEpicChange` does not look at `actor.scope` (Task 2 reshapes it); `updateTask` already refuses read-only tokens before reaching it. A caller of `applyEpicChange` alone must do the same.
+ - Biome: the new files are clean except `useImportsFirst` in the test files (imports after `vi.mock`, the repo's pattern). The existing style noise in `task-service.ts`, `task.ts`, `list.ts` is left alone.
+@@ -89,10 +89,28 @@ export function noEpicSql(accessibleSpaceIds): SQL;          // task.epic_id is
+ - `lib/services/task-list-service.test.ts` (+4, one assertion updated for `epicId: null`).
+ - `app/actions/epic-scope.test.ts` (7): `searchEpicsAction`, `duplicateTask` epic copy.
+ - `app/actions/list-duplicate-limit.test.ts` (+2): remap and the outside epic.
+ 
+ ## Worth remembering (project map lines for the lead)
+ 
+ - `lib/epics.ts`: pure epic types and limits (`EpicRef`, `EpicProgress`, `EpicMember`, member cap 200); client code imports types from here.
+ - `lib/services/epic-service.ts`: epic membership rules (`checkEpicForCreate`, `checkEpicChange` then `writeEpicChange`, `applyEpicChange`), readers (`loadTaskEpic`, `loadEpicSummaries`, `loadEpicProgress`, `searchEpics`) and `epicIsVisibleSql` / `noEpicSql` for filters. Every reader filters on the list's project and reads a trashed, non-epic or hidden epic as no epic.
+ - `app/actions/epic.ts`: `searchEpicsAction`.
+ - Cleanup duty: a new reader of `task.epic_id` must go through these helpers (never `task.spaceId` alone); a new path that copies tasks must decide what happens to `epic_id` (duplicate and duplicateList keep it only for an epic the copier can see).
++
++## Fix round 1
++
++Merged `e05208e` first (fast-forward). Tests were written first for each point.
++
++1. **Activity titles (Important).** New `redactEpicActivity(rows, accessible)` in `epic-service.ts` (`accessible` is a project-id array or an async function that reads them only when needed). It collects the `from`/`to` ids of `epic_changed` rows, calls `loadEpicSummaries` once, and deletes `from_title`, `from_number`, `to_title`, `to_number` for each id not returned (a private project, a trashed epic, or an epic that moved to a private project). It returns copies, makes no query when no row is an epic change, and hides every title without a query when the viewer has no project. Called in all three readers that return activity meta to the client: `getTaskActivity` (`app/actions/task.ts`), `getSpaceActivity` (`app/actions/space-activity.ts`) and the Recent Activity of `getWorkspaceOverview` (`app/actions/workspace-overview.ts`, its cache key is per user, so redaction by viewer is safe). The other `activityLog.meta` select in the overview (status changes) only reads `meta.to` and returns counts. Tests: `epic-service.test.ts` (unit) and `app/actions/epic-activity-redaction.test.ts` (each reader, a visible epic and a moved-to-private epic).
++2. **Joinable epics.** `loadEpicSummaries(ids, accessible, { joinableOnly })` and `loadTaskEpic(actor, id, { joinableOnly })` leave archived epics out. `duplicateTask` and `duplicateList` use them, so a copy never joins an archived epic and the original stays a member. `duplicateList` also does not remap members to a copied epic that stays archived in the copy (`copyArchived` on).
++3. **Stale pointer on a type change (lead ruling).** New `isStaleEpicPointer(epicId)`: true when the target is trashed, gone or no longer an epic. When a card with an unchanged `epic_id` becomes an epic, one select reads the pointer; stale means the same update sets `epic_id` null, live means `EPIC_IN_EPIC_ERROR`. An explicit `epicId` in the patch is never treated as stale, and a card with no pointer makes no extra select. An epic the viewer merely cannot see counts as live.
++4. **Read scope.** `applyEpicChange` returns `READ_ONLY_ERROR` for `actor.scope === "read"` before any query.
++5. **Real Postgres.** `lib/services/epic-service.pg.test.ts`, gated on `EPIC_PG_TEST=1` and `DATABASE_URL`. It seeds a workspace with a public and a private project and runs `epicIsVisibleSql`, `noEpicSql`, `loadEpicSummaries` (with and without `joinableOnly`), `loadEpicProgress` (the `count(*) filter` aggregates, hidden count, the CASE status order against reversed sequence numbers, status fields) and `searchEpics`, then deletes its rows. **Result: passed** on Postgres 16 with all 48 migrations applied (`pnpm db:migrate:prod`), run from a throwaway container and network, both removed. Run it with `EPIC_PG_TEST=1 DATABASE_URL=... pnpm vitest run lib/services/epic-service.pg.test.ts`.
++6. **Correction for the `loadTaskDetail` epic read.** The first report said "one select". It is: `resolveTaskContext` (1 select, 2 when a subtask has no space), the View permission lookup, then the epic row select, and only when `epic_id` is set. For an epic task it adds the accessible-project lookup, the count select and (when something is visible) the member select. Nothing runs for a card with no epic.
++   - **For Tasks 9 and 10:** serialize the epic from `loadTaskEpic` or `loadEpicSummaries`, never from `task.epicId` (the raw column can point at a trashed, retyped or hidden task). `loadTaskDetail` already returns `epic` that way, and `task` in its payload still carries the raw `epicId`, so do not copy that field to a client. Use `epicTotalMembers` for the "Showing 200 of N" line.
++
++Results (remote Docker): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 223 files passed (3 skipped, the pg tests), 4061 tests passed (3 skipped).
++
++Concerns:
++- `getSpaceActivity` searches `meta::text`, so a search for a hidden epic's title still finds the row (shown redacted). That is a small existence oracle for titles; I left the search alone as it is outside this fix.
++- `getTaskActivity` and `getSpaceActivity` now run one extra select (plus the accessible-project lookup) only on a page that holds an `epic_changed` row.
+diff --git a/app/actions/epic-activity-redaction.test.ts b/app/actions/epic-activity-redaction.test.ts
+new file mode 100644
+index 0000000..6aee34f
+--- /dev/null
++++ b/app/actions/epic-activity-redaction.test.ts
+@@ -0,0 +1,159 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { authz, dbState, taskCtx } from "@/test/authz-mock";
++
++// An epic_changed row stores the epic's number and title in its meta. Every
++// reader that returns activity meta drops them for an epic the viewer cannot
++// open (a private project, or an epic that moved to one), so the feed reads
++// "added this to an epic" instead of leaking the title.
++
++const h = vi.hoisted(() => ({ getSession: vi.fn() }));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("next/cache", () => ({
++  unstable_cache: (fn: () => unknown) => fn,
++}));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/user-timezone", () => ({
++  getUserTimezone: vi.fn(async () => "UTC"),
++}));
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++vi.mock("@/lib/services/task-context", async (importOriginal) =>
++  (await import("@/test/authz-mock")).taskContextMock(importOriginal)
++);
++
++import { getSpaceActivity } from "@/app/actions/space-activity";
++import { getTaskActivity } from "@/app/actions/task";
++import { getWorkspaceOverview } from "@/app/actions/workspace-overview";
++
++const meta = {
++  from: "e1",
++  to: "e2",
++  from_title: "Secret old",
++  from_number: 3,
++  to_title: "Payments",
++  to_number: 13,
++};
++const user = {
++  name: "Olivia",
++  email: "olivia@example.com",
++  image: null,
++  agentId: null,
++  agentName: null,
++  agentImage: null,
++  agentParentId: null,
++  agentParentName: null,
++};
++const actor = {
++  actorName: "Olivia",
++  actorEmail: "olivia@example.com",
++  actorImage: null,
++  actorAgentId: null,
++  actorAgentName: null,
++  actorAgentImage: null,
++  actorAgentParentId: null,
++  actorAgentParentName: null,
++};
++const base = {
++  id: "a1",
++  eventType: "epic_changed",
++  meta,
++  createdAt: new Date("2026-12-01T00:00:00Z"),
++};
++
++// e2 is visible to the viewer; e1 sits in a project they cannot open.
++const visibleEpic = { id: "e2", seqNumber: 13, title: "Payments" };
++
++// Each reader runs its own selects, then the epic lookup for the page.
++const readers: {
++  name: string;
++  run: (epics: unknown[]) => Promise<Record<string, unknown>[]>;
++}[] = [
++  {
++    name: "getTaskActivity",
++    run: async (epics) => {
++      authz.resolveTaskContext.mockResolvedValue(
++        taskCtx({ taskId: "t1", workspaceId: "ws-1", spaceId: "sp-1" })
++      );
++      dbState.selectQueue = [
++        [{ ...base, userId: "u1", ...user, taskId: "t1" }],
++        epics,
++      ];
++      const res = await getTaskActivity("ws-1", "sp-1", "t1");
++      return (res as unknown as { logs: Record<string, unknown>[] }).logs;
++    },
++  },
++  {
++    name: "getSpaceActivity",
++    run: async (epics) => {
++      dbState.selectQueue = [
++        [
++          {
++            ...base,
++            taskId: "t1",
++            taskTitle: "Fix",
++            taskSeq: 7,
++            listId: "l1",
++            listName: "Backlog",
++            ...actor,
++          },
++        ],
++        epics,
++      ];
++      const res = await getSpaceActivity("ws-1", "sp-1");
++      return (res as unknown as { entries: Record<string, unknown>[] }).entries;
++    },
++  },
++  {
++    name: "getWorkspaceOverview",
++    run: async (epics) => {
++      dbState.selectQueue = [
++        // tasks, spaces, sprints, lists, status changes, members
++        ...Array.from({ length: 6 }, () => []),
++        [
++          {
++            ...base,
++            taskId: "t1",
++            taskSeq: 7,
++            taskTitle: "Fix",
++            spaceId: "sp-1",
++            spaceName: "Web",
++            ...actor,
++          },
++        ],
++        epics,
++      ];
++      const res = await getWorkspaceOverview("ws-1");
++      return (
++        res as unknown as { recentActivity: Record<string, unknown>[] }
++      ).recentActivity;
++    },
++  },
++];
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  h.getSession.mockReset().mockResolvedValue({ user: { id: "u1" } });
++  authz.memberships = { "ws-1": "OWNER" };
++  authz.spaces = { "sp-1": "ws-1" };
++});
++
++describe.each(readers)("$name hides epic titles", ({ run }) => {
++  it("keeps the title of an epic the viewer can open and drops the rest", async () => {
++    const [row] = await run([visibleEpic]);
++    expect(row.meta).toEqual({
++      from: "e1",
++      to: "e2",
++      to_title: "Payments",
++      to_number: 13,
++    });
++  });
++
++  it("an epic that moved to a private project loses its title", async () => {
++    const [row] = await run([]);
++    expect(row.meta).toEqual({ from: "e1", to: "e2" });
++  });
++});
+diff --git a/app/actions/epic-scope.test.ts b/app/actions/epic-scope.test.ts
+index fd9f231..1843ee6 100644
+--- a/app/actions/epic-scope.test.ts
++++ b/app/actions/epic-scope.test.ts
+@@ -155,20 +155,37 @@ describe("duplicateTask and epics", () => {
+       taskCtx({ taskId: "e1", workspaceId: "ws-1", spaceId: "space-E" })
+     );
+     dbState.selectQueue = [[original], [], []];
+ 
+     const res = await duplicateTask("ws-1", "space-B", "list-B", "t1");
+ 
+     expect(res).toHaveProperty("taskId");
+     expect(copiedRows()[0]).toMatchObject({ epicId: null });
+   });
+ 
++  it("an archived epic is not joined by the copy", async () => {
++    authz.spaces = { "space-B": "ws-1", "space-E": "ws-1" };
++    authz.resolveTaskContext.mockResolvedValue(
++      taskCtx({ taskId: "e1", workspaceId: "ws-1", spaceId: "space-E" })
++    );
++    dbState.selectQueue = [
++      [original],
++      [{ ...epicRow, isArchived: true }],
++      [],
++      [],
++    ];
++
++    await duplicateTask("ws-1", "space-B", "list-B", "t1");
++
++    expect(copiedRows()[0]).toMatchObject({ epicId: null });
++  });
++
+   it("a trashed epic is not copied either", async () => {
+     authz.spaces = { "space-B": "ws-1", "space-E": "ws-1" };
+     authz.resolveTaskContext.mockResolvedValue(null);
+     dbState.selectQueue = [[original], [], []];
+ 
+     await duplicateTask("ws-1", "space-B", "list-B", "t1");
+ 
+     expect(copiedRows()[0]).toMatchObject({ epicId: null });
+   });
+ 
+diff --git a/app/actions/list-duplicate-limit.test.ts b/app/actions/list-duplicate-limit.test.ts
+index c1a650c..7dc0ae0 100644
+--- a/app/actions/list-duplicate-limit.test.ts
++++ b/app/actions/list-duplicate-limit.test.ts
+@@ -16,20 +16,26 @@ vi.mock("@paralleldrive/cuid2", async (orig) => {
+   };
+ });
+ vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
+ vi.mock("@/lib/auth", () => ({
+   auth: { api: { getSession: vi.fn(async () => ({ user: { id: "u1" } })) } },
+ }));
+ vi.mock("@/lib/permissions", async () =>
+   (await import("@/test/authz-mock")).permissionsMock()
+ );
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++// The real lookup, with its calls recorded.
++vi.mock("@/lib/services/epic-service", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/epic-service")>();
++  return { ...actual, loadEpicSummaries: vi.fn(actual.loadEpicSummaries) };
++});
+ vi.mock("@/lib/workspace-limits", () => ({
+   requireTaskCapacity: h.requireTaskCapacity,
+ }));
+ 
+ function selectChain() {
+   const rows = h.selectQueue.shift() ?? [];
+   const chain: Record<string, unknown> = {};
+   for (const m of ["from", "where", "orderBy", "innerJoin", "leftJoin"]) {
+     chain[m] = () => chain;
+   }
+@@ -53,20 +59,21 @@ const tx = {
+ vi.mock("@/lib/db", () => ({
+   db: {
+     select: vi.fn(selectChain),
+     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
+   },
+ }));
+ 
+ import { duplicateList } from "@/app/actions/list";
+ import { listStatus, task, taskExternalLink, taskLink } from "@/db/schema";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { loadEpicSummaries } from "@/lib/services/epic-service";
+ import { authz, listRow } from "@/test/authz-mock";
+ 
+ // authorizeList reads the list's own location first.
+ const ownList = listRow({
+   workspaceId: "ws-1",
+   spaceId: "sp-1",
+   listId: "l1",
+ });
+ 
+ const source = {
+@@ -98,20 +105,21 @@ const mkTask = (id: string, over: Record<string, unknown> = {}) => ({
+ function seed(tasks: unknown[]) {
+   h.selectQueue.push([ownList], [source], [], tasks, [{ maxIdx: 0 }]);
+ }
+ 
+ beforeEach(() => {
+   authz.reset();
+   authz.memberships = { "ws-1": "OWNER" };
+   authz.perms = { "ws-1/sp-1": "full_access" };
+   authz.spaces = { "sp-1": "ws-1" };
+   vi.mocked(refreshWorkspace).mockClear();
++  vi.mocked(loadEpicSummaries).mockClear();
+   h.selectQueue.length = 0;
+   h.inserts.length = 0;
+   h.createIds.length = 0;
+   tx.select.mockClear();
+   h.requireTaskCapacity.mockReset().mockResolvedValue({ seqBase: 10 });
+ });
+ 
+ describe("duplicateList — task limit", () => {
+   it("reserves capacity for every task it will create (incl. subtasks and archived when copied)", async () => {
+     seed([
+@@ -529,11 +537,41 @@ describe("duplicateList — epics", () => {
+       [{ maxIdx: 0 }]
+     );
+ 
+     await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+ 
+     const rows = copies();
+     expect(rows.a.epicId).toBe("e-open");
+     expect(rows.b.epicId).toBe("e-open");
+     expect(rows.c.epicId).toBeNull();
+   });
++
++  it("a copied epic that is archived is not joined by its copied members", async () => {
++    seed([
++      mkTask("epic", { type: "epic", isArchived: true }),
++      mkTask("member", { epicId: "epic" }),
++    ]);
++
++    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
++
++    expect(copies().member.epicId).toBeNull();
++  });
++
++  it("the outside lookup leaves archived epics out", async () => {
++    h.selectQueue.push(
++      [ownList],
++      [source],
++      [],
++      [mkTask("a", { epicId: "e-open" })],
++      [],
++      [{ maxIdx: 0 }]
++    );
++
++    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
++
++    expect(loadEpicSummaries).toHaveBeenCalledWith(
++      ["e-open"],
++      expect.any(Array),
++      { joinableOnly: true }
++    );
++  });
+ });
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index 5bfe142..96b1f0e 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -322,23 +322,30 @@ export async function duplicateList(
+   // when the epic stays outside the copy and the copier can open it, and cleared
+   // otherwise.
+   const copiedIdSet = new Set(oldTaskIds);
+   const outsideEpicIds = copiedTasks.flatMap((t) =>
+     t.epicId && !copiedIdSet.has(t.epicId) ? [t.epicId] : []
+   );
+   const keptOutsideEpics =
+     outsideEpicIds.length > 0
+       ? await loadEpicSummaries(
+           outsideEpicIds,
+-          await actorAccessibleSpaceIds(webActor(session), ctx.workspaceId)
++          await actorAccessibleSpaceIds(webActor(session), ctx.workspaceId),
++          { joinableOnly: true }
+         )
+       : new Map();
++  // A copied epic that stays archived in the copy can't be joined either.
++  const archivedCopies = new Set(
++    copiedTasks
++      .filter((t) => t.isArchived && opts.copyArchived)
++      .map((t) => t.id)
++  );
+ 
+   const orderIndex = await nextListOrderIndex(ctx.spaceId);
+   const newListId = createId();
+ 
+   const duplicated = await db.transaction(async (tx) => {
+     // Workspace task-limit gate for every task the copy will create
+     // (all-or-nothing), then a contiguous block of seq numbers. Runs before any
+     // insert so a rejected copy leaves no half-created list behind.
+     let seqBase = 0;
+     if (copiedTasks.length > 0) {
+@@ -385,40 +392,46 @@ export async function duplicateList(
+     }
+ 
+     if (copiedTasks.length === 0) {
+       return null;
+     }
+ 
+     const taskMap = new Map<string, string>();
+     for (const t of copiedTasks) {
+       taskMap.set(t.id, createId());
+     }
++    // Remapped to the copied epic, or kept for an epic outside the copy.
++    const copiedEpicId = (epicId: string): string | null => {
++      if (copiedIdSet.has(epicId)) {
++        return archivedCopies.has(epicId)
++          ? null
++          : (taskMap.get(epicId) ?? null);
++      }
++      return keptOutsideEpics.has(epicId) ? epicId : null;
++    };
+ 
+     await tx.insert(task).values(
+       copiedTasks.map((t, i) => ({
+         id: taskMap.get(t.id)!,
+         seqNumber: seqBase + i + 1,
+         workspaceId: ctx.workspaceId,
+         spaceId: ctx.spaceId,
+         listId: newListId,
+         parentTaskId: t.parentTaskId
+           ? (taskMap.get(t.parentTaskId) ?? null)
+           : null,
+         statusId: t.statusId ? (statusMap.get(t.statusId) ?? null) : null,
+         title: t.title,
+         type: t.type,
+         // A ref is the original's own key: a copy gets none.
+         externalRef: null,
+-        epicId: t.epicId
+-          ? (taskMap.get(t.epicId) ??
+-            (keptOutsideEpics.has(t.epicId) ? t.epicId : null))
+-          : null,
++        epicId: t.epicId ? copiedEpicId(t.epicId) : null,
+         description: opts.copyDescriptions ? t.description : null,
+         priority: opts.copyPriorities ? t.priority : ("NONE" as const),
+         reporterId: t.reporterId,
+         reporterAgentId: t.reporterAgentId,
+         dueDateStart: opts.copyDueDates ? t.dueDateStart : null,
+         dueDateEnd: opts.copyDueDates ? t.dueDateEnd : null,
+         orderIndex: t.orderIndex,
+         isArchived: opts.copyArchived ? t.isArchived : false,
+         archivedAt: opts.copyArchived ? t.archivedAt : null,
+       }))
+diff --git a/app/actions/space-activity.ts b/app/actions/space-activity.ts
+index ea4cddf..df6ca26 100644
+--- a/app/actions/space-activity.ts
++++ b/app/actions/space-activity.ts
+@@ -20,20 +20,23 @@ import {
+   list,
+   listStatus,
+   task,
+   user,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { authorDisplay, normalizeAgentFields } from "@/lib/author";
+ import type { DashboardCategory } from "@/lib/dashboard-category";
+ import { db } from "@/lib/db";
+ import { canAccessSpace } from "@/lib/permissions";
++import { webActor } from "@/lib/services/actor";
++import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
++import { redactEpicActivity } from "@/lib/services/epic-service";
+ import {
+   categoryEventTypes,
+   DEFAULT_ACTIVITY_RANGE,
+   rangeDays,
+ } from "@/lib/space-activity-filters";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ export interface SpaceActivityEntry {
+   /** Set when an agent acted; the actor* user fields then hold its owner. */
+   actorAgentId: string | null;
+@@ -217,21 +220,21 @@ export async function getSpaceActivity(
+           id: listStatus.id,
+           dashboardCategory: listStatus.dashboardCategory,
+         })
+         .from(listStatus)
+         .where(inArray(listStatus.id, toStatusIds))
+     : [];
+   const categoryById = new Map(
+     toStatusRows.map((s) => [s.id, s.dashboardCategory])
+   );
+ 
+-  const entries = page.map((row) => {
++  const pageEntries = page.map((row) => {
+     const { actorAgentParentId, actorAgentParentName, ...r } = row;
+     const a = normalizeAgentFields({
+       agentId: r.actorAgentId,
+       agentName: r.actorAgentName,
+       agentImage: r.actorAgentImage,
+     });
+     return {
+       ...r,
+       actorAgentId: a.agentId,
+       actorAgentName: a.agentName,
+@@ -245,19 +248,24 @@ export async function getSpaceActivity(
+       }).via,
+       toDashboardCategory:
+         r.eventType === "status_changed"
+           ? (categoryById.get(
+               (r.meta as Record<string, unknown> | null)?.to as string
+             ) ?? null)
+           : null,
+     };
+   });
+ 
++  // Epic titles in the feed are only for viewers who can open that epic.
++  const entries = await redactEpicActivity(pageEntries, () =>
++    actorAccessibleSpaceIds(webActor(session), workspaceId)
++  );
++
+   const last = entries.at(-1);
+   return {
+     entries,
+     nextCursor:
+       hasMore && last
+         ? { createdAt: new Date(last.createdAt).toISOString(), id: last.id }
+         : null,
+   };
+ }
+diff --git a/app/actions/task.ts b/app/actions/task.ts
+index f7dfc15..69eb125 100644
+--- a/app/actions/task.ts
++++ b/app/actions/task.ts
+@@ -49,22 +49,23 @@ import { createNotifications } from "@/lib/notifications/create-notification";
+ import {
+   checkSpaceAccess,
+   getSpacePermission,
+   getWorkspaceMembership,
+   hasPermissionLevel,
+   requireEditAccess,
+   requireViewAccess,
+ } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { webActor } from "@/lib/services/actor";
++import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+ import type { CustomFieldInput } from "@/lib/services/custom-field-service";
+-import { loadTaskEpic } from "@/lib/services/epic-service";
++import { loadTaskEpic, redactEpicActivity } from "@/lib/services/epic-service";
+ import {
+   authorizeList,
+   isDenied,
+   taskIdsInSpace,
+ } from "@/lib/services/resource-context";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+ } from "@/lib/services/task-context";
+ import {
+@@ -462,23 +463,27 @@ export async function duplicateTask(
+   }
+ 
+   const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
+   if (err) {
+     return err;
+   }
+ 
+   // The copy lives in the same list as the original.
+   const targetListId = original.listId;
+ 
+-  // The copy joins the original's epic only when the copier can open it.
++  // The copy joins the original's epic only when the copier can open it and
++  // it is not archived (the original stays a member either way).
+   const copyEpicId =
+-    original.epicId && (await loadTaskEpic(webActor(session), original.epicId))
++    original.epicId &&
++    (await loadTaskEpic(webActor(session), original.epicId, {
++      joinableOnly: true,
++    }))
+       ? original.epicId
+       : null;
+ 
+   // Subtasks (one level deep — nesting beyond that is disallowed) come along as
+   // fresh tasks. Archived subtasks are left behind (the copy starts clean).
+   const subtasks = await db
+     .select()
+     .from(task)
+     .where(
+       and(
+@@ -990,22 +995,27 @@ export async function getTaskActivity(
+       agentParentName: parentAgent.name,
+     })
+     .from(activityLog)
+     .leftJoin(user, eq(user.id, activityLog.userId))
+     .leftJoin(agent, eq(agent.id, activityLog.agentId))
+     .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
+     .where(eq(activityLog.taskId, taskId))
+     .orderBy(desc(activityLog.createdAt))
+     .limit(50);
+ 
++  // Epic titles in the log are only for viewers who can open that epic.
++  const visibleLogs = await redactEpicActivity(logs, () =>
++    actorAccessibleSpaceIds(webActor(session), workspaceId)
++  );
++
+   return {
+-    logs: logs.map(
++    logs: visibleLogs.map(
+       ({ agentParentId, agentParentName, ...l }): TaskActivityEntry => {
+         const a = normalizeAgentFields(l);
+         return {
+           ...l,
+           name: l.name ?? DELETED_USER_LABEL,
+           email: l.email ?? null,
+           image: l.image ?? null,
+           ...a,
+           agentVia: authorDisplay({
+             ...a,
+diff --git a/app/actions/workspace-overview.ts b/app/actions/workspace-overview.ts
+index 44b90b2..8fa185e 100644
+--- a/app/actions/workspace-overview.ts
++++ b/app/actions/workspace-overview.ts
+@@ -21,20 +21,21 @@ import {
+   workspaceOverviewSnapshot,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { authorDisplay, normalizeAgentFields } from "@/lib/author";
+ import type { DashboardCategory } from "@/lib/dashboard-category";
+ import { db } from "@/lib/db";
+ import { addDays, daysBetween, todayInTz } from "@/lib/due-date";
+ import { getAccessibleSpaceIds } from "@/lib/permissions";
+ import type { Priority } from "@/lib/priority-config";
+ import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
++import { redactEpicActivity } from "@/lib/services/epic-service";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { getUserTimezone } from "@/lib/user-timezone";
+ 
+ // The named agent a session ran under, for "via <agent>" in Recent Activity.
+ const parentAgent = alias(agent, "parent_agent");
+ 
+ // Analytics-only classification, independent of `listStatus.type` (which
+ // drives Board/List column grouping) and independent of status *name* — set
+ // per-status via `listStatus.dashboardCategory`. Every widget below buckets
+ // on this instead of hardcoded status names, so custom workflows (QA,
+@@ -767,21 +768,21 @@ async function buildWorkspaceOverview(
+         .select({
+           id: listStatus.id,
+           dashboardCategory: listStatus.dashboardCategory,
+         })
+         .from(listStatus)
+         .where(inArray(listStatus.id, activityToStatusIds))
+     : [];
+   const activityToCategoryById = new Map(
+     activityToStatusRows.map((s) => [s.id, s.dashboardCategory])
+   );
+-  const recentActivity = activityRows.map((row) => {
++  const activityEntries = activityRows.map((row) => {
+     const { actorAgentParentId, actorAgentParentName, ...r } = row;
+     const a = normalizeAgentFields({
+       agentId: r.actorAgentId,
+       agentName: r.actorAgentName,
+       agentImage: r.actorAgentImage,
+     });
+     return {
+       ...r,
+       actorAgentId: a.agentId,
+       actorAgentName: a.agentName,
+@@ -794,20 +795,25 @@ async function buildWorkspaceOverview(
+         agentParentName: actorAgentParentName,
+       }).via,
+       toDashboardCategory:
+         r.eventType === "status_changed"
+           ? (activityToCategoryById.get(
+               (r.meta as Record<string, unknown> | null)?.to as string
+             ) ?? null)
+           : null,
+     };
+   });
++  // Epic titles in the feed are only for epics this viewer can open.
++  const recentActivity = await redactEpicActivity(
++    activityEntries,
++    accessibleSpaceIds
++  );
+ 
+   const totalTasks = taskRows.length;
+ 
+   // ─── Overdue trend vs yesterday (needs a persisted snapshot — "overdue" is a
+   // derived state, not a logged event, so there's nothing else to diff against) ───
+   const todayStr = today;
+   const yesterdayStr = addDays(today, -1);
+   const [yesterdaySnapshot] = await db
+     .select({ overdueTasks: workspaceOverviewSnapshot.overdueTasks })
+     .from(workspaceOverviewSnapshot)
+diff --git a/lib/services/epic-service.pg.test.ts b/lib/services/epic-service.pg.test.ts
+new file mode 100644
+index 0000000..bd47d83
+--- /dev/null
++++ b/lib/services/epic-service.pg.test.ts
+@@ -0,0 +1,266 @@
++import { and, eq, inArray } from "drizzle-orm";
++import { afterAll, describe, expect, it, vi } from "vitest";
++import {
++  list,
++  listStatus,
++  space,
++  task,
++  user,
++  workspace,
++  workspaceMember,
++} from "@/db/schema";
++import { db, dbClient } from "@/lib/db";
++import { webActor } from "@/lib/services/actor";
++import {
++  epicIsVisibleSql,
++  loadEpicProgress,
++  loadEpicSummaries,
++  noEpicSql,
++  searchEpics,
++} from "@/lib/services/epic-service";
++
++// The epic readers are SQL the mocked tests can only read: a correlated
++// EXISTS over an aliased task row, count(*) FILTER aggregates and a CASE
++// ordering. This runs them on a real Postgres with the migrations applied.
++// Off by default: set EPIC_PG_TEST=1 and DATABASE_URL to a scratch database.
++// It writes rows under the "epg-" id prefix and deletes them afterwards.
++const enabled =
++  process.env.EPIC_PG_TEST === "1" && Boolean(process.env.DATABASE_URL);
++
++// revalidatePath needs a Next request; the realtime refresh is not under test.
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: vi.fn(async () => undefined),
++}));
++
++async function cleanup() {
++  await db.delete(workspace).where(eq(workspace.id, "epg-ws"));
++  await db.delete(user).where(inArray(user.id, ["epg-u1", "epg-u2"]));
++}
++
++type Seed = {
++  id: string;
++  seq: number;
++  spaceId: string;
++  listId: string;
++  statusId?: string;
++  type?: "task" | "epic";
++  epicId?: string;
++  archived?: boolean;
++  trashed?: boolean;
++};
++
++describe.skipIf(!enabled)("epic readers on a real Postgres", () => {
++  afterAll(async () => {
++    await cleanup();
++    await dbClient.end();
++  });
++
++  it("applies visibility, filters, counts and ordering in SQL", async () => {
++    await cleanup();
++    await db.insert(user).values([
++      { id: "epg-u1", email: "epg-u1@x.io", name: "Owner" },
++      { id: "epg-u2", email: "epg-u2@x.io", name: "Member" },
++    ]);
++    await db.insert(workspace).values({
++      id: "epg-ws",
++      name: "WS",
++      slug: "epg-ws",
++      createdBy: "epg-u1",
++    });
++    await db.insert(workspaceMember).values([
++      {
++        id: "epg-m1",
++        workspaceId: "epg-ws",
++        userId: "epg-u1",
++        role: "OWNER",
++        status: "ACTIVE",
++      },
++      {
++        id: "epg-m2",
++        workspaceId: "epg-ws",
++        userId: "epg-u2",
++        role: "MEMBER",
++        status: "ACTIVE",
++      },
++    ]);
++    // The member opens the public project and not the private one.
++    await db.insert(space).values([
++      {
++        id: "epg-sp-a",
++        workspaceId: "epg-ws",
++        name: "Public",
++        createdBy: "epg-u1",
++        isPrivate: false,
++      },
++      {
++        id: "epg-sp-b",
++        workspaceId: "epg-ws",
++        name: "Private",
++        createdBy: "epg-u1",
++        isPrivate: true,
++      },
++    ]);
++    await db.insert(list).values([
++      { id: "epg-l-a", spaceId: "epg-sp-a", name: "A", createdBy: "epg-u1" },
++      { id: "epg-l-b", spaceId: "epg-sp-b", name: "B", createdBy: "epg-u1" },
++    ]);
++    await db.insert(listStatus).values([
++      {
++        id: "epg-s-open",
++        listId: "epg-l-a",
++        name: "Todo",
++        color: "#111111",
++        type: "OPEN",
++        orderIndex: 1000,
++      },
++      {
++        id: "epg-s-active",
++        listId: "epg-l-a",
++        name: "Doing",
++        color: "#222222",
++        type: "ACTIVE",
++        orderIndex: 2000,
++      },
++      {
++        id: "epg-s-closed",
++        listId: "epg-l-a",
++        name: "Done",
++        color: "#333333",
++        type: "CLOSED",
++        orderIndex: 3000,
++      },
++    ]);
++
++    const A = { spaceId: "epg-sp-a", listId: "epg-l-a" };
++    const B = { spaceId: "epg-sp-b", listId: "epg-l-b" };
++    const rows: Seed[] = [
++      // Epics: live and public, live and private, trashed, archived.
++      { id: "epg-e1", seq: 1, type: "epic", ...A },
++      { id: "epg-e2", seq: 2, type: "epic", ...B },
++      { id: "epg-e3", seq: 3, type: "epic", trashed: true, ...A },
++      { id: "epg-e4", seq: 4, type: "epic", archived: true, ...A },
++      { id: "epg-plain", seq: 5, ...A },
++      // Members of e1. Sequence numbers run against the status order.
++      {
++        id: "epg-m-open",
++        seq: 15,
++        epicId: "epg-e1",
++        statusId: "epg-s-open",
++        ...A,
++      },
++      {
++        id: "epg-m-closed",
++        seq: 11,
++        epicId: "epg-e1",
++        statusId: "epg-s-closed",
++        ...A,
++      },
++      {
++        id: "epg-m-active",
++        seq: 13,
++        epicId: "epg-e1",
++        statusId: "epg-s-active",
++        ...A,
++      },
++      { id: "epg-m-hidden", seq: 16, epicId: "epg-e1", ...B },
++      { id: "epg-m-archived", seq: 17, epicId: "epg-e1", archived: true, ...A },
++      { id: "epg-m-trashed", seq: 18, epicId: "epg-e1", trashed: true, ...A },
++      // Pointers that read as no epic.
++      { id: "epg-p-private", seq: 20, epicId: "epg-e2", ...A },
++      { id: "epg-p-trashed", seq: 21, epicId: "epg-e3", ...A },
++      { id: "epg-p-plain", seq: 22, epicId: "epg-plain", ...A },
++      { id: "epg-p-none", seq: 23, ...A },
++    ];
++    await db.insert(task).values(
++      rows.map((r) => ({
++        id: r.id,
++        seqNumber: r.seq,
++        workspaceId: "epg-ws",
++        spaceId: r.spaceId,
++        listId: r.listId,
++        statusId: r.statusId ?? null,
++        title: r.id,
++        type: r.type ?? "task",
++        reporterId: "epg-u1",
++        isArchived: r.archived ?? false,
++        deletedAt: r.trashed ? new Date() : null,
++      }))
++    );
++    // epic_id points at rows inserted above, so it is set afterwards.
++    for (const r of rows.filter((x) => x.epicId)) {
++      await db.update(task).set({ epicId: r.epicId }).where(eq(task.id, r.id));
++    }
++
++    const members = rows.filter((r) => r.epicId).map((r) => r.id);
++    const idsWhere = async (condition: ReturnType<typeof epicIsVisibleSql>) =>
++      (
++        await db
++          .select({ id: task.id })
++          .from(task)
++          .where(and(inArray(task.id, members), condition))
++      )
++        .map((r) => r.id)
++        .sort();
++
++    // The viewer opens only the public project.
++    const visibleIds = ["epg-sp-a"];
++    expect(await idsWhere(epicIsVisibleSql(visibleIds))).toEqual(
++      [
++        "epg-m-active",
++        "epg-m-archived",
++        "epg-m-closed",
++        "epg-m-hidden",
++        "epg-m-open",
++        "epg-m-trashed",
++      ].sort()
++    );
++    // The "none" filter is the rest: a pointer to a private, trashed or
++    // non-epic task reads as no epic.
++    expect(await idsWhere(noEpicSql(visibleIds))).toEqual(
++      ["epg-p-plain", "epg-p-private", "epg-p-trashed"].sort()
++    );
++    // With both projects open, the private epic is visible.
++    expect(
++      await idsWhere(epicIsVisibleSql(["epg-sp-a", "epg-sp-b"]))
++    ).toContain("epg-p-private");
++
++    const member = webActor({
++      user: { id: "epg-u2", name: "Member", email: "epg-u2@x.io" },
++    });
++
++    // Summaries: only the live visible epics (archived ones still read).
++    const summaries = await loadEpicSummaries(
++      ["epg-e1", "epg-e2", "epg-e3", "epg-e4", "epg-plain"],
++      visibleIds
++    );
++    expect([...summaries.keys()].sort()).toEqual(["epg-e1", "epg-e4"]);
++    const joinable = await loadEpicSummaries(["epg-e1", "epg-e4"], visibleIds, {
++      joinableOnly: true,
++    });
++    expect([...joinable.keys()]).toEqual(["epg-e1"]);
++
++    // Progress: live, non-archived members; the private one is only counted.
++    const res = await loadEpicProgress(member, "epg-e1", "epg-ws");
++    expect(res.progress).toEqual({ total: 3, closed: 1, hiddenCount: 1 });
++    expect(res.totalMembers).toBe(3);
++    // Open, then active, then closed, whatever the numbers say.
++    expect(res.members.map((m) => m.id)).toEqual([
++      "epg-m-open",
++      "epg-m-active",
++      "epg-m-closed",
++    ]);
++    expect(res.members[0]).toMatchObject({
++      status: { name: "Todo", color: "#111111", type: "OPEN" },
++      projectId: "epg-sp-a",
++    });
++
++    // Search: live, non-archived epics the member can open.
++    expect((await searchEpics(member, "epg-ws", "")).map((e) => e.id)).toEqual([
++      "epg-e1",
++    ]);
++    expect(
++      (await searchEpics(member, "epg-ws", "#1")).map((e) => e.id)
++    ).toEqual(["epg-e1"]);
++    expect(await searchEpics(member, "epg-ws", "epg-e2")).toEqual([]);
++  });
++});
+diff --git a/lib/services/epic-service.test.ts b/lib/services/epic-service.test.ts
+index c929abd..583a617 100644
+--- a/lib/services/epic-service.test.ts
++++ b/lib/services/epic-service.test.ts
+@@ -98,20 +98,21 @@ import {
+   EPIC_IN_EPIC_ERROR,
+   EPIC_NOT_EPIC_ERROR,
+   EPIC_NOT_FOUND_ERROR,
+   EPIC_SUBTASK_MEMBER_ERROR,
+   epicIsVisibleSql,
+   hasLiveEpicMembers,
+   loadEpicProgress,
+   loadEpicSummaries,
+   loadTaskEpic,
+   noEpicSql,
++  redactEpicActivity,
+   searchEpics,
+   writeEpicChange,
+ } from "@/lib/services/epic-service";
+ import type { TaskContext } from "@/lib/services/task-context";
+ import { authz } from "@/test/authz-mock";
+ 
+ const dialect = new PgDialect();
+ const render = (value: unknown) => dialect.sqlToQuery(value as SQL);
+ const calls = () => h.calls as SelectCall[];
+ const whereOf = (n: number) => render(calls()[n].where);
+@@ -627,11 +628,108 @@ describe("changing an epic", () => {
+     await writeEpicChange(web, memberCtx, {
+       from: "e1",
+       to: "e1",
+       fromRef: null,
+       toRef: null,
+       changed: false,
+     });
+     expect(h.updates).toHaveLength(0);
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
++
++  it("applyEpicChange refuses a read-only actor before any query", async () => {
++    const res = await applyEpicChange(
++      { ...web, source: "mcp", scope: "read" },
++      memberCtx,
++      "e2"
++    );
++    expect(res).toEqual({ error: "This token is read-only." });
++    expect(h.calls).toHaveLength(0);
++    expect(h.updates).toHaveLength(0);
++  });
++});
++
++describe("joinable epics", () => {
++  it("loadEpicSummaries can leave archived epics out", async () => {
++    h.queue = [[], []];
++    await loadEpicSummaries(["e1"], ["sp-B"]);
++    await loadEpicSummaries(["e1"], ["sp-B"], { joinableOnly: true });
++    expect(whereOf(0).sql).not.toContain("is_archived");
++    expect(whereOf(1).sql).toContain('"task"."is_archived" = $');
++    expect(whereOf(1).params).toContain(false);
++  });
++
++  it("loadTaskEpic with joinableOnly reads an archived epic as none", async () => {
++    h.queue = [[ctxRow("e1")], [epicRow("e1", { isArchived: true })]];
++    expect(await loadTaskEpic(web, "e1")).toMatchObject({ id: "e1" });
++    h.queue = [[ctxRow("e1")], [epicRow("e1", { isArchived: true })]];
++    expect(await loadTaskEpic(web, "e1", { joinableOnly: true })).toBeNull();
++  });
++});
++
++describe("redactEpicActivity", () => {
++  const changed = (value: Record<string, unknown>, id = "a1") => ({
++    id,
++    eventType: "epic_changed",
++    meta: value,
++  });
++  const meta = {
++    from: "e1",
++    to: "e2",
++    from_title: "Secret old",
++    from_number: 3,
++    to_title: "Payments",
++    to_number: 13,
++  };
++
++  it("makes no query when no row is an epic change", async () => {
++    const accessible = vi.fn(async () => ["sp-B"]);
++    const rows = [
++      { id: "a1", eventType: "status_changed", meta: { to: "s1" } },
++      { id: "a2", eventType: "task_created", meta: null },
++    ];
++    expect(await redactEpicActivity(rows, accessible)).toEqual(rows);
++    expect(accessible).not.toHaveBeenCalled();
++    expect(h.calls).toHaveLength(0);
++  });
++
++  it("removes title and number for epics the viewer cannot see, in one query", async () => {
++    h.queue = [[{ id: "e2", seqNumber: 13, title: "Payments" }]];
++    const first = changed(meta);
++    const second = changed(
++      { from: null, to: "e1", to_title: "Secret old", to_number: 3 },
++      "a2"
++    );
++    const out = await redactEpicActivity([first, second], async () => ["sp-B"]);
++
++    expect(h.calls).toHaveLength(1);
++    expect(render(calls()[0].where).params).toEqual(
++      expect.arrayContaining(["e1", "e2", "sp-B"])
++    );
++    // e1 is hidden: its title and number are gone; e2 stays.
++    expect(out[0].meta).toEqual({
++      from: "e1",
++      to: "e2",
++      to_title: "Payments",
++      to_number: 13,
++    });
++    expect(out[1].meta).toEqual({ from: null, to: "e1" });
++    // The rows that came in are not changed.
++    expect(first.meta).toEqual(meta);
++  });
++
++  it("an epic that moved to a private project loses its title everywhere", async () => {
++    h.queue = [[]];
++    const [row] = await redactEpicActivity([changed(meta)], ["sp-old"]);
++    expect(row.meta).toEqual({ from: "e1", to: "e2" });
++    // The lookup is the live-epic reader, limited to the viewer's projects.
++    expect(render(calls()[0].where).sql).toContain(
++      'coalesce("list"."space_id", "task"."space_id") in ($'
++    );
++  });
++
++  it("no accessible project hides every title without a query", async () => {
++    const [row] = await redactEpicActivity([changed(meta)], []);
++    expect(row.meta).toEqual({ from: "e1", to: "e2" });
++    expect(h.calls).toHaveLength(0);
++  });
+ });
+diff --git a/lib/services/epic-service.ts b/lib/services/epic-service.ts
+index 2ee6cfc..318c015 100644
+--- a/lib/services/epic-service.ts
++++ b/lib/services/epic-service.ts
+@@ -16,21 +16,21 @@ import { list, listStatus, task } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import type { EpicMember, EpicProgress, EpicRef } from "@/lib/epics";
+ import {
+   EPIC_MEMBERS_CAP,
+   EPIC_SEARCH_DEFAULT_LIMIT,
+   EPIC_SEARCH_MAX_LIMIT,
+ } from "@/lib/epics";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+-import { withActorSource } from "@/lib/services/actor";
++import { READ_ONLY_ERROR, withActorSource } from "@/lib/services/actor";
+ import {
+   actorAccessibleSpaceIds,
+   actorRequireEditAccess,
+   actorRequireViewAccess,
+ } from "@/lib/services/actor-access";
+ import type { TaskContext } from "@/lib/services/task-context";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   taskRevalidatePaths,
+@@ -85,45 +85,94 @@ export function epicIsVisibleSql(accessibleSpaceIds: readonly string[]): SQL {
+ }
+ 
+ // The epic ids to compare against a member's `epic_id` for the "No epic"
+ // filter: no pointer, or a pointer that reads as no epic.
+ export function noEpicSql(accessibleSpaceIds: readonly string[]): SQL {
+   return sql`(${task.epicId} is null or not ${epicIsVisibleSql(accessibleSpaceIds)})`;
+ }
+ 
+ // Number and title of each epic the viewer may see. Ids that are missing,
+ // trashed, not epics or in other projects are left out. No query for an empty
+-// list.
++// list. `joinableOnly` also leaves archived epics out (what a new member may
++// join; existing members of an archived epic stay valid).
+ export async function loadEpicSummaries(
+   epicIds: string[],
+-  accessibleSpaceIds: readonly string[]
++  accessibleSpaceIds: readonly string[],
++  options?: { joinableOnly?: boolean }
+ ): Promise<Map<string, EpicRef>> {
+   const ids = [...new Set(epicIds)];
+   if (ids.length === 0 || accessibleSpaceIds.length === 0) {
+     return new Map();
+   }
+   const rows = await db
+     .select({ id: task.id, seqNumber: task.seqNumber, title: task.title })
+     .from(task)
+     .leftJoin(list, eq(list.id, task.listId))
+     .where(
+       and(
+         inArray(task.id, ids),
+         eq(task.type, "epic"),
+         isNull(task.parentTaskId),
+         notDeleted(),
+-        inArray(effectiveTaskSpaceId, [...accessibleSpaceIds])
++        inArray(effectiveTaskSpaceId, [...accessibleSpaceIds]),
++        options?.joinableOnly ? eq(task.isArchived, false) : undefined
+       )
+     );
+   return new Map(rows.map((row) => [row.id, row]));
+ }
+ 
++type ActivityRow = { eventType: string; meta: unknown };
++
++// An `epic_changed` row stores the epic's number and title when it is written.
++// Readers drop them again for an epic the viewer cannot see now (a private
++// project, a trashed epic, or one that moved to a private project), so the feed
++// reads "added this to an epic". One lookup for the whole page, none when no
++// row is an epic change. `accessible` is the viewer's project ids, or a
++// function that reads them only when needed. Returns copies; the rows that
++// came in are not changed.
++export async function redactEpicActivity<T extends ActivityRow>(
++  rows: T[],
++  accessible: readonly string[] | (() => Promise<readonly string[]>)
++): Promise<T[]> {
++  const metaOf = (row: T) => row.meta as Record<string, unknown> | null;
++  const changes = rows.filter(
++    (row) => row.eventType === "epic_changed" && metaOf(row)
++  );
++  if (changes.length === 0) {
++    return rows;
++  }
++  const ids = changes.flatMap((row) =>
++    [metaOf(row)?.from, metaOf(row)?.to].filter(
++      (id): id is string => typeof id === "string"
++    )
++  );
++  const visible = await loadEpicSummaries(
++    ids,
++    typeof accessible === "function" ? await accessible() : accessible
++  );
++  return rows.map((row) => {
++    const meta = metaOf(row);
++    if (row.eventType !== "epic_changed" || !meta) {
++      return row;
++    }
++    const redacted = { ...meta };
++    for (const side of ["from", "to"] as const) {
++      const id = meta[side];
++      if (typeof id !== "string" || !visible.has(id)) {
++        delete redacted[`${side}_title`];
++        delete redacted[`${side}_number`];
++      }
++    }
++    return { ...row, meta: redacted };
++  });
++}
++
+ type EpicRead = {
+   id: string;
+   seqNumber: number;
+   title: string;
+   type: TaskType;
+   parentTaskId: string | null;
+   isArchived: boolean;
+   workspaceId: string;
+ };
+ 
+@@ -153,26 +202,30 @@ async function readEpic(
+     .from(task)
+     .where(and(eq(task.id, epicId), notDeleted()))
+     .limit(1);
+   return row ? { ...row, workspaceId: ctx.workspaceId } : null;
+ }
+ 
+ // The epic a card points at, as its viewer may see it. Null when it is gone,
+ // trashed, not an epic or in a project the actor cannot open.
+ export async function loadTaskEpic(
+   actor: Actor,
+-  epicId: string
++  epicId: string,
++  options?: { joinableOnly?: boolean }
+ ): Promise<EpicRef | null> {
+   const found = await readEpic(actor, epicId);
+   if (found?.type !== "epic" || found.parentTaskId) {
+     return null;
+   }
++  if (options?.joinableOnly && found.isArchived) {
++    return null;
++  }
+   return { id: found.id, seqNumber: found.seqNumber, title: found.title };
+ }
+ 
+ // Progress and the member list of one epic. Members are live, non-archived
+ // cards in projects the viewer can open; the rest are only counted in
+ // `hiddenCount`. The list is capped (EPIC_MEMBERS_CAP), open before active
+ // before closed, then by number; `totalMembers` is the full visible count.
+ // `ownSpaceId` is the epic's own project, which already passed the View check
+ // (so its members stay visible when that project is archived).
+ export async function loadEpicProgress(
+@@ -478,20 +531,23 @@ export async function writeEpicChange(
+     }
+   }
+ }
+ 
+ // Check, write and refresh the card too. For callers that change nothing else.
+ export async function applyEpicChange(
+   actor: Actor,
+   ctx: TaskContext,
+   epicId: string | null
+ ): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
+   const checked = await checkEpicChange(actor, ctx, epicId);
+   if ("error" in checked) {
+     return checked;
+   }
+   await writeEpicChange(actor, ctx, checked.plan);
+   if (checked.plan.changed) {
+     void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+       taskId: ctx.taskId,
+     });
+   }
+@@ -504,20 +560,33 @@ export async function applyEpicChange(
+ // epic. An epic with live members keeps its type.
+ export async function hasLiveEpicMembers(epicTaskId: string): Promise<boolean> {
+   const [row] = await db
+     .select({ id: task.id })
+     .from(task)
+     .where(and(eq(task.epicId, epicTaskId), notDeleted()))
+     .limit(1);
+   return !!row;
+ }
+ 
++// True when a card's `epic_id` points at nothing live: the epic is trashed,
++// gone or no longer an epic. Readers show such a card as having no epic, so a
++// type change treats it the same way. An epic the viewer merely cannot see is
++// not stale: the card really is in it.
++export async function isStaleEpicPointer(epicId: string): Promise<boolean> {
++  const [row] = await db
++    .select({ type: task.type })
++    .from(task)
++    .where(and(eq(task.id, epicId), notDeleted()))
++    .limit(1);
++  return row?.type !== "epic";
++}
++
+ // An epic that stops being one lets go of the trashed cards still pointing at
+ // it, so a later restore does not bring back a stale pointer.
+ export async function clearTrashedEpicMembers(
+   epicTaskId: string
+ ): Promise<void> {
+   await db
+     .update(task)
+     .set({ epicId: null })
+     .where(and(eq(task.epicId, epicTaskId), isNotNull(task.deletedAt)));
+ }
+diff --git a/lib/services/task-service-epic.test.ts b/lib/services/task-service-epic.test.ts
+index 3e3fd52..ae861d8 100644
+--- a/lib/services/task-service-epic.test.ts
++++ b/lib/services/task-service-epic.test.ts
+@@ -210,27 +210,50 @@ describe("updateTask and epics", () => {
+     expect(h.updateSets[0]).toMatchObject({ title: "New title" });
+     expect(h.updateSets[1]).toMatchObject({ epicId: "e1" });
+     // The title log comes before the epic log.
+     expect(h.writeActivityLog.mock.calls.map((c) => c[2])).toEqual([
+       "title_changed",
+       "epic_changed",
+     ]);
+   });
+ 
+   it("a card that already has an epic can't become one", async () => {
+-    h.selectQueue.push(existing({ epicId: "e1" }));
++    // The pointer is read once: it names a live epic.
++    h.selectQueue.push(existing({ epicId: "e1" }), [{ type: "epic" }]);
+     const res = await updateTask(actor(), "t1", { type: "epic" });
+     expect(res).toEqual({ error: EPIC_IN_EPIC_ERROR });
+     expect(h.updateSets).toHaveLength(0);
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
+ 
++  it("a pointer to a trashed task is cleared when the card becomes an epic", async () => {
++    // The pointer's target is gone from the live rows.
++    h.selectQueue.push(existing({ epicId: "e1" }), []);
++    const res = await updateTask(actor(), "t1", { type: "epic" });
++    expect(res).toEqual({ ok: true });
++    expect(h.updateSets).toHaveLength(1);
++    expect(h.updateSets[0]).toMatchObject({ type: "epic", epicId: null });
++  });
++
++  it("a pointer to a task that is no longer an epic is cleared too", async () => {
++    h.selectQueue.push(existing({ epicId: "e1" }), [{ type: "task" }]);
++    const res = await updateTask(actor(), "t1", { type: "epic" });
++    expect(res).toEqual({ ok: true });
++    expect(h.updateSets[0]).toMatchObject({ type: "epic", epicId: null });
++  });
++
++  it("a card with no pointer makes no pointer lookup", async () => {
++    h.selectQueue.push(existing());
++    await updateTask(actor(), "t1", { type: "epic" });
++    expect(db.select).toHaveBeenCalledTimes(1);
++  });
++
+   it("a card can leave its epic and become one in the same update", async () => {
+     h.selectQueue.push(existing({ epicId: "e1" }), epicRow());
+     const res = await updateTask(actor(), "t1", {
+       type: "epic",
+       epicId: null,
+     });
+     expect(res).toEqual({ ok: true });
+     expect(h.updateSets[0]).toMatchObject({ type: "epic" });
+     expect(h.updateSets[1]).toMatchObject({ epicId: null });
+   });
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index 3e3f6af..ecdffb2 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -96,20 +96,21 @@ import {
+   insertCustomFieldValues,
+   prepareCustomFieldValues,
+ } from "@/lib/services/custom-field-service";
+ import {
+   checkEpicChange,
+   checkEpicForCreate,
+   clearTrashedEpicMembers,
+   EPIC_HAS_TASKS_ERROR,
+   EPIC_IN_EPIC_ERROR,
+   hasLiveEpicMembers,
++  isStaleEpicPointer,
+   loadEpicProgress,
+   loadTaskEpic,
+   writeEpicChange,
+ } from "@/lib/services/epic-service";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+@@ -2543,22 +2544,29 @@ export async function updateTask(
+     .limit(1);
+   if (!existing) {
+     return { error: "Task not found" };
+   }
+   if (data.type === "epic" && existing.parentTaskId) {
+     return { error: EPIC_SUBTASK_ERROR };
+   }
+   // Epic rules, all checked before anything is written.
+   const becomesEpic = data.type === "epic" && existing.type !== "epic";
+   const epicIdAfter = data.epicId === undefined ? existing.epicId : data.epicId;
++  // A pointer to a trashed task or a task that is no longer an epic reads as
++  // no epic, so becoming an epic clears it instead of failing.
++  let clearStaleEpicPointer = false;
+   if (becomesEpic && epicIdAfter !== null) {
+-    return { error: EPIC_IN_EPIC_ERROR };
++    if (data.epicId === undefined && (await isStaleEpicPointer(epicIdAfter))) {
++      clearStaleEpicPointer = true;
++    } else {
++      return { error: EPIC_IN_EPIC_ERROR };
++    }
+   }
+   const leavesEpicType =
+     existing.type === "epic" && data.type !== undefined && data.type !== "epic";
+   if (leavesEpicType && (await hasLiveEpicMembers(taskId))) {
+     return { error: EPIC_HAS_TASKS_ERROR };
+   }
+   let epicChange: Awaited<ReturnType<typeof checkEpicChange>> | null = null;
+   if (data.epicId !== undefined) {
+     epicChange = await checkEpicChange(actor, ctx, data.epicId, {
+       type: data.type ?? existing.type,
+@@ -2575,20 +2583,23 @@ export async function updateTask(
+   if (refChanged && typeof newRef === "string") {
+     if (!existing.listId) {
+       return { error: EXTERNAL_REF_NEEDS_LIST_ERROR };
+     }
+     if (await findRefClash(db, existing.listId, [newRef], [taskId])) {
+       return { error: EXTERNAL_REF_TAKEN_ERROR };
+     }
+   }
+ 
+   const updates: Partial<typeof task.$inferInsert> = { updatedAt: new Date() };
++  if (clearStaleEpicPointer) {
++    updates.epicId = null;
++  }
+   const logs: Array<() => Promise<void>> = [];
+   let unreferencedInline: { id: string; fileUrl: string }[] = [];
+ 
+   if (data.title !== undefined && data.title.trim() !== existing.title) {
+     updates.title = data.title.trim();
+     logs.push(() =>
+       writeActivityLog(
+         taskId,
+         actor.userId,
+         "title_changed",

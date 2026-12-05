@@ -394,7 +394,7 @@ function TaskGroupList({
   );
 }
 
-function StatusPill({ status }: { status: TaskLinkRef["status"] }) {
+export function StatusPill({ status }: { status: TaskLinkRef["status"] }) {
   if (!status) {
     return null;
   }

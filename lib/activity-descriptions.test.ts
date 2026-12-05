@@ -236,6 +236,61 @@ describe("card type, ref and link activity text", () => {
   });
 });
 
+describe("epic and duplicate activity text", () => {
+  it("describes adding a task to an epic", () => {
+    expect(
+      describeEvent("epic_changed", {
+        from: null,
+        to: "e12",
+        to_title: "Checkout",
+        to_number: 12,
+      })
+    ).toBe("added this to epic #12 Checkout");
+  });
+
+  it("describes moving a task between epics", () => {
+    expect(
+      describeEvent("epic_changed", {
+        from: "e3",
+        to: "e12",
+        from_title: "Signup",
+        from_number: 3,
+        to_title: "Checkout",
+        to_number: 12,
+      })
+    ).toBe("moved this from epic #3 Signup to #12 Checkout");
+  });
+
+  it("describes removing a task from an epic", () => {
+    expect(
+      describeEvent("epic_changed", {
+        from: "e12",
+        to: null,
+        from_title: "Checkout",
+        from_number: 12,
+      })
+    ).toBe("removed this from epic #12 Checkout");
+  });
+
+  it("never prints 'undefined' when an epic's number or title was not logged", () => {
+    expect(describeEvent("epic_changed", { from: null, to: "e1" })).not.toContain(
+      "undefined"
+    );
+    expect(describeEvent("epic_changed", {})).not.toContain("undefined");
+  });
+
+  it("describes marking a duplicate", () => {
+    expect(
+      describeEvent("marked_duplicate", {
+        duplicateOfTaskId: "t2",
+        target_title: "Fix login",
+        target_number: 12,
+      })
+    ).toBe("marked this as a duplicate of #12 Fix login and cancelled it");
+    expect(describeEvent("marked_duplicate", {})).not.toContain("undefined");
+  });
+});
+
 describe("activityNote", () => {
   it("returns the note on a work claim and on logged time", () => {
     expect(activityNote("agent_work_started", { note: "Fixing tests" })).toBe(

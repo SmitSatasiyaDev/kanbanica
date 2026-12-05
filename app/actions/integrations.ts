@@ -46,6 +46,7 @@ function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
 
 interface SaveInput {
   auth?: { passwordSignupEnabled?: unknown };
+  github?: { enabled?: unknown };
   google?: { clientId?: unknown; clientSecret?: unknown };
   mcp?: { enabled?: unknown };
   notifications?: { emailsEnabled?: unknown };
@@ -69,7 +70,7 @@ interface SaveInput {
 }
 
 /**
- * Partial update, one section (smtp/google/storage/webPush/notifications/auth/mcp) at a time.
+ * Partial update, one section (smtp/google/storage/webPush/notifications/auth/mcp/github) at a time.
  * Within a section: key omitted = unchanged, "" = clear, non-empty = set
  * (encrypted for secret fields).
  */
@@ -172,6 +173,16 @@ export async function saveIntegrationSettingsAction(
     updates.passwordSignupEnabled = body.auth.passwordSignupEnabled;
     auditSections.push(
       `auth (password sign-up ${body.auth.passwordSignupEnabled ? "on" : "off"})`
+    );
+  }
+
+  if (body.github) {
+    if (typeof body.github.enabled !== "boolean") {
+      return { error: "Invalid GitHub webhooks setting." };
+    }
+    updates.githubWebhooksEnabled = body.github.enabled;
+    auditSections.push(
+      `github (webhooks ${body.github.enabled ? "on" : "off"})`
     );
   }
 

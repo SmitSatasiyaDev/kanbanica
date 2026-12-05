@@ -61,7 +61,9 @@ export type ActivityEventType =
   | "link_removed"
   | "external_link_added"
   | "external_link_updated"
-  | "external_link_removed";
+  | "external_link_removed"
+  | "epic_changed"
+  | "marked_duplicate";
 
 export type ActivityMeta = Record<string, unknown>;
 

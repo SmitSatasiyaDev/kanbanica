@@ -1,4 +1,5 @@
-import { pgEnum, pgTable, text, timestamp, integer, boolean, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { check, pgEnum, pgTable, text, timestamp, integer, boolean, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { user } from "./auth";
 
 export const workspaceStatusEnum = pgEnum("workspace_status", ["ACTIVE", "DELETING"]);
@@ -43,10 +44,18 @@ export const workspace = pgTable("workspace", {
   // Accent color only — workspace-wide branding, admin-controlled. Light/dark/
   // auto is a personal preference, not workspace state — see `user.appearanceMode`.
   theme: text("theme").notNull().default("forest"),
+  // The letters in front of a card number (`KAN-12`). Null = none set: a card
+  // is then shown as `#12` only. 2 to 10 capital letters.
+  cardKeyPrefix: text("card_key_prefix"),
   createdBy: text("created_by").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  check(
+    "workspace_card_key_prefix_check",
+    sql`${t.cardKeyPrefix} is null or ${t.cardKeyPrefix} ~ '^[A-Z]{2,10}$'`,
+  ),
+]);
 
 export const workspaceMember = pgTable(
   "workspace_member",

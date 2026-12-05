@@ -11,10 +11,17 @@ import {
 // Page-level auth guards. A page segment can render without its layout
 // re-running, so pages whose layout is the only auth check call these
 // themselves. The redirects match the layouts' own checks.
+//
+// A guard that reads the session returns it (`session`), so a page that needs
+// it for a service call does not read it again.
 
-export async function requireWorkspaceAdminPage(
-  workspaceId: string
-): Promise<{ userId: string; role: "OWNER" | "ADMIN" }> {
+type PageSession = NonNullable<Awaited<ReturnType<typeof auth.api.getSession>>>;
+
+export async function requireWorkspaceAdminPage(workspaceId: string): Promise<{
+  userId: string;
+  role: "OWNER" | "ADMIN";
+  session: PageSession;
+}> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     redirect("/login");
@@ -25,7 +32,7 @@ export async function requireWorkspaceAdminPage(
     redirect(`/${workspaceId}`);
   }
 
-  return { userId: session.user.id, role: membership.role };
+  return { userId: session.user.id, role: membership.role, session };
 }
 
 // The Agents page: not signed in goes to /login; MCP switched off is not
@@ -56,7 +63,7 @@ export async function requireAgentsPage(
 export async function requireSpaceSettingsPage(
   workspaceId: string,
   spaceId: string
-): Promise<{ userId: string }> {
+): Promise<{ userId: string; session: PageSession }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     redirect("/login");
@@ -76,7 +83,7 @@ export async function requireSpaceSettingsPage(
     redirect(`/${workspaceId}`);
   }
 
-  return { userId: session.user.id };
+  return { userId: session.user.id, session };
 }
 
 export async function canManageListSettings(

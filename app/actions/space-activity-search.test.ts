@@ -23,6 +23,7 @@ vi.mock("@/lib/permissions", async () =>
 vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
 
 import { getSpaceActivity } from "@/app/actions/space-activity";
+import { canAccessSpace } from "@/lib/permissions";
 
 const renderedWhere = () =>
   new PgDialect().sqlToQuery(h.and.mock.results.at(-1)?.value);
@@ -42,14 +43,46 @@ describe("getSpaceActivity search", () => {
 
     const where = renderedWhere();
     expect(where.params).toContain("%Secret plan%");
-    // For link_* and dependency_* events the searched text is the meta with
-    // the other task's names removed...
-    expect(where.sql).toContain("'^(link|dependency)_'");
+    // For link_*, dependency_* and marked_duplicate events the searched text
+    // is the meta with the other task's names removed...
+    expect(where.sql).toContain("'^(link_|dependency_|marked_duplicate$)'");
     expect(where.sql).toContain(
       `"meta"::jsonb - array['target_title','target_number','depends_on_task_title']`
     );
     // ...and every other event's meta is searched whole, as before.
     expect(where.sql).toMatch(/else "activity_log"\."meta"::text end ILIKE/);
+  });
+
+  it("matches an epic_changed row's epic titles only for epics the viewer can open", async () => {
+    await getSpaceActivity("ws-1", "sp-1", { search: "Secret epic" });
+
+    const where = renderedWhere();
+    // The viewer's own projects bound the "can open" test.
+    expect(where.params).toContain("sp-1");
+    // Each side's stored id, title and number stay in the searched text only
+    // when that side's epic is live, an epic and in one of those projects...
+    expect(where.sql).toContain(
+      `when "activity_log"."event_type" = 'epic_changed' then`
+    );
+    expect(where.sql).toContain(`array['from','from_title','from_number']`);
+    expect(where.sql).toContain(`array['to','to_title','to_number']`);
+    expect(where.sql).toContain(`"meta"::jsonb->>'from'`);
+    expect(where.sql).toContain(`"meta"::jsonb->>'to'`);
+    expect(where.sql).toContain(`"epic_row"."type" = 'epic'`);
+  });
+
+  it("counts the project being read as open even when it is archived", async () => {
+    // getAccessibleSpaceIds leaves archived projects out; the search must
+    // still match the epic titles of the reader's own project.
+    authz.archived = ["sp-1"];
+    vi.mocked(canAccessSpace).mockResolvedValue(true);
+
+    await getSpaceActivity("ws-1", "sp-1", { search: "Secret epic" });
+
+    // With no open project the epic titles drop out of the searched text.
+    const where = renderedWhere();
+    expect(where.sql).toContain(`"epic_row"."type" = 'epic'`);
+    expect(where.sql).not.toContain("case when false then");
   });
 
   it("still matches a link row on what the viewer always sees", async () => {

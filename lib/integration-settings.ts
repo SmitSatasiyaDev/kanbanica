@@ -220,10 +220,33 @@ export async function isPasswordSignupEnabled(): Promise<boolean> {
   );
 }
 
+/** DB override (when set) wins; otherwise the `.env` flag. Pure, for testing. */
+export function resolveGithubWebhooks(
+  dbValue: boolean | null | undefined,
+  envValue: boolean | undefined
+): boolean {
+  return dbValue ?? envValue ?? false;
+}
+
+/**
+ * Platform-wide switch for the GitHub webhook receiver and the workspace
+ * Integrations page. DB column (if set) → `GITHUB_WEBHOOKS_ENABLED` → off.
+ * Read per call, so a change applies at once.
+ */
+export async function isGithubWebhooksEnabled(): Promise<boolean> {
+  const row = await getRow();
+  return resolveGithubWebhooks(
+    row?.githubWebhooksEnabled,
+    env.GITHUB_WEBHOOKS_ENABLED
+  );
+}
+
 export interface IntegrationSettingsSummary {
   /** Effective value (DB override → `.env`), unlike the DB-only fields below —
    * the admin needs to see what is actually in force. */
   auth: { passwordSignupEnabled: boolean };
+  /** Effective value (DB override → `.env` → off), like `auth`. */
+  github: { enabled: boolean };
   google: { clientId: string; hasClientSecret: boolean };
   mcp: { enabled: boolean };
   notifications: { emailsEnabled: boolean };
@@ -264,6 +287,12 @@ export async function getIntegrationSettingsSummary(): Promise<IntegrationSettin
       passwordSignupEnabled: resolvePasswordSignup(
         row?.passwordSignupEnabled,
         env.ALLOW_PASSWORD_SIGNUP
+      ),
+    },
+    github: {
+      enabled: resolveGithubWebhooks(
+        row?.githubWebhooksEnabled,
+        env.GITHUB_WEBHOOKS_ENABLED
       ),
     },
     mcp: { enabled: row?.mcpEnabled ?? true },

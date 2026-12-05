@@ -29,6 +29,13 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { AGENT_NAME_MAX_LENGTH, type GrantLevel } from "@/lib/agent-constants";
+import {
+  parseTokenScope,
+  TOKEN_SCOPE_HELP,
+  TOKEN_SCOPE_LABELS,
+  TOKEN_SCOPES,
+  type TokenScope,
+} from "@/lib/token-scopes";
 
 export interface AgentProject {
   id: string;
@@ -42,7 +49,7 @@ export interface AgentRow {
   image: string | null;
   name: string;
   ownerName: string | null;
-  scope: "read" | "write";
+  scope: TokenScope;
   token: { expiresAt: string | null; lastUsedAt: string | null } | null;
 }
 
@@ -53,11 +60,6 @@ export interface CreatedAgent {
 
 export const NEVER = "never";
 const NO_ACCESS = "none";
-
-const SCOPE_OPTIONS = [
-  { value: "read", label: "Read only" },
-  { value: "write", label: "Read and write" },
-] as const;
 
 // Token expiry choices. The agent form and the "Issue new token" dialog share
 // them, so both always offer the same set.
@@ -115,7 +117,7 @@ function AgentFormFields({
   const router = useRouter();
   const editing = Boolean(agent);
   const [name, setName] = useState(agent?.name ?? "");
-  const [scope, setScope] = useState<"read" | "write">(agent?.scope ?? "write");
+  const [scope, setScope] = useState<TokenScope>(agent?.scope ?? "write");
   const [expiry, setExpiry] = useState("90");
   const [levels, setLevels] = useState<Record<string, LevelChoice>>(() => {
     const initial: Record<string, LevelChoice> = {};
@@ -245,18 +247,20 @@ function AgentFormFields({
           <div className="space-y-2">
             <Label>Access</Label>
             <Select
-              onValueChange={(value) =>
-                setScope(value === "read" ? "read" : "write")
-              }
+              onValueChange={(value) => setScope(parseTokenScope(value))}
               value={scope}
             >
               <SelectTrigger aria-label="Agent access" className="w-full">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent className="p-1.5">
-                {SCOPE_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
+              <SelectContent className="min-w-72 p-1.5">
+                {TOKEN_SCOPES.map((option) => (
+                  <SelectItem
+                    description={TOKEN_SCOPE_HELP[option]}
+                    key={option}
+                    value={option}
+                  >
+                    {TOKEN_SCOPE_LABELS[option]}
                   </SelectItem>
                 ))}
               </SelectContent>

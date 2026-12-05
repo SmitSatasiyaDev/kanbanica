@@ -23,3 +23,4 @@ export * from "@/db/schema/integration-settings";
 export * from "@/db/schema/agent";
 export * from "@/db/schema/api-token";
 export * from "@/db/schema/rate-limit";
+export * from "@/db/schema/git";

@@ -51,6 +51,8 @@ import { LINK_OPTIONS } from "@/lib/tiptap-link";
 import { cn } from "@/lib/utils";
 
 interface TaskDescriptionEditorProps {
+  /** The text box's accessible name (the editor has no visible label of its own). */
+  ariaLabel?: string;
   className?: string;
   /**
    * Optional external image-upload controller (e.g. the create-task modal's
@@ -85,7 +87,7 @@ function ToolbarButton({
       className={cn(
         "flex h-7 min-w-7 items-center justify-center rounded px-1.5 text-sm transition-colors",
         active
-          ? "bg-primary/10 text-primary"
+          ? "bg-base-300 text-base-content"
           : "text-base-content/60 hover:bg-base-200 hover:text-base-content"
       )}
       onMouseDown={(e) => {
@@ -212,6 +214,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
 ];
 
 export function TaskDescriptionEditor({
+  ariaLabel = "Description",
   value,
   onChange,
   onSave,
@@ -317,6 +320,7 @@ export function TaskDescriptionEditor({
     },
     editorProps: {
       attributes: {
+        "aria-label": ariaLabel,
         class: "focus:outline-none min-h-[80px] px-0 py-1 tiptap-content",
       },
       handlePaste: (view, event) =>
@@ -672,7 +676,7 @@ export function TaskDescriptionEditor({
               className={cn(
                 "flex h-7 min-w-7 items-center justify-center rounded px-1.5 text-sm transition-colors",
                 editor.isActive("link")
-                  ? "bg-primary/10 text-primary"
+                  ? "bg-base-300 text-base-content"
                   : "text-base-content/60 hover:bg-base-200 hover:text-base-content"
               )}
               onMouseDown={(e) => e.preventDefault()}

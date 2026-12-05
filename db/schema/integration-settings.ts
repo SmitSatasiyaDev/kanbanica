@@ -63,6 +63,11 @@ export const integrationSettings = pgTable("integration_settings", {
   // Resolved per request — applies with no restart. Sign-IN is never affected.
   passwordSignupEnabled: boolean("password_signup_enabled"),
 
+  // Platform-wide switch for the GitHub webhook endpoint. Nullable on purpose:
+  // null = never set from the app, so `.env` GITHUB_WEBHOOKS_ENABLED decides.
+  // true/false overrides it. Resolved per request — applies with no restart.
+  githubWebhooksEnabled: boolean("github_webhooks_enabled"),
+
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

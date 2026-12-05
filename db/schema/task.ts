@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, date, pgEnum, pgTable, text, timestamp, integer, boolean, json, index, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, check, date, pgEnum, pgTable, text, timestamp, integer, boolean, json, index, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import type { ExternalLinkKind, PrState, TaskLinkKind } from "@/lib/task-links";
 import type { TaskType } from "@/lib/task-types";
 import { workspace } from "./workspace";
@@ -22,6 +22,12 @@ export const task = pgTable(
     listId: text("list_id")
       .references(() => list.id, { onDelete: "cascade" }),
     parentTaskId: text("parent_task_id"),
+    // The epic this task belongs to: a top-level task of type `epic` in the same
+    // workspace (enforced in lib/services/epic-service.ts, not here). Cleared
+    // when the epic row is hard-deleted; a trashed or archived epic keeps it.
+    epicId: text("epic_id").references((): AnyPgColumn => task.id, {
+      onDelete: "set null",
+    }),
     statusId: text("status_id")
       .references(() => listStatus.id),
     title: text("title").notNull(),
@@ -80,6 +86,65 @@ export const task = pgTable(
     uniqueIndex("task_list_external_ref_unique")
       .on(t.listId, t.externalRef)
       .where(sql`${t.externalRef} is not null and ${t.deletedAt} is null`),
+    // Finds an epic's members.
+    index("task_epic_id_idx")
+      .on(t.epicId)
+      .where(sql`${t.epicId} is not null`),
+    check(
+      "task_epic_not_self",
+      sql`${t.epicId} is null or ${t.epicId} <> ${t.id}`,
+    ),
+  ],
+);
+
+// A card template: the body a new card of this type starts with, and what a
+// card of this type must hold. One per type in a workspace (space_id null) and
+// one per type in a project; the project's wins. Text plus CHECK for the type,
+// not a pgEnum. `created_by` is plain text (no FK), safe when orphaned.
+export const taskTemplate = pgTable(
+  "task_template",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspace.id, { onDelete: "cascade" }),
+    // Null = the workspace-wide template for the type.
+    spaceId: text("space_id").references(() => space.id, {
+      onDelete: "cascade",
+    }),
+    type: text("type").$type<TaskType>().notNull(),
+    name: text("name").notNull(),
+    // A Tiptap document, like task.description.
+    body: json("body"),
+    // Heading texts the description must contain.
+    requiredSections: text("required_sections")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    // Fields the card must have: priority, dueDate, assignee, tags or
+    // customField:<id>.
+    requiredFields: text("required_fields")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    // False = the template only pre-fills. True = a create without the
+    // required sections and fields is refused.
+    enforce: boolean("enforce").notNull().default(false),
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "task_template_type_check",
+      sql`${t.type} in ('task','feature','bug','chore','spike','epic')`,
+    ),
+    uniqueIndex("task_template_workspace_type_unique")
+      .on(t.workspaceId, t.type)
+      .where(sql`${t.spaceId} is null`),
+    uniqueIndex("task_template_space_type_unique")
+      .on(t.spaceId, t.type)
+      .where(sql`${t.spaceId} is not null`),
   ],
 );
 

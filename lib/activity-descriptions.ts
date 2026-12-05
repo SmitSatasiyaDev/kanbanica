@@ -26,16 +26,25 @@ function typeText(value: unknown): string {
 }
 
 /** `#12 Fix login`, or whatever part of it was logged, never "undefined". */
-function linkTargetText(meta: Record<string, unknown>): string {
-  const number =
-    typeof meta.target_number === "number" ||
-    (typeof meta.target_number === "string" && meta.target_number)
-      ? `#${meta.target_number}`
+function cardRefText(
+  number: unknown,
+  title: unknown,
+  fallback: string
+): string {
+  const key =
+    typeof number === "number" || (typeof number === "string" && number)
+      ? `#${number}`
       : "";
-  return (
-    [number, text(meta.target_title)].filter(Boolean).join(" ") ||
-    "another task"
-  );
+  return [key, text(title)].filter(Boolean).join(" ") || fallback;
+}
+
+function linkTargetText(meta: Record<string, unknown>): string {
+  return cardRefText(meta.target_number, meta.target_title, "another task");
+}
+
+/** The epic a task joined or left, from the `from_*` / `to_*` meta keys. */
+function epicText(meta: Record<string, unknown>, side: "from" | "to"): string {
+  return cardRefText(meta[`${side}_number`], meta[`${side}_title`], "");
 }
 
 const EXTERNAL_LINK_NOUN: Record<string, string> = {
@@ -185,6 +194,28 @@ export function describeEvent(
         : `linked ${linkTargetText(meta)}`;
     case "link_removed":
       return `removed the link to ${linkTargetText(meta)}`;
+    case "epic_changed": {
+      // `from` / `to` are epic ids, null for none. The title and number are
+      // logged next to each so the row reads without a lookup.
+      const from = epicText(meta, "from");
+      const to = epicText(meta, "to");
+      if (meta.from && meta.to) {
+        return from && to
+          ? `moved this from epic ${from} to ${to}`
+          : "moved this to another epic";
+      }
+      if (meta.to) {
+        return to ? `added this to epic ${to}` : "added this to an epic";
+      }
+      if (meta.from) {
+        return from
+          ? `removed this from epic ${from}`
+          : "removed this from an epic";
+      }
+      return "changed the epic";
+    }
+    case "marked_duplicate":
+      return `marked this as a duplicate of ${linkTargetText(meta)} and cancelled it`;
     case "external_link_added": {
       const noun =
         EXTERNAL_LINK_NOUN[text(meta.kind)] ?? EXTERNAL_LINK_NOUN.url;

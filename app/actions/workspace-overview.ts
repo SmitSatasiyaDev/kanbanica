@@ -30,6 +30,7 @@ import { firstListOrder } from "@/lib/list-order";
 import { getAccessibleSpaceIds } from "@/lib/permissions";
 import type { Priority } from "@/lib/priority-config";
 import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
+import { redactEpicActivity } from "@/lib/services/epic-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { getUserTimezone } from "@/lib/user-timezone";
 
@@ -118,6 +119,8 @@ export interface WorkspaceOverviewData {
     actorName: string | null;
     actorEmail: string | null;
     actorImage: string | null;
+    /** The author column. `system:github` marks a row GitHub wrote (no user row). */
+    actorUserId: string | null;
     /** Set when an agent acted; the actor* user fields then hold its owner. */
     actorAgentId: string | null;
     actorAgentName: string | null;
@@ -728,6 +731,8 @@ async function buildWorkspaceOverview(
       actorName: user.name,
       actorEmail: user.email,
       actorImage: user.image,
+      // The author column: `system:github` has no user row to join.
+      actorUserId: activityLog.userId,
       actorAgentId: activityLog.agentId,
       actorAgentName: agent.name,
       actorAgentImage: agent.image,
@@ -783,7 +788,7 @@ async function buildWorkspaceOverview(
   const activityToCategoryById = new Map(
     activityToStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
-  const recentActivity = activityRows.map((row) => {
+  const activityEntries = activityRows.map((row) => {
     const { actorAgentParentId, actorAgentParentName, ...r } = row;
     const a = normalizeAgentFields({
       agentId: r.actorAgentId,
@@ -810,6 +815,11 @@ async function buildWorkspaceOverview(
           : null,
     };
   });
+  // Epic titles in the feed are only for epics this viewer can open.
+  const recentActivity = await redactEpicActivity(
+    activityEntries,
+    accessibleSpaceIds
+  );
 
   const totalTasks = taskRows.length;
 

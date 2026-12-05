@@ -1,0 +1,330 @@
+# Review package: 84258c0..4f0d864
+
+## Commits
+4f0d864 test(custom-fields): assert slug scope SQL and list scoping, add opt-in Postgres check
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-4-report.md   |  18 ++
+ lib/services/custom-field-service.pg.test.ts       | 191 +++++++++++++++++++++
+ lib/services/custom-field-service.test.ts          |  63 +++++++
+ 3 files changed, 272 insertions(+)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-4-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-4-report.md
+index cbd755f..f55cc14 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-4-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-4-report.md
+@@ -68,10 +68,28 @@ export function loadTaskCustomFields(actor, ctx: TaskContext): Promise<TaskCusto
+ 
+ - Biome on the touched files: no new findings beyond repo-style noise. Remaining: `useImportsFirst` in the test (imports after `vi.mock`, same as `task-service-write.test.ts`), and `useUnicodeRegex`/`useNamedCaptureGroup` on `FIELD_VALUE_MESSAGE_PATTERN`, which the brief fixes verbatim. `app/actions/custom-field.ts` keeps its two pre-existing findings (slugify regex, an inline `type` import).
+ - `listApplicableFields` and `loadTaskCustomFields` do not check `isMcpEnabled()`; the MCP tool layer does that.
+ - Task 13 docs: say that required custom fields are enforced only by a card template at create, and that the web re-save of an unchanged value still logs.
+ 
+ ## Worth remembering (project map lines for the lead to apply)
+ 
+ - `lib/services/custom-field-service.ts`: one place for custom field values (web wrappers in `app/actions/custom-field.ts` pass `coerce: false`; MCP passes `coerce: true`), the create hook `prepareCustomFieldValues`, `insertCustomFieldValues`, `listApplicableFields`, `loadTaskCustomFields` and `queryFieldDefinitions` ("which fields apply here").
+ - `lib/custom-fields/mcp-values.ts`: pure MCP value coercion (labels, YYYY-MM-DD, "me") and `FIELD_VALUE_MESSAGE_PATTERN`, the allow-list for validator messages shown to MCP.
+ - Cleanup duty: a new path that writes a `custom_field_value` row must go through the service; a new validator message that may reach MCP must be added to `FIELD_VALUE_MESSAGE_PATTERN`.
++
++## Fix round 1
++
++Review items, all in tests; `custom-field-service.ts` is unchanged.
++
++1. **Slug-path scope SQL asserted** (`custom-field-service.test.ts`). The slug select's where is rendered: params are exactly `["ws-1", "severity", "sp-1", "l1"]`, with `space_id is null or space_id = $3` and `list_id is null or list_id = $4`. For a card with no list the params are `["ws-1", "severity", "sp-1"]` and the SQL has `list_id is null` and no `list_id =`.
++2. **Id path `listApplies`.** A list-scoped field of another list (`listId: "l-other"`, `spaceId: null`) gives `"Field not found"` with no write and no activity row, for MCP (after the slug select also finds nothing) and for the web path (one select only).
++3. **Real check on Postgres 16** (scratch container, all migrations applied by `pnpm db:migrate:prod`). New opt-in test `lib/services/custom-field-service.pg.test.ts`, off unless `CUSTOM_FIELD_PG_TEST=1` and `DATABASE_URL` are set (like `waiting-queue.pg.test.ts`). It runs the service on the real database, by slug, with a second field of the same slug scoped to another list (the slug scope SQL must pick one, no ambiguity):
++   - set "High" → `changed: true`, stored `o1`
++   - set "o1" again → `changed: false`, stored unchanged
++   - set "low" → `changed: true`, stored `o2`
++   - clear → `changed: true`, row gone; clear again → `changed: false`
++   - activity rows: 3 (set, set-changed, cleared), so the two no-ops logged nothing
++   - web path (`coerce: false`): two saves of the same value both report `changed: true` and log (5 rows total), as designed.
++
++   Result: passes. Mutation check: flipping `is distinct from` to `is not distinct from` and dropping the list branch of the slug select made three tests fail (the pg test and the two new unit assertions); both mutations were reverted. The container, network and volume were removed.
++
++Run results: `pnpm typecheck` clean; `pnpm test` (pg test skipped) 208 files passed, 2 skipped, 3865 tests passed, 2 skipped; with the pg flag, `lib/services/custom-field-service*` 53 passed. Biome on the two test files: only `useImportsFirst` (imports after `vi.mock`, as before).
+diff --git a/lib/services/custom-field-service.pg.test.ts b/lib/services/custom-field-service.pg.test.ts
+new file mode 100644
+index 0000000..2603ff4
+--- /dev/null
++++ b/lib/services/custom-field-service.pg.test.ts
+@@ -0,0 +1,191 @@
++import { eq, inArray } from "drizzle-orm";
++import { afterAll, describe, expect, it, vi } from "vitest";
++import {
++  activityLog,
++  customFieldDefinition,
++  customFieldValue,
++  list,
++  space,
++  task,
++  user,
++  workspace,
++  workspaceMember,
++} from "@/db/schema";
++import { db, dbClient } from "@/lib/db";
++import type { Actor } from "@/lib/services/actor";
++import { webActor } from "@/lib/services/actor";
++import {
++  deleteCustomFieldValue,
++  setCustomFieldValue,
++} from "@/lib/services/custom-field-service";
++
++// The service decides "changed" with one INSERT ... ON CONFLICT DO UPDATE ...
++// WHERE ... IS DISTINCT FROM ... RETURNING and one DELETE ... RETURNING, which
++// the mocked tests can only read. This runs them on a real Postgres with the
++// migrations applied. Off by default: set CUSTOM_FIELD_PG_TEST=1 and
++// DATABASE_URL to a scratch database. It writes rows under the "cfpg-" id
++// prefix and deletes them afterwards.
++const enabled = process.env.CUSTOM_FIELD_PG_TEST === "1";
++
++// revalidatePath needs a Next request; the realtime refresh is not under test.
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: vi.fn(async () => undefined),
++}));
++
++const mcp: Actor = {
++  userId: "cfpg-u1",
++  name: "Una",
++  email: "cfpg-u1@x.io",
++  source: "mcp",
++  tokenId: "tok",
++  scope: "write",
++  workspaceId: null,
++};
++
++async function cleanup() {
++  await db.delete(workspace).where(eq(workspace.id, "cfpg-ws"));
++  await db.delete(user).where(inArray(user.id, ["cfpg-u1"]));
++}
++
++const countLogs = async () =>
++  (
++    await db
++      .select({ id: activityLog.id })
++      .from(activityLog)
++      .where(eq(activityLog.taskId, "cfpg-t1"))
++  ).length;
++
++describe.skipIf(!enabled)("custom field values on a real Postgres", () => {
++  afterAll(async () => {
++    await cleanup();
++    await dbClient.end();
++  });
++
++  it("reports changed only when the stored value differs", async () => {
++    await cleanup();
++    await db.insert(user).values({
++      id: "cfpg-u1",
++      email: "cfpg-u1@x.io",
++      name: "Una",
++    });
++    await db.insert(workspace).values({
++      id: "cfpg-ws",
++      name: "WS",
++      slug: "cfpg-ws",
++      createdBy: "cfpg-u1",
++    });
++    await db.insert(workspaceMember).values({
++      id: "cfpg-m1",
++      workspaceId: "cfpg-ws",
++      userId: "cfpg-u1",
++      role: "OWNER",
++      status: "ACTIVE",
++    });
++    await db.insert(space).values({
++      id: "cfpg-sp",
++      workspaceId: "cfpg-ws",
++      name: "Alpha",
++      createdBy: "cfpg-u1",
++      isPrivate: false,
++    });
++    await db.insert(list).values([
++      {
++        id: "cfpg-l1",
++        spaceId: "cfpg-sp",
++        name: "Board",
++        createdBy: "cfpg-u1",
++      },
++      {
++        id: "cfpg-l2",
++        spaceId: "cfpg-sp",
++        name: "Other",
++        createdBy: "cfpg-u1",
++      },
++    ]);
++    await db.insert(task).values({
++      id: "cfpg-t1",
++      seqNumber: 1,
++      workspaceId: "cfpg-ws",
++      spaceId: "cfpg-sp",
++      listId: "cfpg-l1",
++      title: "Task",
++      reporterId: "cfpg-u1",
++    });
++    const options = [
++      { id: "o1", label: "High" },
++      { id: "o2", label: "Low" },
++    ];
++    // Two fields share the slug: the workspace-wide one applies to the task's
++    // list, the one scoped to another list must not (no ambiguity).
++    await db.insert(customFieldDefinition).values([
++      {
++        id: "cfpg-f1",
++        workspaceId: "cfpg-ws",
++        name: "Severity",
++        slug: "severity",
++        type: "SINGLE_SELECT",
++        config: { options },
++      },
++      {
++        id: "cfpg-f2",
++        workspaceId: "cfpg-ws",
++        spaceId: "cfpg-sp",
++        listId: "cfpg-l2",
++        name: "Severity",
++        slug: "severity",
++        type: "SINGLE_SELECT",
++        config: { options },
++      },
++    ]);
++
++    const set = (value: unknown) =>
++      setCustomFieldValue(mcp, "cfpg-t1", "severity", value, {
++        coerce: true,
++      });
++    const stored = async () =>
++      (
++        await db
++          .select({ value: customFieldValue.value })
++          .from(customFieldValue)
++          .where(eq(customFieldValue.taskId, "cfpg-t1"))
++      ).map((row) => row.value);
++
++    expect(await set("High")).toMatchObject({
++      ok: true,
++      value: "o1",
++      changed: true,
++    });
++    expect(await stored()).toEqual(["o1"]);
++
++    expect(await set("o1")).toMatchObject({ ok: true, changed: false });
++    expect(await stored()).toEqual(["o1"]);
++
++    expect(await set("low")).toMatchObject({
++      ok: true,
++      value: "o2",
++      changed: true,
++    });
++    expect(await stored()).toEqual(["o2"]);
++
++    expect(await deleteCustomFieldValue(mcp, "cfpg-t1", "severity")).toEqual({
++      ok: true,
++      changed: true,
++    });
++    expect(await stored()).toEqual([]);
++    expect(await deleteCustomFieldValue(mcp, "cfpg-t1", "severity")).toEqual({
++      ok: true,
++      changed: false,
++    });
++
++    // set, set(changed), clear: the two no-ops wrote no activity row.
++    expect(await countLogs()).toBe(3);
++
++    // The web path keeps its old behavior: every save reports and logs a change.
++    const web = webActor({ user: { id: "cfpg-u1", name: "Una", email: "" } });
++    const webSet = () =>
++      setCustomFieldValue(web, "cfpg-t1", "cfpg-f1", "o1", { coerce: false });
++    expect(await webSet()).toMatchObject({ ok: true, changed: true });
++    expect(await webSet()).toMatchObject({ ok: true, changed: true });
++    expect(await countLogs()).toBe(5);
++  });
++});
+diff --git a/lib/services/custom-field-service.test.ts b/lib/services/custom-field-service.test.ts
+index 388e41a..cb2b85f 100644
+--- a/lib/services/custom-field-service.test.ts
++++ b/lib/services/custom-field-service.test.ts
+@@ -212,20 +212,83 @@ describe("setCustomFieldValue field lookup", () => {
+     });
+ 
+     expect(res).toMatchObject({
+       ok: true,
+       field: { id: "f1", slug: "severity" },
+     });
+     expect(vi.mocked(db.select)).toHaveBeenCalledTimes(2);
+     expect(render(h.selectCalls[1].where).params).toContain("severity");
+   });
+ 
++  it("the slug select is scoped to the workspace, the project and the list", async () => {
++    h.selectQueue.push([], [field()]);
++    h.insertReturning.push([{ id: "v1" }]);
++
++    await setCustomFieldValue(mcp(), "t1", "severity", "high", {
++      coerce: true,
++    });
++
++    const slugWhere = render(h.selectCalls[1].where);
++    expect(slugWhere.params).toEqual(["ws-1", "severity", "sp-1", "l1"]);
++    expect(slugWhere.sql).toContain('"custom_field_definition"."slug" = $2');
++    expect(slugWhere.sql).toContain(
++      '("custom_field_definition"."space_id" is null or "custom_field_definition"."space_id" = $3)'
++    );
++    expect(slugWhere.sql).toContain(
++      '("custom_field_definition"."list_id" is null or "custom_field_definition"."list_id" = $4)'
++    );
++  });
++
++  it("the slug select of a card with no list only reaches fields without a list", async () => {
++    authz.resolveTaskContext.mockResolvedValue(ctx({ listId: null }));
++    h.selectQueue.push([], [field()]);
++    h.insertReturning.push([{ id: "v1" }]);
++
++    await setCustomFieldValue(mcp(), "t1", "severity", "high", {
++      coerce: true,
++    });
++
++    const slugWhere = render(h.selectCalls[1].where);
++    expect(slugWhere.params).toEqual(["ws-1", "severity", "sp-1"]);
++    expect(slugWhere.sql).toContain(
++      '"custom_field_definition"."list_id" is null'
++    );
++    expect(slugWhere.sql).not.toContain(
++      '"custom_field_definition"."list_id" ='
++    );
++  });
++
++  it("a list-scoped field of another list does not apply by id", async () => {
++    h.selectQueue.push([field({ listId: "l-other", spaceId: null })], []);
++
++    expect(
++      await setCustomFieldValue(mcp(), "t1", "f1", "high", { coerce: true })
++    ).toEqual({ error: "Field not found" });
++    expect(h.upserts).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("a list-scoped field of another list does not apply to the web path either", async () => {
++    h.selectQueue.push([field({ listId: "l-other", spaceId: null })]);
++
++    expect(
++      await setCustomFieldValue(
++        webActor({ user: { id: "u1", name: "Una", email: "" } }),
++        "t1",
++        "f1",
++        "o1",
++        { coerce: false }
++      )
++    ).toEqual({ error: "Field not found" });
++    expect(h.upserts).toHaveLength(0);
++  });
++
+   it("a slug used by two applicable fields is refused", async () => {
+     h.selectQueue.push(
+       [],
+       [field({ id: "a" }), field({ id: "b", spaceId: "sp-1" })]
+     );
+ 
+     const res = await setCustomFieldValue(mcp(), "t1", "severity", "high", {
+       coerce: true,
+     });
+ 

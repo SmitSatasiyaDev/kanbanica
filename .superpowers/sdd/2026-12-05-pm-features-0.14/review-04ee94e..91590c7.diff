@@ -1,0 +1,337 @@
+# Review package: 04ee94e..91590c7
+
+## Commits
+91590c7 fix(tasks): mark-duplicate leaves a task already in a cancelled-role status where it is
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-3-report.md   |  8 +++
+ lib/services/duplicate-service.ts                  | 36 ++++++++--
+ lib/services/mark-duplicate.test.ts                | 79 +++++++++++++++++++---
+ 3 files changed, 109 insertions(+), 14 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md
+index 8795cfd..1f8a432 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md
+@@ -56,10 +56,18 @@ Archive (Ruling 3)
+ ## Concerns
+ 
+ - Biome: the new files show `useImportType` (inline `type` imports, the repo's style, same as `task-link-service.ts`) and `useImportsFirst` in the two tests (imports after `vi.mock`, same as `task-service-write.test.ts`). No diagnostics fall in my hunks of `task-service.ts` or `app/actions/task.ts`.
+ - `lib/services/task-service.ts` end of file and `app/actions/task.ts` import block are hot files (PF-41). My hunks are the Archive section at the end of `task-service.ts` and two import lines, so expect a trivial conflict if another task also appends at the end.
+ - `.claude/memory/reference-project-map.md` does not exist in this worktree (Read failed: "File does not exist"), so I did not read it.
+ 
+ ## Worth remembering (project map lines for the lead)
+ 
+ - `lib/services/duplicate-service.ts`: `markDuplicate` composes `linkTasks` (task-link-service), `setTaskStatus` (task-service) and `createComment`; it lives in its own file so those three services do not import each other in a cycle.
+ - `lib/services/task-service.ts` `archiveTask` / `unarchiveTask`: shared by the web actions and MCP; log and refresh only when a row changed.
++
++## Fix round 1
++
++1. `markDuplicate` idempotency. After the link step, it reads the task's current status (`ctx.statusId`, one select on `list_status`). When that status has the role `cancelled`, it does not call `setTaskStatus`: the result carries the current status with `changed: false`. A repeat then moves nothing, posts no comment and writes no second `marked_duplicate` row, even when the task sits in a second cancelled-role status that `statusIdByRole` does not return. A new link on a task already cancelled still counts as a change (`linked: true`, comment posted, one log row) with no move. A task with no `statusId` skips the select and moves as before. New tests (two cancelled-role statuses, task in the second): a repeat changes nothing; a new link changes without a move. Both failed first.
++2. `mark-duplicate.test.ts` now imports `NO_LIST_ERROR` from `task-service` instead of repeating the literal. The `task-service` mock keeps the real module (`importOriginal`) and replaces only `setTaskStatus`, so the test also mocks notifications, storage, workspace limits and space recipients, as `task-archive.test.ts` does.
++3. Note for Task 9: `commentId: null` with a comment given means the comment was not posted (it failed, or the call changed nothing). The tool's result text should tell the agent to post it with `add_comment`.
++
++Verification: `pnpm typecheck` clean; `pnpm vitest run lib/services app/actions` 63 files, 1518 tests passed (1 skipped).
+diff --git a/lib/services/duplicate-service.ts b/lib/services/duplicate-service.ts
+index b3114fd..381cb31 100644
+--- a/lib/services/duplicate-service.ts
++++ b/lib/services/duplicate-service.ts
+@@ -1,12 +1,12 @@
+ import { and, eq } from "drizzle-orm";
+-import { task } from "@/db/schema";
++import { listStatus, task } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   type Actor,
+   READ_ONLY_ERROR,
+   withActorSource,
+ } from "@/lib/services/actor";
+ import { actorRequireEditAccess } from "@/lib/services/actor-access";
+ import { createComment } from "@/lib/services/comment-service";
+@@ -21,23 +21,43 @@ import {
+   type TaskServiceError,
+ } from "@/lib/services/task-service";
+ import { statusIdByRole } from "@/lib/status-landing";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ // The default four-status lists have no `cancelled` role, so until an admin
+ // gives a closed status that role this is the answer every time.
+ export const CANCELLED_STATUS_MISSING_ERROR =
+   "This list has no Cancelled status. Give a closed status the role cancelled first.";
+ 
++// The status when it has the role `cancelled`, else null.
++async function cancelledStatusOf(
++  statusId: string
++): Promise<{ id: string; name: string; type: string } | null> {
++  const [row] = await db
++    .select({
++      id: listStatus.id,
++      name: listStatus.name,
++      type: listStatus.type,
++      role: listStatus.role,
++    })
++    .from(listStatus)
++    .where(eq(listStatus.id, statusId))
++    .limit(1);
++  return row?.role === "cancelled"
++    ? { id: row.id, name: row.name, type: row.type }
++    : null;
++}
++
+ // Marks a task as a duplicate of another: links it `duplicate_of`, moves it to
+ // the list's first status with the role `cancelled` (a duplicate is not
+-// finished work), and posts an optional comment.
++// finished work), and posts an optional comment. A task already in a status
++// with the role `cancelled` is not moved.
+ //
+ // It composes three existing services and is not atomic. Each step is
+ // idempotent, so a retry finishes a half-done call. The one exception is the
+ // comment: it is posted only on a call that changed something, and it is best
+ // effort. If it fails after the status moved, a retry changes nothing and never
+ // posts it, and the call still succeeds with `commentId: null`.
+ //
+ // The link goes through `linkTasks`, so the 0.12.0 rules hold: one
+ // duplicate-of per task, the original can't itself be a duplicate, and a task
+ // that has duplicates can't become one. Those errors pass through unchanged.
+@@ -84,23 +104,29 @@ export async function markDuplicate(
+ 
+   const link = await linkTasks(actor, {
+     taskId: input.taskId,
+     targetTaskId: input.duplicateOfTaskId,
+     type: "duplicate_of",
+   });
+   if ("error" in link) {
+     return link;
+   }
+ 
+-  const moved = await setTaskStatus(actor, input.taskId, cancelledId, {
+-    sameListOnly: true,
+-  });
++  // A task already in a cancelled-role status stays there, even when it is
++  // not the first one `statusIdByRole` answers: a list may have several, and a
++  // repeat must not move it between them.
++  const current = ctx.statusId ? await cancelledStatusOf(ctx.statusId) : null;
++  const moved = current
++    ? { ok: true as const, status: current, changed: false }
++    : await setTaskStatus(actor, input.taskId, cancelledId, {
++        sameListOnly: true,
++      });
+   if ("error" in moved) {
+     return moved;
+   }
+ 
+   const changed = link.changed || moved.changed;
+   let commentId: string | null = null;
+   if (changed) {
+     if (input.comment !== undefined && input.comment !== null) {
+       const posted = await createComment(actor, input.taskId, {
+         body: input.comment,
+diff --git a/lib/services/mark-duplicate.test.ts b/lib/services/mark-duplicate.test.ts
+index a15aac7..9bac53b 100644
+--- a/lib/services/mark-duplicate.test.ts
++++ b/lib/services/mark-duplicate.test.ts
+@@ -36,27 +36,40 @@ vi.mock("@/lib/status-landing", () => ({
+     h.order.push("cancelled-lookup");
+     return h.statusIdByRole(...args);
+   },
+ }));
+ vi.mock("@/lib/services/task-link-service", () => ({
+   linkTasks: (...args: unknown[]) => {
+     h.order.push("link");
+     return h.linkTasks(...args);
+   },
+ }));
+-vi.mock("@/lib/services/task-service", () => ({
+-  NO_LIST_ERROR: "This task is not in a list, so it has no statuses.",
+-  setTaskStatus: (...args: unknown[]) => {
+-    h.order.push("status");
+-    return h.setTaskStatus(...args);
+-  },
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/storage", () => ({
++  storage: { url: vi.fn(), delete: vi.fn() },
+ }));
++vi.mock("@/lib/workspace-limits", () => ({ requireTaskCapacity: vi.fn() }));
++vi.mock("@/lib/space-recipients", () => ({ spaceRecipientUserIds: vi.fn() }));
++// The real module supplies NO_LIST_ERROR; only the status move is replaced.
++vi.mock("@/lib/services/task-service", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-service")>();
++  return {
++    ...actual,
++    setTaskStatus: (...args: unknown[]) => {
++      h.order.push("status");
++      return h.setTaskStatus(...args);
++    },
++  };
++});
+ vi.mock("@/lib/services/comment-service", () => ({
+   createComment: (...args: unknown[]) => {
+     h.order.push("comment");
+     return h.createComment(...args);
+   },
+ }));
+ 
+ vi.mock("@/lib/permissions", () => {
+   const order = { view: 0, edit: 1, full_access: 2 } as const;
+   return {
+@@ -99,20 +112,21 @@ vi.mock("@/lib/db", () => ({
+         Promise.resolve(rows).then(resolve);
+       return chain;
+     }),
+   },
+ }));
+ 
+ import {
+   CANCELLED_STATUS_MISSING_ERROR,
+   markDuplicate,
+ } from "@/lib/services/duplicate-service";
++import { NO_LIST_ERROR } from "@/lib/services/task-service";
+ 
+ const actor = (over: Partial<Actor> = {}): Actor => ({
+   userId: "u1",
+   name: "U",
+   email: "u@x.io",
+   source: "mcp",
+   tokenId: "tok",
+   scope: "write",
+   workspaceId: null,
+   ...over,
+@@ -134,37 +148,40 @@ const ctx = (over: Partial<TaskContext> = {}): TaskContext => ({
+   workspaceId: "ws-1",
+   spaceId: "sp-1",
+   listId: "l1",
+   statusId: "s1",
+   title: "Task A",
+   externalRef: null,
+   ...over,
+ });
+ 
+ const CANCELLED = { id: "cancel-1", name: "Cancelled", type: "CLOSED" };
++const CURRENT_TODO = { id: "s1", name: "To do", type: "OPEN", role: "todo" };
+ const COMMENT = { type: "doc", content: [] };
+ const INPUT = { taskId: "t1", duplicateOfTaskId: "t2" };
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.order.length = 0;
+   h.selectQueue.length = 0;
+   h.perms = { "sp-1": "edit" };
+   h.ctxs = { t1: ctx() };
+   h.statusIdByRole.mockResolvedValue("cancel-1");
+   h.linkTasks.mockResolvedValue({ ok: true, changed: true });
+   h.setTaskStatus.mockResolvedValue({
+     ok: true,
+     status: CANCELLED,
+     changed: true,
+   });
+   h.createComment.mockResolvedValue({ ok: true, commentId: "c1" });
++  // The task's current status (read before the move), then the original.
++  h.selectQueue.push([{ ...CURRENT_TODO }]);
+   h.selectQueue.push([{ title: "Original", seqNumber: 12 }]);
+ });
+ 
+ describe("markDuplicate", () => {
+   it("no cancelled-role status refuses before linking", async () => {
+     h.statusIdByRole.mockResolvedValue(null);
+     const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
+     expect(res).toEqual({ error: CANCELLED_STATUS_MISSING_ERROR });
+     expect(CANCELLED_STATUS_MISSING_ERROR).toBe(
+       "This list has no Cancelled status. Give a closed status the role cancelled first."
+@@ -223,20 +240,66 @@ describe("markDuplicate", () => {
+       changed: false,
+       linked: false,
+       status: CANCELLED,
+       commentId: null,
+     });
+     expect(h.createComment).not.toHaveBeenCalled();
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+     expect(h.refreshWorkspace).not.toHaveBeenCalled();
+   });
+ 
++  describe("a task already in a cancelled-role status", () => {
++    // The list has two cancelled-role statuses; statusIdByRole answers the
++    // first, the task sits in the second.
++    const DROPPED = {
++      id: "cancel-2",
++      name: "Dropped",
++      type: "CLOSED",
++      role: "cancelled",
++    };
++    beforeEach(() => {
++      h.ctxs = { t1: ctx({ statusId: "cancel-2" }) };
++      h.selectQueue.length = 0;
++      h.selectQueue.push([{ ...DROPPED }]);
++      h.selectQueue.push([{ title: "Original", seqNumber: 12 }]);
++    });
++
++    it("a repeat does not move it, comment or log again", async () => {
++      h.linkTasks.mockResolvedValue({ ok: true, changed: false });
++      const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++      expect(res).toEqual({
++        ok: true,
++        changed: false,
++        linked: false,
++        status: { id: "cancel-2", name: "Dropped", type: "CLOSED" },
++        commentId: null,
++      });
++      expect(h.setTaskStatus).not.toHaveBeenCalled();
++      expect(h.createComment).not.toHaveBeenCalled();
++      expect(h.writeActivityLog).not.toHaveBeenCalled();
++      expect(h.refreshWorkspace).not.toHaveBeenCalled();
++    });
++
++    it("a new link still counts as a change without moving it", async () => {
++      const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++      expect(res).toMatchObject({
++        ok: true,
++        changed: true,
++        linked: true,
++        status: { id: "cancel-2", name: "Dropped", type: "CLOSED" },
++        commentId: "c1",
++      });
++      expect(h.setTaskStatus).not.toHaveBeenCalled();
++      expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
++    });
++  });
++
+   it("finishes a half-done call: the link exists, only the status moves", async () => {
+     h.linkTasks.mockResolvedValue({ ok: true, changed: false });
+     const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
+     expect(res).toMatchObject({
+       ok: true,
+       changed: true,
+       linked: false,
+       commentId: "c1",
+     });
+     expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+@@ -302,23 +365,21 @@ describe("markDuplicate", () => {
+   it("a failed comment is best effort: the call still succeeds and logs", async () => {
+     h.createComment.mockResolvedValue({ error: "Task not found" });
+     const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
+     expect(res).toMatchObject({ ok: true, changed: true, commentId: null });
+     expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+   });
+ 
+   it("a listless task gets the no-list error", async () => {
+     h.ctxs = { t1: ctx({ listId: null }) };
+     const res = await markDuplicate(actor(), INPUT);
+-    expect(res).toEqual({
+-      error: "This task is not in a list, so it has no statuses.",
+-    });
++    expect(res).toEqual({ error: NO_LIST_ERROR });
+     expect(h.statusIdByRole).not.toHaveBeenCalled();
+     expect(h.linkTasks).not.toHaveBeenCalled();
+   });
+ 
+   it("a read-only token is refused", async () => {
+     const res = await markDuplicate(actor({ scope: "read" }), INPUT);
+     expect(res).toEqual({ error: "This token is read-only." });
+     expect(h.statusIdByRole).not.toHaveBeenCalled();
+     expect(h.linkTasks).not.toHaveBeenCalled();
+   });

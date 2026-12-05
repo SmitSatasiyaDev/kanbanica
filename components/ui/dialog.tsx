@@ -136,7 +136,7 @@ function DialogOverlay({
       data-slot="dialog-overlay"
       data-state={open ? "open" : "closed"}
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/40 duration-100 fill-mode-forwards data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 m-0 bg-black/40 duration-100 fill-mode-forwards data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className,
       )}
       {...props}
@@ -218,7 +218,7 @@ function DialogContent({
         {children}
         {showCloseButton && (
           <DialogClose asChild>
-            <Button variant="ghost" size="icon" className="absolute top-4 right-4 size-7">
+            <Button variant="ghost" size="icon" className="absolute top-3 right-3 size-9">
               <XIcon className="size-4" />
               <span className="sr-only">Close</span>
             </Button>

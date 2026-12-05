@@ -141,6 +141,34 @@ describe("GET /api/me/notifications — agent actors", () => {
     expect(body).toMatchObject({ unreadCount: 0, totalCount: 1, page: 1 });
   });
 
+  it("a system actor reads actorType system and name GitHub", async () => {
+    // system:github is no user row, so the left join finds no name.
+    h.selectQueue.push(
+      [{ ...base, actorId: "system:github", actorName: null }],
+      [{ count: 1 }],
+      [{ count: 1 }]
+    );
+
+    const body = await (await get()).json();
+
+    expect(body.notifications[0]).toMatchObject({
+      actorId: "system:github",
+      actorType: "system",
+      actorName: "GitHub",
+      actorImage: null,
+      actorAgentId: null,
+    });
+  });
+
+  it("a person's name and image are kept for a human actor", async () => {
+    h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
+    const body = await (await get()).json();
+    expect(body.notifications[0]).toMatchObject({
+      actorType: "human",
+      actorName: "Olivia Owner",
+    });
+  });
+
   it("a session's notification carries actorAgentVia", async () => {
     h.selectQueue.push(
       [

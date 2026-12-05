@@ -1,0 +1,24 @@
+# 0.14.0 release (plan Task 14), lead's instructions
+
+Main checkout = the repo root; W = `.superpowers/sdd/2026-12-05-pm-features-0.14/` in the main checkout.
+
+1. **Branch:** `git fetch origin && git checkout -b wt-14-release <HEAD named in the dispatch>` (feat/pm-integrations, already contains origin/main = v0.13.0 at 8b47350). Confirm: `git merge-base --is-ancestor origin/main HEAD`, `package.json` reads 0.13.0, newest migration is `0047_pm_integrations.sql`.
+2. **Version and CHANGELOG:** `"version": "0.14.0"`. Insert `## [0.14.0] - <UTC date when you commit>` under `## [Unreleased]`. Text = "## CHANGELOG lines for 0.14.0" in W/task-13-report.md (it reflects the code; where the plan's Task 14 list differs, the report wins), with these corrections:
+   - Upgrade notes name `GITHUB_WEBHOOKS_ENABLED` (instance admin turns GitHub webhooks on in Orbit → Settings → GitHub webhooks, or sets `GITHUB_WEBHOOKS_ENABLED=true`).
+   - The progress-bar "Fixed" line reads "the progress bar fill, and the filter chips' remove buttons on small screens" (contrast is not specific to small screens).
+   - Keep the Fixed lines for Dialog `m-0`, the On/Off-style restart badge and tap targets (the final wave landed them: `final-fix-wave-ui-report.md`).
+   - Add under Changed/Added as fits: templates also apply to subtasks; the create dialog has a subtask mode, opened from "More options" on every Add subtask input and automatically when an enforced template refuses a quick subtask; the web Add subtask path accepts description, priority, due date and assignees. Form-control borders reach 3:1 contrast in both themes. The GitHub remove confirmation uses the filled red button.
+   - Webhook behavior: cards in an archived list or project are linked but not moved or notified; a merge with no `done`-role status moves to the first closed status that is not `cancelled`.
+   - Read the 0.13.0 and 0.12.0 entries for house style.
+3. **CLAUDE.md:** apply "## CLAUDE.md edits for the lead" from W/task-13-report.md, checked against the merged code. Also:
+   - Replace the stale "Delete and archive tools are allowed (today only `delete_status`…)" sentence (task-13-report edit 2: `archive_task`, `unarchive_task` exist).
+   - The Custom Fields section: `queryFieldDefinitions()` now lives in `lib/services/custom-field-service.ts`.
+   - Add `docs/git-integration.md` to the Feature Docs table.
+   - Card templates: Enforce also applies to subtasks; web createSubtask takes description, priority, dueDateEnd, assigneeIds.
+4. **DEPLOYMENT.md:** add "### Upgrading to 0.14.0 (migration 0047)" after the 0.13.0 section (before `## 9.`), from "## DEPLOYMENT.md section for the lead" in W/task-13-report.md. The lock bullet must say the migration holds an ACCESS EXCLUSIVE lock on `task` across three passes over the table, so the pause grows with the task row count; run with the app stopped, retry after a lock-timeout failure.
+5. **README:** `pnpm docs:sync`, then `pnpm docs:check`.
+6. **Project map:** add the lines from "## Worth remembering" in W/task-13-report.md to `.claude/memory/reference-project-map.md` (no home paths or host names).
+7. **.superpowers:** copy the main checkout's untracked 0.14 records into the branch: `.superpowers/plans/2026-12-05-pm-features-0.14.md` and all of W (every file, including this brief and the final review/fix-wave files; skip nothing). Delete any `.superpowers/sdd/.gitignore` the scripts made. Scrub: absolute home path prefixes become `~/`; the private build host names and the private server name (whole word, not `pg-boss`) become `<build-host>` / `<server>`. Then a case-insensitive grep for those prefixes and names over the plan and this folder must print nothing. Also run the same grep plus a secrets check (`APP_SECRET=`, `password`, tokens like `kbn_`) over `.claude/agent-memory` as committed on the branch; report anything found and scrub it. Commit separately as `chore(superpowers): 0.14.0 plan ledger and review records`.
+8. **Checks** on the remote host (read /tmp/kbn-mcp/remote-note.txt; run the helper from the worktree root; `--clean` after): `pnpm typecheck && pnpm lint:tokens && pnpm test && pnpm docs:check`, the opt-in pg tests (every `*_PG_TEST` flag in the tree, with `DATABASE_URL`) on a throwaway postgres:16 after `pnpm db:migrate`, `pnpm db:generate` (no changes), and `pnpm build` with the CI build env. Use `set -o pipefail` when piping output.
+9. **Commits and PR:** `Kanbanica 0.14.0` (version, CHANGELOG, README, CLAUDE.md, DEPLOYMENT.md, project map) and the superpowers commit. Git config author only: no Co-Authored-By, no "Generated with", no mention of AI. Push `wt-14-release`, open a PR to `main` titled `Kanbanica 0.14.0` with the CHANGELOG section as the body (no attribution footer). Do not merge.
+10. **Report** to W/release-report.md: commits, check results (counts, pg test pass/skip counts), PR URL, anything scrubbed.

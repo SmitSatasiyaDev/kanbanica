@@ -23,7 +23,8 @@ const STATUS_DOT_CLASS: Record<IntegrationStatus, string> = {
 const STATUS_BADGE_CLASS: Record<IntegrationStatus, string> = {
   configured: "border-success/30 bg-success-subtle text-success-strong",
   "not-configured": "border-base-300 bg-base-content/10 text-base-content/70",
-  "restart-required": "border-warning/30 bg-warning/10 text-warning",
+  // The dot carries the colour; warning text on its own tint measured below 4.5:1.
+  "restart-required": "border-warning/30 bg-warning/10 text-base-content",
   failed: "border-error/30 bg-error/10 text-error",
 };
 

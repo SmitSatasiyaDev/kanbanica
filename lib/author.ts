@@ -5,7 +5,27 @@
 // activity_log.user_id, ...) keeps the agent's owner, so a row's "user" is the
 // owner and the agent fields say which agent acted for them.
 
-export type AuthorType = "human" | "agent";
+export type AuthorType = "human" | "agent" | "system";
+
+// Things that write to a card without being a person or an agent, such as the
+// GitHub webhook. A system id is stored in the same plain-text author columns as
+// a user id (activity_log.user_id, notification.actor_id), so no join ever
+// finds a `user` row for it: readers pass the id to `authorDisplay`, which
+// names it here instead of falling back to "Deleted User".
+export const SYSTEM_ACTORS: Readonly<Record<string, { name: string }>> = {
+  "system:github": { name: "GitHub" },
+};
+
+export function isSystemActorId(id: string | null | undefined): boolean {
+  return typeof id === "string" && Object.hasOwn(SYSTEM_ACTORS, id);
+}
+
+// The display name of a system actor id, or null for any other id.
+export function systemActorName(id: string | null | undefined): string | null {
+  return typeof id === "string" && isSystemActorId(id)
+    ? SYSTEM_ACTORS[id].name
+    : null;
+}
 
 export const DELETED_AGENT_LABEL = "Deleted agent";
 export const DELETED_USER_LABEL = "Deleted User";
@@ -33,7 +53,15 @@ export function normalizeAgentFields(row: AgentFields): AgentFields {
   return row;
 }
 
-export function authorTypeOf(agentId: string | null | undefined): AuthorType {
+// `userId` is the row's author column. A system id wins: system writers never
+// carry an agent id.
+export function authorTypeOf(
+  agentId: string | null | undefined,
+  userId?: string | null
+): AuthorType {
+  if (isSystemActorId(userId)) {
+    return "system";
+  }
   return agentId ? "agent" : "human";
 }
 
@@ -53,11 +81,24 @@ export function authorDisplay(
     userName: string | null;
     userEmail?: string | null;
     userImage: string | null;
+    // The row's author column. Pass it from every reader of activity or
+    // notification rows: a system id (GitHub) has no user row, so without it the
+    // row would read "Deleted User".
+    userId?: string | null;
     // A session's named agent. A parent id whose row is gone reads "Deleted agent".
     agentParentId?: string | null;
     agentParentName?: string | null;
   }
 ): AuthorDisplay {
+  if (isSystemActorId(f.userId)) {
+    return {
+      type: "system",
+      name: systemActorName(f.userId) ?? DELETED_USER_LABEL,
+      image: null,
+      onBehalfOf: null,
+      via: null,
+    };
+  }
   if (!f.agentId) {
     return {
       type: "human",
@@ -166,11 +207,13 @@ export function commentMarkers(
   };
 }
 
-export type AuthorFilter = "all" | AuthorType;
+// People and Agents never include system rows; those show only under "all".
+export type AuthorFilter = "all" | Exclude<AuthorType, "system">;
 
 export function matchesAuthorFilter(
   agentId: string | null | undefined,
-  filter: AuthorFilter
+  filter: AuthorFilter,
+  userId?: string | null
 ): boolean {
-  return filter === "all" || authorTypeOf(agentId) === filter;
+  return filter === "all" || authorTypeOf(agentId, userId) === filter;
 }

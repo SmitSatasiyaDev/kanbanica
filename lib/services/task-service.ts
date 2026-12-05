@@ -78,11 +78,14 @@ import {
   actorSpacePermission,
 } from "@/lib/services/actor-access";
 import {
+  applyCardTemplate,
+  type TemplateMissing,
+} from "@/lib/services/card-template-service";
+import {
   type CommentPageKey,
   type CommentWithReplies,
   loadCommentsPage,
 } from "@/lib/services/comment-service";
-import { loadTaskLinks } from "@/lib/services/task-link-service";
 import {
   encodeCursor,
   INVALID_CURSOR_ERROR,
@@ -90,15 +93,34 @@ import {
   readCursor,
 } from "@/lib/services/cursor";
 import {
+  type CustomFieldInput,
+  insertCustomFieldValues,
+  prepareCustomFieldValues,
+} from "@/lib/services/custom-field-service";
+import {
+  checkEpicChange,
+  checkEpicForCreate,
+  clearTrashedEpicMembers,
+  EPIC_HAS_TASKS_ERROR,
+  EPIC_IN_EPIC_ERROR,
+  hasLiveEpicMembers,
+  isStaleEpicPointer,
+  loadEpicProgress,
+  loadTaskEpic,
+  writeEpicChange,
+} from "@/lib/services/epic-service";
+import type { SystemWriter } from "@/lib/services/system-writer";
+import {
   effectiveTaskSpaceId,
   resolveTaskContext,
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
+import { loadTaskLinks } from "@/lib/services/task-link-service";
 import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { doneStatusId, landingStatusId } from "@/lib/status-landing";
-import type { StatusRole } from "@/lib/status-templates";
+import type { StatusRole, StatusType } from "@/lib/status-templates";
 import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 import {
   DEFAULT_TASK_TYPE,
@@ -112,7 +134,8 @@ import { requireTaskCapacity } from "@/lib/workspace-limits";
 
 export type TaskServiceError = { error: string };
 
-const NO_LIST_ERROR = "This task is not in a list, so it has no statuses.";
+export const NO_LIST_ERROR =
+  "This task is not in a list, so it has no statuses.";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -930,6 +953,15 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     blocks,
   });
 
+  // The epic this card belongs to (only when `epic_id` is set), and for an epic
+  // its progress and members. Both run after every select above. A trashed,
+  // non-epic or hidden epic reads as no epic.
+  const epic = t.epicId ? await loadTaskEpic(actor, t.epicId) : null;
+  const epicData =
+    t.type === "epic"
+      ? await loadEpicProgress(actor, taskId, workspaceId, spaceId)
+      : null;
+
   return {
     ok: true as const,
     task: t,
@@ -948,6 +980,10 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     agentAssignees,
     links,
     externalLinks,
+    epic,
+    epicProgress: epicData?.progress ?? null,
+    epicMembers: epicData?.members ?? [],
+    epicTotalMembers: epicData?.totalMembers ?? 0,
     canEdit,
   };
 }
@@ -966,6 +1002,8 @@ type TaskDetail = Extract<
 >;
 
 export type FullTask = TaskDetail & {
+  // The workspace's card key prefix, null when it has none.
+  cardKeyPrefix: string | null;
   comments: CommentWithReplies[];
   // Cursor for the next page of older comments, null when there are none.
   commentsNextCursor: string | null;
@@ -973,6 +1011,19 @@ export type FullTask = TaskDetail & {
 };
 
 const TASK_COMMENT_LIMIT = 20;
+
+// The workspace's card key prefix (KAN in KAN-123), or null when it has none.
+// One select; the callers read it after their own selects so none moves.
+export async function loadCardKeyPrefix(
+  workspaceId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
+    .from(workspace)
+    .where(eq(workspace.id, workspaceId))
+    .limit(1);
+  return row?.cardKeyPrefix ?? null;
+}
 
 // One task with its detail, the last 20 comments and its attachment list.
 // Found by id, or by the per-workspace task number shown in the UI (`#123`).
@@ -1053,8 +1104,15 @@ export async function getTask(
     isImage: a.mimeType.startsWith("image/"),
   }));
 
+  // The workspace's card key prefix (KAN in KAN-123), read last so no earlier
+  // select moves. Null when the workspace has none.
+  const cardKeyPrefix = await loadCardKeyPrefix(
+    (detail as TaskDetail).task.workspaceId
+  );
+
   return {
     ...(detail as TaskDetail),
+    cardKeyPrefix,
     comments: commentPage.comments,
     commentsNextCursor: commentPage.nextKey
       ? encodeCursor("comments", {
@@ -1313,6 +1371,152 @@ export async function setTaskStatus(
     status: { id: newStatus.id, name: newStatus.name, type: newStatus.type },
     changed: statusChanged,
   };
+}
+
+// What a system write may move a task out of, judged on the task's current
+// status while its row is locked.
+export type SystemStatusRule = (current: {
+  type: StatusType;
+  role: StatusRole | null;
+}) => boolean;
+
+// Moves a task's status for a system writer (the GitHub webhook): no Actor, no
+// permission check. Authorization is the binding that called, so every query is
+// scoped by `workspaceId` and a wrong id changes nothing.
+//
+// The decision is made under the row lock. A person may move the card between
+// the caller's read and this write, and two webhook events for one card arrive
+// together, so the transaction locks the task row, re-evaluates `allowFrom` on
+// the current status and writes only if it still holds. The activity row and the
+// notifications come after the commit. The caller refreshes the workspace.
+//
+// This is the system twin of the tail of `setTaskStatus`. It is a separate
+// function on purpose: `setTaskStatus` carries the waiting_on_owner block and
+// the agent claim hook, which a system writer has no use for.
+export async function applySystemStatusChange(input: {
+  taskId: string;
+  workspaceId: string;
+  statusId: string;
+  writer: SystemWriter;
+  extraMeta: Record<string, unknown>;
+  allowFrom: SystemStatusRule;
+}): Promise<{ changed: boolean }> {
+  const { taskId, workspaceId, statusId, writer } = input;
+  const moved = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({
+        statusId: task.statusId,
+        listId: task.listId,
+        isArchived: task.isArchived,
+        title: task.title,
+      })
+      .from(task)
+      .where(
+        and(
+          eq(task.id, taskId),
+          eq(task.workspaceId, workspaceId),
+          notDeleted()
+        )
+      )
+      .for("update");
+    if (
+      !row ||
+      row.isArchived ||
+      !row.listId ||
+      !row.statusId ||
+      row.statusId === statusId
+    ) {
+      return null;
+    }
+
+    // Both statuses must belong to the task's own list.
+    const statuses = await tx
+      .select({
+        id: listStatus.id,
+        name: listStatus.name,
+        type: listStatus.type,
+        role: listStatus.role,
+      })
+      .from(listStatus)
+      .where(
+        and(
+          eq(listStatus.listId, row.listId),
+          inArray(listStatus.id, [row.statusId, statusId])
+        )
+      );
+    const from = statuses.find((s) => s.id === row.statusId);
+    const to = statuses.find((s) => s.id === statusId);
+    if (
+      !(from && to && input.allowFrom({ type: from.type, role: from.role }))
+    ) {
+      return null;
+    }
+
+    await tx
+      .update(task)
+      .set({ statusId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(task.id, taskId),
+          eq(task.workspaceId, workspaceId),
+          notDeleted()
+        )
+      );
+    return { title: row.title, from, to };
+  });
+  if (!moved) {
+    return { changed: false };
+  }
+
+  // The status is committed. A failure of the activity row or the
+  // notifications must not fail the delivery: a redelivery would find the card
+  // already moved and never write them, so the failure only costs the log line.
+  // The two are separate: a failed activity row does not skip the notification.
+  try {
+    await writeActivityLog(taskId, writer.userId, "status_changed", {
+      from: moved.from.id,
+      to: moved.to.id,
+      from_status_name: moved.from.name,
+      to_status_name: moved.to.name,
+      ...writer.meta,
+      ...input.extraMeta,
+    });
+  } catch (error) {
+    logFollowUpFailure(error);
+  }
+
+  try {
+    const watchers = await db
+      .select({ userId: taskWatcher.userId })
+      .from(taskWatcher)
+      .where(eq(taskWatcher.taskId, taskId));
+    if (watchers.length > 0) {
+      const closed = moved.to.type === "CLOSED";
+      createNotifications({
+        workspaceId,
+        actorId: writer.userId,
+        recipientIds: watchers.map((w) => w.userId),
+        triggerType: closed ? "task_completed" : "task_status_changed",
+        entityType: "TASK",
+        entityId: taskId,
+        title: closed
+          ? `${writer.displayName} completed "${moved.title}"`
+          : `${writer.displayName} changed status of "${moved.title}" to "${moved.to.name}"`,
+        muteCheckEntityIds: [taskId],
+      });
+    }
+  } catch (error) {
+    logFollowUpFailure(error);
+  }
+  return { changed: true };
+}
+
+// Names the error and nothing else: a message can carry a title or an id.
+function logFollowUpFailure(error: unknown): void {
+  console.error(
+    "[task-status] system status change follow-up failed:",
+    error instanceof Error ? error.name : "unknown"
+  );
 }
 
 // The name in a waiting_on_you title. Web actors and actors with an agent
@@ -1781,13 +1985,19 @@ export type CreateTaskInput = {
   // task_assigned, mention_description) for a quiet bulk create. The activity
   // row, refresh and assignments are unchanged.
   notify?: boolean;
+  // The epic the task belongs to (checked by checkEpicForCreate).
+  epicId?: string | null;
+  // Custom field values, by field id or slug (checked and stored by the custom
+  // field service).
+  customFields?: CustomFieldInput[];
 };
 
 // `created: false` is a repeat of an earlier create (same external ref): the
-// existing task, with nothing written.
+// existing task, with nothing written. `missing` is set when a card template
+// refuses the create.
 export type CreateResult =
   | { taskId: string; created: boolean }
-  | { error: string; code?: string };
+  | { error: string; code?: string; missing?: TemplateMissing[] };
 
 export const ASSIGNEE_ACCESS_ERROR = "User cannot access this task";
 
@@ -1923,6 +2133,43 @@ export async function createTask(
     }
   }
 
+  // Epic, then custom field values, then the card template (which sees the
+  // validated values). Each runs before the transaction, so a refusal writes
+  // nothing and burns no task number.
+  const type = data.type ?? DEFAULT_TASK_TYPE;
+  const epic = await checkEpicForCreate(actor, {
+    workspaceId,
+    epicId: data.epicId ?? null,
+    isSubtask: false,
+    type,
+  });
+  if ("error" in epic) {
+    return epic;
+  }
+  const prepared = await prepareCustomFieldValues(
+    actor,
+    { workspaceId, spaceId, listId: effectiveListId },
+    data.customFields ?? []
+  );
+  if ("error" in prepared) {
+    return prepared;
+  }
+  const templated = await applyCardTemplate({
+    workspaceId,
+    spaceId,
+    type,
+    description: data.description,
+    priority: data.priority ?? "NONE",
+    dueDateEnd: data.dueDateEnd ?? null,
+    assigneeIds,
+    tagIds,
+    fieldValues: prepared.values,
+  });
+  if ("error" in templated) {
+    return templated;
+  }
+  const { description } = templated;
+
   const taskId = createId();
   const selfAssign =
     data.assignSelf !== false && actorAgentId(actor) !== undefined;
@@ -1953,15 +2200,16 @@ export async function createTask(
         listId: effectiveListId,
         statusId: statusId ?? null,
         title,
-        type: data.type ?? DEFAULT_TASK_TYPE,
+        type,
         externalRef,
-        description: (data.description as Record<string, unknown>) ?? null,
+        description: (description as Record<string, unknown>) ?? null,
         priority: data.priority ?? "NONE",
         dueDateStart: data.dueDateStart ?? null,
         dueDateEnd: data.dueDateEnd ?? null,
         reporterId: actor.userId,
         reporterAgentId: actorAgentId(actor),
         orderIndex: taskSeq * 1000,
+        ...(data.epicId ? { epicId: data.epicId } : {}),
       });
       if (selfAssign) {
         await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
@@ -1986,6 +2234,7 @@ export async function createTask(
           .values(tagIds.map((tagId) => ({ taskId, tagId })))
           .onConflictDoNothing();
       }
+      await insertCustomFieldValues(tx, taskId, prepared.values);
       return null;
     });
   } catch (error) {
@@ -2055,7 +2304,7 @@ export async function createTask(
   }
 
   // @mentions in the initial description.
-  const descMentions = notify ? extractMentionIds(data.description) : [];
+  const descMentions = notify ? extractMentionIds(description) : [];
   if (descMentions.length > 0) {
     createNotifications({
       workspaceId,
@@ -2108,6 +2357,8 @@ export type CreateSubtaskInput = {
   tagIds?: string[];
   // See CreateTaskInput.notify.
   notify?: boolean;
+  // See CreateTaskInput.customFields. A subtask never belongs to an epic.
+  customFields?: CustomFieldInput[];
 };
 
 // Creates a subtask one level under a task. Needs Edit on the parent's project.
@@ -2247,6 +2498,33 @@ export async function createSubtask(
     }
   }
 
+  // Custom field values, then the card template. The same order and rules as
+  // createTask; a subtask never belongs to an epic, so there is no epic check.
+  const type = data.type ?? DEFAULT_TASK_TYPE;
+  const prepared = await prepareCustomFieldValues(
+    actor,
+    { workspaceId, spaceId, listId: listId ?? null },
+    data.customFields ?? []
+  );
+  if ("error" in prepared) {
+    return prepared;
+  }
+  const templated = await applyCardTemplate({
+    workspaceId,
+    spaceId,
+    type,
+    description: data.description,
+    priority: data.priority ?? "NONE",
+    dueDateEnd: data.dueDateEnd ?? null,
+    assigneeIds,
+    tagIds,
+    fieldValues: prepared.values,
+  });
+  if ("error" in templated) {
+    return templated;
+  }
+  const { description } = templated;
+
   const taskId = createId();
   const selfAssign =
     data.assignSelf !== false && actorAgentId(actor) !== undefined;
@@ -2275,11 +2553,11 @@ export async function createSubtask(
         listId: listId ?? null,
         statusId,
         title: trimmedTitle,
-        type: data.type ?? DEFAULT_TASK_TYPE,
+        type,
         externalRef,
-        ...(data.description === undefined
+        ...(description === undefined
           ? {}
-          : { description: data.description as Record<string, unknown> }),
+          : { description: description as Record<string, unknown> }),
         priority: data.priority ?? "NONE",
         ...(data.dueDateStart === undefined
           ? {}
@@ -2313,6 +2591,7 @@ export async function createSubtask(
           .values(tagIds.map((tagId) => ({ taskId, tagId })))
           .onConflictDoNothing();
       }
+      await insertCustomFieldValues(tx, taskId, prepared.values);
       return null;
     });
   } catch (error) {
@@ -2353,7 +2632,7 @@ export async function createSubtask(
       muteCheckEntityIds: [taskId],
     });
   }
-  const descMentions = notify ? extractMentionIds(data.description) : [];
+  const descMentions = notify ? extractMentionIds(description) : [];
   if (descMentions.length > 0) {
     createNotifications({
       workspaceId,
@@ -2394,6 +2673,9 @@ export type UpdateTaskPatch = {
   type?: TaskType;
   // Absent leaves it alone, null clears it. Needs a task that is in a list.
   externalRef?: string | null;
+  // The epic the card belongs to. Absent leaves it alone, null takes the card
+  // out of its epic. Checked before anything is written, written last.
+  epicId?: string | null;
 };
 
 // Changes the title, priority, description, dates, type or ref of a task. Needs Edit.
@@ -2452,6 +2734,7 @@ export async function updateTask(
       externalRef: task.externalRef,
       parentTaskId: task.parentTaskId,
       listId: task.listId,
+      epicId: task.epicId,
     })
     .from(task)
     .where(and(eq(task.id, taskId), notDeleted()))
@@ -2461,6 +2744,35 @@ export async function updateTask(
   }
   if (data.type === "epic" && existing.parentTaskId) {
     return { error: EPIC_SUBTASK_ERROR };
+  }
+  // Epic rules, all checked before anything is written.
+  const becomesEpic = data.type === "epic" && existing.type !== "epic";
+  const epicIdAfter = data.epicId === undefined ? existing.epicId : data.epicId;
+  // A pointer to a trashed task or a task that is no longer an epic reads as
+  // no epic, so becoming an epic clears it instead of failing.
+  let clearStaleEpicPointer = false;
+  if (becomesEpic && epicIdAfter !== null) {
+    if (data.epicId === undefined && (await isStaleEpicPointer(epicIdAfter))) {
+      clearStaleEpicPointer = true;
+    } else {
+      return { error: EPIC_IN_EPIC_ERROR };
+    }
+  }
+  const leavesEpicType =
+    existing.type === "epic" && data.type !== undefined && data.type !== "epic";
+  if (leavesEpicType && (await hasLiveEpicMembers(taskId))) {
+    return { error: EPIC_HAS_TASKS_ERROR };
+  }
+  let epicChange: Awaited<ReturnType<typeof checkEpicChange>> | null = null;
+  if (data.epicId !== undefined) {
+    epicChange = await checkEpicChange(actor, ctx, data.epicId, {
+      type: data.type ?? existing.type,
+      parentTaskId: existing.parentTaskId,
+      epicId: existing.epicId,
+    });
+    if ("error" in epicChange) {
+      return epicChange;
+    }
   }
   // Checked before anything is written, so a refusal leaves the task as it was.
   const refChanged =
@@ -2475,6 +2787,9 @@ export async function updateTask(
   }
 
   const updates: Partial<typeof task.$inferInsert> = { updatedAt: new Date() };
+  if (clearStaleEpicPointer) {
+    updates.epicId = null;
+  }
   const logs: Array<() => Promise<void>> = [];
   let unreferencedInline: { id: string; fileUrl: string }[] = [];
 
@@ -2608,6 +2923,11 @@ export async function updateTask(
     }
   }
 
+  // The epic let go of its trashed members in the same breath as it changed type.
+  if (leavesEpicType) {
+    await clearTrashedEpicMembers(taskId);
+  }
+
   // The update went through: now delete the storage object + row of each
   // inline image the new description dropped. A row goes only once its storage
   // object is gone; a failed storage delete keeps the row (the next full
@@ -2627,6 +2947,11 @@ export async function updateTask(
   }
 
   await Promise.all(logs.map((fn) => fn()));
+
+  // Last, so a refused epic (checked above) never leaves a half-saved update.
+  if (epicChange && "plan" in epicChange) {
+    await writeEpicChange(actor, ctx, epicChange.plan);
+  }
 
   const actorName = actorDisplayName(actor);
 
@@ -2794,4 +3119,80 @@ export async function getTaskCard(
       workspace: { id: ctx.workspaceId, name: row.workspaceName },
     },
   };
+}
+
+// ─── Archive ──────────────────────────────────────────────────────────────────
+
+// Archives or unarchives one task. Needs Edit on the task's project. The update
+// only matches a live task that is not already in the target state, so a second
+// call (or a double click) changes nothing, writes no activity row and sends no
+// refresh. No notifications. Archiving also clears the task's pin to its list.
+async function setTaskArchived(
+  actor: Actor,
+  taskId: string,
+  archive: boolean
+): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
+  // The real location comes from the task row, never from the caller.
+  const ctx = await resolveTaskContext(taskId, actor);
+  if (!ctx) {
+    return { error: "Task not found" };
+  }
+  const permErr = await actorRequireEditAccess(
+    actor,
+    ctx.workspaceId,
+    ctx.spaceId
+  );
+  if (permErr) {
+    return permErr;
+  }
+
+  const now = new Date();
+  const updated = await db
+    .update(task)
+    .set(
+      archive
+        ? {
+            isArchived: true,
+            archivedAt: now,
+            isPinnedToList: false,
+            pinnedToListBy: null,
+            pinnedToListAt: null,
+            pinnedToListOrder: null,
+            updatedAt: now,
+          }
+        : { isArchived: false, archivedAt: null, updatedAt: now }
+    )
+    .where(
+      and(eq(task.id, taskId), notDeleted(), eq(task.isArchived, !archive))
+    )
+    .returning({ id: task.id });
+  if (updated.length === 0) {
+    return { ok: true, changed: false };
+  }
+
+  await writeActivityLog(
+    taskId,
+    actor.userId,
+    archive ? "task_archived" : "task_unarchived",
+    withActorSource(actor, {})
+  );
+  revalidateTask(ctx);
+  return { ok: true, changed: true };
+}
+
+export function archiveTask(
+  actor: Actor,
+  taskId: string
+): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  return setTaskArchived(actor, taskId, true);
+}
+
+export function unarchiveTask(
+  actor: Actor,
+  taskId: string
+): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  return setTaskArchived(actor, taskId, false);
 }

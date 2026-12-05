@@ -289,6 +289,30 @@ describe("setTaskStatus", () => {
     await setTaskStatus(webUser(), "t1", "s-new", { sameListOnly: false });
     expect(h.writeActivityLog.mock.calls[0][3]).not.toHaveProperty("source");
   });
+
+  // 0.14.0 added a system status writer beside this function and left this one
+  // alone. This pins the order the web path runs in: the new status, the
+  // unconditional update, the old status name, the activity row, the watchers,
+  // then the notification.
+  it("setTaskStatus web select and write order is unchanged after the extraction", async () => {
+    h.selectQueue.push([status], [{ name: "Open" }], [{ userId: "w1" }]);
+    await setTaskStatus(webUser(), "t1", "s-new", { sameListOnly: false });
+
+    const selects = vi.mocked(db.select).mock.invocationCallOrder;
+    const update = vi.mocked(db.update).mock.invocationCallOrder;
+    const log = h.writeActivityLog.mock.invocationCallOrder;
+    const notify = h.createNotifications.mock.invocationCallOrder;
+    expect(selects).toHaveLength(3);
+    expect(update).toHaveLength(1);
+    expect(log).toHaveLength(1);
+    expect(notify).toHaveLength(1);
+    expect(selects[0]).toBeLessThan(update[0]);
+    expect(update[0]).toBeLessThan(selects[1]);
+    expect(selects[1]).toBeLessThan(log[0]);
+    expect(log[0]).toBeLessThan(selects[2]);
+    expect(selects[2]).toBeLessThan(notify[0]);
+    expect(h.updateSets[0]).toMatchObject({ statusId: "s-new" });
+  });
 });
 
 describe("completeTask", () => {
@@ -411,14 +435,20 @@ describe("getTask", () => {
       [], // task_link rows
       [], // external links
       [], // comments
-      []
+      [], // attachments
+      [] // card key prefix, read last
     );
 
     await getTask(actor(), { taskId: "t1" });
 
-    // The attachment listing is the last query getTask runs.
-    const { sql, params } = render(h.wheres[h.wheres.length - 1]);
-    expect(sql).toContain('"task_attachment"."task_id" = $1');
+    // Found by what it filters on, not by its place among the queries.
+    const attachmentWhere = h.wheres
+      .map((w) => render(w))
+      .find((q) => q.sql.includes('"task_attachment"."task_id" = $1'));
+    expect(attachmentWhere).toBeDefined();
+    const { sql, params } = attachmentWhere as NonNullable<
+      typeof attachmentWhere
+    >;
     expect(sql).toContain('"task_attachment"."comment_id" is null');
     expect(sql).toContain('"comment"."is_deleted" = $2');
     expect(params).toEqual(["t1", false]);
@@ -468,6 +498,59 @@ describe("getTask", () => {
     expect(lookup.sql).toContain("seq_number");
     expect(lookup.sql).toContain("deleted_at");
     expect(h.resolveTaskContext).toHaveBeenCalledWith("t1", expect.anything());
+  });
+
+  describe("cardKeyPrefix", () => {
+    // The queue of a listless task found by id, up to the attachment list.
+    const queue = () => [
+      [
+        {
+          id: "t1",
+          workspaceId: "ws-1",
+          listId: null,
+          parentTaskId: null,
+          title: "Task",
+        },
+      ],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [], // 9 detail queries (listless: no statuses)
+      [], // agent assignees
+      [], // task_link rows
+      [], // external links
+      [], // comments
+      [], // attachments
+    ];
+
+    it("is read from the task's own workspace, after every other select", async () => {
+      h.resolveTaskContext.mockResolvedValue(
+        ctx({ listId: null, statusId: null })
+      );
+      h.selectQueue.push(...queue(), [{ cardKeyPrefix: "KAN" }]);
+
+      const res = await getTask(actor(), { taskId: "t1" });
+
+      expect(res).toMatchObject({ ok: true, cardKeyPrefix: "KAN" });
+      expect(h.selectQueue).toHaveLength(0);
+      const where = render(h.wheres[h.wheres.length - 1]);
+      expect(where.sql).toContain('"workspace"."id" = $');
+      expect(where.params).toContain("ws-1");
+    });
+
+    it("is null when the workspace has no prefix", async () => {
+      h.resolveTaskContext.mockResolvedValue(
+        ctx({ listId: null, statusId: null })
+      );
+      h.selectQueue.push(...queue(), [{ cardKeyPrefix: null }]);
+      const res = await getTask(actor(), { taskId: "t1" });
+      expect(res).toMatchObject({ ok: true, cardKeyPrefix: null });
+    });
   });
 
   it("returns 'Task not found' for an unknown number", async () => {

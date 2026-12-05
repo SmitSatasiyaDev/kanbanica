@@ -1,13 +1,12 @@
 "use server";
 
-import { and, asc, count, eq, inArray, isNull, max, or } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, max } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
   type CustomFieldConfig,
   customFieldDefinition,
   customFieldValue,
 } from "@/db/schema";
-import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
 import { validateCustomFieldValue } from "@/lib/custom-fields/validation";
 import { db } from "@/lib/db";
@@ -17,14 +16,16 @@ import {
   requireViewAccess,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { webActor } from "@/lib/services/actor";
 import {
-  authorizeTask,
-  deniedError,
-  isDenied,
+  deleteCustomFieldValue as deleteValue,
+  queryFieldDefinitions,
+  setCustomFieldValue as setValue,
+} from "@/lib/services/custom-field-service";
+import {
   resolveListContext,
   taskIdsInSpace,
 } from "@/lib/services/resource-context";
-import type { TaskContext } from "@/lib/services/task-context";
 
 export type CustomFieldRow = typeof customFieldDefinition.$inferSelect;
 
@@ -105,49 +106,9 @@ function revalidate(
   );
 }
 
-// ─── Internal query (no auth — callers must check permission first) ────────
-// Single source of truth for "which definitions apply here" — a union across
-// scopes, not an override chain: list-scoped ∪ this-space-scoped (list null)
-// ∪ workspace-wide (both null). Every reader below goes through this.
-async function queryFieldDefinitions(
-  workspaceId: string,
-  spaceId: string | null,
-  listId: string | null,
-  includeArchived = false
-) {
-  const scopeOr = [];
-  if (listId) {
-    scopeOr.push(eq(customFieldDefinition.listId, listId));
-  }
-  if (spaceId) {
-    scopeOr.push(
-      and(
-        isNull(customFieldDefinition.listId),
-        eq(customFieldDefinition.spaceId, spaceId)
-      )
-    );
-  }
-  scopeOr.push(
-    and(
-      isNull(customFieldDefinition.listId),
-      isNull(customFieldDefinition.spaceId)
-    )
-  );
-
-  const conditions = [
-    eq(customFieldDefinition.workspaceId, workspaceId),
-    or(...scopeOr),
-  ];
-  if (!includeArchived) {
-    conditions.push(eq(customFieldDefinition.isArchived, false));
-  }
-
-  return db
-    .select()
-    .from(customFieldDefinition)
-    .where(and(...conditions))
-    .orderBy(asc(customFieldDefinition.orderIndex));
-}
+// "Which definitions apply here" lives in the custom field service
+// (queryFieldDefinitions): a union across scopes, not an override chain. Every
+// reader below goes through it.
 
 async function getScopeOrderIndex(
   workspaceId: string,
@@ -700,32 +661,10 @@ export async function getCustomFieldsForTasks(
   return { fields, valuesByTask };
 }
 
-// The field must live in the task's workspace and apply to the task's real
-// project and list (same scope union as queryFieldDefinitions).
-async function findApplicableField(
-  ctx: TaskContext,
-  fieldId: string
-): Promise<CustomFieldRow | null> {
-  const [field] = await db
-    .select()
-    .from(customFieldDefinition)
-    .where(
-      and(
-        eq(customFieldDefinition.id, fieldId),
-        eq(customFieldDefinition.workspaceId, ctx.workspaceId)
-      )
-    )
-    .limit(1);
-  if (!field) {
-    return null;
-  }
-  const spaceApplies = field.spaceId === null || field.spaceId === ctx.spaceId;
-  const listApplies = field.listId === null || field.listId === ctx.listId;
-  return spaceApplies && listApplies ? field : null;
-}
-
-// The workspace / space ids are kept for API compatibility but ignored: the
-// task row decides where the value lives.
+// The value actions are thin wrappers over the custom field service (the same
+// code the MCP tools call). The web passes a field id and the raw value, so
+// `coerce` is false. The workspace / space ids are kept for API compatibility
+// but ignored: the task row decides where the value lives.
 export async function setCustomFieldValue(
   _workspaceId: string,
   _spaceId: string,
@@ -738,55 +677,10 @@ export async function setCustomFieldValue(
     return { error: "Unauthorized" };
   }
 
-  const authz = await authorizeTask(session.user.id, taskId, "edit");
-  if (isDenied(authz)) {
-    return deniedError(authz, {
-      notFound: "Task not found",
-      forbidden: "Forbidden",
-    });
-  }
-  const { ctx } = authz;
-
-  const field = await findApplicableField(ctx, fieldId);
-  if (!field) {
-    return { error: "Field not found" };
-  }
-  if (field.isArchived) {
-    return { error: "This field is archived" };
-  }
-  if (field.required && (value === null || value === undefined)) {
-    return { error: `${field.name} is required` };
-  }
-
-  const result = await validateCustomFieldValue(
-    field,
-    ctx.workspaceId,
-    value
-  );
-  if ("error" in result) {
-    return result;
-  }
-
-  await db
-    .insert(customFieldValue)
-    .values({ taskId: ctx.taskId, fieldId, value: result.value })
-    .onConflictDoUpdate({
-      target: [customFieldValue.taskId, customFieldValue.fieldId],
-      set: { value: result.value, updatedAt: new Date() },
-    });
-
-  await writeActivityLog(
-    ctx.taskId,
-    session.user.id,
-    "custom_field_value_set",
-    {
-      fieldId,
-      fieldName: field.name,
-    }
-  );
-
-  revalidate(ctx.workspaceId, ctx.spaceId, ctx.taskId);
-  return { ok: true };
+  const res = await setValue(webActor(session), taskId, fieldId, value, {
+    coerce: false,
+  });
+  return "error" in res ? { error: res.error } : { ok: true };
 }
 
 export async function deleteCustomFieldValue(
@@ -800,42 +694,8 @@ export async function deleteCustomFieldValue(
     return { error: "Unauthorized" };
   }
 
-  const authz = await authorizeTask(session.user.id, taskId, "edit");
-  if (isDenied(authz)) {
-    return deniedError(authz, {
-      notFound: "Task not found",
-      forbidden: "Forbidden",
-    });
-  }
-  const { ctx } = authz;
-
-  const field = await findApplicableField(ctx, fieldId);
-  if (!field) {
-    return { error: "Field not found" };
-  }
-  if (field.required) {
-    return { error: `${field.name} is required and cannot be cleared` };
-  }
-
-  await db
-    .delete(customFieldValue)
-    .where(
-      and(
-        eq(customFieldValue.taskId, ctx.taskId),
-        eq(customFieldValue.fieldId, fieldId)
-      )
-    );
-
-  await writeActivityLog(
-    ctx.taskId,
-    session.user.id,
-    "custom_field_value_cleared",
-    {
-      fieldId,
-      fieldName: field.name,
-    }
-  );
-
-  revalidate(ctx.workspaceId, ctx.spaceId, ctx.taskId);
-  return { ok: true };
+  const res = await deleteValue(webActor(session), taskId, fieldId, {
+    coerce: false,
+  });
+  return "error" in res ? { error: res.error } : { ok: true };
 }

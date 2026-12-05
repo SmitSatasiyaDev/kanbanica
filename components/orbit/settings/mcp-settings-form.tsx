@@ -4,6 +4,7 @@ import { PlugsConnectedIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { saveIntegrationSettingsAction } from "@/app/actions/integrations";
+import { OnOffBadge } from "@/components/orbit/settings/on-off-badge";
 import { Switch } from "@/components/ui/switch";
 import type { IntegrationSettingsSummary } from "@/lib/integration-settings";
 
@@ -20,6 +21,11 @@ export function McpSettingsForm({ initial }: Props) {
   const [saving, setSaving] = useState(false);
 
   async function handleChange(next: boolean) {
+    // Never `disabled` while saving: a disabled switch drops keyboard focus.
+    // A change during the save is ignored, and the switch says it is busy.
+    if (saving) {
+      return;
+    }
     const previous = enabled;
     setEnabled(next);
     setSaving(true);
@@ -52,15 +58,7 @@ export function McpSettingsForm({ initial }: Props) {
             <h3 className="text-sm font-semibold text-base-content">
               API access (MCP)
             </h3>
-            <span
-              className={`rounded-md px-1.5 py-0.5 text-xs font-medium ${
-                enabled
-                  ? "bg-success/15 text-success"
-                  : "bg-warning/15 text-warning"
-              }`}
-            >
-              {enabled ? "On" : "Off"}
-            </span>
+            <OnOffBadge on={enabled} />
           </div>
           <p className="mt-0.5 text-xs font-normal text-base-content/60">
             Lets users create personal API tokens on their Profile page and
@@ -69,9 +67,9 @@ export function McpSettingsForm({ initial }: Props) {
           </p>
         </div>
         <Switch
+          aria-busy={saving}
           aria-label="API access (MCP)"
           checked={enabled}
-          disabled={saving}
           onCheckedChange={handleChange}
         />
       </div>

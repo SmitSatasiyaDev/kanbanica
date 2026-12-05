@@ -1,0 +1,1193 @@
+# Review package: a660731..3febf7d
+
+## Commits
+3febf7d fix(git): stale PR events are a no-op, post-commit failures do not fail the delivery, IP peek before id check
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-8-report.md   | 20 ++++++-
+ lib/git/webhook-handler.test.ts                    |  9 +++
+ lib/git/webhook-handler.ts                         | 20 ++++---
+ lib/services/git-effects-flow.test.ts              | 38 +++++++++++++
+ lib/services/git-effects-service.test.ts           | 57 +++++++++++++++++--
+ lib/services/git-effects-service.ts                | 46 ++++++++++-----
+ lib/services/task-link-service.test.ts             | 63 +++++++++++++++++----
+ lib/services/task-link-service.ts                  | 21 +++++--
+ lib/services/task-service-system.test.ts           | 22 ++++++++
+ lib/services/task-service.ts                       | 66 +++++++++++++---------
+ lib/status-landing.test.ts                         | 16 ++++++
+ lib/status-landing.ts                              | 13 ++++-
+ lib/worker/job-types.ts                            |  2 +-
+ 13 files changed, 317 insertions(+), 76 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-8-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-8-report.md
+index 65389f5..6eb9276 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-8-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-8-report.md
+@@ -108,21 +108,39 @@ Route: `app/api/integrations/github/[repoLinkId]/webhook/route.ts`, `runtime = "
+ 
+ ## Files
+ 
+ - Created: `lib/git/github-signature.ts`, `github-events.ts`, `webhook-handler.ts` (+ tests), `lib/services/system-writer.ts`, `git-effects-service.ts` (+ unit, flow and opt-in pg tests), `task-service-system.test.ts`, `app/api/integrations/github/[repoLinkId]/webhook/route.ts` (+ test), `lib/worker/handlers/git-delivery-prune.ts` (+ test), `app/api/me/notification-actors/route.test.ts`, `lib/author-readers.test.ts`.
+ - Modified: `lib/author.ts` (+ test), `lib/rate-limit-db.ts` (+ test), `lib/services/task-service.ts` (+ test), `lib/services/task-link-service.ts` (+ test), `lib/worker/{job-types,ensure-queues,job-descriptions,boss}.ts` and `job-types.test.ts`, `app/actions/{task,space-activity,workspace-overview}.ts`, `app/api/me/notifications/route.ts` (+ test), `app/api/me/notification-actors/route.ts`, `components/common/author-name.tsx`, `components/notifications/notification-author.tsx`, `components/task/task-activity-feed.tsx`, `components/workspace-overview/recent-activity-feed.tsx`.
+ - No schema change; 0047 untouched.
+ 
+ ## Concerns
+ 
+ - The 7-day stale rule uses `updated_at`, which GitHub bumps on any change to the PR; a legitimate event is never stale, and a replay needs a fresh body anyway.
+-- A late `opened` after `merged` still rewrites the link title (state is kept). Acceptable; a title is not a state.
++- (Fixed in Fix round 1: a late `opened` after `merged` is now a full no-op on the link and on the card.)
+ - Under `next dev` the per-IP limit is off by design (no client-IP header); only `node server.mjs` sets it.
+ - `refreshWorkspace` in the route runs in the request context of the route handler (verified on the built app: `revalidatePath` did not throw; the SSE broadcast was not observed in a browser).
+ 
+ ## Worth remembering (project map lines for the lead)
+ 
+ - `lib/git/`: add `github-signature.ts` (`verifyGithubSignature`), `github-events.ts` (`parseGithubEvent`, `payloadRepo`, `STALE_EVENT_MS`), `webhook-handler.ts` (`handleGithubWebhook`, the Ruling 9 order).
+ - `app/api/integrations/github/[repoLinkId]/webhook/route.ts`: public GitHub webhook, HMAC auth, no session.
+ - `lib/services/git-effects-service.ts`: what a verified event does to cards (links, role-based moves, `canStartFrom` / `canReviewFrom` / `canFinishFrom`); `lib/services/system-writer.ts`: the system writer; `applySystemStatusChange` (task-service) and `upsertExternalLinkRow` (task-link-service) are the only system writes.
+ - `lib/worker/handlers/git-delivery-prune.ts`: daily delivery-id prune (`git.delivery-prune`).
+ - Cleanup duty: any new system writer id goes in `SYSTEM_ACTORS` (`lib/author.ts`) and every reader of activity or notification rows must pass the user id to `authorDisplay`.
++
++## Fix round 1
++
++Merged `feat/pm-integrations` (a6bf82e, with Task 9) first; the merge was clean.
++
++1. **Stale event is a full no-op.** `upsertExternalLinkTx` returns `{ link: existing, created: false, event: null, stateKept: true }` when `keepTerminalState` drops an incoming `open` or `draft` on a merged or closed link. Nothing is written: the title stays, no `external_link_updated` row. `upsertExternalLinkRow` now returns `{ created, changed, skipped, stateKept }` (`stateKept` is false on every other path). `applyGithubEvent` skips `moveFor` for a card whose PR link reported `stateKept`. Tests: link service (stateKept, no update, no activity row), unit (no move, no refresh), flow (merge, then a late `opened` with a different title: status, link state and title unchanged, no activity row, no notification, no refresh; and a card a person put back in todo is not pulled to in review).
++2. **Refresh failures.** Each post-commit `refreshWorkspace` in `applyGithubEvent` is in its own try/catch and logs `[github] refresh failed: <error name>`. One failure no longer fails the delivery or skips the next card. Test: first refresh rejects, both cards still reported and refreshed, the message text is not logged.
++3. **System status follow-up.** In `applySystemStatusChange` the activity row, the watcher read and the notification are in one try/catch after the commit; a failure logs `[github] status change follow-up failed: <error name>` and the call still returns `{ changed: true }`. Tests: activity log rejects; notification throws.
++4. **No cancelled target on merge.** New `doneStatus(db, listId)` in `lib/status-landing.ts` returns `{ id, role }` for the same pick as `doneStatusId` (which now calls it, same single select, same order). The merge move target is null when that role is `cancelled`, so a list whose only CLOSED status is Cancelled gets no move. Tests: `doneStatus` in `status-landing.test.ts`; unit test for a cancelled-only list.
++5. **IP peek before the id check.** In `lib/git/webhook-handler.ts` the per-IP failure-bucket read (429) now runs before the binding-id shape check, so a spent bucket costs a bad id no limiter write. For Task 13 docs: the Ruling 9 order is now 1 platform switch, 2 IP bucket peek (429), 3 id shape (404, charged as a failure), 4 declared length, then unchanged. A 429 for a bad id logs `binding=-` (the id was not validated). Every other step keeps its order. Test: a bad id from an IP with a spent bucket is 429, nothing is consumed.
++6. **Biome.** `lib/worker/job-types.ts` formatting fixed; the `system-writer` import now sorts before `task-context` in `task-service.ts` and `task-link-service.ts` (and `task-link-service` after `task-context` in `task-service.ts`). Biome still reports older import-order and lint findings in `task-service.ts` and the test files that are not part of these hunks.
++
++### Verification (remote host, Docker)
++
++- `pnpm typecheck`: clean. `pnpm lint:tokens`: clean.
++- `pnpm test`: 240 files passed, 6 skipped; 4579 tests passed, 14 skipped.
++- Effects pg test (`GIT_EFFECTS_PG_TEST=1`, throwaway Postgres 16 with migrations): 6 of 6 passed.
++- Remote copy, volume, Postgres container and network removed.
+diff --git a/lib/git/webhook-handler.test.ts b/lib/git/webhook-handler.test.ts
+index 3d1041b..3b9dc10 100644
+--- a/lib/git/webhook-handler.test.ts
++++ b/lib/git/webhook-handler.test.ts
+@@ -152,20 +152,29 @@ describe("Ruling 9, row by row", () => {
+       "../x",
+     ]) {
+       const res = await run(req(validBody()), id);
+       expect(res.status).toBe(404);
+       expect(await json(res)).toEqual({ error: "Not found" });
+     }
+     expect(h.loadBindingForWebhook).not.toHaveBeenCalled();
+     expect(ipConsumes()).toHaveLength(4);
+   });
+ 
++  it("2: a bad id from an IP whose failure bucket is spent is 429 and writes nothing", async () => {
++    h.peekRateLimit.mockResolvedValue({ key: "k", ok: false, retryAfter: 9 });
++    const res = await run(req(validBody()), "nope");
++    expect(res.status).toBe(429);
++    expect(res.headers.get("retry-after")).toBe("9");
++    expect(ipConsumes()).toHaveLength(0);
++    expect(h.loadBindingForWebhook).not.toHaveBeenCalled();
++  });
++
+   it("3: an IP whose failure bucket is spent is 429 with Retry-After", async () => {
+     h.peekRateLimit.mockResolvedValue({ key: "k", ok: false, retryAfter: 37 });
+     const res = await run(req(validBody()));
+     expect(res.status).toBe(429);
+     expect(res.headers.get("retry-after")).toBe("37");
+     expect(await json(res)).toEqual({ error: "Too many requests" });
+     expect(h.loadBindingForWebhook).not.toHaveBeenCalled();
+     expect(h.peekRateLimit).toHaveBeenCalledWith(
+       "github-webhook:ip:203.0.113.9",
+       1200,
+diff --git a/lib/git/webhook-handler.ts b/lib/git/webhook-handler.ts
+index 9ac124d..43b1405 100644
+--- a/lib/git/webhook-handler.ts
++++ b/lib/git/webhook-handler.ts
+@@ -13,21 +13,23 @@ import {
+ import { applyGithubEvent } from "@/lib/services/git-effects-service";
+ 
+ // The GitHub webhook receiver. It is a public endpoint: no session, so the
+ // request proves itself with an HMAC of its raw body under the binding's own
+ // secret. The order of the checks is the Ruling 9 table, with three changes the
+ // preflight made binding:
+ //  - PF-23: the binding is loaded before the body is read, so a flood of ids
+ //    that do not exist never makes the server buffer 2 MiB each.
+ //  - PF-07: the per-IP bucket counts only FAILED requests. It is read at the
+ //    top and charged in the failure branches, so a flood cannot lock GitHub's own
+-//    deliveries out, and a delivery that verifies never spends it.
++//    deliveries out, and a delivery that verifies never spends it. The read
++//    comes before the binding-id shape check, so a spent bucket costs a bad id
++//    no limiter write either.
+ //  - PF-42: the log line carries `-` for any value that was not validated, and
+ //    an error is logged by its name only.
+ //
+ // Nothing in the answer reveals task data or counts: a repository admin who
+ // holds the secret is not necessarily a member of the workspace.
+ 
+ const MAX_BODY_BYTES = 2 * 1024 * 1024;
+ const IP_FAILURE_LIMIT = 1200;
+ const BINDING_LIMIT = 600;
+ const WINDOW_MS = 60_000;
+@@ -98,44 +100,46 @@ export async function handleGithubWebhook(
+     }
+     return respond(status, body);
+   };
+ 
+   try {
+     // 1. Platform switch.
+     if (!(await isGithubWebhooksEnabled())) {
+       return respond(404, { error: "Not found" });
+     }
+ 
+-    // 2. A binding id has one shape.
+-    if (!ID_PATTERN.test(repoLinkId)) {
+-      return fail(404, { error: "Not found" });
+-    }
+-    seen.binding = repoLinkId;
+-
+-    // 3. The IP's failure bucket, read and not charged. Fails open.
++    // 2. The IP's failure bucket, read and not charged. Fails open. It runs
++    // before the id check, so an IP whose bucket is spent costs the limiter no
++    // further write for a bad id.
+     if (ipKey) {
+       try {
+         const bucket = await peekRateLimit(ipKey, IP_FAILURE_LIMIT, WINDOW_MS);
+         if (!bucket.ok) {
+           return respond(
+             429,
+             { error: "Too many requests" },
+             {
+               "Retry-After": String(bucket.retryAfter),
+             }
+           );
+         }
+       } catch {
+         // Fails open.
+       }
+     }
+ 
++    // 3. A binding id has one shape.
++    if (!ID_PATTERN.test(repoLinkId)) {
++      return fail(404, { error: "Not found" });
++    }
++    seen.binding = repoLinkId;
++
+     // 4. A declared length over the cap is refused before anything is read. The
+     // body itself is counted while it is read, below.
+     const declared = Number(request.headers.get("content-length"));
+     if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+       return fail(413, { error: "Request too large" });
+     }
+ 
+     // 5. Content type.
+     const contentType = request.headers.get("content-type") ?? "";
+     if (!contentType.toLowerCase().startsWith("application/json")) {
+diff --git a/lib/services/git-effects-flow.test.ts b/lib/services/git-effects-flow.test.ts
+index 9eee682..ff4552c 100644
+--- a/lib/services/git-effects-flow.test.ts
++++ b/lib/services/git-effects-flow.test.ts
+@@ -270,20 +270,58 @@ describe("a pull request event through the real writers", () => {
+     );
+     const again = await applyGithubEvent(binding, event, "d-2");
+ 
+     expect(again).toEqual({ changedTaskIds: [] });
+     expect(h.writeActivityLog).toHaveBeenCalledTimes(3);
+     expect(h.createNotifications).toHaveBeenCalledTimes(1);
+     expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
+     expect(h.updates).toBe(updatesAfterFirst);
+   });
+ 
++  it("a late opened after a merge changes nothing: status, link state and title stay, no activity row", async () => {
++    // The merge already ran: the card is done and the link says merged. The
++    // late event brings an older title and an older state.
++    h.selectQueue.push(
++      [
++        card({
++          statusId: "s-done",
++          statusType: "CLOSED",
++          statusRole: "done",
++        }),
++      ],
++      [{ ...prRow, state: "merged", title: "Add login (final)" }],
++      [branchRow]
++    );
++    const res = await applyGithubEvent(
++      binding,
++      { ...event, title: "Add login (draft title)" },
++      "d-late"
++    );
++
++    expect(res).toEqual({ changedTaskIds: [] });
++    expect(h.updates).toBe(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.createNotifications).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("a late opened after a merge does not move a card a person put back in todo", async () => {
++    // The merge's link write landed, but the card was moved back by a person
++    // and sits in todo: the stale event must not pull it to in review.
++    h.selectQueue.push([card()], [{ ...prRow, state: "merged" }], [branchRow]);
++    const res = await applyGithubEvent(binding, event, "d-late");
++
++    expect(res).toEqual({ changedTaskIds: [] });
++    expect(h.updates).toBe(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
+   it("a card a person moved to done between the read and the write is left alone", async () => {
+     h.selectQueue.push(
+       [card()],
+       [],
+       [{ n: 0 }],
+       [],
+       [{ n: 1 }],
+       [{ id: "s-review" }],
+       // The locked row: a person closed the card since the first read.
+       [
+diff --git a/lib/services/git-effects-service.test.ts b/lib/services/git-effects-service.test.ts
+index b05899a..f909f24 100644
+--- a/lib/services/git-effects-service.test.ts
++++ b/lib/services/git-effects-service.test.ts
+@@ -8,36 +8,36 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
+ // are covered in task-link-service.test.ts and task-service-system.test.ts, and
+ // git-effects-flow.test.ts runs all three together.
+ 
+ const h = vi.hoisted(() => ({
+   selectQueue: [] as unknown[][],
+   wheres: [] as unknown[],
+   orderBys: [] as unknown[][],
+   upsertExternalLinkRow: vi.fn(),
+   applySystemStatusChange: vi.fn(),
+   statusIdByRole: vi.fn(),
+-  doneStatusId: vi.fn(),
++  doneStatus: vi.fn(),
+   refreshWorkspace: vi.fn(),
+ }));
+ 
+ vi.mock("@/lib/realtime/refresh", () => ({
+   refreshWorkspace: h.refreshWorkspace,
+ }));
+ vi.mock("@/lib/services/task-link-service", () => ({
+   upsertExternalLinkRow: h.upsertExternalLinkRow,
+ }));
+ vi.mock("@/lib/services/task-service", () => ({
+   applySystemStatusChange: h.applySystemStatusChange,
+ }));
+ vi.mock("@/lib/status-landing", () => ({
+   statusIdByRole: h.statusIdByRole,
+-  doneStatusId: h.doneStatusId,
++  doneStatus: h.doneStatus,
+ }));
+ vi.mock("@/lib/db", () => ({
+   db: {
+     select: vi.fn(() => {
+       const rows = h.selectQueue.shift() ?? [];
+       const chain: Record<string, unknown> = {};
+       for (const m of ["from", "leftJoin", "innerJoin", "limit"]) {
+         chain[m] = () => chain;
+       }
+       chain.where = (w: unknown) => {
+@@ -128,24 +128,25 @@ const moveCalls = () => h.applySystemStatusChange.mock.calls;
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.wheres.length = 0;
+   h.orderBys.length = 0;
+   h.upsertExternalLinkRow.mockResolvedValue({
+     created: true,
+     changed: true,
+     skipped: false,
++    stateKept: false,
+   });
+   h.applySystemStatusChange.mockResolvedValue({ changed: true });
+   h.statusIdByRole.mockResolvedValue("s-review");
+-  h.doneStatusId.mockResolvedValue("s-done");
++  h.doneStatus.mockResolvedValue({ id: "s-done", role: "done" });
+ });
+ 
+ describe("which cards an event reads", () => {
+   it("matching reads only the binding's workspace", async () => {
+     h.selectQueue.push([card()]);
+     await applyGithubEvent(binding(), pr(), "d-1");
+ 
+     const where = render(h.wheres[0]);
+     expect(where.sql).toContain('"task"."workspace_id" =');
+     expect(where.sql).toContain('"task"."seq_number" in');
+@@ -306,21 +307,21 @@ describe("pull request links", () => {
+       }),
+     ]);
+     await applyGithubEvent(
+       binding(),
+       pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
+       "d-1"
+     );
+     expect(
+       linkCalls().find(([i]) => i.kind === "pull_request")?.[0].state
+     ).toBe("merged");
+-    expect(h.doneStatusId).toHaveBeenCalledWith(expect.anything(), "l1");
++    expect(h.doneStatus).toHaveBeenCalledWith(expect.anything(), "l1");
+     expect(moveCalls()).toHaveLength(1);
+     expect(moveCalls()[0][0]).toMatchObject({ statusId: "s-done" });
+   });
+ 
+   it("merged without a keyword only changes the state", async () => {
+     h.selectQueue.push([
+       card({ statusType: "ACTIVE", statusRole: "in_review" }),
+     ]);
+     await applyGithubEvent(
+       binding(),
+@@ -619,29 +620,75 @@ describe("moves by status role", () => {
+     h.selectQueue.push([card()]);
+     h.statusIdByRole.mockResolvedValue(null);
+     await applyGithubEvent(binding(), pr(), "d-1");
+     expect(moveCalls()).toHaveLength(0);
+   });
+ 
+   it("a list with no closed status moves nothing on merge", async () => {
+     h.selectQueue.push([
+       card({ statusType: "ACTIVE", statusRole: "in_review" }),
+     ]);
+-    h.doneStatusId.mockResolvedValue(null);
++    h.doneStatus.mockResolvedValue(null);
+     await applyGithubEvent(
+       binding(),
+       pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
+       "d-1"
+     );
+     expect(moveCalls()).toHaveLength(0);
+   });
+ 
++  it("a list whose only closed status is cancelled moves nothing on merge", async () => {
++    h.selectQueue.push([
++      card({ statusType: "ACTIVE", statusRole: "in_review" }),
++    ]);
++    h.doneStatus.mockResolvedValue({ id: "s-cancelled", role: "cancelled" });
++    await applyGithubEvent(
++      binding(),
++      pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
++      "d-1"
++    );
++    expect(moveCalls()).toHaveLength(0);
++  });
++
++  it("a late open that left the link's state alone does not move the card", async () => {
++    h.selectQueue.push([card()]);
++    h.upsertExternalLinkRow.mockResolvedValue({
++      created: false,
++      changed: false,
++      skipped: false,
++      stateKept: true,
++    });
++    const res = await applyGithubEvent(binding(), pr(), "d-1");
++    expect(moveCalls()).toHaveLength(0);
++    expect(res.changedTaskIds).toEqual([]);
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("a refresh that fails does not fail the delivery or skip the next card", async () => {
++    h.selectQueue.push([
++      card(),
++      card({ id: "t4", seqNumber: 4, statusId: "s-todo" }),
++    ]);
++    h.refreshWorkspace.mockRejectedValueOnce(new TypeError("boom"));
++    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
++    const res = await applyGithubEvent(
++      binding(),
++      pr({ title: "KAN-3 and KAN-4" }),
++      "d-1"
++    );
++    expect(res.changedTaskIds).toEqual(["t3", "t4"]);
++    expect(h.refreshWorkspace).toHaveBeenCalledTimes(2);
++    expect(spy.mock.calls.flat().join(" ")).toContain("TypeError");
++    expect(spy.mock.calls.flat().join(" ")).not.toContain("boom");
++    spy.mockRestore();
++  });
++
+   it("a card already in the target status is not asked to move", async () => {
+     h.selectQueue.push([
+       card({ statusId: "s-review", statusType: "OPEN", statusRole: "todo" }),
+     ]);
+     await applyGithubEvent(binding(), pr(), "d-1");
+     expect(moveCalls()).toHaveLength(0);
+   });
+ });
+ 
+ describe("what is refreshed", () => {
+diff --git a/lib/services/git-effects-service.ts b/lib/services/git-effects-service.ts
+index bfc5e92..8e4bef4 100644
+--- a/lib/services/git-effects-service.ts
++++ b/lib/services/git-effects-service.ts
+@@ -10,21 +10,21 @@ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { WebhookBinding } from "@/lib/services/git-binding-service";
+ import type { SystemWriter } from "@/lib/services/system-writer";
+ import { githubWriter } from "@/lib/services/system-writer";
+ import {
+   effectiveTaskSpaceId,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+ import { upsertExternalLinkRow } from "@/lib/services/task-link-service";
+ import type { SystemStatusRule } from "@/lib/services/task-service";
+ import { applySystemStatusChange } from "@/lib/services/task-service";
+-import { doneStatusId, statusIdByRole } from "@/lib/status-landing";
++import { doneStatus, statusIdByRole } from "@/lib/status-landing";
+ import type { StatusRole, StatusType } from "@/lib/status-templates";
+ import type { PrState } from "@/lib/task-links";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ // What a verified GitHub event does to cards (Ruling 11). Cards are found by
+ // card key (KAN-12) in the branch, the title and the body, only inside the
+ // binding's own workspace. A matched card always gets its links, even when it is
+ // archived. It moves by status role only when the binding has auto_status on, the
+ // card is live, and its current status still allows the move.
+ //
+@@ -156,21 +156,26 @@ function moveFor(event: Event, closing: boolean): Move | null {
+           closing &&
+           event.baseRef !== null &&
+           event.baseRef === event.defaultBranch
+         )
+       ) {
+         return null;
+       }
+       return {
+         rule: canFinishFrom,
+         trigger: "pull_request_merged",
+-        target: (listId) => doneStatusId(db, listId),
++        // The first CLOSED status is the fallback of a list with no `done`;
++        // a merge never files a card as cancelled.
++        target: async (listId) => {
++          const done = await doneStatus(db, listId);
++          return done && done.role !== "cancelled" ? done.id : null;
++        },
+       };
+     default:
+       // edited and converted_to_draft change a link, never a status.
+       return null;
+   }
+ }
+ 
+ // ─── Applying an event ───────────────────────────────────────────────────────
+ 
+ type Card = {
+@@ -280,52 +285,65 @@ export async function applyGithubEvent(
+ 
+   const cards = await findCards(binding.workspaceId, keys);
+   const writer = githubWriter(deliveryId);
+   const ref = isPr
+     ? `${event.repoDisplay}#${event.number}`
+     : `${event.repoDisplay}:${event.branch}`;
+ 
+   const changed: Card[] = [];
+   for (const card of cards) {
+     let didChange = false;
++    // A late open or draft event after a merge or close: the link kept its
++    // state, so the event does nothing to this card, its status included.
++    let stale = false;
+     const links = isPr
+       ? [
+           prLink(event),
+           ...(event.forkHead ? [] : [branchLink(event, event.headRef)]),
+         ]
+       : [branchLink(event, event.branch)];
+     for (const link of links) {
+       const res = await upsertExternalLinkRow(
+         {
+           taskId: card.id,
+           workspaceId: binding.workspaceId,
+           provider: "github",
+           ...link,
+         },
+         writer
+       );
+       didChange = didChange || res.changed;
++      stale = stale || res.stateKept;
+     }
+-    const move = moveFor(event, closingKeys.has(card.seqNumber));
++    const move = stale ? null : moveFor(event, closingKeys.has(card.seqNumber));
+     if (move && (await moveCard(binding, card, move, writer, ref))) {
+       didChange = true;
+     }
+     if (didChange) {
+       changed.push(card);
+     }
+   }
+ 
++  // Everything is committed. A refresh that fails (the broadcast is best
++  // effort) must not fail the delivery or skip the cards after it.
+   for (const card of changed) {
+-    await refreshWorkspace(
+-      binding.workspaceId,
+-      card.spaceId
+-        ? taskRevalidatePaths({
+-            workspaceId: binding.workspaceId,
+-            spaceId: card.spaceId,
+-            listId: card.listId,
+-          })
+-        : undefined,
+-      { taskId: card.id }
+-    );
++    try {
++      await refreshWorkspace(
++        binding.workspaceId,
++        card.spaceId
++          ? taskRevalidatePaths({
++              workspaceId: binding.workspaceId,
++              spaceId: card.spaceId,
++              listId: card.listId,
++            })
++          : undefined,
++        { taskId: card.id }
++      );
++    } catch (error) {
++      console.error(
++        "[github] refresh failed:",
++        error instanceof Error ? error.name : "unknown"
++      );
++    }
+   }
+   return { changedTaskIds: changed.map((c) => c.id) };
+ }
+diff --git a/lib/services/task-link-service.test.ts b/lib/services/task-link-service.test.ts
+index 01aa583..e7be0ba 100644
+--- a/lib/services/task-link-service.test.ts
++++ b/lib/services/task-link-service.test.ts
+@@ -1346,21 +1346,26 @@ describe("upsertExternalLinkRow", () => {
+     ...over,
+   });
+   const writer = () => githubWriter("d-1");
+ 
+   it("adds a link and logs external_link_added as system:github with the delivery", async () => {
+     h.selectQueue.push([], [{ n: 3 }]);
+     h.insertQueue.push([{ id: "e-new", createdAt: new Date() }]);
+ 
+     const res = await upsertExternalLinkRow(input(), writer());
+ 
+-    expect(res).toEqual({ created: true, changed: true, skipped: false });
++    expect(res).toEqual({
++      created: true,
++      changed: true,
++      skipped: false,
++      stateKept: false,
++    });
+     expect(h.inserts[0].table).toBe(taskExternalLink);
+     expect(h.inserts[0].values).toMatchObject({
+       workspaceId: "ws-1",
+       taskId: "t1",
+       kind: "pull_request",
+       url: "https://github.com/o/r/pull/12",
+       title: "Fix it",
+       state: "open",
+       provider: "github",
+       externalId: "o/r#12",
+@@ -1413,21 +1418,26 @@ describe("upsertExternalLinkRow", () => {
+     h.selectQueue.push([
+       stored({ url: "https://github.com/O/R/pull/12", title: "mine" }),
+     ]);
+     h.updateQueue.push([]);
+ 
+     const res = await upsertExternalLinkRow(
+       input({ state: "merged", title: "Fix it" }),
+       writer()
+     );
+ 
+-    expect(res).toEqual({ created: false, changed: true, skipped: false });
++    expect(res).toEqual({
++      created: false,
++      changed: true,
++      skipped: false,
++      stateKept: false,
++    });
+     expect(h.inserts).toHaveLength(0);
+     expect(h.updates[0].set).toMatchObject({
+       state: "merged",
+       title: "Fix it",
+     });
+     expect(h.updates[0].set).not.toHaveProperty("url");
+     expect(h.writeActivityLog).toHaveBeenCalledWith(
+       "t1",
+       "system:github",
+       "external_link_updated",
+@@ -1436,65 +1446,94 @@ describe("upsertExternalLinkRow", () => {
+     // The lookup matches on the url or the provider key.
+     const lookup = render(h.selectWheres[0]);
+     expect(lookup.params).toEqual(
+       expect.arrayContaining(["https://github.com/o/r/pull/12", "o/r#12"])
+     );
+   });
+ 
+   it("the same link with nothing different writes and logs nothing", async () => {
+     h.selectQueue.push([stored({ state: "open", title: "Fix it" })]);
+     const res = await upsertExternalLinkRow(input(), writer());
+-    expect(res).toEqual({ created: false, changed: false, skipped: false });
++    expect(res).toEqual({
++      created: false,
++      changed: false,
++      skipped: false,
++      stateKept: false,
++    });
+     expect(h.updates).toHaveLength(0);
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
+ 
+   it("the 51st link is skipped without error", async () => {
+     h.selectQueue.push([], [{ n: 50 }]);
+     const res = await upsertExternalLinkRow(input(), writer());
+-    expect(res).toEqual({ created: false, changed: false, skipped: true });
++    expect(res).toEqual({
++      created: false,
++      changed: false,
++      skipped: true,
++      stateKept: false,
++    });
+     expect(h.inserts).toHaveLength(0);
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
+ 
+   it("a parallel writer that added the same link first leaves one link and logs nothing", async () => {
+     h.selectQueue.push([], [{ n: 0 }], [stored()]);
+     h.insertQueue.push([]);
+     const res = await upsertExternalLinkRow(input(), writer());
+-    expect(res).toEqual({ created: false, changed: false, skipped: false });
++    expect(res).toEqual({
++      created: false,
++      changed: false,
++      skipped: false,
++      stateKept: false,
++    });
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
+ 
+-  it("a merged or closed state is kept against a late open or draft", async () => {
++  it("a late open after a merge is a full no-op on the link: state, title and log", async () => {
+     h.selectQueue.push([stored({ state: "merged", title: "Old" })]);
+-    h.updateQueue.push([]);
+ 
+     const res = await upsertExternalLinkRow(
+       input({ state: "open", title: "New", keepTerminalState: true }),
+       writer()
+     );
+ 
+-    expect(res.changed).toBe(true);
+-    expect(h.updates[0].set).toMatchObject({ title: "New" });
+-    expect(h.updates[0].set).not.toHaveProperty("state");
++    expect(res).toEqual({
++      created: false,
++      changed: false,
++      skipped: false,
++      stateKept: true,
++    });
++    expect(h.updates).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
+   });
+ 
+-  it("a late open that changes nothing else writes nothing", async () => {
++  it("a late draft after a close is also dropped whole", async () => {
+     h.selectQueue.push([stored({ state: "closed", title: "Fix it" })]);
+     const res = await upsertExternalLinkRow(
+-      input({ state: "draft", keepTerminalState: true }),
++      input({ state: "draft", title: "Other", keepTerminalState: true }),
+       writer()
+     );
++    expect(res.stateKept).toBe(true);
+     expect(res.changed).toBe(false);
+     expect(h.updates).toHaveLength(0);
+   });
+ 
++  it("stateKept is false when nothing was dropped", async () => {
++    h.selectQueue.push([stored({ state: "open", title: "Fix it" })]);
++    const res = await upsertExternalLinkRow(
++      input({ state: "open", keepTerminalState: true }),
++      writer()
++    );
++    expect(res.stateKept).toBe(false);
++  });
++
+   it("a reopen is allowed to take a closed link back to open", async () => {
+     h.selectQueue.push([stored({ state: "closed", title: "Fix it" })]);
+     h.updateQueue.push([]);
+     const res = await upsertExternalLinkRow(
+       input({ state: "open", keepTerminalState: false }),
+       writer()
+     );
+     expect(res.changed).toBe(true);
+     expect(h.updates[0].set).toMatchObject({ state: "open" });
+   });
+diff --git a/lib/services/task-link-service.ts b/lib/services/task-link-service.ts
+index f519746..c3d20c0 100644
+--- a/lib/services/task-link-service.ts
++++ b/lib/services/task-link-service.ts
+@@ -16,27 +16,27 @@ import {
+   type Actor,
+   actorAgentId,
+   READ_ONLY_ERROR,
+   withActorSource,
+ } from "@/lib/services/actor";
+ import {
+   actorAccessibleSpaceIds,
+   actorCanAccessSpace,
+   actorRequireEditAccess,
+ } from "@/lib/services/actor-access";
++import type { SystemWriter } from "@/lib/services/system-writer";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+-import type { SystemWriter } from "@/lib/services/system-writer";
+ import type { TaskServiceError } from "@/lib/services/task-service";
+ import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
+ import {
+   DUPLICATE_ALREADY_ERROR,
+   DUPLICATE_CHAIN_ERROR,
+   DUPLICATE_HAS_DUPLICATES_ERROR,
+   EXTERNAL_LINK_LIMIT_ERROR,
+   EXTERNAL_LINK_NOT_FOUND,
+   EXTERNAL_TITLE_ERROR,
+   EXTERNAL_URL_ERROR,
+@@ -637,20 +637,22 @@ function externalMeta(actor: Actor, row: Pick<ExternalRow, "kind" | "url">) {
+     label: externalLinkLabel(row.url, row.kind),
+   });
+ }
+ 
+ type ExternalOutcome =
+   | TaskServiceError
+   | {
+       link: ExternalRow;
+       created: boolean;
+       event: "external_link_added" | "external_link_updated" | null;
++      // `keepTerminalState` dropped the incoming state: a stale event.
++      stateKept?: boolean;
+     }
+   // `atLimit: "skip"` only: the task already has the most external links.
+   | { skipped: true };
+ 
+ // The pull request states a late event must not take a link back from.
+ const TERMINAL_PR_STATES: readonly PrState[] = ["merged", "closed"];
+ 
+ // The upsert shared by `addExternalLink` (a person or an agent) and
+ // `upsertExternalLinkRow` (the webhook). The same url, or the same object under
+ // another spelling (the provider's own key), is one link. Everything from the
+@@ -677,38 +679,39 @@ async function upsertExternalLinkTx(
+       title?: string | null;
+       state?: PrState | null;
+     };
+     createdBy: string;
+     createdByAgentId: string | null;
+     atLimit: "refuse" | "skip";
+     keepTerminalState?: boolean;
+   }
+ ): Promise<ExternalOutcome> {
+   const { taskId, workspaceId, parsed, kind } = a;
+-  let input = a.input;
++  const input = a.input;
+   await lockTasks(tx, [taskId]);
+   const matches = await tx
+     .select(externalColumns)
+     .from(taskExternalLink)
+     .where(sameLinkWhere(taskId, workspaceId, parsed))
+     // Oldest first, so the same row wins every time.
+     .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
+   const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
+ 
+   if (existing) {
+     if (
+       a.keepTerminalState &&
+       existing.state &&
+       TERMINAL_PR_STATES.includes(existing.state) &&
+       (input.state === "open" || input.state === "draft")
+     ) {
+-      input = { ...input, state: undefined };
++      // A stale event: the link, its state and its title stay as they are.
++      return { link: existing, created: false, event: null, stateKept: true };
+     }
+     const newKind = input.kind ?? existing.kind;
+     if (input.state && newKind !== "pull_request") {
+       return { error: PR_STATE_KIND_ERROR };
+     }
+     const patch = changedFields(existing, newKind, input);
+     if (patch === null) {
+       return { link: existing, created: false, event: null };
+     }
+     await tx
+@@ -865,21 +868,28 @@ export async function upsertExternalLinkRow(
+     url: string;
+     externalId: string;
+     title: string | null;
+     state: PrState | null;
+     provider: "github";
+     // Keep a merged or closed pull request from going back to open or draft
+     // (see upsertExternalLinkTx). The webhook passes false for a `reopened`.
+     keepTerminalState?: boolean;
+   },
+   writer: SystemWriter
+-): Promise<{ created: boolean; changed: boolean; skipped: boolean }> {
++): Promise<{
++  created: boolean;
++  changed: boolean;
++  skipped: boolean;
++  // A merged or closed pull request kept its state against a late open or
++  // draft event: the whole event is a no-op on this link.
++  stateKept: boolean;
++}> {
+   const title = input.title
+     ? [...input.title].slice(0, MAX_EXTERNAL_TITLE_LENGTH).join("")
+     : null;
+   const outcome = await db.transaction((tx) =>
+     upsertExternalLinkTx(tx, {
+       taskId: input.taskId,
+       workspaceId: input.workspaceId,
+       parsed: {
+         url: input.url,
+         externalId: input.externalId,
+@@ -893,34 +903,35 @@ export async function upsertExternalLinkRow(
+         title: title ?? undefined,
+         state: input.state ?? undefined,
+       },
+       createdBy: writer.userId,
+       createdByAgentId: null,
+       atLimit: "skip",
+       keepTerminalState: input.keepTerminalState,
+     })
+   );
+   if ("error" in outcome || "skipped" in outcome) {
+-    return { created: false, changed: false, skipped: true };
++    return { created: false, changed: false, skipped: true, stateKept: false };
+   }
+   if (outcome.event) {
+     await writeActivityLog(input.taskId, writer.userId, outcome.event, {
+       kind: outcome.link.kind,
+       url: outcome.link.url,
+       label: externalLinkLabel(outcome.link.url, outcome.link.kind),
+       ...writer.meta,
+     });
+   }
+   return {
+     created: outcome.created,
+     changed: outcome.event !== null,
+     skipped: false,
++    stateKept: outcome.stateKept === true,
+   };
+ }
+ 
+ // The fields of `existing` that `input` would change, or null for none. A
+ // kind that leaves pull_request drops the state, since the database allows a
+ // state on pull requests only.
+ function changedFields(
+   existing: ExternalRow,
+   newKind: ExternalLinkKind,
+   input: {
+diff --git a/lib/services/task-service-system.test.ts b/lib/services/task-service-system.test.ts
+index d0b0431..161717a 100644
+--- a/lib/services/task-service-system.test.ts
++++ b/lib/services/task-service-system.test.ts
+@@ -198,20 +198,42 @@ describe("applySystemStatusChange", () => {
+ 
+   it("re-checks the allowed-from rule under the lock: a card a person just closed stays closed", async () => {
+     h.selectQueue.push([taskRow({ statusId: "s-done" })], [DONE, REVIEW], []);
+     const res = await run();
+     expect(res).toEqual({ changed: false });
+     expect(h.updates).toHaveLength(0);
+     expect(h.writeActivityLog).not.toHaveBeenCalled();
+     expect(h.createNotifications).not.toHaveBeenCalled();
+   });
+ 
++  it("an activity log that fails after the commit is logged by name and does not fail the move", async () => {
++    h.selectQueue.push([taskRow()], [TODO, REVIEW], []);
++    h.writeActivityLog.mockRejectedValueOnce(new RangeError("secret detail"));
++    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
++    expect(await run()).toEqual({ changed: true });
++    expect(h.updates).toHaveLength(1);
++    const logged = spy.mock.calls.flat().join(" ");
++    expect(logged).toContain("RangeError");
++    expect(logged).not.toContain("secret detail");
++    spy.mockRestore();
++  });
++
++  it("a notification that throws after the commit does not fail the move", async () => {
++    h.selectQueue.push([taskRow()], [TODO, REVIEW], [{ userId: "u1" }]);
++    h.createNotifications.mockImplementationOnce(() => {
++      throw new TypeError("notify down");
++    });
++    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
++    expect(await run()).toEqual({ changed: true });
++    spy.mockRestore();
++  });
++
+   it("passes the locked row's current type and role to the rule", async () => {
+     const rule = vi.fn(() => true);
+     h.selectQueue.push([taskRow()], [TODO, REVIEW], []);
+     await run({ allowFrom: rule });
+     expect(rule).toHaveBeenCalledWith({ type: "OPEN", role: "todo" });
+   });
+ 
+   it("does nothing for a task of another workspace, a trashed task or a missing one", async () => {
+     h.selectQueue.push([]);
+     expect(await run({ workspaceId: "ws-other" })).toEqual({ changed: false });
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index bfb3595..a93f266 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -77,21 +77,20 @@ import {
+ } from "@/lib/services/actor-access";
+ import {
+   applyCardTemplate,
+   type TemplateMissing,
+ } from "@/lib/services/card-template-service";
+ import {
+   type CommentPageKey,
+   type CommentWithReplies,
+   loadCommentsPage,
+ } from "@/lib/services/comment-service";
+-import { loadTaskLinks } from "@/lib/services/task-link-service";
+ import {
+   encodeCursor,
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+ } from "@/lib/services/cursor";
+ import {
+   type CustomFieldInput,
+   insertCustomFieldValues,
+   prepareCustomFieldValues,
+@@ -101,27 +100,28 @@ import {
+   checkEpicForCreate,
+   clearTrashedEpicMembers,
+   EPIC_HAS_TASKS_ERROR,
+   EPIC_IN_EPIC_ERROR,
+   hasLiveEpicMembers,
+   isStaleEpicPointer,
+   loadEpicProgress,
+   loadTaskEpic,
+   writeEpicChange,
+ } from "@/lib/services/epic-service";
++import type { SystemWriter } from "@/lib/services/system-writer";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+-import type { SystemWriter } from "@/lib/services/system-writer";
++import { loadTaskLinks } from "@/lib/services/task-link-service";
+ import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
+ import { spaceRecipientUserIds } from "@/lib/space-recipients";
+ import { doneStatusId, landingStatusId } from "@/lib/status-landing";
+ import type { StatusRole, StatusType } from "@/lib/status-templates";
+ import { storage } from "@/lib/storage";
+ import {
+   DEFAULT_TASK_TYPE,
+   EPIC_SUBTASK_ERROR,
+   INVALID_TYPE_ERROR,
+   isTaskType,
+@@ -1430,47 +1430,57 @@ export async function applySystemStatusChange(input: {
+           eq(task.workspaceId, workspaceId),
+           notDeleted()
+         )
+       );
+     return { title: row.title, from, to };
+   });
+   if (!moved) {
+     return { changed: false };
+   }
+ 
+-  await writeActivityLog(taskId, writer.userId, "status_changed", {
+-    from: moved.from.id,
+-    to: moved.to.id,
+-    from_status_name: moved.from.name,
+-    to_status_name: moved.to.name,
+-    ...writer.meta,
+-    ...input.extraMeta,
+-  });
+-
+-  const watchers = await db
+-    .select({ userId: taskWatcher.userId })
+-    .from(taskWatcher)
+-    .where(eq(taskWatcher.taskId, taskId));
+-  if (watchers.length > 0) {
+-    const closed = moved.to.type === "CLOSED";
+-    createNotifications({
+-      workspaceId,
+-      actorId: writer.userId,
+-      recipientIds: watchers.map((w) => w.userId),
+-      triggerType: closed ? "task_completed" : "task_status_changed",
+-      entityType: "TASK",
+-      entityId: taskId,
+-      title: closed
+-        ? `${writer.displayName} completed "${moved.title}"`
+-        : `${writer.displayName} changed status of "${moved.title}" to "${moved.to.name}"`,
+-      muteCheckEntityIds: [taskId],
++  // The status is committed. A failure of the activity row or the
++  // notifications must not fail the delivery: a redelivery would find the card
++  // already moved and never write them, so the failure only costs the log line.
++  try {
++    await writeActivityLog(taskId, writer.userId, "status_changed", {
++      from: moved.from.id,
++      to: moved.to.id,
++      from_status_name: moved.from.name,
++      to_status_name: moved.to.name,
++      ...writer.meta,
++      ...input.extraMeta,
+     });
++
++    const watchers = await db
++      .select({ userId: taskWatcher.userId })
++      .from(taskWatcher)
++      .where(eq(taskWatcher.taskId, taskId));
++    if (watchers.length > 0) {
++      const closed = moved.to.type === "CLOSED";
++      createNotifications({
++        workspaceId,
++        actorId: writer.userId,
++        recipientIds: watchers.map((w) => w.userId),
++        triggerType: closed ? "task_completed" : "task_status_changed",
++        entityType: "TASK",
++        entityId: taskId,
++        title: closed
++          ? `${writer.displayName} completed "${moved.title}"`
++          : `${writer.displayName} changed status of "${moved.title}" to "${moved.to.name}"`,
++        muteCheckEntityIds: [taskId],
++      });
++    }
++  } catch (error) {
++    console.error(
++      "[github] status change follow-up failed:",
++      error instanceof Error ? error.name : "unknown"
++    );
+   }
+   return { changed: true };
+ }
+ 
+ // The name in a waiting_on_you title. Web actors and actors with an agent
+ // identity read as in every other notification title. A personal token with no
+ // session is still an agent acting for its owner, so it reads "<name> (agent)":
+ // the plain name would look like the person asked in person.
+ export function waitingActorName(actor: Actor): string {
+   if (actor.source === "web" || actor.agent || actor.session) {
+diff --git a/lib/status-landing.test.ts b/lib/status-landing.test.ts
+index f189ed4..d747993 100644
+--- a/lib/status-landing.test.ts
++++ b/lib/status-landing.test.ts
+@@ -1,19 +1,20 @@
+ import type { SQL } from "drizzle-orm";
+ import { PgDialect } from "drizzle-orm/pg-core";
+ import { describe, expect, it, vi } from "vitest";
+ 
+ // The real builders are used on purpose: the helpers' ORDER BY is the whole
+ // behavior, and a mocked select cannot observe it. The fake database below
+ // records what the helper passes to each builder step, and the test renders
+ // that SQL with the Postgres dialect.
+ import {
++  doneStatus,
+   doneStatusId,
+   landingStatusId,
+   statusIdByRole,
+ } from "@/lib/status-landing";
+ 
+ const dialect = new PgDialect();
+ const render = (value: SQL) => dialect.sqlToQuery(value);
+ 
+ function fakeDb(rows: { id: string }[]) {
+   const calls = {
+@@ -114,20 +115,35 @@ describe("doneStatusId", () => {
+     );
+     expect(where.params).toEqual(["list-1", "CLOSED"]);
+   });
+ 
+   it("returns null for a list with no CLOSED status", async () => {
+     const { database } = fakeDb([]);
+     expect(await doneStatusId(database, "list-1")).toBeNull();
+   });
+ });
+ 
++describe("doneStatus", () => {
++  it("returns the id with the role, so a caller can refuse a cancelled fallback", async () => {
++    const { database } = fakeDb([{ id: "st-x", role: "cancelled" } as never]);
++    expect(await doneStatus(database, "list-1")).toEqual({
++      id: "st-x",
++      role: "cancelled",
++    });
++  });
++
++  it("returns null for a list with no CLOSED status", async () => {
++    const { database } = fakeDb([]);
++    expect(await doneStatus(database, "list-1")).toBeNull();
++  });
++});
++
+ describe("statusIdByRole", () => {
+   it("statusIdByRole renders where role = ? order by order_index, id collate C", async () => {
+     const { database, calls } = fakeDb([{ id: "st-cancelled" }]);
+ 
+     const id = await statusIdByRole(database, "list-1", "cancelled");
+ 
+     expect(id).toBe("st-cancelled");
+     expect(calls.select).toHaveBeenCalledTimes(1);
+     const where = render(calls.where.mock.calls[0][0] as SQL);
+     expect(where.sql).toBe(
+diff --git a/lib/status-landing.ts b/lib/status-landing.ts
+index d9c8e24..369eb8a 100644
+--- a/lib/status-landing.ts
++++ b/lib/status-landing.ts
+@@ -49,22 +49,31 @@ export async function statusIdByRole(
+   return row?.id ?? null;
+ }
+ 
+ // The status a finished task moves to: the first CLOSED status with role `done`
+ // (board order), else the first CLOSED status. Null when the list has no CLOSED
+ // status.
+ export async function doneStatusId(
+   database: StatusDb,
+   listId: string
+ ): Promise<string | null> {
++  return (await doneStatus(database, listId))?.id ?? null;
++}
++
++// The same pick, with the status's role: a list with no `done` status falls
++// back to its first CLOSED one, which may be `cancelled`.
++export async function doneStatus(
++  database: StatusDb,
++  listId: string
++): Promise<{ id: string; role: StatusRole | null } | null> {
+   const [row] = await database
+-    .select({ id: listStatus.id })
++    .select({ id: listStatus.id, role: listStatus.role })
+     .from(listStatus)
+     .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "CLOSED")))
+     .orderBy(
+       sql`case when ${listStatus.role} = 'done' then 0 else 1 end`,
+       asc(listStatus.orderIndex),
+       sql`${listStatus.id} collate "C"`
+     )
+     .limit(1);
+-  return row?.id ?? null;
++  return row ? { id: row.id, role: row.role ?? null } : null;
+ }
+diff --git a/lib/worker/job-types.ts b/lib/worker/job-types.ts
+index 0f09746..94a884e 100644
+--- a/lib/worker/job-types.ts
++++ b/lib/worker/job-types.ts
+@@ -27,21 +27,21 @@ export const SPRINT_AUTO_CLOSE_CRON = "0 * * * *";
+ export const TRASH_AUTO_PURGE_CRON = "30 2 * * *";
+ 
+ // Rate-limit counters are only useful for the current window; every 15 minutes
+ // is often enough to keep the table tiny.
+ export const RATE_LIMIT_CLEANUP_CRON = "*/15 * * * *";
+ 
+ // Webhook delivery ids are only needed for the 8-day replay window, so one pass
+ // a day is enough.
+ export const GIT_DELIVERY_PRUNE_CRON = "45 3 * * *";
+ 
+-export type JobName =(typeof JOB_NAMES)[keyof typeof JOB_NAMES];
++export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
+ 
+ export interface EmailSendPayload {
+   outboxId: string;
+ }
+ 
+ export type JobPayloads = {
+   [JOB_NAMES.EMAIL_EVENTS_PRUNE]: Record<string, never>;
+   [JOB_NAMES.EMAIL_OUTBOX_REAP]: Record<string, never>;
+   [JOB_NAMES.EMAIL_SEND]: EmailSendPayload;
+   [JOB_NAMES.SCAFFOLD_HEALTHCHECK]: Record<string, never>;

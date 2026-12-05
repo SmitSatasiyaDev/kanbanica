@@ -23,6 +23,12 @@ vi.mock("@/lib/permissions", async () =>
   (await import("@/test/authz-mock")).permissionsMock()
 );
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+// The real lookup, with its calls recorded.
+vi.mock("@/lib/services/epic-service", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/services/epic-service")>();
+  return { ...actual, loadEpicSummaries: vi.fn(actual.loadEpicSummaries) };
+});
 vi.mock("@/lib/workspace-limits", () => ({
   requireTaskCapacity: h.requireTaskCapacity,
 }));
@@ -60,6 +66,7 @@ vi.mock("@/lib/db", () => ({
 import { duplicateList } from "@/app/actions/list";
 import { listStatus, task, taskExternalLink, taskLink } from "@/db/schema";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { loadEpicSummaries } from "@/lib/services/epic-service";
 import { authz, listRow } from "@/test/authz-mock";
 
 // authorizeList reads the list's own location first.
@@ -105,6 +112,7 @@ beforeEach(() => {
   authz.perms = { "ws-1/sp-1": "full_access" };
   authz.spaces = { "sp-1": "ws-1" };
   vi.mocked(refreshWorkspace).mockClear();
+  vi.mocked(loadEpicSummaries).mockClear();
   h.selectQueue.length = 0;
   h.inserts.length = 0;
   h.createIds.length = 0;
@@ -482,5 +490,88 @@ describe("duplicateList — card model", () => {
     expect(tx.select).not.toHaveBeenCalled();
     expect(insertedOf(taskLink)).toBeUndefined();
     expect(insertedOf(task)).toHaveLength(2);
+  });
+});
+
+describe("duplicateList — epics", () => {
+  const copies = () =>
+    Object.fromEntries(
+      (
+        (h.inserts.find((i) => i.table === task)?.values ?? []) as Record<
+          string,
+          unknown
+        >[]
+      ).map((t) => [t.title, t])
+    );
+
+  it("duplicateList remaps epic_id to the copied epic", async () => {
+    seed([
+      mkTask("epic", { type: "epic" }),
+      mkTask("member", { epicId: "epic" }),
+      mkTask("loose"),
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const rows = copies();
+    expect(rows.member.epicId).toBe(rows.epic.id);
+    expect(rows.epic.epicId).toBeNull();
+    expect(rows.loose.epicId).toBeNull();
+    // The epic came along, so no epic lookup ran.
+    expect(h.selectQueue).toHaveLength(0);
+  });
+
+  it("an epic outside the copy is kept only when the copier can open it", async () => {
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [],
+      [
+        mkTask("a", { epicId: "e-open" }),
+        mkTask("b", { epicId: "e-open" }),
+        mkTask("c", { epicId: "e-hidden" }),
+      ],
+      // One lookup for every epic outside the copy; e-hidden is in a project
+      // the copier cannot open, so it does not come back.
+      [{ id: "e-open", seqNumber: 12, title: "Checkout" }],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const rows = copies();
+    expect(rows.a.epicId).toBe("e-open");
+    expect(rows.b.epicId).toBe("e-open");
+    expect(rows.c.epicId).toBeNull();
+  });
+
+  it("a copied epic that is archived is not joined by its copied members", async () => {
+    seed([
+      mkTask("epic", { type: "epic", isArchived: true }),
+      mkTask("member", { epicId: "epic" }),
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    expect(copies().member.epicId).toBeNull();
+  });
+
+  it("the outside lookup leaves archived epics out", async () => {
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [],
+      [mkTask("a", { epicId: "e-open" })],
+      [],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    expect(loadEpicSummaries).toHaveBeenCalledWith(
+      ["e-open"],
+      expect.any(Array),
+      { joinableOnly: true }
+    );
   });
 });

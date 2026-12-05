@@ -56,6 +56,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { TOKEN_SCOPE_LABELS } from "@/lib/token-scopes";
 import { formatDateTime } from "@/lib/utils";
 import type { AgentProject, AgentRow, CreatedAgent } from "./agent-form-dialog";
 import { AgentFormDialog, EXPIRY_OPTIONS, NEVER } from "./agent-form-dialog";
@@ -124,7 +125,7 @@ function TokenStatus({ token }: { token: AgentRow["token"] }) {
 }
 
 function accessLabel(agent: AgentRow) {
-  return agent.scope === "write" ? "Read and write" : "Read only";
+  return TOKEN_SCOPE_LABELS[agent.scope];
 }
 
 // Counts only grants on projects still listed (archived ones are hidden).

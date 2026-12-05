@@ -25,9 +25,15 @@ export function isLinkFilterOption(value: unknown): value is LinkFilterOption {
   return (LINK_FILTER_OPTIONS as readonly unknown[]).includes(value);
 }
 
+// The Epic facet's value for a card with no epic.
+export const NO_EPIC_FILTER_VALUE = "none";
+
 export interface TaskFilterState {
   assigneeFilter: string[]; // user IDs, plus the literal "unassigned"
   customFieldFilters?: CustomFieldFilters; // keyed by custom field id
+  // Epic ids, plus "none" for a card with no epic. A card matches when it
+  // meets any pick; empty or missing = off.
+  epicFilter?: string[];
   // A task matches when it meets any picked option; empty or missing = off.
   linkFilter?: LinkFilterOption[];
   priorityFilter: string[]; // "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
@@ -45,6 +51,9 @@ export type FilterableTask = {
   customFieldValues?: Record<string, unknown>;
   type?: string;
   externalRef?: string | null;
+  // The epic the viewer can see for this card, null when it has none or the
+  // epic is trashed or in a project they can't open.
+  epicId?: string | null;
   linkSummary?: LinkSummary;
 };
 
@@ -103,6 +112,16 @@ export function matchesTaskFilters(
     !f.typeFilter.includes(t.type ?? "task")
   ) {
     return false;
+  }
+  if (f.epicFilter && f.epicFilter.length > 0) {
+    const epicId = t.epicId ?? null;
+    const matches =
+      epicId === null
+        ? f.epicFilter.includes(NO_EPIC_FILTER_VALUE)
+        : f.epicFilter.includes(epicId);
+    if (!matches) {
+      return false;
+    }
   }
   if (
     f.linkFilter &&

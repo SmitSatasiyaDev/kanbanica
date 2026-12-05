@@ -69,6 +69,8 @@ Workspace-level actions:
 | Trash: view, restore, delete forever (`app/actions/trash.ts`) | yes | yes | no | no |
 | Permanently delete a list (`deleteList`) | yes | yes | no | no |
 | Workspace-wide custom fields | yes | yes | no | no |
+| Workspace card templates (Settings → Card templates) | yes | yes | no | no |
+| Connect GitHub repositories, rotate their secrets, set the card key prefix (Settings → Integrations, General) | yes | yes | no | no |
 | Transfer ownership, delete the workspace | yes | no | no | no |
 | Create and read tags (`createTag`, `getWorkspaceTags`) | yes | yes | yes | yes |
 | Create a channel | yes | yes | yes | yes |
@@ -90,8 +92,8 @@ Project-level actions. "Edit" includes everything "View" allows, and "Full acces
 | Level | Can do |
 |---|---|
 | **View** | See the project, its lists, tasks, sprints and activity. Export tasks to CSV. Comment, react and edit your own comments. Delete your own comments if you hold a `space_member` row: `deleteComment` uses `getSpacePermission`, so a Member with no row in a public project can comment but can't delete their own comment. Watch a task yourself. Pin a task for yourself. Upload attachments and inline comment images, unless you are a Guest. |
-| **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Remove an agent from a task. Add tags, checklists, dependencies and custom field values. Set a task's type and external ref. Link tasks (relates to, duplicate of, blocks, blocked by) and add external links (pull requests, branches, commits, URLs). Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
-| **Full access** | Delete tasks (they go to the Trash). Create, edit, archive and duplicate lists. Manage list statuses and set status roles. Create, start, close and delete sprints; remove tasks from a sprint; edit sprint settings and story points. Manage space-scoped custom fields. Delete other people's comments. Edit other people's time entries. Open the project settings pages. |
+| **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Remove an agent from a task. Add tags, checklists, dependencies and custom field values (over MCP too, with `set_custom_field`). Put a task in an epic, move it to another epic or take it out. Set a task's type and external ref. Mark a task as a duplicate (`mark_duplicate`) and archive or unarchive it (`archive_task`, `unarchive_task`). Link tasks (relates to, duplicate of, blocks, blocked by) and add external links (pull requests, branches, commits, URLs). Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
+| **Full access** | Delete tasks (they go to the Trash). Create, edit, archive and duplicate lists. Manage list statuses and set status roles. Create, start, close and delete sprints; remove tasks from a sprint; edit sprint settings and story points. Manage space-scoped custom fields. Manage the project's card templates (Project Settings → Card templates). Delete other people's comments. Edit other people's time entries. Open the project settings pages. |
 | Owner/Admin only | Everything in the workspace table above. Owners and Admins hold `full_access` in every project without a `space_member` row. |
 
 Other rules that matter:
@@ -100,6 +102,10 @@ Other rules that matter:
 - Anyone who can view a task can read its comments. Commenting needs View, not Edit.
 - **Editing a comment** (`editComment`, `lib/services/comment-service.ts`) needs View on the task's project and an author match, and the match differs by caller. On the web, the comment's author column (`comment.author_id`) must be yours, so a person edits the comments their own agents wrote as well, because an agent's comment keeps its owner in that column. Over MCP, `commentMarkers(...).isMe` must be true: the comment carries the caller's own agent id (a session or a named agent), or, for a personal token without a session, it was written by the person as a person. A session can't edit its owner's human comment or a sibling session's. The refusal text is "You can only edit your own comments" (over MCP: "You can only edit your own comments: those with author.isMe true in get_task."). A deleted or missing comment reads "Comment not found" for every caller, and a comment in a project the caller can't open reads "Unauthorized" on the web and "Comment not found" over MCP. Deleting other people's comments still needs Full access.
 - **Editing a description in parts** (`edit_task_description`) needs Edit, like `update_task`. Only MCP has it.
+- **Epics.** Putting a task in an epic, moving it or removing it needs Edit on the task's project and View on the epic's project (the web create and update actions, and `epicId` on `create_task` and `update_task` over MCP). A subtask can't be in an epic. The epic may be in another project. A viewer sees an epic only when they can open its project: an epic in a project they can't open, or in the Trash, reads as "no epic", and its title and number are dropped from the activity feeds and the activity search. A named agent without a grant on the epic's project gets "Epic not found". Details: `docs/task-model.md` § Epics.
+- **Custom field values** are set with Edit on the task's project, on the web and over MCP (`set_custom_field`, `customFields` on create). Defining and archiving fields is unchanged: Full access for a project field, Owner or Admin for a workspace field.
+- **Card templates.** Reading the templates that apply to a project needs View. Saving or deleting a project template needs Full access on the project, and a workspace template needs Owner or Admin. Only web actors can write: an MCP token or an agent gets "Forbidden", whatever its scope. A template applies to everyone who creates a card in that project, whatever their role or whether they are a person or an agent, and a refusal names only what the template requires.
+- **GitHub repositories.** Connecting, removing, regenerating a secret, ending the old secret, the auto-status switch and the card key prefix need Owner or Admin, from the web only (`actorWorkspaceRole`; an agent or session never has a workspace role here). The platform switch is a platform admin's (Orbit → Settings → GitHub webhooks). The webhook route itself has no session: it is the one named exception to "API routes check session first" and proves the sender with an HMAC under the binding's own secret. What it writes is limited to the binding's workspace and shows as "GitHub" (`system:github`). See `docs/git-integration.md`.
 - **Links.** Linking needs View on the target; `blocks` needs Edit on the target; links to projects you can't open are hidden. In detail: a link needs Edit on the task you link from, View on the other task, and both tasks in one workspace. Removing a `relates_to`, `duplicate_of` or `blocked_by` link needs only Edit on the task you remove it from. `blocks` (and removing it) also needs Edit on the target, because it changes the target's blockers. Adding, updating or removing an external link needs Edit on its task. A target the caller can't see reads "Target task not found", before the workspace check. Linked tasks in projects the viewer can't open are left out of `get_task` and the task detail. MCP `get_task` counts every hidden link in `links.hiddenCount`, blockers included. The web Links section shows `hiddenLinkCount` as "+N in projects you can't open": hidden related and duplicate links only, because blockers show in Dependencies. The activity rows of a link or dependency name the other task only when it is in the same project (link rows with `target_title` and `target_number`, dependency rows with `depends_on_task_title`), and the feeds drop those keys for a target the viewer can't open. Details: `docs/task-model.md`.
 - Over MCP, Guests are excluded and read-scope tokens are refused on every mutation (see section 9).
 
@@ -265,10 +271,29 @@ Personal API tokens (`lib/api-token.ts`) act as their owner and never exceed the
 
 - A token can't reach a workspace where its owner is a `GUEST`. This is checked per workspace, so one person can be a guest in one workspace and have token access in another. It is enforced when the token is created (`tokenEligibleWorkspaces`) and again on every call (`resolveTaskContext`, `allowedWorkspaces`), so demoting a member to guest takes effect on existing tokens.
 - A token restricted to one workspace never reaches another.
-- A read-scope token is refused on every mutation.
+- A token has one of four scopes, a ladder: `read < comment < tasks < write` (see Token scopes below). A read-scope token is refused on every mutation.
 - A banned owner's tokens stop working at once (`banned` and `banExpires` are read on every call).
 - Project permission is checked the same way as for the web, through the same services.
 - Project, list and status changes go through `lib/services/project-create-service.ts` and `lib/services/status-service.ts`, the same code as the web actions, so the levels and safeguards are identical.
+
+### Token scopes (0.14.0)
+
+A scope limits which tools a token may call. It never adds access: every call still needs the owner's own project permission, and an agent token is also capped by its grants. `lib/token-scopes.ts` holds the ladder, and `define()` in `lib/mcp/server.ts` checks it once, first, for every tool.
+
+| Scope | Label | Tools it adds |
+|---|---|---|
+| `read` | Read only | The 18 read tools: lists, `search_tasks`, `get_task`, `get_attachment`, `list_tasks`, `list_tags`, `list_custom_fields`, `list_card_templates`, `list_notifications`, `get_current_sprint`, `whoami` and the rest |
+| `comment` | Read and comment | `add_comment` (also with images), `update_comment`, `mark_notifications_read`, `start_session`, `end_session` |
+| `tasks` | Read and edit tasks | Creating and changing tasks, status, assignees, tags, links, external links, custom fields, `edit_task_description`, `mark_duplicate`, archive and unarchive, `upload_attachment`, `start_work`, `stop_work`, `assign_agent` |
+| `write` | Full access | `create_project`, `create_list`, and the status tools including `delete_status` |
+
+- The full tool-by-tool map is in `docs/mcp.md` §17.2, and a test pins it.
+- A token that is below the tool's scope is refused before the agent refusals, the session check and every rate limit. A `read` token gets "This token is read-only." and a `comment` or `tasks` token gets "This token's scope doesn't allow this tool."
+- A stored scope that is not one of the four reads as `read`, so a bad value fails closed.
+- Existing tokens and agents keep their meaning: `read` is Read only, and `write` is now Full access (every tool it could call before).
+- A `comment` token can store images through `add_comment` (up to five per comment, 10 MB each), while `upload_attachment` needs `tasks`. It is the one way a `comment` token puts files on a task.
+- Web sessions are not affected. Their actors are always `write`, and the web uses its own permission checks.
+- A named agent's scope is set in Workspace Settings → Agents, with the same four choices, and is read from the agent row on every request. A session's scope is its token's (stored for display only).
 
 Full detail: `docs/mcp.md` and `docs/mcp-user-guide.md`.
 
@@ -301,7 +326,7 @@ Every MCP connection runs as an agent session. A session's access is exactly its
 - A session on a personal token gets what that person gets, with the MCP rules on top. The refusals for projects and the inbox check `actor.agent`, so a session on a personal token isn't refused them.
 - A session on a named agent's token gets the owner's level capped by that agent's grant, the same as the agent without a session. A project without a grant answers "not found".
 - A session has no grants of its own. To limit what an agent can reach, give it a named agent's token.
-- Agents assign themselves with `create_task`, `start_work` and `assign_agent`, and each needs Edit on the project, as `assign_task` does for people. `stop_work` needs only View. A read-scope token is refused on all of them.
+- Agents assign themselves with `create_task`, `start_work` and `assign_agent`, and each needs Edit on the project, as `assign_task` does for people. `stop_work` needs only View. A token below the `tasks` scope is refused on all of them, so a `comment` token can name its session but can't start work.
 - A person with Edit on the project can remove an agent from a task. People can't add one.
 - A session or named agent can edit only its own comments (`isMe`), with View on the project. Its edit leaves no activity row; the comment's "edited" mark is the only trace. `whoami` and the `isMe`, `isOwner` and `sameOwner` markers on `get_task` authors change nothing about access: they only tell the agent which comments are its own.
 - `list_my_tasks` with `waitingOnMe` and the waiting queue read only projects the caller can open, capped by the agent's grants. See `docs/agents.md`.
@@ -314,7 +339,8 @@ Every MCP connection runs as an agent session. A session's access is exactly its
 - Return "not found" when a resource is invisible to the caller, and "forbidden" only when the caller can see it but lacks the level.
 - A new page under `settings/` calls its guard from `lib/page-guards.ts`. A new `generateMetadata` uses `lib/page-metadata.ts`.
 - A new path that adds a seat or a task goes through `requireMemberCapacity` or `requireTaskCapacity`.
-- Every API route checks the session first and returns 401 if it is missing.
+- Every API route checks the session first and returns 401 if it is missing. The one exception is the GitHub webhook route, which has no session and proves its sender by HMAC (`docs/git-integration.md`).
+- A new MCP tool declares its `minScope` (`read`, `comment`, `tasks` or `write`) and is added to the scope map in `lib/mcp/server.test.ts`. A tool is read-only exactly when its scope is `read`.
 - Service permission checks go through `lib/services/actor-access.ts` with the `Actor`, never `lib/permissions` with `actor.userId`. Checks on another user, such as an assignee or a mention, keep the user id.
 
 ## Where it is tested
@@ -322,6 +348,8 @@ Every MCP connection runs as an agent session. A session's access is exactly its
 | Area | Test files |
 |---|---|
 | Project permission helpers | `lib/permissions.test.ts` |
+| Token scopes | `lib/token-scopes.test.ts`, `lib/api-token.test.ts`, `lib/mcp/server.test.ts`, `app/actions/api-token.test.ts`, `app/actions/agent.test.ts` |
+| Epics, card templates, GitHub bindings | `lib/services/epic-service.test.ts`, `lib/services/card-template-service.test.ts`, `app/actions/card-template-scope.test.ts`, `lib/services/git-binding-service.test.ts`, `app/actions/git-integration-scope.test.ts` |
 | Agent access cap | `lib/services/actor-access.test.ts`, `lib/agents.test.ts`, `lib/api-token.test.ts` |
 | Agent sessions, assignment and the Agents page | `lib/agent-sessions.test.ts`, `lib/services/agent-assignment-service.test.ts`, `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts` |
 | Resolvers and authorizers | `lib/services/resource-context.test.ts`, `lib/services/task-context.test.ts` |

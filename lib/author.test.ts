@@ -5,13 +5,77 @@ import {
   authorDisplay,
   authorTypeOf,
   commentMarkers,
+  isSystemActorId,
   matchesAuthorFilter,
   normalizeAgentFields,
   reporterDisplay,
+  SYSTEM_ACTORS,
   withVia,
 } from "./author";
 
 const noAgent = { agentId: null, agentName: null, agentImage: null };
+
+describe("system actors", () => {
+  it("system:github displays as GitHub with type system", () => {
+    expect(
+      authorDisplay({
+        ...noAgent,
+        userId: "system:github",
+        userName: null,
+        userImage: null,
+      })
+    ).toEqual({
+      type: "system",
+      name: "GitHub",
+      image: null,
+      onBehalfOf: null,
+      via: null,
+    });
+    expect(SYSTEM_ACTORS["system:github"]).toEqual({ name: "GitHub" });
+  });
+
+  it("only ids in the registry are system actors", () => {
+    expect(isSystemActorId("system:github")).toBe(true);
+    expect(isSystemActorId("system:other")).toBe(false);
+    expect(isSystemActorId("user-1")).toBe(false);
+    expect(isSystemActorId(null)).toBe(false);
+    expect(isSystemActorId(undefined)).toBe(false);
+  });
+
+  it("a person with a user id still reads as human", () => {
+    expect(
+      authorDisplay({
+        ...noAgent,
+        userId: "user-1",
+        userName: "Ada",
+        userImage: null,
+      })
+    ).toMatchObject({ type: "human", name: "Ada" });
+  });
+
+  it("a row with no user join shows GitHub, never Deleted User", () => {
+    const display = authorDisplay({
+      ...noAgent,
+      userId: "system:github",
+      userName: null,
+      userEmail: null,
+      userImage: null,
+    });
+    expect(display.name).toBe("GitHub");
+  });
+
+  it("derives type system from the user id", () => {
+    expect(authorTypeOf(null, "system:github")).toBe("system");
+    expect(authorTypeOf(null, "user-1")).toBe("human");
+  });
+
+  it("the people and agents filters exclude system rows", () => {
+    expect(matchesAuthorFilter(null, "human", "system:github")).toBe(false);
+    expect(matchesAuthorFilter(null, "agent", "system:github")).toBe(false);
+    expect(matchesAuthorFilter(null, "all", "system:github")).toBe(true);
+    expect(matchesAuthorFilter(null, "human", "user-1")).toBe(true);
+  });
+});
 
 describe("reporterDisplay", () => {
   const sessionReporter = {

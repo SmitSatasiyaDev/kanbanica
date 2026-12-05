@@ -36,6 +36,9 @@ type NodeRule = {
 export type DocMode = "comment" | "description";
 
 const isBoolean: AttrCheck = (value) => typeof value === "boolean";
+const TEXT_ALIGNS: readonly unknown[] = ["left", "center", "right", "justify"];
+const isTextAlign: AttrCheck = (value) =>
+  value === null || TEXT_ALIGNS.includes(value);
 const isNullableSize: AttrCheck = (value) =>
   value === null ||
   (typeof value === "number" &&
@@ -120,6 +123,10 @@ function buildNodeRules(mode: DocMode): Record<string, NodeRule> {
     noteImage: NOTE_IMAGE_RULE,
   };
   if (description) {
+    // The description editor aligns paragraphs and headings (TextAlign). Only
+    // its four values are accepted; any other attribute is still refused.
+    rules.paragraph.attrs = { textAlign: isTextAlign };
+    rules.heading.attrs = { level: isInt(1, 6), textAlign: isTextAlign };
     rules.taskList = { attrs: {}, children: new Set(["taskItem"]) };
     rules.taskItem = { attrs: { checked: isBoolean }, children: nested };
     rules.noteFile = NOTE_FILE_RULE;

@@ -40,7 +40,7 @@ The `start_session` tool names it:
 - Over MCP, the tool's input schema caps `name` at 60 and `label` at 200 characters, so the SDK rejects longer input before the handler runs. The fixed texts "Names are 1 to 60 characters." and "Keep the label under 200 characters." are a second check on the cleaned text. In practice a client sees the name text only for a name that is empty after cleaning.
 - When the session has not written anything yet, it is renamed in place.
 - After it has written, the current session ends and a new one starts on the same connection with the new name, so past comments and activity keep the old name. Ending the old session clears its claims, so this path refreshes the Agents page and task panels like `end_session` does. Two parallel `start_session` calls on one connection both try to start the new session; the unique index lets one win, and the other returns the winner's session (`renamed: false`) instead of failing.
-- A read-scope token can't call it, because it is a write tool for permission purposes. Calling it without a session returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token."
+- A read-scope token can't call it. Since 0.14.0 it needs the `comment` scope or above ("Read and comment"), the lowest scope that may name a session. Calling it without a session returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token."
 
 Naming a session is not itself a write: `start_session` and `end_session` don't set `first_write_at`. Otherwise the first `start_session` would mark the session as written and the second would replace it.
 
@@ -135,7 +135,7 @@ On each project, a named agent gets the owner's live level, capped by the agent'
 - A grant on a project the owner can't see gives nothing.
 - An empty grant set is allowed. The agent then sees nothing.
 - A View grant is not read-only. As with a web viewer, the agent can comment and upload attachments. It can't change tasks, statuses or lists.
-- Read-scope agents are refused on every change. The scope is read from the agent row on each request.
+- An agent's scope is one of the four token scopes (`read`, `comment`, `tasks`, `write`; see "Scopes" below) and limits which tools it may call. A read-scope agent is refused on every change. The scope is read from the agent row on each request.
 - A grant edit applies on the agent's next request. A request already in progress keeps the grants it loaded.
 
 Services check access only through `lib/services/actor-access.ts`. For a web actor, each wrapper calls the same `lib/permissions` function as before, once, and returns its answer unchanged. For an agent, a wrapper treats a project without a grant as missing and makes no permission query. Otherwise it caps the owner's answer by the grant. A session never changes the answer.
@@ -155,7 +155,8 @@ Services check access only through `lib/services/actor-access.ts`. For a web act
 - The token format and storage match personal tokens: a `kbn_` prefix, a SHA-256 hash in the database, and a one-time reveal.
 - An agent token is always restricted to the agent's workspace.
 - The expiry choices are 30, 90 and 365 days, or never.
-- The token's own scope column is informational only. The agent's scope decides, and it is read live.
+- The token's own scope column is informational only. The agent's scope decides, and it is read live. A stored agent scope that is not one of the four reads as `read`.
+- The create and edit dialog offers the four scopes with their help text, and "Full access" is preselected for a new agent, as `write` always was. Existing agents keep their scope: `read` is "Read only" and `write` is "Full access".
 - Agent tokens don't appear on the personal API tokens page, don't count toward its 20-token cap, and can't be revoked from there.
 - A workspace holds at most 25 named agents. The count runs under the workspace row lock, so two concurrent creates can't go past the limit. Sessions are not counted.
 - Rate limits: each token, agent tokens included, has its own per-token bucket (`mcp:token:<tokenId>`). It shares its owner's per-user budgets (`mcp:user`, `mcp:write`, `mcp:create` and, since 0.13.0, `mcp:create-hour`), so one busy agent can use up the owner's budget. Sessions use their token's bucket and the owner's budgets, and add no limits for tools.
@@ -319,6 +320,47 @@ A status with the role `waiting_on_owner` (the "Waiting on You" status of the fu
 - **Not queued: cards created in the waiting status.** An agent that creates a card directly in Waiting on You is not queued, and sends no notice. A duplicate, an import and a status that gets the role later behave the same. The agent should create the card and then move it with `set_task_status`.
 - **Cut-offs.** The queue only shows tasks in projects the viewer can open, and a named agent only reads what its grants reach. A guest has no token access. Muting a task stops its `waiting_on_you` notices.
 
+## PM integrations and agents (0.14.0)
+
+Release 0.14.0 adds six MCP tools, epics, custom field writes, card templates and a GitHub integration. The tools are in `docs/mcp.md` §17, the model in `docs/task-model.md`, and GitHub in `docs/git-integration.md`.
+
+### Scopes
+
+Tokens and named agents use the same four scopes, a ladder where each one includes the ones before it (`lib/token-scopes.ts`):
+
+| Scope | Label | An agent can |
+|---|---|---|
+| `read` | Read only | Read everything it has a grant for, including `list_custom_fields` and `list_card_templates`. Change nothing, and not name its session. |
+| `comment` | Read and comment | Also comment, with images, edit its own comments, name and end its session. |
+| `tasks` | Read and edit tasks | Also create and change tasks, set custom fields, put tasks in epics, mark duplicates, archive, and `start_work`, `stop_work` and `assign_agent`. |
+| `write` | Full access | Also create lists and statuses (and projects, for a session on a personal token), and delete statuses. |
+
+- Each tool's required scope is in `docs/mcp.md` §17.2. A call below it is refused first, before the agent refusals, the session check and the rate limits, so it costs the owner's write and create budgets nothing.
+- An agent's scope comes from its row and is read on every request. A session on a personal token uses the token's scope, and on a named agent's token it uses the agent's. The session's own stored scope is for display.
+- The scope never adds access. The owner's level and the agent's grants still apply to every call.
+- A session that wants to say what it is doing needs `comment`. One that wants to show as Working now needs `tasks`.
+
+### What the new tools allow
+
+- `mark_duplicate`, `archive_task`, `unarchive_task` and `set_custom_field` need Edit on the task's project, like `update_task`. When a call changes something, it writes its activity row stamped with the agent's id (`marked_duplicate`, `task_archived`, `task_unarchived`, `custom_field_value_set` or `custom_field_value_cleared`). A comment posted by `mark_duplicate` is an agent comment.
+- `list_custom_fields` and `list_card_templates` need View. A named agent sees the templates of a project it holds a grant on.
+- `epicId` on `create_task` and `update_task` needs Edit on the card's project and View on the epic's. A named agent without a grant on the epic's project gets "Epic not found".
+- Custom field values can be given at create (`customFields`). Required custom fields are enforced only by a card template, at create.
+- All six tools count against `mcp:write` only. None of them counts against `mcp:create` or the hourly create cap. `create_task` and `create_subtask` keep their existing budgets.
+
+### Card templates apply to agents
+
+A card template applies to every creator. An agent that creates a card of a type with an enforced template must send the required sections (with its own text under each heading), the required built-in fields and the required custom fields, or the create is refused with the JSON of `docs/mcp.md` §17.6, and nothing is written. An agent that assigns itself (`assignSelf`) does not meet a required "assignee": that needs a person in `assigneeIds`. Agents can read templates but not write them. A retry of a create with an `externalRef` that already exists returns the existing card without checking the template.
+
+### What stays with people
+
+- Write card templates, connect GitHub repositories or change the card key prefix. Those are web actions for an Owner or Admin.
+- Delete a task. `archive_task` hides one, and a person with Full access deletes (to the Trash) on the web.
+
+### GitHub is not an agent
+
+Changes made by the GitHub webhook (links and status moves) are written by the system writer `system:github` and shown as "GitHub" with no avatar. They are not stamped with an agent id and no agent owns them. The task activity feed's People and Agents filter shows them under All only. Notification titles read `GitHub changed status of "<title>" to "<status>"`. If an agent and a webhook both move a card, each move is its own `status_changed` row under its own author.
+
 ## Notifications
 
 - A notification keeps the owner in `actor_id` and records the agent in `actor_agent_id`.
@@ -351,7 +393,7 @@ A row about another agent never uses that key. When a person removes an agent fr
 
 Wherever an author is shown, the page shows the agent's avatar (sessions use initials), its name, an "Agent" badge, and a muted "via `<named agent>` · for `<owner>`", or "for `<owner>`" when there is no named agent. This covers comments, the task activity feed, the inbox, the project activity feed, the workspace overview and the task's reporter.
 
-- The task activity feed has a filter with three choices: all activity, people, and agents. It appears only when the loaded feed holds at least one agent item. The filter applies to top-level items. Replies stay under their comment.
+- The task activity feed has a filter with three choices: all activity, people, and agents. It appears only when the loaded feed holds at least one agent item. The filter applies to top-level items. Replies stay under their comment. Rows written by the GitHub webhook (author "GitHub") show only under all activity.
 - The project activity feed and the workspace overview show the badge, with no filter.
 - When the agent has been deleted, its rows read "Deleted agent", and the owner is still shown as "for".
 
@@ -446,7 +488,7 @@ Migration `0045_agents_view_and_sessions` (0.11.0) is additive except for two ba
 | | `owner_user_id` | text | No FK. The person the agent acts for. Index `agent_owner_user_id_idx`. |
 | | `name` | text | 1 to 60 characters after trimming. Unique per workspace, ignoring case, for named agents only. |
 | | `image` | text, nullable | Storage key, never a URL. |
-| | `scope` | text | `read` or `write`, default `write`. Read on every request. |
+| | `scope` | text | `read`, `comment`, `tasks` or `write` (0.14.0; before it, `read` or `write`), default `write`. Read on every request. |
 | | `kind` | text | `agent` (default) or `session`. |
 | | `parent_agent_id` | text, nullable | Sessions only. The named agent whose token started the session. No FK. |
 | | `token_id` | text, nullable | Sessions only. The `api_token` the connection used. No FK. |
@@ -506,5 +548,8 @@ The four author columns have no FK because deleting an agent must not delete wha
 | Comment identity and editing | `lib/author.test.ts`, `lib/services/comment-service.test.ts`, `lib/services/task-context.test.ts`, `app/actions/comment-edit.test.ts` |
 | Waiting queue and notice | `lib/services/waiting-queue.test.ts` (and `waiting-queue.pg.test.ts`, which needs `WAITING_QUEUE_PG_TEST=1` and a migrated scratch `DATABASE_URL`), `app/api/me/waiting-on-me/route.test.ts`, `app/actions/my-tasks-waiting.test.ts`, `app/actions/task-bulk-waiting.test.ts`, `lib/services/task-service-write.test.ts`, `lib/my-tasks-waiting.test.ts` |
 | Description edits | `lib/description-sections.test.ts`, `lib/services/task-description-service.test.ts`, `lib/activity-descriptions.test.ts` |
+| Token and agent scopes | `lib/token-scopes.test.ts`, `lib/api-token.test.ts`, `lib/agents.test.ts`, `app/actions/agent.test.ts`, `lib/mcp/server.test.ts` |
+| PM integrations (duplicates, archive, custom fields, epics, templates) | `lib/services/mark-duplicate.test.ts`, `lib/services/task-archive.test.ts`, `lib/services/custom-field-service.test.ts`, `lib/services/epic-service.test.ts`, `lib/services/card-template-service.test.ts`, `lib/mcp/server.test.ts` |
+| GitHub system author | `lib/author.test.ts`, `lib/author-readers.test.ts` |
 | Avatar and workspace delete | `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts`, `app/api/admin/workspaces/[id]/route.test.ts` |
 | Activity feeds | `app/actions/activity-agent-joins.test.ts`, `app/actions/task-activity-agent.test.ts` |

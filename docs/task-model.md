@@ -1,8 +1,8 @@
-# Task model: card types, refs, links and status roles
+# Task model: card types, refs, links, status roles, epics and templates
 
-Status: built for release 0.12.0. The services, the MCP tools, the status screens and the card views (type, ref, links, filters) are in place. Release 0.13.0 adds what the `waiting_on_owner` role does and how a description can be edited in parts (both below). It has no migration.
+Status: built for release 0.12.0. The services, the MCP tools, the status screens and the card views (type, ref, links, filters) are in place. Release 0.13.0 adds what the `waiting_on_owner` role does and how a description can be edited in parts (both below). It has no migration. Release 0.14.0 adds epic membership, card templates and the card key, with one migration (see Migrations at the end).
 
-This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15 and §16. The agent side is in `docs/agents.md`.
+This page describes how a task carries a type, an external ref and links, how a list status carries a role, how a card belongs to an epic and how a card type gets a template. The tools that use them are in `docs/mcp.md` §15, §16 and §17. The agent side is in `docs/agents.md`. The GitHub integration, which reads card keys, is in `docs/git-integration.md`.
 
 ## The pieces
 
@@ -13,6 +13,9 @@ This page describes how a task carries a type, an external ref and links, and ho
 | Blocks and blocked by | `task_dependency` (unchanged) | the dependency actions, `link_tasks` |
 | Relates to and duplicate of | `task_link` | `app/actions/task-link.ts`, `link_tasks` |
 | Pull request, branch, commit and URL links | `task_external_link` | `app/actions/task-link.ts`, `add_external_link` |
+| Epic membership | `task.epic_id` | the task detail and create dialog (web), `epicId` on `create_task` and `update_task` |
+| Card template | `task_template` | Project Settings and Workspace Settings → Card templates (web only) |
+| Card key prefix | `workspace.card_key_prefix` | Workspace Settings → General → Card keys |
 | Status role | `list_status.role` | list status settings, `create_status`, `update_status` |
 | Status template | nothing stored: it writes statuses at creation | create project and create list, `create_project`, `create_list` |
 
@@ -25,7 +28,7 @@ A task has one type: `task`, `feature`, `bug`, `chore`, `spike` or `epic`. The v
 - An `epic` can only be top-level. A subtask can't be an epic: "A subtask can't be an epic." This applies on create and on update, from the web and from MCP.
 - An unknown value reads "Unknown task type."
 - Type is a column, not a tag or a custom field. A custom field can be archived, renamed or deleted by an admin, so an agent could not rely on it. A tag is free text, so "exactly one type" could not be enforced.
-- Epic membership is not part of 0.12.0. An epic is an ordinary top-level task, and subtasks under it are ordinary subtasks. Release 0.14.0 defines membership with a separate `epic_id` column. Subtasks that sit under an epic before then are not converted, so an epic modeled with subtasks looks empty after that release.
+- Epic membership is not part of 0.12.0. An epic is an ordinary top-level task, and subtasks under it are ordinary subtasks. Release 0.14.0 defines membership with a separate `epic_id` column (see Epics below). Subtasks that sit under an epic before then are not converted, so an epic modeled with subtasks looks empty after that release.
 - `duplicateTask` and `duplicateList` copy the type.
 
 Changing a type writes a `type_changed` activity row with `{ from, to }`.
@@ -218,6 +221,76 @@ A target the actor can't see reads "Target task not found". That check comes bef
 
 Readers show linked tasks only from projects the viewer can open. The rest are counted. MCP `get_task` counts every hidden link in `links.hiddenCount`, blockers included. The web Links section shows `hiddenLinkCount` as "+N in projects you can't open": hidden related and duplicate links only, because blockers show in the Dependencies section. The existing web `blockedBy` and `blocks` data and the List badge counts are unchanged. A link to a task in the Trash is left out and not counted. A task's own project always counts as open, even when it is archived. Card summaries (`loadLinkSummaries`) apply the same rule, and a duplicate whose original is hidden still shows "Duplicate", without a number.
 
+## Epics (0.14.0)
+
+A card belongs to an epic through `task.epic_id`. The hierarchy is epic, then card, then subtask. One level of subtasks stays the rule: deeper subtasks would touch `createSubtask`, the Trash cascade (`deleted_with_parent_id`), `duplicateTask`, the subtask counts and Board expansion, the detail subtask list, CSV parent resolution and the Sprint views, while epic membership is one nullable column on top of the `epic` type.
+
+`epic_id` is a self foreign key to `task.id` with `ON DELETE SET NULL`, a partial index (`task_epic_id_idx`, rows with an epic only) and a CHECK that a task is not its own epic (`task_epic_not_self`). The rules live in `lib/services/epic-service.ts`; client code imports the types from `lib/epics.ts`.
+
+**Who can belong, and to what.**
+
+- A member is a top-level task that is not an epic. A subtask can't belong to an epic ("A subtask can't belong to an epic. Put its parent task in the epic."), and an epic can't ("An epic can't belong to an epic.").
+- The epic is a live (not in the Trash), top-level task of type `epic` in the same workspace. The target of `epicId` must be one: "Epic not found" for a missing, trashed or hidden task, "That task is not an epic. Set its type to epic first." for another type.
+- An archived epic is refused: "That epic is archived. Unarchive it first."
+- A member and its epic may sit in different projects. Putting a card in an epic needs Edit on the card's project and View on the epic's project.
+- A task that has an `epic_id` can't become an epic ("An epic can't belong to an epic."). An epic with members can't change type: "Remove its tasks from the epic first, or keep the type epic." Archived members count as members. Trashed ones don't, so an epic with only trashed members can change type, and the same update clears those members' `epic_id`.
+- Every check runs before the first write of an update. The membership write is the last one, so a bad `epicId` changes nothing, not even the description snapshot.
+
+**What readers show.** A card's `epic_id` only counts while it points at a live top-level task of type `epic` in a project the viewer can open. A trashed epic, a task that is no longer an epic, or an epic in a project the viewer can't open reads as "no epic", and the raw id is never sent to the browser or to MCP. Every reader decides the project from the list's project (`effectiveTaskSpaceId`), never from `task.spaceId` alone. The helpers are `loadTaskEpic`, `loadEpicSummaries`, `epicIsVisibleSql` and `noEpicSql`. This also settles a race between creating a member and changing the epic's type, without a lock. Restoring an epic from the Trash brings its members back.
+
+**Progress.** An epic's `epicProgress` is `{ total, closed, hiddenCount }`: `total` and `closed` count the live, non-archived members in projects the viewer can open (`closed` is a CLOSED status), and `hiddenCount` counts the others. An owner and a viewer with fewer projects see different totals.
+
+**Activity.** A change writes `epic_changed` on the member with `{ from, to, from_title, from_number, to_title, to_number }` (the epic ids and their titles and numbers), stamped with the agent's id for an agent, and notifies nobody. The activity text reads "added this to epic #12 Checkout", "moved this from epic #3 Signup to #12 Checkout" or "removed this from epic #12 Checkout". The feeds drop the title and number of an epic the viewer can't open and replace its id with `"hidden"`, so the text falls back to "added this to an epic", and the project activity search matches an epic's id, title and number only while the epic is visible. The member, the old epic and the new epic are each refreshed once.
+
+**Copies.** `duplicateTask` keeps `epic_id` when the person duplicating can see the epic, and subtasks never get one. `duplicateList` points a copied card at the copied epic when the epic is in the copy, and keeps an epic outside the copy only when the copier can see it. CSV import and export don't touch epics.
+
+**On the web.**
+
+- On a card, an "Epic" row with a picker (search by title or `#number`; the first row is "Remove from epic" while an epic is set, "No epic" otherwise). Editors get the picker. Others see the epic as a link, or nothing when it is hidden. It is hidden for a subtask and for an epic.
+- On an epic, an "Epic tasks" section: a progress bar with "N of M closed", one row per member with number, title, status and project name (up to 200 members, then "Showing 200 of N"), and "+N in projects you can't open".
+- A chip on List rows and Board cards: the epic icon and `#12 Title`, with the title cut at 24 characters and the full title in a tooltip. Narrow List rows show the number only.
+- An "Epic" facet in the List and Board filters, with "No epic". It is hidden when no card on the page has an epic, and it is saved in the view preferences.
+- The create-task dialog has an Epic row.
+- The key chip. See Card keys below.
+
+Over MCP: `epicId` on `create_task` and `update_task`, `epicId` on `list_tasks`, and `epic` and `epicProgress` on `get_task` (`docs/mcp.md` §17.7).
+
+## Card keys (0.14.0)
+
+`workspace.card_key_prefix` is 2 to 10 letters A to Z, stored in capitals (a CHECK enforces the pattern), set by an Owner or Admin in Workspace Settings → General → Card keys. The key of a card is `<prefix>-<number>`, for example `KAN-123`. The task page shows it as a chip above the title that copies it on click (the task panel shows it in the header in place of `#123`), and MCP `get_task` returns it as `key`. Nothing else is stored: the key is computed from the number, so changing the prefix renames every key at once. The GitHub integration reads the key from branch names, pull request titles and bodies (`docs/git-integration.md`).
+
+## Card templates (0.14.0)
+
+A card template gives one card type a starting description and, optionally, requirements. It is stored in `task_template`: one row per workspace, project (or workspace-wide) and type, with two partial unique indexes (`task_template_workspace_type_unique` where `space_id` is null, `task_template_space_type_unique` where it is not).
+
+| Column | Meaning |
+|---|---|
+| `space_id` | null for a workspace template, a project id for a project template |
+| `type` | one of the six card types |
+| `name` | 1 to 80 characters |
+| `body` | Tiptap JSON, or null for a template that only has requirements. Validated as a description (`validateTiptapDoc`, at most 100,000 characters of JSON). Mentions and image or file nodes are refused. Text alignment (`left`, `center`, `right`, `justify`) on paragraphs and headings is kept. `saveCardTemplate` first strips `class`, `target` and `rel` from link marks and `type` from ordered lists (`cleanTemplateBody`, `lib/card-templates.ts`), so a body from the editor saves, and a document that is too deep or cannot be serialized is refused with "The template body is not valid." |
+| `required_sections` | heading texts, at most 20, 1 to 200 characters each. Each must be a heading in the body, case-insensitively. |
+| `required_fields` | a subset of `priority`, `dueDate`, `assignee`, `tags`, plus `customField:<id>` entries (at most 50). A workspace template may name only workspace-wide fields. A project template may name workspace-wide or that project's fields. List-scoped fields are refused. |
+| `enforce` | default false |
+
+**Which template applies.** For a create in a project, the project's template for the card's type wins over the workspace's. One select, ordered so a project row comes first. Settings pages: a project's page (Full Access) and the workspace's page (Owner or Admin). Only web actors can write templates (`saveCardTemplate` and `deleteCardTemplate` refuse anything else with "Forbidden"). Reading needs View on the project. The service errors are "Template names are 1 to 80 characters.", "Required sections are 1 to 200 characters each, at most 20.", "Every required section needs a heading with that text in the template.", "Unknown required field.", "That custom field doesn't apply here.", "The template body is not valid." and "Template not found".
+
+**What a template does.** `createTask` and `createSubtask` call `applyCardTemplate` for every actor (web, token, agent), before the transaction. It adds one select to a create, for every actor. The order of the create hooks is the epic check, the custom field values, then the template, and all of them run before `requireTaskCapacity`, so a refused create reserves no task number and writes nothing.
+
+- **Empty description.** A description that is absent, null, or only blank paragraphs becomes the template body. A description with text is kept.
+- **Enforce.** With `enforce` on, the create is refused when a requirement is not met. A required section is met when the description has a heading with that text and the text under it is not empty and not just the template's own text for that section, so a prefilled skeleton doesn't pass (a section that holds only an image or a file counts as empty). `priority` is met by anything but `NONE`. `dueDate` needs a due date. `assignee` needs a person: an agent that assigns itself does not count. `tags` needs a tag. A `customField:<id>` requirement is met by a given non-null value or a field default. A requirement whose custom field is archived, deleted or out of scope is ignored at create. The template editor shows it struck out ("Cards ignore it. It is removed when you save.") and leaves it out of the next save.
+- **The refusal.** `{ error: "This card type's template needs more: see missing.", code: "TEMPLATE_REQUIREMENTS", missing: [...] }`. `missing` is data: sections in template order, then fields. MCP returns it as JSON (`docs/mcp.md` §17.6). The web shows one sentence that says what to do: `This card type's template needs: add your own text under Steps to reproduce; set Priority.` A section needs the person's own text (the template's text under it does not count) and a field needs a value. With fields only it reads "needs: set Tags."
+- **A repeat create** by `externalRef` returns the existing task before the template is checked, so a retry is never refused.
+- **Exempt.** `duplicateTask`, `duplicateList`, CSV import and the onboarding sample, because they copy data that already exists.
+- **Only at create.** Changing a card's type or description later checks nothing, and a required custom field is not enforced anywhere else.
+- **Subtasks.** `createSubtask` applies the template of the subtask's own type, so a subtask of type `task` meets the `task` template, and an enforced template applies to subtasks as it does to any other card. A quick "Add subtask" field only sets a title, so on the web a quick subtask that an enforced template refuses opens the create form (see "On the web").
+
+**On the web.** Project Settings → Card templates and Workspace Settings → Card templates show one tab per card type. A dot on a tab marks a type that has a template. The editor has a Type, a Name, the Template text (the task description editor), Required sections (offered from the headings in the text, at most 20: the boxes disable at 20 and a line shows "N of 20 selected."), Required fields (Priority, Due date, Assignee, Tags and the custom fields that apply) and an Enforce switch. Text alignment in the template is kept. On a project's page, a type that has only a workspace template shows it read-only with a "Workspace template" badge, a preview of its starting text and its requirements, and a "Create project template" button that opens the editor filled from it. Delete asks "Delete this template?" and, on a workspace page, says "New cards of this type will start empty." On a project's page it says "New cards of this type will start empty, or from the workspace template if there is one."
+
+The create-task dialog loads the project's templates. When the Type changes, it fills the description, but only while the description is empty or still holds the previous template's text. An enforced template adds a muted "Required: ..." line and an editor for each required custom field, under the title and above the description. When sections are required, the line adds "Add your own text under each required section; a screenshot alone does not count." (a section that holds only an image or a file counts as empty). A refusal from the server shows as an alert line under the Required block (no toast: the line stays and is read by screen readers). The controls an enforced template requires get ", required" in their accessible name. Quick add (the List quick-add row and the inline add, the Sprint list and panel) has no description editor, so it shows the same refusal as a toast, and when sections are named it adds "Use the full create form to fill the required sections."
+
+**Subtasks on the web.** The same dialog has a subtask mode: it takes the parent task, creates the card through `createSubtask` (so the parent's own list decides the list and the project), and shows "Subtask of" and the parent's title above the title. The list is fixed (the dialog has no list control), Epic is disabled in the Type select and the Epic row is not shown, and the Required block is the same as for a top-level create. The Board card's "Add subtask" popover and the task page's subtask field each show a "More options" link that opens it, and a quick subtask that an enforced template refuses opens it automatically with the typed title, after the toast that says what the template needs. The task panel has no subtask field.
+
 ## Where they show
 
 On the web:
@@ -253,8 +326,16 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
 | `dependency_added`, `dependency_removed` | `{ dependsOnTaskId, depends_on_task_title }` | the dependent task |
 | `status_changed` | `{ from, to, from_status_name, to_status_name }`. `to` is what the waiting queue reads (0.13.0). | the task. Written by `setTaskStatus`, `bulkUpdateStatus` and the sprint "mark all done", not by list moves |
 | `description_updated` | none for a full edit. 0.13.0 partial edits add `{ edit: "append" }` or `{ edit: "section", heading, outcome }` | the task |
+| `epic_changed` | `{ from, to, from_title, from_number, to_title, to_number }` (0.14.0) | the member |
+| `marked_duplicate` | `{ duplicateOfTaskId, target_title, target_number }` (0.14.0) | the duplicate |
+| `custom_field_value_set`, `custom_field_value_cleared` | `{ fieldId, fieldName }` (written over MCP only when the value changed; the web still logs every save) | the task |
+| `task_archived`, `task_unarchived` | none (0.14.0: written only when the row changed) | the task |
 
 Link rows name the other task with `target_title` and `target_number`. Dependency rows name it with `depends_on_task_title` alone. Each writes its name keys only when the other task is in the same project as the task. Otherwise the keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop the name keys when the viewer can't open the other task's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match `target_title`, `target_number` or `depends_on_task_title` on `link_*` and `dependency_*` rows. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
+
+`marked_duplicate` follows the same rule: it writes the original's `target_title` and `target_number` only when the original is in the same project as the duplicate. `redactHiddenActivityTargets` strips both keys on read when the viewer can't open the original's project. The viewer's own project counts as open even when it is archived.
+
+The project activity search is stricter than the display for these three families. It never matches the other task's name keys on `link_*`, `dependency_*` and `marked_duplicate` rows, not even when the other task is in the same project and the feed shows its title. So a viewer can read a title in the feed but can't find the row by typing it. For `epic_changed` the search matches an epic's id, title and number only while the epic is visible to the viewer (live, a top-level epic, in a project they can open), the same test the readers use (`redactEpicActivity`, `searchableActivityMeta`). See `docs/bugs/2026-12-06-bug-activity-search-finds-hidden-epic-titles.md`.
 
 Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
 
@@ -279,17 +360,33 @@ The merge rules are pure (`lib/description-sections.ts`). The service (`updateTa
 
 ## Copying, import, export and the Trash
 
-- `duplicateTask`: copies the type. The copy gets no ref, no `task_link` rows and no external links.
-- `duplicateList`: copies the type and the status roles. It copies `task_link` rows whose two ends are both copied, under the same "copy dependencies" option as dependencies. External links and refs are not copied, because they point at the original's pull requests and keys.
+- `duplicateTask`: copies the type. The copy gets no ref, no `task_link` rows and no external links. It keeps the epic when the copier can see it (0.14.0), and runs no card template.
+- `duplicateList`: copies the type and the status roles, and (0.14.0) remaps a copied card's epic to the copied epic. It runs no card template. It copies `task_link` rows whose two ends are both copied, under the same "copy dependencies" option as dependencies. External links and refs are not copied, because they point at the original's pull requests and keys.
 - CSV export adds "Type" (after "Priority") and "External Ref" (after "Parent Task").
-- CSV import reads an optional Type column (headers `type`, `task type`, `issue type`, `card type`, case-insensitive). A blank value means `task`. An unknown value is a row warning, and the row imports as `task`. `epic` on a row that has a parent is a row error. Imported tasks get no ref. See `docs/import-export.md`.
-- Trash: restore clears a clashing ref and logs it. See `docs/trash.md`.
+- CSV import reads an optional Type column (headers `type`, `task type`, `issue type`, `card type`, case-insensitive). A blank value means `task`. An unknown value is a row warning, and the row imports as `task`. `epic` on a row that has a parent is a row error. Imported tasks get no ref, no epic and no card template (0.14.0). See `docs/import-export.md`.
+- Trash: restore clears a clashing ref and logs it. See `docs/trash.md`. An epic in the Trash reads as "no epic" on its members until it is restored, and a permanently deleted epic sets its members' `epic_id` to null.
 
 ## Agents
 
-Agents use all of this through MCP, within their grants. A named agent can attach existing tags but can't create tags: `set_task_tags` with `createMissing: true` and a name that doesn't exist yet returns "Agents can't create tags. Use list_tags to find existing ones." A session on a personal token acts as the person and may create tags. New link, external link and tag rows record the agent id (`created_by_agent_id` on the two link tables, `agentId` in activity meta). `list_tasks` can filter on agent assignees. `set_task_tags` with `createMissing: true` counts against the create limit (`mcp:create`) as well as the write limit. See `docs/agents.md`.
+Agents use all of this through MCP, within their grants. Since 0.14.0 they also use epics, custom field values, card templates, `mark_duplicate` and archive (`docs/mcp.md` §17), and a token or agent scope decides which tools they may call (`docs/permission-model.md` § MCP API tokens). A named agent can attach existing tags but can't create tags: `set_task_tags` with `createMissing: true` and a name that doesn't exist yet returns "Agents can't create tags. Use list_tags to find existing ones." A session on a personal token acts as the person and may create tags. New link, external link and tag rows record the agent id (`created_by_agent_id` on the two link tables, `agentId` in activity meta). `list_tasks` can filter on agent assignees. `set_task_tags` with `createMissing: true` counts against the create limit (`mcp:create`) as well as the write limit. See `docs/agents.md`.
 
-## Migration 0046
+## Migrations
+
+### Migration 0047 (0.14.0)
+
+`0047_pm_integrations` is additive: it deletes nothing and changes no existing row. The generated file is hand-ordered so that every statement that scans or locks `task` comes together, and the tests find it by the `_pm_integrations` suffix, never by number. In order:
+
+1. `SET LOCAL lock_timeout = '5s'`.
+2. On `task`: the nullable `epic_id` column, the partial index `task_epic_id_idx`, the self foreign key `task_epic_id_task_id_fk` (`ON DELETE SET NULL`) and the CHECK `task_epic_not_self`.
+3. On `workspace`: `card_key_prefix` (nullable) and the CHECK `workspace_card_key_prefix_check` (`^[A-Z]{2,10}$`).
+4. On `integration_settings`: `github_webhooks_enabled` (nullable boolean, no default, so `.env` decides until the app saves it).
+5. Three new tables, empty at the start: `task_template`, `git_repository_link` and `git_webhook_delivery`, then their foreign keys (all cascade on delete) and indexes: `task_template_workspace_type_unique`, `task_template_space_type_unique`, `git_webhook_delivery_body_unique` and `git_webhook_delivery_received_idx`. Constraint names include `task_template_type_check`, `git_repository_link_workspace_repo_unique`, `git_repository_link_provider_check`, `git_repository_link_repo_lower_check` and the primary key `git_webhook_delivery_pk`.
+
+The new value sets are `text` plus CHECK, never Postgres enums, for the reason given at the top of this page. `git_webhook_delivery` has no `created_at` or `updated_at`: it is a delivery log keyed by `received_at`. `created_by` on `task_template` and `git_repository_link` is a plain text user id with no foreign key, so a deleted user leaves them intact.
+
+The `ALTER TABLE "task" ADD COLUMN` takes an `ACCESS EXCLUSIVE` lock on `task` and holds it until the whole file finishes, because the migrator runs all pending migrations in one transaction. Reads and writes on `task` wait for that time, which is short on most instances. With the 5-second lock timeout, a conflicting lock held by the running app makes the migration fail and roll back with nothing half applied. Run it with the app stopped, or try again at a quieter time. Nothing needs a backfill: epics, prefixes, templates and bindings all start empty. A local development database that applied an earlier draft of this migration must be reset with `pnpm db:reset`.
+
+### Migration 0046
 
 `0046_pm_card_model` adds, in this order:
 
@@ -305,7 +402,7 @@ The two author columns on the link tables (`created_by_agent_id`) have no foreig
 
 There are no workspace-wide indexes for `list_tasks`. It runs on `task_workspace_id_idx` (workspace scope) or `task_list_id_idx` (list scope) and sorts the rows it finds. Add an index later if a very large instance needs it.
 
-### Backfill
+#### Backfill
 
 Ten `UPDATE` statements set a role where a status has no role yet and its name and type match exactly (case-sensitive):
 
@@ -324,7 +421,7 @@ Ten `UPDATE` statements set a role where a status has no role yet and its name a
 
 A renamed status, or one with a different type (for example "Todo" as ACTIVE), keeps a null role. An admin can set it in the status settings. Because the four old defaults match, existing boards that kept them now land new tasks in Todo and complete into Done with no admin step. While those four statuses keep their default order, the result matches the old "first OPEN, first CLOSED" rule.
 
-### Upgrade notes
+#### Upgrade notes
 
 - A board with an OPEN status before "Todo" (for example Backlog, then Todo) now lands new tasks in Todo instead of the first OPEN status, because the backfill gives the status named "Todo" the `todo` role. To get the old landing back, clear the role of that status in the status settings.
 - Production and other installs upgrading from 0.11.0 run 0046 automatically on start. The migration takes locks on `task` and `list_status` and holds them until the whole file finishes, because the migrator runs it in one transaction. Reads and writes on those tables wait meanwhile, which is short on most instances. It sets a 5-second lock timeout, so when the running app holds a conflicting lock, the migration fails and rolls back with nothing half applied. Stop the app before upgrading, or run the upgrade again at a quieter time.
@@ -352,10 +449,21 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 | MCP tools and the tool count | `lib/mcp/server.test.ts`, `app/api/mcp/route.test.ts` |
 | Waiting queue, its notice and count | `lib/services/waiting-queue.test.ts`, `lib/services/task-service-write.test.ts`, `app/actions/task-bulk-waiting.test.ts`, `app/actions/my-tasks-waiting.test.ts`, `app/api/me/waiting-on-me/route.test.ts`, `lib/my-tasks-waiting.test.ts` |
 | Description edits | `lib/description-sections.test.ts`, `lib/services/task-description-service.test.ts` |
+| Migration 0047 | `db/migrations/pm-integrations-migration.test.ts` |
+| Epics | `lib/services/epic-service.test.ts`, `lib/services/epic-service.pg.test.ts` (opt-in, `EPIC_PG_TEST=1`), `lib/services/task-service-epic.test.ts`, `app/actions/epic-scope.test.ts`, `app/actions/epic-activity-redaction.test.ts`, `app/actions/task-detail-epic.test.ts`, `lib/epics-ui.test.ts`, `lib/filters/task-filter.test.ts` |
+| Activity redaction (links, duplicates, epics) | `lib/activity-redaction.test.ts`, `lib/activity-redaction.pg.test.ts` (opt-in, `ACTIVITY_REDACTION_PG_TEST=1`) |
+| Card templates | `lib/card-templates.test.ts`, `lib/services/card-template-service.test.ts`, `lib/services/card-template-service.pg.test.ts` (opt-in, `CARD_TEMPLATE_PG_TEST=1`), `lib/services/task-service-template.test.ts`, `app/actions/card-template-scope.test.ts`, `lib/card-template-ui.test.ts` |
+| Custom field values (web and MCP) | `lib/custom-fields/mcp-values.test.ts`, `lib/services/custom-field-service.test.ts`, `lib/services/custom-field-service.pg.test.ts` (opt-in, `CUSTOM_FIELD_PG_TEST=1`), `lib/services/custom-field-refs.test.ts`, `app/actions/custom-field-scope.test.ts` |
+| `mark_duplicate`, archive | `lib/services/mark-duplicate.test.ts`, `lib/services/task-archive.test.ts` |
+| Card keys and GitHub | `lib/git/card-keys.test.ts`; see `docs/git-integration.md` |
 
-## Not in 0.12.0
+## Not built yet
 
-- Epic membership (`epic_id`), `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.14.0. (The "waiting on owner" queue shipped in 0.13.0, above.)
-- Applying a template to an existing list.
-- Type badges, refs and link data in Sprint rows, My Tasks, Calendar and the search palette.
-- Webhook upserts. The `external_id` column and its index are there for them.
+- Applying a status template to an existing list.
+- Applying a card template to an existing card, or checking a template when a card's type changes.
+- Writing card templates over MCP. Agents read them with `list_card_templates` and are held to them at create.
+- Epic chips, type badges, refs and link data in Sprint rows, My Tasks, Calendar and the search palette.
+- Deeper subtasks. The hierarchy is epic, card, subtask, and a subtask can't have subtasks.
+- GitLab or other git providers. `provider` is a column with one allowed value, `github`.
+
+The "waiting on owner" queue shipped in 0.13.0. Epic membership, `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes shipped in 0.14.0. The webhook upserts that the `external_id` column and its index were added for are in `docs/git-integration.md`.

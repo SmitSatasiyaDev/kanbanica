@@ -24,6 +24,7 @@ import {
   actorCanAccessSpace,
   actorRequireEditAccess,
 } from "@/lib/services/actor-access";
+import type { SystemWriter } from "@/lib/services/system-writer";
 import {
   effectiveTaskSpaceId,
   resolveTaskContext,
@@ -655,10 +656,14 @@ function titleTooLong(title: string | null | undefined): boolean {
 // the same object under another spelling (the provider's own key).
 function sameLinkWhere(
   taskId: string,
+  workspaceId: string,
   parsed: { url: string; externalId: string | null }
 ) {
   return and(
     eq(taskExternalLink.taskId, taskId),
+    // The task row already fixes the workspace; repeating it here means a wrong
+    // id (a system writer's, say) matches nothing.
+    eq(taskExternalLink.workspaceId, workspaceId),
     parsed.externalId
       ? or(
           eq(taskExternalLink.url, parsed.url),
@@ -674,6 +679,156 @@ function externalMeta(actor: Actor, row: Pick<ExternalRow, "kind" | "url">) {
     url: row.url,
     label: externalLinkLabel(row.url, row.kind),
   });
+}
+
+type ExternalOutcome =
+  | TaskServiceError
+  | {
+      link: ExternalRow;
+      created: boolean;
+      event: "external_link_added" | "external_link_updated" | null;
+      // `keepTerminalState` dropped the incoming state: a stale event.
+      stateKept?: boolean;
+    }
+  // `atLimit: "skip"` only: the task already has the most external links.
+  | { skipped: true };
+
+// The pull request states a late event must not take a link back from.
+const TERMINAL_PR_STATES: readonly PrState[] = ["merged", "closed"];
+
+// The upsert shared by `addExternalLink` (a person or an agent) and
+// `upsertExternalLinkRow` (the webhook). The same url, or the same object under
+// another spelling (the provider's own key), is one link. Everything from the
+// lookup to the insert runs under the task's lock (the one linkCard takes), so
+// the count and the insert can't interleave with another add to this task. The
+// caller writes the activity row and refreshes after the commit.
+//
+// `keepTerminalState` (webhook only): an incoming `open` or `draft` does not
+// take a merged or closed link back, because GitHub delivers concurrently and an
+// old `opened` can arrive after the merge. A reopen passes false.
+async function upsertExternalLinkTx(
+  tx: Tx,
+  a: {
+    taskId: string;
+    workspaceId: string;
+    parsed: {
+      url: string;
+      externalId: string | null;
+      provider: ExternalRow["provider"];
+    };
+    kind: ExternalLinkKind;
+    input: {
+      kind?: ExternalLinkKind;
+      title?: string | null;
+      state?: PrState | null;
+    };
+    createdBy: string;
+    createdByAgentId: string | null;
+    atLimit: "refuse" | "skip";
+    keepTerminalState?: boolean;
+  }
+): Promise<ExternalOutcome> {
+  const { taskId, workspaceId, parsed, kind } = a;
+  const input = a.input;
+  await lockTasks(tx, [taskId]);
+  const matches = await tx
+    .select(externalColumns)
+    .from(taskExternalLink)
+    .where(sameLinkWhere(taskId, workspaceId, parsed))
+    // Oldest first, so the same row wins every time.
+    .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
+  const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
+
+  if (existing) {
+    if (
+      a.keepTerminalState &&
+      existing.state &&
+      TERMINAL_PR_STATES.includes(existing.state) &&
+      (input.state === "open" || input.state === "draft")
+    ) {
+      // A stale event: the link, its state and its title stay as they are.
+      return { link: existing, created: false, event: null, stateKept: true };
+    }
+    const newKind = input.kind ?? existing.kind;
+    if (input.state && newKind !== "pull_request") {
+      return { error: PR_STATE_KIND_ERROR };
+    }
+    const patch = changedFields(existing, newKind, input);
+    if (patch === null) {
+      return { link: existing, created: false, event: null };
+    }
+    await tx
+      .update(taskExternalLink)
+      .set({ ...patch.set, updatedAt: new Date() })
+      .where(
+        and(
+          eq(taskExternalLink.id, existing.id),
+          eq(taskExternalLink.workspaceId, workspaceId)
+        )
+      );
+    return {
+      link: { ...existing, ...patch.set },
+      created: false,
+      event: "external_link_updated" as const,
+    };
+  }
+
+  const [{ n }] = await tx
+    .select({ n: count() })
+    .from(taskExternalLink)
+    .where(eq(taskExternalLink.taskId, taskId));
+  if (n >= MAX_EXTERNAL_LINKS_PER_TASK) {
+    return a.atLimit === "skip"
+      ? { skipped: true }
+      : { error: EXTERNAL_LINK_LIMIT_ERROR };
+  }
+
+  const now = new Date();
+  const row: ExternalRow = {
+    id: crypto.randomUUID(),
+    kind,
+    url: parsed.url,
+    title: cleanTitle(input.title),
+    state: input.state ?? null,
+    provider: parsed.provider,
+    createdAt: now,
+  };
+  const inserted = await tx
+    .insert(taskExternalLink)
+    .values({
+      ...row,
+      workspaceId,
+      taskId,
+      externalId: parsed.externalId,
+      createdBy: a.createdBy,
+      createdByAgentId: a.createdByAgentId,
+      updatedAt: now,
+    })
+    .onConflictDoNothing()
+    .returning({
+      id: taskExternalLink.id,
+      createdAt: taskExternalLink.createdAt,
+    });
+  if (inserted.length === 0) {
+    // ON CONFLICT DO NOTHING means a unique index refused the row: the same
+    // url, or the same provider key under another spelling. Another writer
+    // that doesn't take the lock got there first, so that row is the link
+    // (an idempotent add).
+    const [winner] = await tx
+      .select(externalColumns)
+      .from(taskExternalLink)
+      .where(sameLinkWhere(taskId, workspaceId, parsed))
+      .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id))
+      .limit(1);
+    return winner
+      ? { link: winner, created: false, event: null }
+      : { error: EXTERNAL_LINK_NOT_FOUND };
+  }
+  return {
+    link: { ...row, createdAt: inserted[0].createdAt ?? now },
+    created: true,
+    event: "external_link_added" as const,
+  };
 }
 
 export async function addExternalLink(
@@ -706,107 +861,25 @@ export async function addExternalLink(
     return { error: EXTERNAL_TITLE_ERROR };
   }
 
-  // The same url, or the same object under another spelling (the provider's
-  // own key), is one link.
-  // Everything from the lookup to the insert runs under the task's lock (the
-  // one linkCard takes), so the count and the insert can't interleave with
-  // another add to this task. The activity row and the refresh come after the
-  // commit.
-  type ExternalOutcome =
-    | TaskServiceError
-    | {
-        link: ExternalRow;
-        created: boolean;
-        event: "external_link_added" | "external_link_updated" | null;
-      };
-  const outcome: ExternalOutcome = await db.transaction(async (tx) => {
-    await lockTasks(tx, [taskId]);
-    const matches = await tx
-      .select(externalColumns)
-      .from(taskExternalLink)
-      .where(sameLinkWhere(taskId, parsed))
-      // Oldest first, so the same row wins every time.
-      .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
-    const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
-
-    if (existing) {
-      const newKind = input.kind ?? existing.kind;
-      if (input.state && newKind !== "pull_request") {
-        return { error: PR_STATE_KIND_ERROR };
-      }
-      const patch = changedFields(existing, newKind, input);
-      if (patch === null) {
-        return { link: existing, created: false, event: null };
-      }
-      await tx
-        .update(taskExternalLink)
-        .set({ ...patch.set, updatedAt: new Date() })
-        .where(eq(taskExternalLink.id, existing.id));
-      return {
-        link: { ...existing, ...patch.set },
-        created: false,
-        event: "external_link_updated" as const,
-      };
-    }
-
-    const [{ n }] = await tx
-      .select({ n: count() })
-      .from(taskExternalLink)
-      .where(eq(taskExternalLink.taskId, taskId));
-    if (n >= MAX_EXTERNAL_LINKS_PER_TASK) {
-      return { error: EXTERNAL_LINK_LIMIT_ERROR };
-    }
-
-    const now = new Date();
-    const row: ExternalRow = {
-      id: crypto.randomUUID(),
+  const outcome = await db.transaction((tx) =>
+    upsertExternalLinkTx(tx, {
+      taskId,
+      workspaceId: ctx.workspaceId,
+      parsed,
       kind,
-      url: parsed.url,
-      title: cleanTitle(input.title),
-      state: input.state ?? null,
-      provider: parsed.provider,
-      createdAt: now,
-    };
-    const inserted = await tx
-      .insert(taskExternalLink)
-      .values({
-        ...row,
-        workspaceId: ctx.workspaceId,
-        taskId,
-        externalId: parsed.externalId,
-        createdBy: actor.userId,
-        createdByAgentId: actorAgentId(actor) ?? null,
-        updatedAt: now,
-      })
-      .onConflictDoNothing()
-      .returning({
-        id: taskExternalLink.id,
-        createdAt: taskExternalLink.createdAt,
-      });
-    if (inserted.length === 0) {
-      // ON CONFLICT DO NOTHING means a unique index refused the row: the same
-      // url, or the same provider key under another spelling. Another writer
-      // that doesn't take the lock got there first, so that row is the link
-      // (an idempotent add).
-      const [winner] = await tx
-        .select(externalColumns)
-        .from(taskExternalLink)
-        .where(sameLinkWhere(taskId, parsed))
-        .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id))
-        .limit(1);
-      return winner
-        ? { link: winner, created: false, event: null }
-        : { error: EXTERNAL_LINK_NOT_FOUND };
-    }
-    return {
-      link: { ...row, createdAt: inserted[0].createdAt ?? now },
-      created: true,
-      event: "external_link_added" as const,
-    };
-  });
+      input,
+      createdBy: actor.userId,
+      createdByAgentId: actorAgentId(actor) ?? null,
+      atLimit: "refuse",
+    })
+  );
 
   if ("error" in outcome) {
     return { error: outcome.error };
+  }
+  if ("skipped" in outcome) {
+    // Only the system path skips; this one refuses at the limit.
+    return { error: EXTERNAL_LINK_LIMIT_ERROR };
   }
   if (outcome.event) {
     await writeActivityLog(
@@ -821,6 +894,87 @@ export async function addExternalLink(
     ok: true,
     created: outcome.created,
     link: externalView(outcome.link),
+  };
+}
+
+// Links a pull request or branch to a card for the GitHub webhook. No Actor and
+// no permission check: the binding authorized the call, so the lookups and the
+// writes are scoped by `workspaceId`. A task that already holds the most
+// external links gets no new one (`skipped`), not an error. The activity row
+// names the writer and its delivery; the caller refreshes the workspace once
+// per changed task.
+//
+// `stateKept`: a merged or closed pull request keeps its state against a late
+// open or draft event (see `keepTerminalState`), and the result says so, so the
+// caller can treat the whole event as a no-op on this card.
+//
+// A null title or null state is "nothing to say", not "clear it": it never
+// removes a title a person gave the link or a state already stored.
+export async function upsertExternalLinkRow(
+  input: {
+    taskId: string;
+    workspaceId: string;
+    kind: "pull_request" | "branch";
+    url: string;
+    externalId: string;
+    title: string | null;
+    state: PrState | null;
+    provider: "github";
+    // Keep a merged or closed pull request from going back to open or draft
+    // (see upsertExternalLinkTx). The webhook passes false for a `reopened`.
+    keepTerminalState?: boolean;
+  },
+  writer: SystemWriter
+): Promise<{
+  created: boolean;
+  changed: boolean;
+  skipped: boolean;
+  // A merged or closed pull request kept its state against a late open or
+  // draft event: the whole event is a no-op on this link.
+  stateKept: boolean;
+}> {
+  const title = input.title
+    ? [...input.title].slice(0, MAX_EXTERNAL_TITLE_LENGTH).join("")
+    : null;
+  const outcome = await db.transaction((tx) =>
+    upsertExternalLinkTx(tx, {
+      taskId: input.taskId,
+      workspaceId: input.workspaceId,
+      parsed: {
+        url: input.url,
+        externalId: input.externalId,
+        provider: input.provider,
+      },
+      kind: input.kind,
+      // A null title or state is "nothing to say": it never clears a title a
+      // person gave the link.
+      input: {
+        kind: input.kind,
+        title: title ?? undefined,
+        state: input.state ?? undefined,
+      },
+      createdBy: writer.userId,
+      createdByAgentId: null,
+      atLimit: "skip",
+      keepTerminalState: input.keepTerminalState,
+    })
+  );
+  if ("error" in outcome || "skipped" in outcome) {
+    return { created: false, changed: false, skipped: true, stateKept: false };
+  }
+  if (outcome.event) {
+    await writeActivityLog(input.taskId, writer.userId, outcome.event, {
+      kind: outcome.link.kind,
+      url: outcome.link.url,
+      label: externalLinkLabel(outcome.link.url, outcome.link.kind),
+      ...writer.meta,
+    });
+  }
+  return {
+    created: outcome.created,
+    changed: outcome.event !== null,
+    skipped: false,
+    stateKept: outcome.stateKept === true,
   };
 }
 

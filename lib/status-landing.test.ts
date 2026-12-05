@@ -10,12 +10,13 @@ import {
   doneStatus,
   doneStatusId,
   landingStatusId,
+  statusIdByRole,
 } from "@/lib/status-landing";
 
 const dialect = new PgDialect();
 const render = (value: SQL) => dialect.sqlToQuery(value);
 
-function fakeDb(rows: { id: string; name?: string }[]) {
+function fakeDb(rows: { id: string; name?: string; role?: string | null }[]) {
   const calls = {
     select: vi.fn(),
     from: vi.fn(),
@@ -122,12 +123,15 @@ describe("doneStatusId", () => {
 });
 
 describe("doneStatus", () => {
-  it("is the same pick as doneStatusId, with the status name", async () => {
-    const { database, calls } = fakeDb([{ id: "st-done", name: "Done" }]);
+  it("is the same pick as doneStatusId, with the status name and role", async () => {
+    const { database, calls } = fakeDb([
+      { id: "st-done", name: "Done", role: "done" },
+    ]);
 
     expect(await doneStatus(database, "list-1")).toEqual({
       id: "st-done",
       name: "Done",
+      role: "done",
     });
     expect(calls.select).toHaveBeenCalledTimes(1);
     expect(renderedOrder(calls)[0]).toBe(
@@ -135,8 +139,80 @@ describe("doneStatus", () => {
     );
   });
 
+  it("returns the role, so a caller can refuse a cancelled fallback", async () => {
+    const { database } = fakeDb([
+      { id: "st-x", name: "Cancelled", role: "cancelled" },
+    ]);
+    expect(await doneStatus(database, "list-1")).toEqual({
+      id: "st-x",
+      name: "Cancelled",
+      role: "cancelled",
+    });
+  });
+
+  it("gives a null role when the status has none", async () => {
+    const { database } = fakeDb([{ id: "st-y", name: "Shipped", role: null }]);
+    expect(await doneStatus(database, "list-1")).toEqual({
+      id: "st-y",
+      name: "Shipped",
+      role: null,
+    });
+  });
+
   it("returns null for a list with no CLOSED status", async () => {
     const { database } = fakeDb([]);
     expect(await doneStatus(database, "list-1")).toBeNull();
+  });
+
+  it("by default the CLOSED fallback may be a cancelled status", async () => {
+    const { database, calls } = fakeDb([]);
+    await doneStatus(database, "list-1");
+    expect(render(calls.where.mock.calls[0][0]).sql).not.toContain("cancelled");
+  });
+
+  it("with excludeCancelled, a cancelled status is not a candidate; one without a role still is", async () => {
+    const { database, calls } = fakeDb([
+      { id: "st-z", name: "Shipped", role: null },
+    ]);
+
+    expect(
+      await doneStatus(database, "list-1", { excludeCancelled: true })
+    ).toEqual({ id: "st-z", name: "Shipped", role: null });
+
+    const where = render(calls.where.mock.calls[0][0]);
+    expect(where.sql).toContain(
+      `("list_status"."role" is null or "list_status"."role" <> $`
+    );
+    expect(where.params).toEqual(["list-1", "CLOSED", "cancelled"]);
+    // The done role still wins the order.
+    expect(renderedOrder(calls)[0]).toBe(
+      `case when "list_status"."role" = 'done' then 0 else 1 end`
+    );
+  });
+});
+
+describe("statusIdByRole", () => {
+  it("statusIdByRole renders where role = ? order by order_index, id collate C", async () => {
+    const { database, calls } = fakeDb([{ id: "st-cancelled" }]);
+
+    const id = await statusIdByRole(database, "list-1", "cancelled");
+
+    expect(id).toBe("st-cancelled");
+    expect(calls.select).toHaveBeenCalledTimes(1);
+    const where = render(calls.where.mock.calls[0][0] as SQL);
+    expect(where.sql).toBe(
+      `("list_status"."list_id" = $1 and "list_status"."role" = $2)`
+    );
+    expect(where.params).toEqual(["list-1", "cancelled"]);
+    expect(renderedOrder(calls)).toEqual([
+      `"list_status"."order_index" asc`,
+      `"list_status"."id" collate "C"`,
+    ]);
+    expect(calls.limit).toHaveBeenCalledWith(1);
+  });
+
+  it("returns null when the list has no status with that role", async () => {
+    const { database } = fakeDb([]);
+    expect(await statusIdByRole(database, "list-1", "done")).toBeNull();
   });
 });

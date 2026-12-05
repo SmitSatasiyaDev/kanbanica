@@ -30,7 +30,10 @@ import { auth } from "@/lib/auth";
 import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
-import { canAccessSpace, getAccessibleSpaceIds } from "@/lib/permissions";
+import { canAccessSpace } from "@/lib/permissions";
+import { webActor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+import { redactEpicActivity } from "@/lib/services/epic-service";
 import {
   categoryEventTypes,
   DEFAULT_ACTIVITY_RANGE,
@@ -115,6 +118,18 @@ export async function getSpaceActivity(
     rangeDays(query.range ?? DEFAULT_ACTIVITY_RANGE)
   );
 
+  // The search and both redactions need the viewer's projects; look them up at
+  // most once. The lookup leaves out archived projects, so the project being
+  // read is added: its own links and epics count as open to its reader.
+  let accessibleIds: Promise<string[]> | undefined;
+  const accessibleSpaceIds = () => {
+    accessibleIds ??= actorAccessibleSpaceIds(
+      webActor(session),
+      workspaceId
+    ).then((ids) => (ids.includes(spaceId) ? ids : [...ids, spaceId]));
+    return accessibleIds;
+  };
+
   const conditions: SQL[] = [
     eq(list.spaceId, spaceId),
     eq(list.isArchived, false),
@@ -146,6 +161,7 @@ export async function getSpaceActivity(
   if (search) {
     const pattern = `%${escapeLike(search)}%`;
     const seqMatch = search.match(/^#?(\d{1,9})$/);
+    const openSpaceIds = await accessibleSpaceIds();
     conditions.push(
       or(
         ilike(task.title, pattern),
@@ -155,8 +171,9 @@ export async function getSpaceActivity(
         ilike(list.name, pattern),
         // Variable parts of the description (status names, assignee names,
         // tags, file names, …) live in meta; the verb is the event type.
-        // (Link and dependency rows leave out the other task's names.)
-        sql`${searchableActivityMeta(activityLog.meta, activityLog.eventType)} ILIKE ${pattern}`,
+        // (Link and dependency rows leave out the other task's names; an epic
+        // change leaves out the titles of epics the viewer can't open.)
+        sql`${searchableActivityMeta(activityLog.meta, activityLog.eventType, openSpaceIds)} ILIKE ${pattern}`,
         sql`replace(${activityLog.eventType}, '_', ' ') ILIKE ${pattern}`,
         ...(seqMatch ? [eq(task.seqNumber, Number(seqMatch[1]))] : [])
       ) as SQL
@@ -186,6 +203,8 @@ export async function getSpaceActivity(
       actorName: user.name,
       actorEmail: user.email,
       actorImage: user.image,
+      // The author column: `system:github` has no user row to join.
+      actorUserId: activityLog.userId,
       actorAgentId: activityLog.agentId,
       actorAgentName: agent.name,
       actorAgentImage: agent.image,
@@ -208,8 +227,7 @@ export async function getSpaceActivity(
   // closed to the viewer.
   const page = await redactHiddenActivityTargets(
     hasMore ? rows.slice(0, PAGE_SIZE) : rows,
-    () => getAccessibleSpaceIds(session.user.id, workspaceId),
-    spaceId
+    accessibleSpaceIds
   );
 
   // Resolve the target status's category for this page's `status_changed`
@@ -235,7 +253,7 @@ export async function getSpaceActivity(
     toStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
 
-  const entries = page.map((row) => {
+  const pageEntries = page.map((row) => {
     const { actorAgentParentId, actorAgentParentName, ...r } = row;
     const a = normalizeAgentFields({
       agentId: r.actorAgentId,
@@ -262,6 +280,9 @@ export async function getSpaceActivity(
           : null,
     };
   });
+
+  // Epic titles in the feed are only for viewers who can open that epic.
+  const entries = await redactEpicActivity(pageEntries, accessibleSpaceIds);
 
   const last = entries.at(-1);
   return {

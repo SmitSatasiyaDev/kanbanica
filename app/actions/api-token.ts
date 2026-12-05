@@ -12,6 +12,7 @@ import {
 import { audit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { isMcpEnabled } from "@/lib/integration-settings";
+import { TOKEN_SCOPES } from "@/lib/token-scopes";
 
 // Personal API tokens (MCP). All three actions work on the signed-in user's own
 // tokens only. The plain token is returned by `createMyApiToken` once and is
@@ -19,7 +20,7 @@ import { isMcpEnabled } from "@/lib/integration-settings";
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(100),
-  scope: z.enum(["read", "write"]),
+  scope: z.enum(TOKEN_SCOPES),
   workspaceId: z.string().min(1).max(100).nullable(),
   expiresInDays: z
     .union([z.literal(30), z.literal(90), z.literal(365)])

@@ -1,0 +1,1113 @@
+# Review package: 00ebf83..04ee94e
+
+## Commits
+04ee94e feat(tasks): archive and mark-duplicate services
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-3-report.md   |  65 ++++
+ app/actions/task.ts                                |  58 +---
+ lib/services/duplicate-service.ts                  | 140 +++++++++
+ lib/services/mark-duplicate.test.ts                | 342 +++++++++++++++++++++
+ lib/services/task-archive.test.ts                  | 284 +++++++++++++++++
+ lib/services/task-service.ts                       |  79 ++++-
+ 6 files changed, 917 insertions(+), 51 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md
+new file mode 100644
+index 0000000..8795cfd
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-3-report.md
+@@ -0,0 +1,65 @@
++# Task 3 report: archive and mark-duplicate services
++
++Branch `wt-14-task3`, based on 00ebf83 (Task 1 on feat/pm-integrations). No push.
++
++## Result
++
++- Full run (remote Docker, node:26): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 208 files passed (1 skipped), 3826 tests passed (1 skipped). After a final import-format edit, `pnpm vitest run lib/services app/actions` re-run: 63 files, 1516 tests passed.
++- New tests failed first (`archiveTask is not a function`, module `duplicate-service` missing), then passed: `lib/services/task-archive.test.ts` (8), `lib/services/mark-duplicate.test.ts` (15).
++- `task-scope.test.ts` is unchanged and passes.
++- No schema change, no migration.
++
++## Exports
++
++`lib/services/task-service.ts` (new section `// ─── Archive ───`, at the end of the file)
++```ts
++export function archiveTask(actor: Actor, taskId: string): Promise<{ ok: true; changed: boolean } | TaskServiceError>;
++export function unarchiveTask(actor: Actor, taskId: string): Promise<{ ok: true; changed: boolean } | TaskServiceError>;
++export const NO_LIST_ERROR = "This task is not in a list, so it has no statuses.";   // was private; now exported for duplicate-service
++```
++
++`lib/services/duplicate-service.ts` (new; PF-18: not in task-link-service, so no import cycle)
++```ts
++export const CANCELLED_STATUS_MISSING_ERROR = "This list has no Cancelled status. Give a closed status the role cancelled first.";
++export function markDuplicate(actor: Actor, input: { taskId: string; duplicateOfTaskId: string; comment?: unknown /* Tiptap doc */ }):
++  Promise<{ ok: true; changed: boolean; linked: boolean; status: { id: string; name: string; type: string }; commentId: string | null } | TaskServiceError>;
++```
++It imports `linkTasks` (task-link-service), `setTaskStatus` + `NO_LIST_ERROR` (task-service), `createComment` (comment-service), `statusIdByRole` (status-landing). `task-link-service.ts` is not edited, so Task 8 can still append to it.
++
++`app/actions/task.ts`: `archiveTask` / `unarchiveTask` keep their signatures and the `{ ok: true } | { error }` result; they call the services through `webActor(session)`. Import hunks: `archiveTask as archiveTaskCore` and `unarchiveTask as unarchiveTaskCore` added to the existing task-service import. No other import changed (everything else is still used by other actions).
++
++## Behavior
++
++Archive (Ruling 3)
++- Read-only actor, then `resolveTaskContext(taskId, actor)` ("Task not found" for missing or trashed), then `actorRequireEditAccess`.
++- The update adds `.returning({ id })` and a guard: archive `is_archived = false`, unarchive `is_archived = true`, plus `notDeleted()`. Archive still clears the four pin fields.
++- `task_archived` / `task_unarchived` are logged through `withActorSource(actor, {})` only when a row changed. For web the meta stays `{}`, as before. The refresh uses `taskRevalidatePaths(ctx)` with `{ taskId }`, again only when changed.
++- Web effect: a double click no longer writes two activity rows (the deliberate fix in Ruling 3). The undo toast code is untouched; the wrapper still returns `{ ok: true }` on a repeat.
++
++`markDuplicate` (Ruling 2, PF-18, PF-37)
++- Order: read-only, `resolveTaskContext`, Edit, `NO_LIST_ERROR` for a listless task, `statusIdByRole(db, listId, "cancelled")` (null returns `CANCELLED_STATUS_MISSING_ERROR`, nothing written), `linkTasks(duplicate_of)` (every 0.12.0 error passes through; its per-task advisory lock and rules are untouched), `setTaskStatus(..., { sameListOnly: true })`, optional `createComment`, then one `marked_duplicate` row `{ duplicateOfTaskId, target_title, target_number }` through `withActorSource`.
++- `changed = link.changed || status.changed`. The comment and the activity row happen only when `changed`, so a repeat posts nothing and logs nothing.
++- Extra: one final `refreshWorkspace` (list path, `{ taskId }`) after the activity row, because the link and status refreshes fire before that row exists. Only when changed.
++- The target's title and `seqNumber` come from one select on `task` with `notDeleted()`. If the row were gone, the log omits both fields.
++- PF-37 notes, also in the code comment:
++  - (a) Default four-status lists have no `cancelled` role, so the tool answers `CANCELLED_STATUS_MISSING_ERROR` until an admin adds one. Task 9's tool description failure note and Task 13's user guide must say so. The error text is the brief's exact string.
++  - (b) The comment is best effort: if `createComment` fails after the status moved, the call still returns ok with `commentId: null`, and a retry changes nothing, so it never posts the comment.
++  - (c) A move to a CLOSED status still sends `task_completed` ("X completed ...") to watchers for a cancelled duplicate. Accepted, not changed.
++- If the status step errors after the link was written, the error is returned and the link stays. A retry finishes the call.
++
++## Tests
++
++- `task-archive.test.ts`: Edit needed, pin fields cleared, rendered where clause (`id`, `deleted_at is null`, `is_archived = $2` with false / true), repeat changes nothing, agent write logs `{ source, agentId }`, read-only refused, trashed task, refresh paths (list, and listless project + workspace) with taskId only when changed, unarchive mirror.
++- `mark-duplicate.test.ts`: no cancelled status refuses before any write, call order (lookup, link, status, comment, log), repeat, half-done retry, link error passthrough (`DUPLICATE_CHAIN_ERROR`, `DUPLICATE_ALREADY_ERROR`), status error after link, one log row with meta, agent id in the log, no comment when none given, best-effort comment failure, listless task, read-only, missing task, Edit needed.
++- The mark-duplicate test mocks `linkTasks`, `setTaskStatus`, `createComment` and `statusIdByRole` at the module boundary. The 0.12.0 link rules stay covered by `task-link-service.test.ts`.
++
++## Concerns
++
++- Biome: the new files show `useImportType` (inline `type` imports, the repo's style, same as `task-link-service.ts`) and `useImportsFirst` in the two tests (imports after `vi.mock`, same as `task-service-write.test.ts`). No diagnostics fall in my hunks of `task-service.ts` or `app/actions/task.ts`.
++- `lib/services/task-service.ts` end of file and `app/actions/task.ts` import block are hot files (PF-41). My hunks are the Archive section at the end of `task-service.ts` and two import lines, so expect a trivial conflict if another task also appends at the end.
++- `.claude/memory/reference-project-map.md` does not exist in this worktree (Read failed: "File does not exist"), so I did not read it.
++
++## Worth remembering (project map lines for the lead)
++
++- `lib/services/duplicate-service.ts`: `markDuplicate` composes `linkTasks` (task-link-service), `setTaskStatus` (task-service) and `createComment`; it lives in its own file so those three services do not import each other in a cycle.
++- `lib/services/task-service.ts` `archiveTask` / `unarchiveTask`: shared by the web actions and MCP; log and refresh only when a row changed.
+diff --git a/app/actions/task.ts b/app/actions/task.ts
+index 561a0f0..df8b139 100644
+--- a/app/actions/task.ts
++++ b/app/actions/task.ts
+@@ -58,27 +58,29 @@ import { webActor } from "@/lib/services/actor";
+ import {
+   authorizeList,
+   isDenied,
+   taskIdsInSpace,
+ } from "@/lib/services/resource-context";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+ } from "@/lib/services/task-context";
+ import {
++  archiveTask as archiveTaskCore,
+   assigneeAndWatcherIds,
+   createSubtask as createSubtaskCore,
+   createTask as createTaskCore,
+   findRefClash,
+   isExternalRefConflict,
+   loadTaskDetail,
+   setTaskStatus,
++  unarchiveTask as unarchiveTaskCore,
+   updateTask as updateTaskCore,
+ } from "@/lib/services/task-service";
+ import { landingStatusId } from "@/lib/status-landing";
+ import { pickLandingStatus } from "@/lib/status-templates";
+ import type { TaskType } from "@/lib/task-types";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { softDeleteTasks } from "@/lib/trash";
+ import { requireTaskCapacity } from "@/lib/workspace-limits";
+ 
+ // The named agent a session ran under, for "via <agent>" in the activity feed.
+@@ -380,87 +382,43 @@ export async function archiveTask(
+   _listId: string | null,
+   taskId: string
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+   // The caller's workspace / space / list are ignored: the real location comes
+   // from the task row (open panels can hold stale ids after a move).
+-  const ctx = await resolveTaskContext(taskId);
+-  if (!ctx) {
+-    return { error: "Task not found" };
+-  }
+-  const { workspaceId, spaceId, listId } = ctx;
+-
+-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
+-  if (err) {
+-    return err;
+-  }
+-
+-  await db
+-    .update(task)
+-    .set({
+-      isArchived: true,
+-      archivedAt: new Date(),
+-      isPinnedToList: false,
+-      pinnedToListBy: null,
+-      pinnedToListAt: null,
+-      pinnedToListOrder: null,
+-      updatedAt: new Date(),
+-    })
+-    .where(and(eq(task.id, taskId), notDeleted()));
+-
+-  await writeActivityLog(taskId, session.user.id, "task_archived");
+-  if (listId) {
+-    revalidateList(workspaceId, spaceId, listId, taskId);
+-  } else {
+-    revalidateSpace(workspaceId, spaceId, taskId);
++  const res = await archiveTaskCore(webActor(session), taskId);
++  if ("error" in res) {
++    return { error: res.error };
+   }
+   return { ok: true };
+ }
+ 
+ export async function unarchiveTask(
+   _workspaceId: string,
+   _spaceId: string,
+   _listId: string | null,
+   taskId: string
+ ): Promise<{ ok: true } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+   // The caller's workspace / space / list are ignored: the real location comes
+   // from the task row (open panels can hold stale ids after a move).
+-  const ctx = await resolveTaskContext(taskId);
+-  if (!ctx) {
+-    return { error: "Task not found" };
+-  }
+-  const { workspaceId, spaceId, listId } = ctx;
+-
+-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
+-  if (err) {
+-    return err;
+-  }
+-
+-  await db
+-    .update(task)
+-    .set({ isArchived: false, archivedAt: null, updatedAt: new Date() })
+-    .where(and(eq(task.id, taskId), notDeleted()));
+-
+-  await writeActivityLog(taskId, session.user.id, "task_unarchived");
+-  if (listId) {
+-    revalidateList(workspaceId, spaceId, listId, taskId);
+-  } else {
+-    revalidateSpace(workspaceId, spaceId, taskId);
++  const res = await unarchiveTaskCore(webActor(session), taskId);
++  if ("error" in res) {
++    return { error: res.error };
+   }
+   return { ok: true };
+ }
+ 
+ // ─── Duplicate task ───────────────────────────────────────────────────────────
+ 
+ export async function duplicateTask(
+   workspaceId: string,
+   _spaceId: string,
+   _listId: string | null,
+diff --git a/lib/services/duplicate-service.ts b/lib/services/duplicate-service.ts
+new file mode 100644
+index 0000000..b3114fd
+--- /dev/null
++++ b/lib/services/duplicate-service.ts
+@@ -0,0 +1,140 @@
++import { and, eq } from "drizzle-orm";
++import { task } from "@/db/schema";
++import { writeActivityLog } from "@/lib/activity-log";
++import { db } from "@/lib/db";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import {
++  type Actor,
++  READ_ONLY_ERROR,
++  withActorSource,
++} from "@/lib/services/actor";
++import { actorRequireEditAccess } from "@/lib/services/actor-access";
++import { createComment } from "@/lib/services/comment-service";
++import {
++  resolveTaskContext,
++  taskRevalidatePaths,
++} from "@/lib/services/task-context";
++import { linkTasks } from "@/lib/services/task-link-service";
++import {
++  NO_LIST_ERROR,
++  setTaskStatus,
++  type TaskServiceError,
++} from "@/lib/services/task-service";
++import { statusIdByRole } from "@/lib/status-landing";
++import { notDeleted } from "@/lib/task-visibility";
++
++// The default four-status lists have no `cancelled` role, so until an admin
++// gives a closed status that role this is the answer every time.
++export const CANCELLED_STATUS_MISSING_ERROR =
++  "This list has no Cancelled status. Give a closed status the role cancelled first.";
++
++// Marks a task as a duplicate of another: links it `duplicate_of`, moves it to
++// the list's first status with the role `cancelled` (a duplicate is not
++// finished work), and posts an optional comment.
++//
++// It composes three existing services and is not atomic. Each step is
++// idempotent, so a retry finishes a half-done call. The one exception is the
++// comment: it is posted only on a call that changed something, and it is best
++// effort. If it fails after the status moved, a retry changes nothing and never
++// posts it, and the call still succeeds with `commentId: null`.
++//
++// The link goes through `linkTasks`, so the 0.12.0 rules hold: one
++// duplicate-of per task, the original can't itself be a duplicate, and a task
++// that has duplicates can't become one. Those errors pass through unchanged.
++//
++// A move into a CLOSED status sends the watchers the usual `task_completed`
++// notification ("X completed ..."), a cancelled duplicate included.
++export async function markDuplicate(
++  actor: Actor,
++  input: { taskId: string; duplicateOfTaskId: string; comment?: unknown }
++): Promise<
++  | {
++      ok: true;
++      changed: boolean;
++      linked: boolean;
++      status: { id: string; name: string; type: string };
++      commentId: string | null;
++    }
++  | TaskServiceError
++> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const ctx = await resolveTaskContext(input.taskId, actor);
++  if (!ctx) {
++    return { error: "Task not found" };
++  }
++  const permErr = await actorRequireEditAccess(
++    actor,
++    ctx.workspaceId,
++    ctx.spaceId
++  );
++  if (permErr) {
++    return permErr;
++  }
++  if (!ctx.listId) {
++    return { error: NO_LIST_ERROR };
++  }
++
++  // Looked up before anything is written, so a refusal changes nothing.
++  const cancelledId = await statusIdByRole(db, ctx.listId, "cancelled");
++  if (!cancelledId) {
++    return { error: CANCELLED_STATUS_MISSING_ERROR };
++  }
++
++  const link = await linkTasks(actor, {
++    taskId: input.taskId,
++    targetTaskId: input.duplicateOfTaskId,
++    type: "duplicate_of",
++  });
++  if ("error" in link) {
++    return link;
++  }
++
++  const moved = await setTaskStatus(actor, input.taskId, cancelledId, {
++    sameListOnly: true,
++  });
++  if ("error" in moved) {
++    return moved;
++  }
++
++  const changed = link.changed || moved.changed;
++  let commentId: string | null = null;
++  if (changed) {
++    if (input.comment !== undefined && input.comment !== null) {
++      const posted = await createComment(actor, input.taskId, {
++        body: input.comment,
++      });
++      commentId = "error" in posted ? null : posted.commentId;
++    }
++
++    const [original] = await db
++      .select({ title: task.title, seqNumber: task.seqNumber })
++      .from(task)
++      .where(and(eq(task.id, input.duplicateOfTaskId), notDeleted()))
++      .limit(1);
++    await writeActivityLog(
++      input.taskId,
++      actor.userId,
++      "marked_duplicate",
++      withActorSource(actor, {
++        duplicateOfTaskId: input.duplicateOfTaskId,
++        ...(original
++          ? { target_title: original.title, target_number: original.seqNumber }
++          : {}),
++      })
++    );
++    // The link and the status refreshed before this row existed.
++    void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
++      taskId: ctx.taskId,
++    });
++  }
++
++  return {
++    ok: true,
++    changed,
++    linked: link.changed,
++    status: moved.status,
++    commentId,
++  };
++}
+diff --git a/lib/services/mark-duplicate.test.ts b/lib/services/mark-duplicate.test.ts
+new file mode 100644
+index 0000000..a15aac7
+--- /dev/null
++++ b/lib/services/mark-duplicate.test.ts
+@@ -0,0 +1,342 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import type { Actor } from "@/lib/services/actor";
++import type { TaskContext } from "@/lib/services/task-context";
++import {
++  DUPLICATE_ALREADY_ERROR,
++  DUPLICATE_CHAIN_ERROR,
++} from "@/lib/task-links";
++
++const h = vi.hoisted(() => ({
++  // What ran, in order.
++  order: [] as string[],
++  perms: {} as Record<string, "view" | "edit" | "full_access">,
++  ctxs: {} as Record<string, unknown>,
++  // The next selects' rows (the duplicated-of task's title and number).
++  selectQueue: [] as unknown[][],
++  cancelledId: null as string | null,
++  linkTasks: vi.fn(),
++  setTaskStatus: vi.fn(),
++  createComment: vi.fn(),
++  statusIdByRole: vi.fn(),
++  writeActivityLog: vi.fn(),
++  refreshWorkspace: vi.fn(),
++}));
++
++vi.mock("@/lib/activity-log", () => ({
++  writeActivityLog: (...args: unknown[]) => {
++    h.order.push("log");
++    return h.writeActivityLog(...args);
++  },
++}));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: h.refreshWorkspace,
++}));
++vi.mock("@/lib/status-landing", () => ({
++  statusIdByRole: (...args: unknown[]) => {
++    h.order.push("cancelled-lookup");
++    return h.statusIdByRole(...args);
++  },
++}));
++vi.mock("@/lib/services/task-link-service", () => ({
++  linkTasks: (...args: unknown[]) => {
++    h.order.push("link");
++    return h.linkTasks(...args);
++  },
++}));
++vi.mock("@/lib/services/task-service", () => ({
++  NO_LIST_ERROR: "This task is not in a list, so it has no statuses.",
++  setTaskStatus: (...args: unknown[]) => {
++    h.order.push("status");
++    return h.setTaskStatus(...args);
++  },
++}));
++vi.mock("@/lib/services/comment-service", () => ({
++  createComment: (...args: unknown[]) => {
++    h.order.push("comment");
++    return h.createComment(...args);
++  },
++}));
++
++vi.mock("@/lib/permissions", () => {
++  const order = { view: 0, edit: 1, full_access: 2 } as const;
++  return {
++    hasPermissionLevel: (p: keyof typeof order, min: keyof typeof order) =>
++      order[p] >= order[min],
++    requireEditAccess: vi.fn(async (_u: string, _w: string, space: string) => {
++      const level = h.perms[space];
++      return level && order[level] >= order.edit
++        ? null
++        : { error: "Forbidden" };
++    }),
++    canAccessSpace: vi.fn(async () => true),
++    getAccessibleSpaceIds: vi.fn(async () => []),
++    getWorkspaceMembership: vi.fn(async () => ({
++      role: "MEMBER",
++      status: "ACTIVE",
++    })),
++  };
++});
++
++vi.mock("@/lib/services/task-context", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-context")>();
++  return {
++    ...actual,
++    resolveTaskContext: vi.fn(async (id: string) => h.ctxs[id] ?? null),
++  };
++});
++
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(() => {
++      const rows = h.selectQueue.shift() ?? [];
++      const chain: Record<string, unknown> = {};
++      for (const m of ["from", "where", "limit"]) {
++        chain[m] = () => chain;
++      }
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        Promise.resolve(rows).then(resolve);
++      return chain;
++    }),
++  },
++}));
++
++import {
++  CANCELLED_STATUS_MISSING_ERROR,
++  markDuplicate,
++} from "@/lib/services/duplicate-service";
++
++const actor = (over: Partial<Actor> = {}): Actor => ({
++  userId: "u1",
++  name: "U",
++  email: "u@x.io",
++  source: "mcp",
++  tokenId: "tok",
++  scope: "write",
++  workspaceId: null,
++  ...over,
++});
++
++const agentActor = () =>
++  actor({
++    agent: {
++      id: "ag1",
++      name: "Bot",
++      image: null,
++      workspaceId: "ws-1",
++      grants: { "sp-1": "edit" },
++    },
++  });
++
++const ctx = (over: Partial<TaskContext> = {}): TaskContext => ({
++  taskId: "t1",
++  workspaceId: "ws-1",
++  spaceId: "sp-1",
++  listId: "l1",
++  statusId: "s1",
++  title: "Task A",
++  externalRef: null,
++  ...over,
++});
++
++const CANCELLED = { id: "cancel-1", name: "Cancelled", type: "CLOSED" };
++const COMMENT = { type: "doc", content: [] };
++const INPUT = { taskId: "t1", duplicateOfTaskId: "t2" };
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.order.length = 0;
++  h.selectQueue.length = 0;
++  h.perms = { "sp-1": "edit" };
++  h.ctxs = { t1: ctx() };
++  h.statusIdByRole.mockResolvedValue("cancel-1");
++  h.linkTasks.mockResolvedValue({ ok: true, changed: true });
++  h.setTaskStatus.mockResolvedValue({
++    ok: true,
++    status: CANCELLED,
++    changed: true,
++  });
++  h.createComment.mockResolvedValue({ ok: true, commentId: "c1" });
++  h.selectQueue.push([{ title: "Original", seqNumber: 12 }]);
++});
++
++describe("markDuplicate", () => {
++  it("no cancelled-role status refuses before linking", async () => {
++    h.statusIdByRole.mockResolvedValue(null);
++    const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++    expect(res).toEqual({ error: CANCELLED_STATUS_MISSING_ERROR });
++    expect(CANCELLED_STATUS_MISSING_ERROR).toBe(
++      "This list has no Cancelled status. Give a closed status the role cancelled first."
++    );
++    expect(h.statusIdByRole).toHaveBeenCalledWith(
++      expect.anything(),
++      "l1",
++      "cancelled"
++    );
++    // No write of any kind was recorded.
++    expect(h.linkTasks).not.toHaveBeenCalled();
++    expect(h.setTaskStatus).not.toHaveBeenCalled();
++    expect(h.createComment).not.toHaveBeenCalled();
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("links duplicate_of, then moves to the first cancelled status", async () => {
++    const a = actor();
++    const res = await markDuplicate(a, { ...INPUT, comment: COMMENT });
++    expect(res).toEqual({
++      ok: true,
++      changed: true,
++      linked: true,
++      status: CANCELLED,
++      commentId: "c1",
++    });
++    expect(h.linkTasks).toHaveBeenCalledWith(a, {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "duplicate_of",
++    });
++    expect(h.setTaskStatus).toHaveBeenCalledWith(a, "t1", "cancel-1", {
++      sameListOnly: true,
++    });
++    expect(h.createComment).toHaveBeenCalledWith(a, "t1", { body: COMMENT });
++    expect(h.order).toEqual([
++      "cancelled-lookup",
++      "link",
++      "status",
++      "comment",
++      "log",
++    ]);
++  });
++
++  it("a repeat changes nothing and posts no second comment", async () => {
++    h.linkTasks.mockResolvedValue({ ok: true, changed: false });
++    h.setTaskStatus.mockResolvedValue({
++      ok: true,
++      status: CANCELLED,
++      changed: false,
++    });
++    const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++    expect(res).toEqual({
++      ok: true,
++      changed: false,
++      linked: false,
++      status: CANCELLED,
++      commentId: null,
++    });
++    expect(h.createComment).not.toHaveBeenCalled();
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("finishes a half-done call: the link exists, only the status moves", async () => {
++    h.linkTasks.mockResolvedValue({ ok: true, changed: false });
++    const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++    expect(res).toMatchObject({
++      ok: true,
++      changed: true,
++      linked: false,
++      commentId: "c1",
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
++  });
++
++  it.each([
++    ["chain", DUPLICATE_CHAIN_ERROR],
++    ["other target", DUPLICATE_ALREADY_ERROR],
++  ])("link errors pass through: %s", async (_name, error) => {
++    h.linkTasks.mockResolvedValue({ error });
++    const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++    expect(res).toEqual({ error });
++    expect(h.setTaskStatus).not.toHaveBeenCalled();
++    expect(h.createComment).not.toHaveBeenCalled();
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("a status error after the link is returned and posts nothing", async () => {
++    h.setTaskStatus.mockResolvedValue({ error: "Status not found" });
++    const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++    expect(res).toEqual({ error: "Status not found" });
++    expect(h.createComment).not.toHaveBeenCalled();
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("logs marked_duplicate once", async () => {
++    await markDuplicate(actor(), INPUT);
++    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "marked_duplicate",
++      {
++        source: "mcp",
++        duplicateOfTaskId: "t2",
++        target_title: "Original",
++        target_number: 12,
++      }
++    );
++    expect(h.refreshWorkspace).toHaveBeenCalledWith(
++      "ws-1",
++      ["/ws-1/sp-1/list/l1"],
++      { taskId: "t1" }
++    );
++  });
++
++  it("an agent write carries its id into the log", async () => {
++    await markDuplicate(agentActor(), INPUT);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "marked_duplicate",
++      expect.objectContaining({ source: "mcp", agentId: "ag1" })
++    );
++  });
++
++  it("posts no comment when none is given", async () => {
++    const res = await markDuplicate(actor(), INPUT);
++    expect(h.createComment).not.toHaveBeenCalled();
++    expect(res).toMatchObject({ ok: true, changed: true, commentId: null });
++  });
++
++  it("a failed comment is best effort: the call still succeeds and logs", async () => {
++    h.createComment.mockResolvedValue({ error: "Task not found" });
++    const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
++    expect(res).toMatchObject({ ok: true, changed: true, commentId: null });
++    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
++  });
++
++  it("a listless task gets the no-list error", async () => {
++    h.ctxs = { t1: ctx({ listId: null }) };
++    const res = await markDuplicate(actor(), INPUT);
++    expect(res).toEqual({
++      error: "This task is not in a list, so it has no statuses.",
++    });
++    expect(h.statusIdByRole).not.toHaveBeenCalled();
++    expect(h.linkTasks).not.toHaveBeenCalled();
++  });
++
++  it("a read-only token is refused", async () => {
++    const res = await markDuplicate(actor({ scope: "read" }), INPUT);
++    expect(res).toEqual({ error: "This token is read-only." });
++    expect(h.statusIdByRole).not.toHaveBeenCalled();
++    expect(h.linkTasks).not.toHaveBeenCalled();
++  });
++
++  it("a missing task is Task not found", async () => {
++    h.ctxs = {};
++    expect(await markDuplicate(actor(), INPUT)).toEqual({
++      error: "Task not found",
++    });
++    expect(h.linkTasks).not.toHaveBeenCalled();
++  });
++
++  it("needs Edit on the task", async () => {
++    h.perms = { "sp-1": "view" };
++    expect(await markDuplicate(actor(), INPUT)).toEqual({
++      error: "Forbidden",
++    });
++    expect(h.statusIdByRole).not.toHaveBeenCalled();
++    expect(h.linkTasks).not.toHaveBeenCalled();
++  });
++});
+diff --git a/lib/services/task-archive.test.ts b/lib/services/task-archive.test.ts
+new file mode 100644
+index 0000000..26e9d15
+--- /dev/null
++++ b/lib/services/task-archive.test.ts
+@@ -0,0 +1,284 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { task } from "@/db/schema";
++import type { Actor } from "@/lib/services/actor";
++import type { TaskContext } from "@/lib/services/task-context";
++
++const h = vi.hoisted(() => ({
++  updates: [] as { table: unknown; set: Record<string, unknown> }[],
++  updateWheres: [] as unknown[],
++  // Rows the next update returns; empty means no row matched the guard.
++  updateQueue: [] as unknown[][],
++  perms: {} as Record<string, "view" | "edit" | "full_access">,
++  ctxs: {} as Record<string, unknown>,
++  writeActivityLog: vi.fn(),
++  refreshWorkspace: vi.fn(),
++}));
++
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: h.writeActivityLog }));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: h.refreshWorkspace,
++}));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/storage", () => ({
++  storage: { url: vi.fn(), delete: vi.fn() },
++}));
++vi.mock("@/lib/workspace-limits", () => ({ requireTaskCapacity: vi.fn() }));
++vi.mock("@/lib/space-recipients", () => ({ spaceRecipientUserIds: vi.fn() }));
++
++vi.mock("@/lib/permissions", () => {
++  const order = { view: 0, edit: 1, full_access: 2 } as const;
++  return {
++    hasPermissionLevel: (p: keyof typeof order, min: keyof typeof order) =>
++      order[p] >= order[min],
++    requireEditAccess: vi.fn(async (_u: string, _w: string, space: string) => {
++      const level = h.perms[space];
++      return level && order[level] >= order.edit
++        ? null
++        : { error: "Forbidden" };
++    }),
++    canAccessSpace: vi.fn(async () => true),
++    getAccessibleSpaceIds: vi.fn(async () => []),
++    getSpacePermission: vi.fn(),
++    requireViewAccess: vi.fn(),
++    getWorkspaceMembership: vi.fn(async () => ({
++      role: "MEMBER",
++      status: "ACTIVE",
++    })),
++  };
++});
++
++vi.mock("@/lib/services/task-context", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-context")>();
++  return {
++    ...actual,
++    resolveTaskContext: vi.fn(async (id: string) => h.ctxs[id] ?? null),
++  };
++});
++
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(),
++    update: vi.fn((table: unknown) => {
++      const chain: Record<string, unknown> = {};
++      chain.set = (set: Record<string, unknown>) => {
++        h.updates.push({ table, set });
++        return chain;
++      };
++      chain.where = (w: unknown) => {
++        h.updateWheres.push(w);
++        return chain;
++      };
++      chain.returning = () => Promise.resolve(h.updateQueue.shift() ?? []);
++      return chain;
++    }),
++  },
++}));
++
++import { archiveTask, unarchiveTask } from "@/lib/services/task-service";
++
++const dialect = new PgDialect();
++const render = (q: unknown) =>
++  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
++
++const actor = (over: Partial<Actor> = {}): Actor => ({
++  userId: "u1",
++  name: "U",
++  email: "u@x.io",
++  source: "mcp",
++  tokenId: "tok",
++  scope: "write",
++  workspaceId: null,
++  ...over,
++});
++
++const webUser = (): Actor => actor({ source: "web", tokenId: undefined });
++
++const agentActor = () =>
++  actor({
++    agent: {
++      id: "ag1",
++      name: "Bot",
++      image: null,
++      workspaceId: "ws-1",
++      grants: { "sp-1": "edit" },
++    },
++  });
++
++const ctx = (over: Partial<TaskContext> = {}): TaskContext => ({
++  taskId: "t1",
++  workspaceId: "ws-1",
++  spaceId: "sp-1",
++  listId: "l1",
++  statusId: "s1",
++  title: "Task A",
++  externalRef: null,
++  ...over,
++});
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.updates.length = 0;
++  h.updateWheres.length = 0;
++  h.updateQueue.length = 0;
++  h.perms = { "sp-1": "edit" };
++  h.ctxs = { t1: ctx() };
++});
++
++describe("archiveTask", () => {
++  it("archive needs Edit and clears the pin fields", async () => {
++    h.perms = { "sp-1": "view" };
++    expect(await archiveTask(actor(), "t1")).toEqual({ error: "Forbidden" });
++    expect(h.updates).toHaveLength(0);
++
++    h.perms = { "sp-1": "edit" };
++    h.updateQueue.push([{ id: "t1" }]);
++    expect(await archiveTask(webUser(), "t1")).toEqual({
++      ok: true,
++      changed: true,
++    });
++    expect(h.updates).toHaveLength(1);
++    expect(h.updates[0].table).toBe(task);
++    expect(h.updates[0].set).toMatchObject({
++      isArchived: true,
++      isPinnedToList: false,
++      pinnedToListBy: null,
++      pinnedToListAt: null,
++      pinnedToListOrder: null,
++    });
++    expect(h.updates[0].set.archivedAt).toBeInstanceOf(Date);
++    expect(h.updates[0].set.updatedAt).toBeInstanceOf(Date);
++    // The guard: this task, not in the Trash, not already archived.
++    const where = render(h.updateWheres[0]);
++    expect(where.sql).toContain('"task"."id" = $1');
++    expect(where.sql).toContain('"task"."deleted_at" is null');
++    expect(where.sql).toContain('"task"."is_archived" = $2');
++    expect(where.params).toEqual(["t1", false]);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "task_archived",
++      {}
++    );
++  });
++
++  it("archiving an archived task changes nothing and logs nothing", async () => {
++    h.updateQueue.push([]);
++    expect(await archiveTask(actor(), "t1")).toEqual({
++      ok: true,
++      changed: false,
++    });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("an agent write logs with withActorSource", async () => {
++    h.updateQueue.push([{ id: "t1" }]);
++    await archiveTask(agentActor(), "t1");
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "task_archived",
++      { source: "mcp", agentId: "ag1" }
++    );
++  });
++
++  it("a read-only token is refused", async () => {
++    const res = await archiveTask(actor({ scope: "read" }), "t1");
++    expect(res).toEqual({
++      error: expect.stringContaining("read-only"),
++    });
++    expect(h.updates).toHaveLength(0);
++  });
++
++  it("a trashed task is Task not found", async () => {
++    h.ctxs = {};
++    expect(await archiveTask(actor(), "t1")).toEqual({
++      error: "Task not found",
++    });
++    expect(h.updates).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("refreshes the list path with the taskId only when changed", async () => {
++    h.updateQueue.push([{ id: "t1" }]);
++    await archiveTask(actor(), "t1");
++    expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
++    expect(h.refreshWorkspace).toHaveBeenCalledWith(
++      "ws-1",
++      ["/ws-1/sp-1/list/l1"],
++      { taskId: "t1" }
++    );
++
++    h.refreshWorkspace.mockClear();
++    h.updateQueue.push([]);
++    await archiveTask(actor(), "t1");
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("a listless task refreshes the project and workspace paths", async () => {
++    h.ctxs = { t1: ctx({ listId: null }) };
++    h.updateQueue.push([{ id: "t1" }]);
++    await archiveTask(webUser(), "t1");
++    expect(h.refreshWorkspace).toHaveBeenCalledWith(
++      "ws-1",
++      ["/ws-1/sp-1", "/ws-1"],
++      { taskId: "t1" }
++    );
++  });
++});
++
++describe("unarchiveTask", () => {
++  it("unarchive mirrors archive", async () => {
++    h.perms = { "sp-1": "view" };
++    expect(await unarchiveTask(actor(), "t1")).toEqual({ error: "Forbidden" });
++    expect(await unarchiveTask(actor({ scope: "read" }), "t1")).toEqual({
++      error: expect.stringContaining("read-only"),
++    });
++    h.perms = { "sp-1": "edit" };
++
++    h.updateQueue.push([{ id: "t1" }]);
++    expect(await unarchiveTask(agentActor(), "t1")).toEqual({
++      ok: true,
++      changed: true,
++    });
++    expect(h.updates).toHaveLength(1);
++    expect(h.updates[0].set).toMatchObject({
++      isArchived: false,
++      archivedAt: null,
++    });
++    // The guard flips: only an archived task changes.
++    const where = render(h.updateWheres[0]);
++    expect(where.sql).toContain('"task"."deleted_at" is null');
++    expect(where.params).toEqual(["t1", true]);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "task_unarchived",
++      { source: "mcp", agentId: "ag1" }
++    );
++    expect(h.refreshWorkspace).toHaveBeenCalledWith(
++      "ws-1",
++      ["/ws-1/sp-1/list/l1"],
++      { taskId: "t1" }
++    );
++
++    h.writeActivityLog.mockClear();
++    h.refreshWorkspace.mockClear();
++    h.updateQueue.push([]);
++    expect(await unarchiveTask(actor(), "t1")).toEqual({
++      ok: true,
++      changed: false,
++    });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++
++    h.ctxs = {};
++    expect(await unarchiveTask(actor(), "t1")).toEqual({
++      error: "Task not found",
++    });
++  });
++});
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index 99cc09d..d748cf1 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -113,21 +113,22 @@ import {
+   EPIC_SUBTASK_ERROR,
+   INVALID_TYPE_ERROR,
+   isTaskType,
+   type TaskType,
+ } from "@/lib/task-types";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { requireTaskCapacity } from "@/lib/workspace-limits";
+ 
+ export type TaskServiceError = { error: string };
+ 
+-const NO_LIST_ERROR = "This task is not in a list, so it has no statuses.";
++export const NO_LIST_ERROR =
++  "This task is not in a list, so it has no statuses.";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ export interface MyTask {
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   id: string;
+   list: { id: string; name: string };
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+   seqNumber: number;
+@@ -2847,10 +2848,86 @@ export async function getTaskCard(
+           : null,
+       list:
+         row.listId && row.listName
+           ? { id: row.listId, name: row.listName }
+           : null,
+       project: { id: ctx.spaceId, name: row.spaceName },
+       workspace: { id: ctx.workspaceId, name: row.workspaceName },
+     },
+   };
+ }
++
++// ─── Archive ──────────────────────────────────────────────────────────────────
++
++// Archives or unarchives one task. Needs Edit on the task's project. The update
++// only matches a live task that is not already in the target state, so a second
++// call (or a double click) changes nothing, writes no activity row and sends no
++// refresh. No notifications. Archiving also clears the task's pin to its list.
++async function setTaskArchived(
++  actor: Actor,
++  taskId: string,
++  archive: boolean
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  // The real location comes from the task row, never from the caller.
++  const ctx = await resolveTaskContext(taskId, actor);
++  if (!ctx) {
++    return { error: "Task not found" };
++  }
++  const permErr = await actorRequireEditAccess(
++    actor,
++    ctx.workspaceId,
++    ctx.spaceId
++  );
++  if (permErr) {
++    return permErr;
++  }
++
++  const now = new Date();
++  const updated = await db
++    .update(task)
++    .set(
++      archive
++        ? {
++            isArchived: true,
++            archivedAt: now,
++            isPinnedToList: false,
++            pinnedToListBy: null,
++            pinnedToListAt: null,
++            pinnedToListOrder: null,
++            updatedAt: now,
++          }
++        : { isArchived: false, archivedAt: null, updatedAt: now }
++    )
++    .where(
++      and(eq(task.id, taskId), notDeleted(), eq(task.isArchived, !archive))
++    )
++    .returning({ id: task.id });
++  if (updated.length === 0) {
++    return { ok: true, changed: false };
++  }
++
++  await writeActivityLog(
++    taskId,
++    actor.userId,
++    archive ? "task_archived" : "task_unarchived",
++    withActorSource(actor, {})
++  );
++  revalidateTask(ctx);
++  return { ok: true, changed: true };
++}
++
++export function archiveTask(
++  actor: Actor,
++  taskId: string
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  return setTaskArchived(actor, taskId, true);
++}
++
++export function unarchiveTask(
++  actor: Actor,
++  taskId: string
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  return setTaskArchived(actor, taskId, false);
++}

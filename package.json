@@ -1,6 +1,6 @@
 {
   "name": "kanbanica",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "A modern, open-source project management tool for teams — workspaces, projects, boards, sprints, and tasks with real-time collaboration.",
   "type": "module",
   "private": true,

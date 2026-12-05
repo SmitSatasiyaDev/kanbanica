@@ -1,4 +1,4 @@
-import { lt, sql } from "drizzle-orm";
+import { and, eq, lt, sql } from "drizzle-orm";
 import { rateLimitCounter } from "@/db/schema";
 import { db } from "@/lib/db";
 
@@ -98,6 +98,33 @@ export async function rateLimitDb(
 ): Promise<RateLimitDecision> {
   const [decision] = await consumeRateLimits([{ key, limit, windowMs, cost }]);
   return decision;
+}
+
+// Reads the current window's count for `key` without adding to it. `ok` is
+// false once the window has already counted `limit`, so a bucket that is only
+// charged for some requests (the webhook per-IP bucket counts failures) can be
+// checked at the top and charged later. Throws when the database fails.
+export async function peekRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number,
+  now: number = Date.now()
+): Promise<RateLimitDecision> {
+  const [row] = await db
+    .select({ count: rateLimitCounter.count })
+    .from(rateLimitCounter)
+    .where(
+      and(
+        eq(rateLimitCounter.key, key),
+        eq(
+          rateLimitCounter.windowStart,
+          new Date(windowStartFor(now, windowMs))
+        )
+      )
+    )
+    .limit(1);
+  const ok = (row?.count ?? 0) < limit;
+  return { key, ok, retryAfter: ok ? 0 : retryAfterSeconds(now, windowMs) };
 }
 
 // Deletes counters from windows that ended more than an hour ago. Returns how

@@ -8,10 +8,28 @@ const h = vi.hoisted(() => ({
   fail: false,
   deleteWhere: undefined as unknown,
   deleted: [] as unknown[],
+  peeked: [] as { count: number }[],
+  peekWhere: undefined as unknown,
+  peekWrites: 0,
 }));
 
 vi.mock("@/lib/db", () => ({
   db: {
+    select: vi.fn(() => ({
+      from: () => ({
+        where: (w: unknown) => {
+          h.peekWhere = w;
+          return {
+            limit: async () => {
+              if (h.fail) {
+                throw new Error("db down");
+              }
+              return h.peeked;
+            },
+          };
+        },
+      }),
+    })),
     insert: vi.fn(() => ({
       values: (v: unknown) => {
         h.inserted.push(v);
@@ -42,6 +60,7 @@ vi.mock("@/lib/db", () => ({
 import {
   consumeRateLimits,
   deleteOldRateLimitRows,
+  peekRateLimit,
   RATE_LIMIT_RETENTION_MS,
   rateLimitDb,
   retryAfterSeconds,
@@ -56,6 +75,7 @@ beforeEach(() => {
   h.returned = [];
   h.fail = false;
   h.deleted = [];
+  h.peeked = [];
 });
 
 describe("window math", () => {
@@ -156,6 +176,41 @@ describe("consumeRateLimits", () => {
   it("throws when the database fails, so callers choose open or closed", async () => {
     h.fail = true;
     await expect(rateLimitDb("k", 1, 1000)).rejects.toThrow("db down");
+  });
+});
+
+describe("peekRateLimit", () => {
+  const now = 10 * 60_000 + 5000;
+
+  it("reads the window's count without adding to it", async () => {
+    h.peeked = [{ count: 3 }];
+    const decision = await peekRateLimit("k", 5, 60_000, now);
+    expect(decision).toEqual({ key: "k", ok: true, retryAfter: 0 });
+    expect(h.inserted).toHaveLength(0);
+    const where = dialect.sqlToQuery(h.peekWhere as never);
+    expect(where.sql).toContain('"key" =');
+    expect(where.sql).toContain('"window_start" =');
+    expect(where.params).toContain("k");
+    expect(where.params).toContain(new Date(10 * 60_000).toISOString());
+  });
+
+  it("an empty window is allowed", async () => {
+    h.peeked = [];
+    expect((await peekRateLimit("k", 5, 60_000, now)).ok).toBe(true);
+  });
+
+  it("a window already at the limit is blocked, with the seconds left", async () => {
+    h.peeked = [{ count: 5 }];
+    expect(await peekRateLimit("k", 5, 60_000, now)).toEqual({
+      key: "k",
+      ok: false,
+      retryAfter: 55,
+    });
+  });
+
+  it("throws when the database fails, so the caller chooses open or closed", async () => {
+    h.fail = true;
+    await expect(peekRateLimit("k", 5, 60_000, now)).rejects.toThrow("db down");
   });
 });
 

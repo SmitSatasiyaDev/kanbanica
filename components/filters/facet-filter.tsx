@@ -132,7 +132,7 @@ export function FacetOptionList({
             return (
               <button
                 aria-pressed={active}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-base-200"
+                className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-base-200 sm:min-h-0"
                 key={o.value}
                 onClick={() => handleToggle(o.value)}
                 type="button"

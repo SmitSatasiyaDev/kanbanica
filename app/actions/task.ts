@@ -38,7 +38,9 @@ import {
   authorDisplay,
   DELETED_USER_LABEL,
   normalizeAgentFields,
+  systemActorName,
 } from "@/lib/author";
+import { webCreateResult } from "@/lib/card-templates";
 import { db } from "@/lib/db";
 import { EXTERNAL_REF_TAKEN_ERROR } from "@/lib/external-ref";
 import {
@@ -48,7 +50,6 @@ import {
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
   checkSpaceAccess,
-  getAccessibleSpaceIds,
   getSpacePermission,
   getWorkspaceMembership,
   hasPermissionLevel,
@@ -57,6 +58,9 @@ import {
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+import type { CustomFieldInput } from "@/lib/services/custom-field-service";
+import { loadTaskEpic, redactEpicActivity } from "@/lib/services/epic-service";
 import {
   authorizeList,
   isDenied,
@@ -67,13 +71,16 @@ import {
   resolveTaskContext,
 } from "@/lib/services/task-context";
 import {
+  archiveTask as archiveTaskCore,
   assigneeAndWatcherIds,
   createSubtask as createSubtaskCore,
   createTask as createTaskCore,
   findRefClash,
   isExternalRefConflict,
+  loadCardKeyPrefix,
   loadTaskDetail,
   setTaskStatus,
+  unarchiveTask as unarchiveTaskCore,
   updateTask as updateTaskCore,
 } from "@/lib/services/task-service";
 import { landingStatusId } from "@/lib/status-landing";
@@ -153,6 +160,8 @@ export async function createTask(
     tagIds?: string[];
     type?: TaskType;
     externalRef?: string | null;
+    epicId?: string | null;
+    customFields?: CustomFieldInput[];
   }
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -161,13 +170,16 @@ export async function createTask(
   }
 
   // The rules (access, title, dates, task limit, notifications) live in the
-  // shared service, which the MCP endpoint uses too.
-  return createTaskCore(webActor(session), {
-    ...data,
-    workspaceId,
-    spaceId,
-    listId,
-  });
+  // shared service, which the MCP endpoint uses too. A card template refusal
+  // comes back as the sentence the person should read.
+  return webCreateResult(
+    await createTaskCore(webActor(session), {
+      ...data,
+      workspaceId,
+      spaceId,
+      listId,
+    })
+  );
 }
 
 // ─── Get task detail ─────────────────────────────────────────────────────────
@@ -188,8 +200,21 @@ export async function getTaskDetail(
   if ("error" in detail) {
     return { error: detail.error };
   }
-  const { ok: _ok, ...rest } = detail;
-  return { ...rest, currentUserId: session.user.id };
+  // `task` is the full row, so it carries `epic_id`: the raw id of an epic the
+  // viewer may not be able to open. The viewer's epic is `epic` (loadTaskEpic
+  // checked it); the raw column never goes to the browser.
+  const { ok: _ok, task: fullRow, ...rest } = detail;
+  const { epicId: _rawEpicId, ...taskForBrowser } = fullRow;
+  // The workspace's card key prefix (KAN in KAN-123) for the key chip, read
+  // after the service's own selects so none of them moves. Null when the
+  // workspace has none. It is not a secret: every member sees keys.
+  const cardKeyPrefix = await loadCardKeyPrefix(fullRow.workspaceId);
+  return {
+    ...rest,
+    task: taskForBrowser,
+    currentUserId: session.user.id,
+    cardKeyPrefix,
+  };
 }
 
 // ─── Get workspace members (for assignee picker) ──────────────────────────────
@@ -246,6 +271,7 @@ export async function updateTask(
     timeEstimate?: number | null;
     type?: TaskType;
     externalRef?: string | null;
+    epicId?: string | null;
   }
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -389,35 +415,9 @@ export async function archiveTask(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the task row (open panels can hold stale ids after a move).
-  const ctx = await resolveTaskContext(taskId);
-  if (!ctx) {
-    return { error: "Task not found" };
-  }
-  const { workspaceId, spaceId, listId } = ctx;
-
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
-  }
-
-  await db
-    .update(task)
-    .set({
-      isArchived: true,
-      archivedAt: new Date(),
-      isPinnedToList: false,
-      pinnedToListBy: null,
-      pinnedToListAt: null,
-      pinnedToListOrder: null,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(task.id, taskId), notDeleted()));
-
-  await writeActivityLog(taskId, session.user.id, "task_archived");
-  if (listId) {
-    revalidateList(workspaceId, spaceId, listId, taskId);
-  } else {
-    revalidateSpace(workspaceId, spaceId, taskId);
+  const res = await archiveTaskCore(webActor(session), taskId);
+  if ("error" in res) {
+    return { error: res.error };
   }
   return { ok: true };
 }
@@ -435,27 +435,9 @@ export async function unarchiveTask(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the task row (open panels can hold stale ids after a move).
-  const ctx = await resolveTaskContext(taskId);
-  if (!ctx) {
-    return { error: "Task not found" };
-  }
-  const { workspaceId, spaceId, listId } = ctx;
-
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
-  }
-
-  await db
-    .update(task)
-    .set({ isArchived: false, archivedAt: null, updatedAt: new Date() })
-    .where(and(eq(task.id, taskId), notDeleted()));
-
-  await writeActivityLog(taskId, session.user.id, "task_unarchived");
-  if (listId) {
-    revalidateList(workspaceId, spaceId, listId, taskId);
-  } else {
-    revalidateSpace(workspaceId, spaceId, taskId);
+  const res = await unarchiveTaskCore(webActor(session), taskId);
+  if ("error" in res) {
+    return { error: res.error };
   }
   return { ok: true };
 }
@@ -503,6 +485,16 @@ export async function duplicateTask(
 
   // The copy lives in the same list as the original.
   const targetListId = original.listId;
+
+  // The copy joins the original's epic only when the copier can open it and
+  // it is not archived (the original stays a member either way).
+  const copyEpicId =
+    original.epicId &&
+    (await loadTaskEpic(webActor(session), original.epicId, {
+      joinableOnly: true,
+    }))
+      ? original.epicId
+      : null;
 
   // Subtasks (one level deep — nesting beyond that is disallowed) come along as
   // fresh tasks. Archived subtasks are left behind (the copy starts clean).
@@ -578,6 +570,7 @@ export async function duplicateTask(
           // The copy keeps the card type but not the ref: a ref names one task.
           type: t.type,
           externalRef: null,
+          epicId: isParent ? copyEpicId : null,
           priority: t.priority,
           reporterId: isParent ? session.user.id : t.reporterId,
           // The new parent was made by the web user; copied subtasks keep
@@ -1025,13 +1018,26 @@ export async function getTaskActivity(
     .orderBy(desc(activityLog.createdAt))
     .limit(50);
 
+  // Both redactions need the viewer's projects; look them up at most once. The
+  // lookup leaves out archived projects, so the task's own project is added:
+  // its links and epics count as open to its reader.
+  let accessible: Promise<string[]> | undefined;
+  const accessibleSpaceIds = () => {
+    accessible ??= actorAccessibleSpaceIds(
+      webActor(session),
+      workspaceId
+    ).then((ids) => (ids.includes(spaceId) ? ids : [...ids, spaceId]));
+    return accessible;
+  };
+
   // Rows written before 0.12.0 name a linked task even when its project is
   // closed to the viewer.
-  const visibleLogs = await redactHiddenActivityTargets(
+  const linkRedacted = await redactHiddenActivityTargets(
     logs,
-    () => getAccessibleSpaceIds(session.user.id, workspaceId),
-    spaceId
+    accessibleSpaceIds
   );
+  // Epic titles in the log are only for viewers who can open that epic.
+  const visibleLogs = await redactEpicActivity(linkRedacted, accessibleSpaceIds);
 
   return {
     logs: visibleLogs.map(
@@ -1039,7 +1045,8 @@ export async function getTaskActivity(
         const a = normalizeAgentFields(l);
         return {
           ...l,
-          name: l.name ?? DELETED_USER_LABEL,
+          // GitHub's rows have no user to join: name them, never "Deleted User".
+          name: systemActorName(l.userId) ?? l.name ?? DELETED_USER_LABEL,
           email: l.email ?? null,
           image: l.image ?? null,
           ...a,
@@ -1068,6 +1075,13 @@ export async function createSubtask(
     type?: TaskType;
     externalRef?: string | null;
     tagIds?: string[];
+    customFields?: CustomFieldInput[];
+    // The create form's own fields: an enforced card template can require
+    // them, and a title-only subtask could never meet it.
+    description?: unknown;
+    priority?: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+    dueDateEnd?: string | null;
+    assigneeIds?: string[];
   } = {}
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -1076,16 +1090,23 @@ export async function createSubtask(
   }
 
   // The parent's own list decides the project; the caller's space is ignored.
-  return createSubtaskCore(webActor(session), {
-    parentTaskId,
-    workspaceId,
-    title,
-    // Named one by one: a client can't smuggle other fields into the service.
-    statusId: extra.statusId,
-    type: extra.type,
-    externalRef: extra.externalRef,
-    tagIds: extra.tagIds,
-  });
+  return webCreateResult(
+    await createSubtaskCore(webActor(session), {
+      parentTaskId,
+      workspaceId,
+      title,
+      // Named one by one: a client can't smuggle other fields into the service.
+      statusId: extra.statusId,
+      type: extra.type,
+      externalRef: extra.externalRef,
+      tagIds: extra.tagIds,
+      customFields: extra.customFields,
+      description: extra.description,
+      priority: extra.priority,
+      dueDateEnd: extra.dueDateEnd,
+      assigneeIds: extra.assigneeIds,
+    })
+  );
 }
 
 // ─── Get subtasks ─────────────────────────────────────────────────────────────
