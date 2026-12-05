@@ -1,6 +1,6 @@
 # Task model: card types, refs, links and status roles
 
-Status: built for release 0.12.0. The services, the MCP tools, the status screens and the type and ref views are in place. The Links section, the link indicators and the Links filter are described from the plan and are marked in the text.
+Status: built for release 0.12.0. The services, the MCP tools, the status screens and the card views (type, ref, links, filters) are in place.
 
 This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15. The agent side is in `docs/agents.md`.
 
@@ -194,7 +194,7 @@ Fixed messages for the MCP tools are listed in `docs/mcp.md` §14.5.
 
 A target the actor can't see reads "Target task not found". That check comes before the workspace check, so a task in a private project can't be probed. Unlinking a link whose other end the actor can no longer see still removes it, for `relates_to`, `duplicate_of` and `blocked_by`. The activity row then leaves out the target's title and number.
 
-Readers show linked tasks only from projects the viewer can open. The rest are counted in `hiddenCount`, which the interface shows as "+N in projects you can't open". This covers the new `links` data (blockers included). The existing web `blockedBy` and `blocks` data and the List badge counts are unchanged. A link to a task in the Trash is left out and not counted. A task's own project always counts as open, even when it is archived. Card summaries (`loadLinkSummaries`) apply the same rule, and a duplicate whose original is hidden still shows "Duplicate", without a number.
+Readers show linked tasks only from projects the viewer can open. The rest are counted in `hiddenCount`, which the Links section shows as "+N in projects you can't open". This covers the new `links` data (blockers included). The existing web `blockedBy` and `blocks` data and the List badge counts are unchanged. A link to a task in the Trash is left out and not counted. A task's own project always counts as open, even when it is archived. Card summaries (`loadLinkSummaries`) apply the same rule, and a duplicate whose original is hidden still shows "Duplicate", without a number.
 
 ## Where they show
 
@@ -202,17 +202,20 @@ On the web:
 
 - Status roles in the list's status settings, and the Statuses field of the Create project and Create list dialogs (see above).
 - Task detail, panel and full page: a "Type" select after Priority, and a "Ref" field under the title. The Type select is disabled for people without Edit, and "Epic" is disabled for a subtask. The Ref field shows the value in monospace with "Copy ref". Editors also get "Edit ref" and "Clear ref", and "Add ref" when the task has none. Enter saves, Escape cancels, and a ref with a line break shows the error text inline. A person with View only sees "Copy ref" and no other control, and sees nothing when the task has no ref. The type badge and its label sit in the header of the inbox panel and in the footer of the task page.
-- List rows and Board cards: a type badge (none for `task`) and a ref chip (monospace, the first 16 characters and an ellipsis, the full value in a tooltip). Where the name cell is narrower than 28rem, the chip is cut to a narrower width (`max-w-24`) and truncated, and the tooltip still shows the whole ref. The Epic badge uses the warning color.
-- List and Board filters: a "Type" facet (in the desktop popover and the mobile filters sheet), with chips, saved in the view preferences. The search box also matches the ref. The List view can group by "Type", with one group per type in the order Task, Feature, Bug, Chore, Spike, Epic, and empty groups hidden. Dragging a card between type groups changes its type.
+- List rows and Board cards: a type badge (none for `task`) and a ref chip (monospace, the first 16 characters and an ellipsis, the full value in a tooltip). Where a List row's name cell is narrower than 28rem, the chip is cut to a narrower width (`max-w-24`) and truncated, and the tooltip still shows the whole ref. In that narrow case, a row that also has link indicators hides the chip so the title stays readable. The panel and the task page always show the full ref. The Epic badge uses the warning color.
+- List rows and Board cards also show link indicators after the dependency badge: a pull request count, a linked-task count and a "Duplicate" badge. The pull request count reflects the best state among the task's pull requests, in the order Open, Draft, Merged, Closed, and its tooltip names the state ("1 pull request, open", or "2 pull requests, best is merged"). The linked-task count (tooltip "Linked to N tasks") counts related and duplicate links in both directions that the viewer can see. The "Duplicate" badge has the tooltip "Duplicate of #N", or "Duplicate of a task in a project you can't open" when the original is hidden. In a List row narrower than 28rem the badge becomes an icon. Nothing shows for a task with no links.
+- List and Board filters: a "Type" facet and a "Links" facet, in the desktop filters, the combined popover and the mobile filters sheet, with chips, counted in the mobile filter total and saved in the view preferences. The "Links" options are "Has pull request", "Has linked tasks" and "Duplicate". A task matches when it meets any picked option, and a task with no link summary never matches. The search box also matches the ref. The List view can group by "Type", with one group per type in the order Task, Feature, Bug, Chore, Spike, Epic, and empty groups hidden. Dragging a card between type groups changes its type.
 - The create-task dialog has a Type select (default Task).
-- Not covered in 0.12.0: type badges in Sprint rows, My Tasks, Calendar, the search palette and the Agents page. Their data carries `type`, so each needs only a badge later.
+- Task detail, panel and full page: a "Links" section under Dependencies (on the task page it is an accordion item with a count, open when the task has links). Its groups are "Related", "Duplicate of", "Duplicates" and "Pull requests and links", and a group shows only when it has rows. Each task row shows the number, the title (a link to the task), a status pill and the project name. Each external row shows a kind icon, the label or title as a link that opens in a new tab, and the pull request state.
+  - With Edit, a pull request row has a state select (Open, Draft, Merged, Closed). Without Edit, the state is a read-only pill. With Edit, every row has a "Remove link" button that removes at once and shows the undo toast "Link removed". Removing a row under "Duplicates" removes the link from the duplicate's side, so it needs Edit on the duplicate's project, and the error toast shows when the viewer lacks it.
+  - "Add link" opens a popover with a kind select ("Relates to" or "Duplicate of") and a task search (`#42` or part of a title, the same search as the dependency picker). "Duplicate of" is disabled when the task already has an original.
+  - "Add URL" opens a popover with the URL, an optional title, and a kind select ("Detect", "Pull request", "Branch", "Commit", "Link"). "Detect" is the default and reads the kind from the address. A state select appears when the kind is, or is detected as, a pull request.
+  - With nothing to list, an editor sees "No links yet." and the two buttons. A viewer without Edit sees no buttons, and no section at all when there is nothing to show.
+  - Linked tasks the viewer can't open show as "+N in projects you can't open", counting the hidden related and duplicate links.
+- Not covered in 0.12.0: type badges and link indicators in Sprint rows, My Tasks, Calendar, the search palette and the Agents page. Their data carries `type`, so each needs only a badge later.
 
-<!-- CHECK AFTER TASK 8 MERGE: the rest of this list comes from the plan of Task 8. Verify the labels and behavior against the merged code. -->
-Still to ship with the Links views (labels from the plan):
-
-- Task detail: a "Links" section with the groups "Related", "Duplicate of", "Duplicates" and "Pull requests and links". The buttons are "Add link" and "Add URL". The kinds are "Relates to" and "Duplicate of" for tasks, and "Pull request", "Branch", "Commit" and "Link" for URLs. Pull request states read "Open", "Draft", "Merged" and "Closed". An empty section reads "No links yet." Removing a link shows the undo toast "Link removed". Linked tasks the viewer can't open are counted as "+N in projects you can't open". People without Edit see no add or remove buttons, and the section is hidden when there is nothing to show.
-- List rows and Board cards: link indicators, a pull request count colored by its best state, a linked-task count, and a "Duplicate" badge.
-- List and Board filters: a "Links" facet ("Has pull request", "Has linked tasks", "Duplicate").
+<!-- CHECK AFTER FINAL WAVE: the count behind "+N in projects you can't open" is being aligned to hidden related and duplicate links. Today `hiddenCount` from `loadTaskLinks` also counts hidden blockers, so the number can include tasks that sit in Dependencies. Check this paragraph, the "Who can link, and who sees links" section and the `hiddenCount` text in `docs/mcp.md` §15.1 once it lands. -->
+The Links section does not list blockers: "Blocks" and "Blocked by" stay in the existing Dependencies section.
 
 Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `search_tasks`, `list_tasks`, `get_task` and the create and update results. `get_task` adds `externalRef`, `links` and `externalLinks`, and each status carries its `role`. See `docs/mcp.md` §15.
 
@@ -291,7 +294,7 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 | Status roles and templates (services) | `lib/services/status-service.test.ts`, `lib/services/project-create-service.test.ts`, `app/actions/list-duplicate-limit.test.ts` |
 | Status roles and templates (web) | `lib/status-choice.test.ts`, `lib/status-role-options.test.ts` |
 | Landing, done and reopen picks in the UI | `lib/status-ui-picks.test.ts` |
-| Type filter and ref search in List and Board | `lib/filters/task-filter.test.ts` |
+| Type and Links filters and ref search in List and Board | `lib/filters/task-filter.test.ts` |
 | Task create, update, ref rules, subtask status, `complete_task` | `lib/services/task-service-write.test.ts`, `lib/services/task-service.test.ts`, `lib/services/task-context.test.ts` |
 | Ref rules on moves | `app/actions/task-move-ref.test.ts` |
 | Trash restore | `lib/trash.test.ts`, `app/actions/trash.test.ts` |
