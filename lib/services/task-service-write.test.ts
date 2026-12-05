@@ -955,6 +955,56 @@ describe("closing a task ends the closing agent's work", () => {
     );
   });
 
+  it("a session closing an already-closed task (changed: false) clears its claim", async () => {
+    // The task already sits in this CLOSED status, so no status_changed row,
+    // no watcher query: only the claim is cleared.
+    h.selectQueue.push([{ id: "s1", name: "Done", type: "CLOSED" }]);
+    vi.mocked(db.update)
+      .mockReturnValueOnce(returning([{ id: "t1" }]))
+      .mockReturnValueOnce(returning([{ id: "row1", workspaceId: "ws-1" }]));
+
+    const res = await setTaskStatus(sessionActor(), "t1", "s1", {
+      sameListOnly: true,
+    });
+
+    expect(res).toMatchObject({ ok: true, changed: false });
+    expect(updatedTables()).toEqual([task, taskAgentAssignee]);
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "agent_work_stopped",
+      { source: "mcp", agentId: "se-1", reason: "completed" }
+    );
+  });
+
+  it("a failing close hook is logged and the task still refreshes", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update)
+      .mockReturnValueOnce(returning([{ id: "t1" }]))
+      .mockImplementationOnce((() => {
+        throw new Error("db down");
+      }) as never);
+
+    const res = await setTaskStatus(sessionActor(), "t1", "s2", {
+      sameListOnly: true,
+    });
+
+    // The status is committed, so the call succeeds and clients are told.
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(log).toHaveBeenCalledWith(
+      "[agent-work] close hook failed",
+      expect.any(Error)
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalled();
+    log.mockRestore();
+  });
+
   it("a session moving a task to an open status keeps its work", async () => {
     h.selectQueue.push(
       [{ id: "s2", name: "Review", type: "ACTIVE" }],

@@ -250,12 +250,15 @@ export const dbState = {
   selectLog: [] as SelectCall[],
   // True while a db.transaction() callback runs.
   inTx: false,
+  // One entry per db.execute() call (raw SQL such as an advisory lock), in order.
+  executed: [] as unknown[],
   // Empties the queue, writes and select log and mockReset()s the db fns
   // (history and once-overrides go; the default chains stay).
   reset() {
     dbState.selectQueue = [];
     dbState.writes = [];
     dbState.selectLog = [];
+    dbState.executed = [];
     dbState.inTx = false;
     for (const fn of Object.values(db)) {
       fn.mockReset();
@@ -336,6 +339,10 @@ const db = {
   insert: vi.fn(writeChain("insert")),
   update: vi.fn(writeChain("update")),
   delete: vi.fn(writeChain("delete")),
+  execute: vi.fn(async (query: unknown) => {
+    dbState.executed.push(query);
+    return [];
+  }),
   transaction: vi.fn(async (cb: (tx: unknown) => unknown) => {
     dbState.inTx = true;
     try {

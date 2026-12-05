@@ -1190,8 +1190,14 @@ export async function setTaskStatus(
 
   // Closing the task ends the closing agent's own claim on it, whether this
   // call moved the status or found it already closed. Web actors write nothing.
+  // The status is already committed, so a failure here is logged and must not
+  // skip the refresh below or turn a done change into an error.
   if (newStatus.type === "CLOSED") {
-    await endWorkOnClose(actor, taskId);
+    try {
+      await endWorkOnClose(actor, taskId);
+    } catch (error) {
+      console.error("[agent-work] close hook failed", error);
+    }
   }
 
   revalidateTask(ctx);

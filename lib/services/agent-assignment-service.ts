@@ -27,14 +27,15 @@ import {
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import {
+  cleanText,
   isSessionIdle,
   isWorkLive,
   MAX_WORKING_PER_AGENT,
+  SESSION_UNAVAILABLE_ERROR,
   WORK_LIVE_MS,
   WORK_NOTE_MAX_LENGTH,
   WORK_TOUCH_THROTTLE_MS,
 } from "@/lib/agent-limits";
-import { SESSION_UNAVAILABLE_ERROR } from "@/lib/agent-sessions";
 import { DELETED_AGENT_LABEL } from "@/lib/author";
 import { db } from "@/lib/db";
 import { hasPermissionLevel } from "@/lib/permissions";
@@ -283,7 +284,7 @@ export const WORK_NOTE_TOO_LONG_ERROR = `Keep the note under ${WORK_NOTE_MAX_LEN
  * `lastSeenAt` (and the note, when one is given) refreshed: no log. A claim that
  * is new, stopped or went quiet for WORK_LIVE_MS starts again and is logged.
  * Needs Edit on the task's project. At most MAX_WORKING_PER_AGENT live claims
- * per identity.
+ * on open tasks per identity, enforced under an advisory lock.
  */
 export async function startWork(
   actor: Actor,
@@ -298,7 +299,8 @@ export async function startWork(
   if (!agentId) {
     return { error: SESSION_UNAVAILABLE_ERROR };
   }
-  const trimmed = note?.trim() ?? "";
+  // The note is shown to other people, so it is cleaned like a session name.
+  const trimmed = cleanText(note ?? "");
   if (trimmed.length > WORK_NOTE_MAX_LENGTH) {
     return { error: WORK_NOTE_TOO_LONG_ERROR };
   }
@@ -316,87 +318,117 @@ export async function startWork(
     return { error: "Forbidden" };
   }
 
-  const [existing] = await db
-    .select({
-      workingSince: taskAgentAssignee.workingSince,
-      lastSeenAt: taskAgentAssignee.lastSeenAt,
-    })
-    .from(taskAgentAssignee)
-    .where(
-      and(
-        eq(taskAgentAssignee.taskId, taskId),
-        eq(taskAgentAssignee.agentId, agentId)
-      )
-    )
-    .limit(1);
-  if (existing && isWorkLive(existing.lastSeenAt, existing.workingSince, now)) {
-    await db
-      .update(taskAgentAssignee)
-      .set({
-        lastSeenAt: now,
-        ...(trimmed ? { note: trimmed } : {}),
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(taskAgentAssignee.taskId, taskId),
-          eq(taskAgentAssignee.agentId, agentId)
-        )
-      );
-    refreshAssignment(ctx);
-    return { ok: true, resumed: true };
-  }
+  // One identity's starts run one after another: the lock makes the claim read,
+  // the limit count and the write a single step, so parallel calls cannot slip
+  // past MAX_WORKING_PER_AGENT. It is released when the transaction ends.
+  const outcome = await db.transaction(
+    async (tx): Promise<{ resumed: boolean } | { limitReached: true }> => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${agentId}))`);
 
-  // Claims that count against the limit: this identity's live ones.
-  const [counted] = await db
-    .select({ n: count() })
-    .from(taskAgentAssignee)
-    .where(
-      and(
-        eq(taskAgentAssignee.agentId, agentId),
-        isNotNull(taskAgentAssignee.workingSince),
-        gte(
-          taskAgentAssignee.lastSeenAt,
-          new Date(now.getTime() - WORK_LIVE_MS)
+      const [existing] = await tx
+        .select({
+          workingSince: taskAgentAssignee.workingSince,
+          lastSeenAt: taskAgentAssignee.lastSeenAt,
+        })
+        .from(taskAgentAssignee)
+        .where(
+          and(
+            eq(taskAgentAssignee.taskId, taskId),
+            eq(taskAgentAssignee.agentId, agentId)
+          )
         )
-      )
-    );
-  if ((counted?.n ?? 0) >= MAX_WORKING_PER_AGENT) {
+        .limit(1);
+      if (
+        existing &&
+        isWorkLive(existing.lastSeenAt, existing.workingSince, now)
+      ) {
+        // Guarded on `working_since`: a stop_work that got in since the read
+        // matches nothing, and this becomes a fresh start below.
+        const resumed = await tx
+          .update(taskAgentAssignee)
+          .set({
+            lastSeenAt: now,
+            ...(trimmed ? { note: trimmed } : {}),
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(taskAgentAssignee.taskId, taskId),
+              eq(taskAgentAssignee.agentId, agentId),
+              isNotNull(taskAgentAssignee.workingSince)
+            )
+          )
+          .returning({ id: taskAgentAssignee.id });
+        if (resumed.length > 0) {
+          return { resumed: true };
+        }
+      }
+
+      // Claims that count against the limit: this identity's live ones on tasks
+      // that are still open. A task a person closed or trashed keeps its
+      // `working_since`, but it is not work in progress.
+      const [counted] = await tx
+        .select({ n: count() })
+        .from(taskAgentAssignee)
+        .innerJoin(task, eq(task.id, taskAgentAssignee.taskId))
+        .innerJoin(listStatus, eq(listStatus.id, task.statusId))
+        .where(
+          and(
+            eq(taskAgentAssignee.agentId, agentId),
+            isNotNull(taskAgentAssignee.workingSince),
+            gte(
+              taskAgentAssignee.lastSeenAt,
+              new Date(now.getTime() - WORK_LIVE_MS)
+            ),
+            notDeleted(),
+            ne(listStatus.type, "CLOSED")
+          )
+        );
+      if ((counted?.n ?? 0) >= MAX_WORKING_PER_AGENT) {
+        return { limitReached: true };
+      }
+
+      const workingNote = trimmed || null;
+      await tx
+        .insert(taskAgentAssignee)
+        .values({
+          id: randomUUID(),
+          taskId,
+          agentId,
+          workspaceId: ctx.workspaceId,
+          assignedByUserId: actor.userId,
+          workingSince: now,
+          lastSeenAt: now,
+          note: workingNote,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [taskAgentAssignee.taskId, taskAgentAssignee.agentId],
+          set: {
+            workingSince: now,
+            lastSeenAt: now,
+            note: workingNote,
+            updatedAt: now,
+          },
+        });
+      return { resumed: false };
+    }
+  );
+
+  if ("limitReached" in outcome) {
     return { error: WORK_LIMIT_ERROR };
   }
-
-  const workingNote = trimmed || null;
-  await db
-    .insert(taskAgentAssignee)
-    .values({
-      id: randomUUID(),
+  if (!outcome.resumed) {
+    await writeActivityLog(
       taskId,
-      agentId,
-      workspaceId: ctx.workspaceId,
-      assignedByUserId: actor.userId,
-      workingSince: now,
-      lastSeenAt: now,
-      note: workingNote,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [taskAgentAssignee.taskId, taskAgentAssignee.agentId],
-      set: {
-        workingSince: now,
-        lastSeenAt: now,
-        note: workingNote,
-        updatedAt: now,
-      },
-    });
-  await writeActivityLog(
-    taskId,
-    actor.userId,
-    "agent_work_started",
-    withActorSource(actor, { note: workingNote })
-  );
+      actor.userId,
+      "agent_work_started",
+      withActorSource(actor, { note: trimmed || null })
+    );
+  }
   refreshAssignment(ctx);
-  return { ok: true, resumed: false };
+  return { ok: true, resumed: outcome.resumed };
 }
 
 /**
@@ -454,11 +486,13 @@ export async function stopWork(
 }
 
 /**
- * Keeps a claim alive: any successful call that names the task moves
+ * Keeps a live claim alive: any successful call that names the task moves
  * `lastSeenAt` forward, at most once per WORK_TOUCH_THROTTLE_MS (the throttle
- * is in the WHERE, so a skipped touch costs one cheap update). Fire-and-forget:
- * a failure is logged and never reaches the caller. Does nothing for web actors
- * and for tokens without an agent identity.
+ * is in the WHERE, so a skipped touch costs one cheap update). A claim that
+ * already lapsed (not seen for WORK_LIVE_MS) is left alone: it comes back only
+ * through `startWork`, which counts it against the limit, logs and refreshes.
+ * Fire-and-forget: a failure is logged and never reaches the caller. Does
+ * nothing for web actors and for tokens without an agent identity.
  */
 export function touchWork(
   actor: Actor,
@@ -482,6 +516,10 @@ export function touchWork(
             lt(
               taskAgentAssignee.lastSeenAt,
               new Date(now.getTime() - WORK_TOUCH_THROTTLE_MS)
+            ),
+            gte(
+              taskAgentAssignee.lastSeenAt,
+              new Date(now.getTime() - WORK_LIVE_MS)
             )
           )
         );
