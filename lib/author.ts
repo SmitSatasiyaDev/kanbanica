@@ -43,6 +43,9 @@ export type AuthorDisplay = {
   image: string | null;
   // Owner's name for agent authors ("for <owner>"); null for humans.
   onBehalfOf: string | null;
+  // The named agent a session ran under ("via <agent>"). Null for humans and
+  // for agents without a parent.
+  via: string | null;
 };
 
 export function authorDisplay(
@@ -50,6 +53,9 @@ export function authorDisplay(
     userName: string | null;
     userEmail?: string | null;
     userImage: string | null;
+    // A session's named agent. A parent id whose row is gone reads "Deleted agent".
+    agentParentId?: string | null;
+    agentParentName?: string | null;
   }
 ): AuthorDisplay {
   if (!f.agentId) {
@@ -58,6 +64,7 @@ export function authorDisplay(
       name: f.userName ?? f.userEmail ?? DELETED_USER_LABEL,
       image: f.userImage,
       onBehalfOf: null,
+      via: null,
     };
   }
   return {
@@ -65,6 +72,7 @@ export function authorDisplay(
     name: f.agentName ?? DELETED_AGENT_LABEL,
     image: f.agentName ? f.agentImage : null,
     onBehalfOf: f.userName ?? DELETED_USER_LABEL,
+    via: f.agentParentId ? (f.agentParentName ?? DELETED_AGENT_LABEL) : null,
   };
 }
 

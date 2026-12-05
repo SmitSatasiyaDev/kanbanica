@@ -189,6 +189,7 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
       lastUsedAt: apiToken.lastUsedAt,
       expiresAt: apiToken.expiresAt,
       revokedAt: apiToken.revokedAt,
+      tokenName: apiToken.name,
       name: user.name,
       email: user.email,
       banned: user.banned,
@@ -262,6 +263,7 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
     email: row.email,
     source: "mcp",
     tokenId: row.id,
+    tokenName: row.tokenName,
     // An agent's scope and workspace are read live from its own row.
     scope:
       (actorAgent ? row.agentScope : row.scope) === "write" ? "write" : "read",

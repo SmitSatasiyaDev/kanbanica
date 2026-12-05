@@ -316,6 +316,13 @@
       "when": 1796473830021,
       "tag": "0044_agents_as_authors",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796477446249,
+      "tag": "0045_agents_view_and_sessions",
+      "breakpoints": true
     }
   ]
 }

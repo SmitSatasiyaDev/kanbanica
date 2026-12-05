@@ -34,6 +34,10 @@ import type { SpaceLevel } from "@/lib/permissions";
 // function here loads the agent by id AND workspace, so an id from another
 // workspace answers NOT_FOUND. The plain token leaves this module once, at
 // creation or re-issue, and is never stored: only its SHA-256 hash is.
+//
+// The `agent` table also holds disposable sessions (kind = 'session'). Every
+// query here names `kind = 'agent'`, so sessions never count toward the cap,
+// never collide with names and never appear in Settings.
 
 export const MAX_AGENTS_PER_WORKSPACE = 25;
 export const AGENT_NAME_MAX_LENGTH = 60;
@@ -83,6 +87,14 @@ type AgentRow = typeof agent.$inferSelect;
 const toScope = (value: string): TokenScope =>
   value === "write" ? "write" : "read";
 
+// A named agent always has a workspace; only sessions can be without one.
+function namedAgentWorkspaceId(row: AgentRow): string {
+  if (!row.workspaceId) {
+    throw new AgentError("NOT_FOUND");
+  }
+  return row.workspaceId;
+}
+
 async function loadAgent(
   workspaceId: string,
   agentId: string
@@ -90,7 +102,13 @@ async function loadAgent(
   const [row] = await db
     .select()
     .from(agent)
-    .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)))
+    .where(
+      and(
+        eq(agent.id, agentId),
+        eq(agent.workspaceId, workspaceId),
+        eq(agent.kind, "agent")
+      )
+    )
     .limit(1);
   if (!row) {
     throw new AgentError("NOT_FOUND");
@@ -143,6 +161,7 @@ async function assertNameFree(
 ) {
   const conditions = [
     eq(agent.workspaceId, workspaceId),
+    eq(agent.kind, "agent"),
     eq(sql`lower(${agent.name})`, name.toLowerCase()),
   ];
   if (excludeAgentId) {
@@ -220,7 +239,7 @@ function newTokenRow(
     id: randomUUID(),
     userId: ownerUserId,
     agentId: a.id,
-    workspaceId: a.workspaceId,
+    workspaceId: namedAgentWorkspaceId(a),
     name: a.name,
     scope: a.scope,
     tokenHash: hashToken(token),
@@ -249,7 +268,7 @@ export async function listAgents(workspaceId: string): Promise<AgentSummary[]> {
     })
     .from(agent)
     .leftJoin(user, eq(agent.ownerUserId, user.id))
-    .where(eq(agent.workspaceId, workspaceId))
+    .where(and(eq(agent.workspaceId, workspaceId), eq(agent.kind, "agent")))
     .orderBy(asc(sql`lower(${agent.name})`));
   if (agents.length === 0) {
     return [];
@@ -328,6 +347,14 @@ export async function createAgent(i: {
     name,
     image: null,
     scope: i.scope,
+    kind: "agent",
+    parentAgentId: null,
+    tokenId: null,
+    connectionId: null,
+    label: null,
+    lastSeenAt: null,
+    endedAt: null,
+    firstWriteAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -350,7 +377,9 @@ export async function createAgent(i: {
       const [existing] = await tx
         .select({ n: count() })
         .from(agent)
-        .where(eq(agent.workspaceId, i.workspaceId));
+        .where(
+          and(eq(agent.workspaceId, i.workspaceId), eq(agent.kind, "agent"))
+        );
       if ((existing?.n ?? 0) >= MAX_AGENTS_PER_WORKSPACE) {
         throw new AgentError("LIMIT_REACHED");
       }
@@ -406,7 +435,11 @@ export async function updateAgent(i: {
           updatedAt: now,
         })
         .where(
-          and(eq(agent.id, i.agentId), eq(agent.workspaceId, i.workspaceId))
+          and(
+            eq(agent.id, i.agentId),
+            eq(agent.workspaceId, i.workspaceId),
+            eq(agent.kind, "agent")
+          )
         );
       if (i.grants) {
         await tx
@@ -456,7 +489,13 @@ export async function issueAgentToken(i: {
     const [locked] = await tx
       .select()
       .from(agent)
-      .where(and(eq(agent.id, i.agentId), eq(agent.workspaceId, i.workspaceId)))
+      .where(
+        and(
+          eq(agent.id, i.agentId),
+          eq(agent.workspaceId, i.workspaceId),
+          eq(agent.kind, "agent")
+        )
+      )
       .for("update");
     if (!locked) {
       throw new AgentError("NOT_FOUND");
@@ -475,7 +514,7 @@ export async function issueAgentToken(i: {
     await tx
       .update(agent)
       .set({ ownerUserId: i.ownerUserId, updatedAt: now })
-      .where(eq(agent.id, i.agentId));
+      .where(and(eq(agent.id, i.agentId), eq(agent.kind, "agent")));
     return { token, tokenPrefix: row.tokenPrefix };
   });
 
@@ -511,7 +550,13 @@ export async function setAgentImage(
   await db
     .update(agent)
     .set({ image: key, updatedAt: new Date() })
-    .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)));
+    .where(
+      and(
+        eq(agent.id, agentId),
+        eq(agent.workspaceId, workspaceId),
+        eq(agent.kind, "agent")
+      )
+    );
 }
 
 /**
@@ -525,6 +570,12 @@ export async function deleteAgent(
   const info = await loadAgentInfo(workspaceId, agentId);
   await db
     .delete(agent)
-    .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)));
+    .where(
+      and(
+        eq(agent.id, agentId),
+        eq(agent.workspaceId, workspaceId),
+        eq(agent.kind, "agent")
+      )
+    );
   return info;
 }

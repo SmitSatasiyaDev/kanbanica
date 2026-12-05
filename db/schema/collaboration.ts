@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, text, timestamp, boolean, json, integer, index, unique } from "drizzle-orm/pg-core";
 import { task } from "./task";
 
@@ -50,7 +51,13 @@ export const activityLog = pgTable(
     meta: json("meta").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("activity_log_task_id_idx").on(t.taskId)],
+  (t) => [
+    index("activity_log_task_id_idx").on(t.taskId),
+    // The Agents page "done by agents" read: status changes made by an agent.
+    index("activity_log_agent_status_idx")
+      .on(t.createdAt)
+      .where(sql`${t.agentId} is not null and ${t.eventType} = 'status_changed'`),
+  ],
 );
 
 export const taskAttachment = pgTable(

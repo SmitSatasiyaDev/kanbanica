@@ -23,6 +23,7 @@ describe("authorDisplay", () => {
       name: "Dana",
       image: "avatars/u1/a.webp",
       onBehalfOf: null,
+      via: null,
     });
   });
 
@@ -42,6 +43,7 @@ describe("authorDisplay", () => {
       name: "Deleted User",
       image: null,
       onBehalfOf: null,
+      via: null,
     });
   });
 
@@ -59,6 +61,7 @@ describe("authorDisplay", () => {
       name: "Release Bot",
       image: "avatars/agents/ag1/a.webp",
       onBehalfOf: "Dana",
+      via: null,
     });
   });
 
@@ -76,6 +79,60 @@ describe("authorDisplay", () => {
       name: "Deleted agent",
       image: null,
       onBehalfOf: "Dana",
+      via: null,
+    });
+  });
+
+  describe("via", () => {
+    const session = {
+      agentId: "s1",
+      agentName: "Claude Code laptop · 3fa2",
+      agentImage: null,
+      userName: "Dana",
+      userImage: null,
+    };
+
+    it("is the parent agent's name for a session of a named agent", () => {
+      expect(
+        authorDisplay({
+          ...session,
+          agentParentId: "ag1",
+          agentParentName: "Release Bot",
+        }).via
+      ).toBe("Release Bot");
+    });
+
+    it("is Deleted agent when the parent id is set but its row is gone", () => {
+      expect(
+        authorDisplay({
+          ...session,
+          agentParentId: "ag1",
+          agentParentName: null,
+        }).via
+      ).toBe("Deleted agent");
+    });
+
+    it("is null without a parent agent", () => {
+      expect(authorDisplay(session).via).toBeNull();
+      expect(
+        authorDisplay({
+          ...session,
+          agentParentId: null,
+          agentParentName: "Stale",
+        }).via
+      ).toBeNull();
+    });
+
+    it("is null for a human even with parent fields set", () => {
+      expect(
+        authorDisplay({
+          ...noAgent,
+          userName: "Dana",
+          userImage: null,
+          agentParentId: "ag1",
+          agentParentName: "Release Bot",
+        }).via
+      ).toBeNull();
     });
   });
 
