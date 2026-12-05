@@ -40,6 +40,7 @@ import {
   getWorkspaceMentionMembers,
   type MentionMember,
 } from "@/app/actions/mention";
+import { AuthorName } from "@/components/common/author-name";
 import { useRealtimeRefetch } from "@/components/realtime/realtime-provider";
 import { buildMentionSuggestion } from "@/components/task/mention-suggestion";
 import { NoteImage } from "@/components/task/note-image";
@@ -49,7 +50,6 @@ import {
   SlashCommandMenu,
   useSlashCommands,
 } from "@/components/task/slash-command-menu";
-import { AuthorName } from "@/components/common/author-name";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   Select,
@@ -1447,6 +1447,13 @@ export const TaskActivityFeed = function TaskActivityFeed({
     [feed]
   );
   const activeFilter: AuthorFilter = hasAgentItems ? authorFilter : "all";
+  // If the last agent item disappears (agent comment deleted), reset the
+  // stored choice so an "Agents" filter doesn't come back on its own later.
+  React.useEffect(() => {
+    if (!hasAgentItems) {
+      setAuthorFilter("all");
+    }
+  }, [hasAgentItems]);
   const visibleFeed = React.useMemo(
     () =>
       feed.filter((item) =>

@@ -28,8 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-
-export type GrantLevel = "view" | "edit" | "full_access";
+import { AGENT_NAME_MAX_LENGTH, type GrantLevel } from "@/lib/agent-constants";
 
 export interface AgentProject {
   id: string;
@@ -52,10 +51,7 @@ export interface CreatedAgent {
   token: string;
 }
 
-// Same value as AGENT_NAME_MAX_LENGTH in lib/agents.ts, which a client file
-// can't import (it pulls in the database client).
-const NAME_MAX_LENGTH = 60;
-const NEVER = "never";
+export const NEVER = "never";
 const NO_ACCESS = "none";
 
 const SCOPE_OPTIONS = [
@@ -63,7 +59,9 @@ const SCOPE_OPTIONS = [
   { value: "write", label: "Read and write" },
 ] as const;
 
-const EXPIRY_OPTIONS = [
+// Token expiry choices. The agent form and the "Issue new token" dialog share
+// them, so both always offer the same set.
+export const EXPIRY_OPTIONS = [
   { value: "30", label: "30 days" },
   { value: "90", label: "90 days" },
   { value: "365", label: "365 days" },
@@ -127,6 +125,7 @@ function AgentFormFields({
     return initial;
   });
   const [saving, setSaving] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   function buildGrants() {
     const grants: { spaceId: string; level: GrantLevel }[] = [];
@@ -151,7 +150,8 @@ function AgentFormFields({
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      toast.error("Give the agent a name.");
+      setNameError("Give the agent a name.");
+      document.getElementById("agent-name")?.focus();
       return;
     }
     setSaving(true);
@@ -222,13 +222,23 @@ function AgentFormFields({
         <div className="space-y-2">
           <Label htmlFor="agent-name">Name</Label>
           <Input
+            aria-describedby={nameError ? "agent-name-error" : undefined}
+            aria-invalid={nameError ? true : undefined}
             autoComplete="off"
             id="agent-name"
-            maxLength={NAME_MAX_LENGTH}
-            onChange={(event) => setName(event.target.value)}
+            maxLength={AGENT_NAME_MAX_LENGTH}
+            onChange={(event) => {
+              setName(event.target.value);
+              setNameError(null);
+            }}
             placeholder="Release bot"
             value={name}
           />
+          {nameError && (
+            <p className="text-error text-xs" id="agent-name-error">
+              {nameError}
+            </p>
+          )}
         </div>
 
         <div className="grid gap-5 sm:grid-cols-2">
@@ -273,7 +283,9 @@ function AgentFormFields({
         </div>
 
         <fieldset className="min-w-0 space-y-2">
-          <legend className="font-medium text-sm">Projects</legend>
+          <legend className="mb-2 font-semibold text-xs uppercase tracking-wide">
+            Projects
+          </legend>
           {projects.length > 0 ? (
             <ul className="max-h-60 divide-y divide-base-300 overflow-y-auto rounded-xl border border-base-300">
               {projects.map((project) => (
@@ -326,6 +338,9 @@ function AgentFormFields({
           )}
           <p className="text-base-content/60 text-xs">
             An agent never gets more access than the admin it acts for.
+          </p>
+          <p className="text-base-content/60 text-xs">
+            View still allows comments and uploads.
           </p>
         </fieldset>
       </div>
