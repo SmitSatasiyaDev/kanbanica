@@ -102,7 +102,7 @@ dated section, e.g.:
   as `kanbanica-release-bot`. Agents don't take a member seat and can't sign in.
 - **Agent authorship.** Comments, created tasks, status changes, edits, assignments and
   notifications made through an agent's token show the agent with an "Agent" badge and
-  "for <admin>". The task activity feed can show only people or only agents, and the
+  "for `<admin>`". The task activity feed can show only people or only agents, and the
   notification search finds an agent by name. The MCP `get_task` tool and the
   notifications API mark each author as human or agent.
 - **Owner notifications from agents.** When an agent assigns a task to its owner or
