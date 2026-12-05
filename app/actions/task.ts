@@ -39,6 +39,7 @@ import {
   normalizeAgentFields,
 } from "@/lib/author";
 import { db } from "@/lib/db";
+import { EXTERNAL_REF_TAKEN_ERROR } from "@/lib/external-ref";
 import {
   type BulkNotifyTaskInfo,
   createBulkNotifications,
@@ -67,10 +68,15 @@ import {
   assigneeAndWatcherIds,
   createSubtask as createSubtaskCore,
   createTask as createTaskCore,
+  findRefClash,
+  isExternalRefConflict,
   loadTaskDetail,
   setTaskStatus,
   updateTask as updateTaskCore,
 } from "@/lib/services/task-service";
+import { landingStatusId } from "@/lib/status-landing";
+import { pickLandingStatus } from "@/lib/status-templates";
+import type { TaskType } from "@/lib/task-types";
 import { notDeleted } from "@/lib/task-visibility";
 import { softDeleteTasks } from "@/lib/trash";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
@@ -143,8 +149,10 @@ export async function createTask(
     dueDateEnd?: string | null;
     assigneeIds?: string[];
     tagIds?: string[];
+    type?: TaskType;
+    externalRef?: string | null;
   }
-): Promise<{ taskId: string } | { error: string }> {
+): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     return { error: "Unauthorized" };
@@ -234,6 +242,8 @@ export async function updateTask(
     dueDateStart?: string | null;
     dueDateEnd?: string | null;
     timeEstimate?: number | null;
+    type?: TaskType;
+    externalRef?: string | null;
   }
 ): Promise<{ ok: true } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -563,6 +573,9 @@ export async function duplicateTask(
           statusId: t.statusId,
           title: isParent ? `${t.title} (Copy)` : t.title,
           description: t.description,
+          // The copy keeps the card type but not the ref: a ref names one task.
+          type: t.type,
+          externalRef: null,
           priority: t.priority,
           reporterId: isParent ? session.user.id : t.reporterId,
           // The new parent was made by the web user; copied subtasks keep
@@ -835,49 +848,58 @@ export async function moveTask(
     if (match) {
       newStatusId = match.id;
     } else {
-      const [firstOpen] = await db
-        .select({ id: listStatus.id })
-        .from(listStatus)
-        .where(
-          and(eq(listStatus.listId, targetListId), eq(listStatus.type, "OPEN"))
-        )
-        .orderBy(asc(listStatus.orderIndex))
-        .limit(1);
-      if (!firstOpen) {
+      // No status of that name there: where a new task would land.
+      const landing = await landingStatusId(db, targetListId);
+      if (!landing) {
         return { error: "Target list has no statuses" };
       }
-      newStatusId = firstOpen.id;
+      newStatusId = landing;
     }
   } else {
-    // Task has no current status — use the first OPEN status in the target list
-    const [firstOpen] = await db
-      .select({ id: listStatus.id })
-      .from(listStatus)
-      .where(
-        and(eq(listStatus.listId, targetListId), eq(listStatus.type, "OPEN"))
-      )
-      .orderBy(asc(listStatus.orderIndex))
-      .limit(1);
-    if (!firstOpen) {
+    // Task has no current status — it lands where a new task would.
+    const landing = await landingStatusId(db, targetListId);
+    if (!landing) {
       return { error: "Target list has no statuses" };
     }
-    newStatusId = firstOpen.id;
+    newStatusId = landing;
   }
 
-  await db
-    .update(task)
-    .set({
-      listId: targetListId,
-      // Keep the task's own space column in step with the list it now lives in.
-      spaceId: target.spaceId,
-      statusId: newStatusId,
-      isPinnedToList: false,
-      pinnedToListBy: null,
-      pinnedToListAt: null,
-      pinnedToListOrder: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(task.id, taskId));
+  // A ref is unique per list: the target list must not already hold it. The
+  // task's own row is left out, so a move onto the same list is not a clash.
+  if (ctx.externalRef) {
+    const clash = await findRefClash(
+      db,
+      targetListId,
+      [ctx.externalRef],
+      [taskId]
+    );
+    if (clash) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+  }
+
+  try {
+    await db
+      .update(task)
+      .set({
+        listId: targetListId,
+        // Keep the task's own space column in step with the list it now lives in.
+        spaceId: target.spaceId,
+        statusId: newStatusId,
+        isPinnedToList: false,
+        pinnedToListBy: null,
+        pinnedToListAt: null,
+        pinnedToListOrder: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(task.id, taskId));
+  } catch (error) {
+    // Another task took the ref after the look-up above.
+    if (ctx.externalRef && isExternalRefConflict(error)) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+    throw error;
+  }
 
   await writeActivityLog(taskId, session.user.id, "task_moved", {
     fromListId: t.listId,
@@ -1030,8 +1052,14 @@ export async function createSubtask(
   workspaceId: string,
   _spaceId: string,
   parentTaskId: string,
-  title: string
-): Promise<{ taskId: string } | { error: string }> {
+  title: string,
+  extra: {
+    statusId?: string;
+    type?: TaskType;
+    externalRef?: string | null;
+    tagIds?: string[];
+  } = {}
+): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     return { error: "Unauthorized" };
@@ -1042,6 +1070,11 @@ export async function createSubtask(
     parentTaskId,
     workspaceId,
     title,
+    // Named one by one: a client can't smuggle other fields into the service.
+    statusId: extra.statusId,
+    type: extra.type,
+    externalRef: extra.externalRef,
+    tagIds: extra.tagIds,
   });
 }
 
@@ -1161,6 +1194,8 @@ export async function bulkUpdateStatus(
       title: task.title,
       oldStatusId: task.statusId,
       oldStatusName: listStatus.name,
+      listId: task.listId,
+      externalRef: task.externalRef,
     })
     .from(task)
     .leftJoin(listStatus, eq(task.statusId, listStatus.id))
@@ -1178,13 +1213,44 @@ export async function bulkUpdateStatus(
   }
   const validTaskIds = affected.map((t) => t.id);
 
+  // A status of another list moves the task into that list, so a ref must stay
+  // unique there: refuse the whole call when one is taken, or when two of the
+  // tasks being moved carry the same ref.
+  // Tasks already in that list stay where they are and keep their refs.
+  const moving = affected.filter((t) => t.listId !== statusRow.listId);
+  const incomingRefs = moving
+    .filter((t) => t.externalRef)
+    .map((t) => t.externalRef as string);
+  if (incomingRefs.length > 0) {
+    if (new Set(incomingRefs).size !== incomingRefs.length) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+    const clash = await findRefClash(
+      db,
+      statusRow.listId,
+      incomingRefs,
+      moving.map((t) => t.id)
+    );
+    if (clash) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+  }
+
   // Set the status and align the task's list with the status's own list. This
   // covers sprint tasks that have no list yet (their listId is null, so a
   // list-scoped filter would never match them) and keeps status/list consistent.
-  await db
-    .update(task)
-    .set({ statusId, listId: statusRow.listId, updatedAt: new Date() })
-    .where(inArray(task.id, validTaskIds));
+  try {
+    await db
+      .update(task)
+      .set({ statusId, listId: statusRow.listId, updatedAt: new Date() })
+      .where(inArray(task.id, validTaskIds));
+  } catch (error) {
+    // Another task took a ref after the look-up above.
+    if (incomingRefs.length > 0 && isExternalRefConflict(error)) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+    throw error;
+  }
 
   // Activity log + notifications — best-effort. Activity log stays one entry
   // per task; notifications are grouped per recipient (createBulkNotifications)
@@ -1436,10 +1502,13 @@ export async function bulkArchiveTasks(
 }
 
 // ─── bulkMoveTasks ────────────────────────────────────────────────────────────
-// Moves tasks to a different list. For each task:
-//   1. Status is remapped by name — falls back to first OPEN status.
+// Moves tasks to a different list. First the whole batch is refused when a
+// task's external ref is taken in the target list (or two tasks share one).
+// Then, for each task, in one transaction:
+//   1. Status is remapped by name — falls back to where a new task lands (the
+//      todo role, else the first OPEN status).
 //   2. Any PLANNED/ACTIVE sprint assignment is cleared (sprint scoping is per-list).
-//   3. Activity log entry is written.
+// and afterwards an activity log entry is written per task.
 
 export async function bulkMoveTasks(
   workspaceId: string,
@@ -1480,6 +1549,7 @@ export async function bulkMoveTasks(
       id: listStatus.id,
       name: listStatus.name,
       type: listStatus.type,
+      role: listStatus.role,
       orderIndex: listStatus.orderIndex,
     })
     .from(listStatus)
@@ -1490,8 +1560,10 @@ export async function bulkMoveTasks(
     return { error: "Target list has no statuses" };
   }
 
-  const firstOpen =
-    targetStatuses.find((s) => s.type === "OPEN") ?? targetStatuses[0];
+  // Where a task lands when no status of the target list has its name: where a
+  // new task would (the todo role, else the first OPEN status). Picked from the
+  // rows above, so it costs no extra select.
+  const landing = pickLandingStatus(targetStatuses) ?? targetStatuses[0];
   const [toListRow] = await db
     .select({ name: list.name })
     .from(list)
@@ -1502,12 +1574,23 @@ export async function bulkMoveTasks(
   const bulkTasks: BulkNotifyTaskInfo<{ title: string; fromName?: string }>[] =
     [];
 
-  let moved = 0;
-  for (const taskId of taskIds) {
+  // Read every task first, so a ref clash can refuse the whole batch before
+  // anything moves.
+  const movable: {
+    taskId: string;
+    listId: string | null;
+    statusId: string | null;
+    externalRef: string | null;
+  }[] = [];
+  for (const taskId of new Set(taskIds)) {
     // Only tasks that really live in the space the caller was authorised
     // against; foreign ids are skipped.
     const [t] = await db
-      .select({ listId: task.listId, statusId: task.statusId })
+      .select({
+        listId: task.listId,
+        statusId: task.statusId,
+        externalRef: task.externalRef,
+      })
       .from(task)
       .leftJoin(list, eq(task.listId, list.id))
       .where(
@@ -1524,59 +1607,101 @@ export async function bulkMoveTasks(
     if (t.listId === targetListId) {
       continue; // already there
     }
+    movable.push({ taskId, ...t, externalRef: t.externalRef ?? null });
+  }
 
-    // Map status by name
-    const [currentStatus] = t.statusId
+  // A ref is unique per list: refuse the batch when one is taken in the target
+  // list (by a task that stays put) or when two moved tasks carry the same ref.
+  const refs = movable
+    .map((m) => m.externalRef)
+    .filter((ref): ref is string => Boolean(ref));
+  if (refs.length > 0) {
+    if (new Set(refs).size !== refs.length) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+    const clash = await findRefClash(
+      db,
+      targetListId,
+      refs,
+      movable.map((m) => m.taskId)
+    );
+    if (clash) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
+  }
+
+  // Map status by name
+  const plan: ((typeof movable)[number] & { newStatusId: string })[] = [];
+  for (const m of movable) {
+    const [currentStatus] = m.statusId
       ? await db
           .select({ name: listStatus.name })
           .from(listStatus)
-          .where(eq(listStatus.id, t.statusId))
+          .where(eq(listStatus.id, m.statusId))
           .limit(1)
       : [];
-
     const newStatusId =
       (currentStatus &&
         targetStatuses.find((s) => s.name === currentStatus.name)?.id) ??
-      firstOpen.id;
+      landing.id;
+    plan.push({ ...m, newStatusId });
+  }
 
-    // Update task
-    await db
-      .update(task)
-      .set({
-        listId: targetListId,
-        // Keep the task's own space column in step with the list it now lives in.
-        spaceId: target.spaceId,
-        statusId: newStatusId,
-        updatedAt: new Date(),
-      })
-      .where(eq(task.id, taskId));
+  // All the moves in one transaction: a unique violation on a ref (another
+  // task took it since the look-up) undoes the batch, not just part of it.
+  if (plan.length > 0) {
+    try {
+      await db.transaction(async (tx) => {
+        for (const m of plan) {
+          await tx
+            .update(task)
+            .set({
+              listId: targetListId,
+              // Keep the task's own space column in step with the list it now lives in.
+              spaceId: target.spaceId,
+              statusId: m.newStatusId,
+              updatedAt: new Date(),
+            })
+            .where(eq(task.id, m.taskId));
 
-    // Clear any PLANNED/ACTIVE sprint assignment
-    const activeSprints = await db
-      .select({ sprintId: taskSprint.sprintId })
-      .from(taskSprint)
-      .innerJoin(sprint, eq(taskSprint.sprintId, sprint.id))
-      .where(
-        and(
-          eq(taskSprint.taskId, taskId),
-          inArray(sprint.status, ["PLANNED", "ACTIVE"])
-        )
-      );
+          // Clear any PLANNED/ACTIVE sprint assignment
+          const activeSprints = await tx
+            .select({ sprintId: taskSprint.sprintId })
+            .from(taskSprint)
+            .innerJoin(sprint, eq(taskSprint.sprintId, sprint.id))
+            .where(
+              and(
+                eq(taskSprint.taskId, m.taskId),
+                inArray(sprint.status, ["PLANNED", "ACTIVE"])
+              )
+            );
 
-    if (activeSprints.length > 0) {
-      await db.delete(taskSprint).where(
-        and(
-          eq(taskSprint.taskId, taskId),
-          inArray(
-            taskSprint.sprintId,
-            activeSprints.map((r) => r.sprintId)
-          )
-        )
-      );
+          if (activeSprints.length > 0) {
+            await tx.delete(taskSprint).where(
+              and(
+                eq(taskSprint.taskId, m.taskId),
+                inArray(
+                  taskSprint.sprintId,
+                  activeSprints.map((r) => r.sprintId)
+                )
+              )
+            );
+          }
+        }
+      });
+    } catch (error) {
+      if (refs.length > 0 && isExternalRefConflict(error)) {
+        return { error: EXTERNAL_REF_TAKEN_ERROR };
+      }
+      throw error;
     }
+  }
 
+  let moved = 0;
+  for (const m of plan) {
+    const { taskId } = m;
     await writeActivityLog(taskId, session.user.id, "task_moved", {
-      fromListId: t.listId,
+      fromListId: m.listId,
       toListId: targetListId,
     });
 
@@ -1590,11 +1715,11 @@ export async function bulkMoveTasks(
           .from(task)
           .where(eq(task.id, taskId))
           .limit(1),
-        t.listId
+        m.listId
           ? db
               .select({ name: list.name })
               .from(list)
-              .where(eq(list.id, t.listId))
+              .where(eq(list.id, m.listId))
               .limit(1)
           : Promise.resolve([] as { name: string }[]),
       ]);

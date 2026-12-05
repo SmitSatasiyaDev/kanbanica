@@ -1,4 +1,14 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  sql,
+} from "drizzle-orm";
 import { task, taskAttachment } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
@@ -60,22 +70,62 @@ export async function softDeleteTasks(
   });
 }
 
+export type ClearedRef = { id: string; ref: string };
+
 // Restores trashed tasks plus the subtasks that were trashed with them.
+//
+// A restore never fails on an external ref. A ref is unique per list among live
+// tasks, so a task coming back whose ref a live task has taken meanwhile loses
+// it (and so does the larger id of two tasks restored together that share one:
+// the smaller id keeps it). That runs first, while the rows are still in the
+// Trash, and the cleared refs are returned so the caller can log them.
 export async function restoreTasks(
   tx: Tx,
   taskIds: string[]
-): Promise<string[]> {
+): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
   if (taskIds.length === 0) {
-    return [];
+    return { restored: [], clearedRefs: [] };
   }
   const now = new Date();
+  // The ids are bound one by one: a postgres-js array parameter would not bind
+  // as an array inside a raw `sql` template.
+  const ids = sql.join(
+    taskIds.map((id) => sql`${id}`),
+    sql`, `
+  );
+  const cleared = await tx.execute<ClearedRef>(sql`
+    WITH clash AS (
+      SELECT t.id, t.external_ref AS ref FROM task t
+      WHERE (t.id IN (${ids}) OR t.deleted_with_parent_id IN (${ids}))
+        AND t.deleted_at IS NOT NULL
+        AND t.external_ref IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM task o
+          WHERE o.list_id = t.list_id
+            AND o.external_ref = t.external_ref
+            AND o.id <> t.id
+            AND (
+              o.deleted_at IS NULL
+              OR (
+                (o.id IN (${ids}) OR o.deleted_with_parent_id IN (${ids}))
+                AND o.id < t.id
+              )
+            )
+        )
+      FOR UPDATE
+    )
+    UPDATE task SET external_ref = NULL, updated_at = now()
+    FROM clash
+    WHERE task.id = clash.id
+    RETURNING clash.id, clash.ref
+  `);
   const restored = await tx
     .update(task)
     .set({ deletedAt: null, deletedBy: null, updatedAt: now })
     .where(and(inArray(task.id, taskIds), isNotNull(task.deletedAt)))
     .returning({ id: task.id });
-  const ids = restored.map((r) => r.id);
-  if (ids.length > 0) {
+  const restoredIds = restored.map((r) => r.id);
+  if (restoredIds.length > 0) {
     await tx
       .update(task)
       .set({
@@ -85,10 +135,13 @@ export async function restoreTasks(
         updatedAt: now,
       })
       .where(
-        and(inArray(task.deletedWithParentId, ids), isNotNull(task.deletedAt))
+        and(
+          inArray(task.deletedWithParentId, restoredIds),
+          isNotNull(task.deletedAt)
+        )
       );
   }
-  return ids;
+  return { restored: restoredIds, clearedRefs: Array.from(cleared) };
 }
 
 // Deletes every stored attachment object (file attachments + inline images) for

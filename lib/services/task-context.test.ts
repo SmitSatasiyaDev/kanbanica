@@ -49,7 +49,16 @@ describe("resolveTaskContext", () => {
       listId: "l1",
       statusId: "s1",
       title: "Title",
+      externalRef: null,
     });
+  });
+
+  it("carries the task's external ref from the same select", async () => {
+    h.selectQueue.push([row({ externalRef: "JIRA-12" })]);
+    expect(await resolveTaskContext("t1")).toMatchObject({
+      externalRef: "JIRA-12",
+    });
+    expect(h.selectQueue).toHaveLength(0);
   });
 
   it("falls back to task.spaceId for a listless task", async () => {
@@ -116,6 +125,7 @@ describe("resolveCommentContext", () => {
       listId: "l1",
       statusId: "s1",
       title: "Title",
+      externalRef: null,
       commentId: "c1",
       authorId: "u9",
       parentCommentId: "c0",

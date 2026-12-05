@@ -39,6 +39,12 @@ import { DELETED_AGENT_LABEL } from "@/lib/author";
 import { db } from "@/lib/db";
 import { isOptionalDay } from "@/lib/due-date";
 import {
+  EXTERNAL_REF_INVALID_ERROR,
+  EXTERNAL_REF_NEEDS_LIST_ERROR,
+  EXTERNAL_REF_TAKEN_ERROR,
+  normalizeExternalRef,
+} from "@/lib/external-ref";
+import {
   extractInlineAttachmentIds,
   extractMentionIds,
   toTiptapDoc,
@@ -87,7 +93,16 @@ import {
 } from "@/lib/services/task-context";
 import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
+import { doneStatusId, landingStatusId } from "@/lib/status-landing";
+import type { StatusRole } from "@/lib/status-templates";
 import { storage } from "@/lib/storage";
+import {
+  DEFAULT_TASK_TYPE,
+  EPIC_SUBTASK_ERROR,
+  INVALID_TYPE_ERROR,
+  isTaskType,
+  type TaskType,
+} from "@/lib/task-types";
 import { notDeleted } from "@/lib/task-visibility";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
 
@@ -118,6 +133,7 @@ export interface MyTask {
   };
   tags: { id: string; name: string; color: string }[];
   title: string;
+  type: TaskType;
   workspace: { id: string; name: string };
 }
 
@@ -125,6 +141,8 @@ export type SearchTaskResult = {
   id: string;
   title: string;
   seqNumber: number;
+  type: TaskType;
+  externalRef: string | null;
   priority: string;
   statusId: string | null;
   statusName: string | null;
@@ -295,6 +313,7 @@ export async function listMyTasks(
       id: task.id,
       title: task.title,
       seqNumber: task.seqNumber,
+      type: task.type,
       priority: task.priority,
       dueDateStart: task.dueDateStart,
       dueDateEnd: task.dueDateEnd,
@@ -360,6 +379,7 @@ export async function listMyTasks(
     id: r.id,
     title: r.title,
     seqNumber: r.seqNumber,
+    type: r.type as TaskType,
     priority: r.priority as MyTask["priority"],
     dueDateStart: r.dueDateStart,
     dueDateEnd: r.dueDateEnd,
@@ -397,14 +417,15 @@ export async function listMyTasks(
 
 // ─── Task search ──────────────────────────────────────────────────────────────
 
-// Title OR description OR any custom field value matches `q` (already
-// `%...%`-wrapped), via a correlated EXISTS so this stays N+1-free.
+// Title OR external ref OR description OR any custom field value matches `q`
+// (already `%...%`-wrapped), via a correlated EXISTS so this stays N+1-free.
 // SINGLE_SELECT/MULTI_SELECT values are stored as opaque option ids, not
 // labels, so the nested EXISTS resolves customFieldDefinition.config's
 // option list and matches the query against option labels instead.
 function matchesTaskTextSearch(q: string): SQL {
   return sql`(
     ${task.title} ILIKE ${q}
+    OR ${task.externalRef} ILIKE ${q}
     OR ${task.description}::text ILIKE ${q}
     OR EXISTS (
       SELECT 1 FROM ${customFieldValue}
@@ -471,6 +492,8 @@ export async function queryTaskSearch(args: {
       id: task.id,
       title: task.title,
       seqNumber: task.seqNumber,
+      type: task.type,
+      externalRef: task.externalRef,
       priority: task.priority,
       statusId: task.statusId,
       statusName: listStatus.name,
@@ -1021,7 +1044,13 @@ export async function listTaskStatuses(
 ): Promise<
   | {
       ok: true;
-      statuses: { id: string; name: string; type: string; color: string }[];
+      statuses: {
+        id: string;
+        name: string;
+        type: string;
+        color: string;
+        role: StatusRole | null;
+      }[];
     }
   | TaskServiceError
 > {
@@ -1047,6 +1076,7 @@ export async function listTaskStatuses(
       name: listStatus.name,
       type: listStatus.type,
       color: listStatus.color,
+      role: listStatus.role,
     })
     .from(listStatus)
     .where(eq(listStatus.listId, ctx.listId))
@@ -1198,8 +1228,9 @@ export async function setTaskStatus(
   return { ok: true, status: newStatus, changed: statusChanged };
 }
 
-// Marks a task done: moves it to the first CLOSED status (by board order) of
-// its own list.
+// Marks a task done: moves it to the first CLOSED status with role `done`
+// (board order), else the first CLOSED status, of its own list. A Cancelled
+// status that sits earlier on the board no longer wins.
 export async function completeTask(actor: Actor, taskId: string) {
   if (actor.scope === "read") {
     return { error: READ_ONLY_ERROR };
@@ -1212,19 +1243,12 @@ export async function completeTask(actor: Actor, taskId: string) {
     return { error: NO_LIST_ERROR };
   }
 
-  const [closed] = await db
-    .select({ id: listStatus.id })
-    .from(listStatus)
-    .where(
-      and(eq(listStatus.listId, ctx.listId), eq(listStatus.type, "CLOSED"))
-    )
-    .orderBy(asc(listStatus.orderIndex))
-    .limit(1);
-  if (!closed) {
+  const closedId = await doneStatusId(db, ctx.listId);
+  if (!closedId) {
     return { error: "This list has no completed status." };
   }
 
-  return setTaskStatus(actor, taskId, closed.id, { sameListOnly: true });
+  return setTaskStatus(actor, taskId, closedId, { sameListOnly: true });
 }
 
 // ─── Assignees ────────────────────────────────────────────────────────────────
@@ -1401,26 +1425,141 @@ export async function assigneeAndWatcherIds(taskId: string): Promise<string[]> {
   return [...new Set([...a, ...w].map((r) => r.userId))];
 }
 
-// The first OPEN status of a list by board order, else its first status.
-async function defaultStatusId(
-  listId: string
-): Promise<{ id: string } | { error: string }> {
-  const [firstOpen] = await db
-    .select({ id: listStatus.id })
-    .from(listStatus)
-    .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "OPEN")))
-    .orderBy(asc(listStatus.orderIndex))
+// ─── External refs ────────────────────────────────────────────────────────────
+
+const REF_UNIQUE_CONSTRAINT = "task_list_external_ref_unique";
+
+type RefHolder = {
+  id: string;
+  isArchived: boolean;
+  parentTaskId: string | null;
+};
+
+// The live task of a list that holds `ref`. The match is exact and case
+// sensitive. A task in the Trash gives its ref back; an archived one keeps it.
+export async function findTaskIdByRef(
+  database: Pick<typeof db, "select">,
+  listId: string,
+  ref: string
+): Promise<RefHolder | null> {
+  const [row] = await database
+    .select({
+      id: task.id,
+      isArchived: task.isArchived,
+      parentTaskId: task.parentTaskId,
+    })
+    .from(task)
+    .where(
+      and(eq(task.listId, listId), eq(task.externalRef, ref), notDeleted())
+    )
     .limit(1);
-  if (firstOpen) {
-    return { id: firstOpen.id };
+  return row ?? null;
+}
+
+// One live task of a list that holds any of `refs`, leaving out `excludeIds`
+// (the tasks being edited or moved). For callers that only need to know
+// whether a ref is taken: the move and update paths.
+export async function findRefClash(
+  database: Pick<typeof db, "select">,
+  listId: string,
+  refs: string[],
+  excludeIds: string[] = []
+): Promise<{ id: string } | null> {
+  if (refs.length === 0) {
+    return null;
   }
-  const [anyStatus] = await db
-    .select({ id: listStatus.id })
-    .from(listStatus)
-    .where(eq(listStatus.listId, listId))
-    .orderBy(asc(listStatus.orderIndex))
+  const [row] = await database
+    .select({ id: task.id })
+    .from(task)
+    .where(
+      and(
+        eq(task.listId, listId),
+        inArray(task.externalRef, refs),
+        excludeIds.length > 0 ? notInArray(task.id, excludeIds) : undefined,
+        notDeleted()
+      )
+    )
     .limit(1);
-  return anyStatus ? { id: anyStatus.id } : { error: "List has no statuses" };
+  return row ?? null;
+}
+
+// A Postgres unique violation on the ref index. Drizzle wraps driver errors
+// and keeps the original in `cause`.
+export function isExternalRefConflict(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; current && depth < 3; depth += 1) {
+    const e = current as {
+      code?: unknown;
+      constraint?: unknown;
+      constraint_name?: unknown;
+      cause?: unknown;
+    };
+    if (e.code === "23505") {
+      return (e.constraint ?? e.constraint_name) === REF_UNIQUE_CONSTRAINT;
+    }
+    current = e.cause;
+  }
+  return false;
+}
+
+// The gate's refusal (the task limit is reached).
+type CapacityRefusal = Extract<
+  Awaited<ReturnType<typeof requireTaskCapacity>>,
+  { error: string }
+>;
+
+// Thrown inside a create transaction when the ref turns out to be held
+// already. The throw rolls the transaction back, so the task number the gate
+// reserved is not burned and nothing is written.
+class RefShortCircuit extends Error {
+  readonly result: CreateResult;
+  constructor(result: CreateResult) {
+    super("external ref already in use");
+    this.result = result;
+  }
+}
+
+// What a create call answers when a live task already holds its ref: that
+// task, with `created: false`. A subtask create only accepts a holder that is
+// a subtask of the same parent; any other holder is a real clash.
+function heldRefResult(
+  held: RefHolder,
+  expectedParentId?: string
+): CreateResult {
+  if (
+    expectedParentId !== undefined &&
+    held.parentTaskId !== expectedParentId
+  ) {
+    return { error: EXTERNAL_REF_TAKEN_ERROR };
+  }
+  return { taskId: held.id, created: false };
+}
+
+// After a unique violation on the ref index: the task that won the race.
+async function refRaceResult(
+  listId: string,
+  ref: string,
+  expectedParentId?: string
+): Promise<CreateResult> {
+  const held = await findTaskIdByRef(db, listId, ref);
+  return held
+    ? heldRefResult(held, expectedParentId)
+    : { error: EXTERNAL_REF_TAKEN_ERROR };
+}
+
+function typeError(type: unknown): string | null {
+  return type === undefined || isTaskType(type) ? null : INVALID_TYPE_ERROR;
+}
+
+// A create call's ref, trimmed. `undefined` and null both mean "no ref".
+function parseCreateRef(
+  raw: string | null | undefined
+): { ref: string | null } | { error: string } {
+  if (raw === undefined || raw === null) {
+    return { ref: null };
+  }
+  const ref = normalizeExternalRef(raw);
+  return ref === null ? { error: EXTERNAL_REF_INVALID_ERROR } : { ref };
 }
 
 export type MentionableUser = { id: string; name: string };
@@ -1552,10 +1691,17 @@ export type CreateTaskInput = {
   // An agent actor (a session or a named agent) is assigned to what it creates
   // unless this is false. Web actors are never agents; the field does nothing.
   assignSelf?: boolean;
+  // The card type (default `task`).
+  type?: TaskType;
+  // The caller's own stable key, unique per list. A repeat returns the task
+  // that already holds it. Needs a list.
+  externalRef?: string | null;
 };
 
+// `created: false` is a repeat of an earlier create (same external ref): the
+// existing task, with nothing written.
 export type CreateResult =
-  | { taskId: string }
+  | { taskId: string; created: boolean }
   | { error: string; code?: string };
 
 export const ASSIGNEE_ACCESS_ERROR = "User cannot access this task";
@@ -1602,6 +1748,18 @@ export async function createTask(
   if (!(isOptionalDay(data.dueDateStart) && isOptionalDay(data.dueDateEnd))) {
     return { error: "Invalid due date" };
   }
+  const badType = typeError(data.type);
+  if (badType) {
+    return { error: badType };
+  }
+  const parsedRef = parseCreateRef(data.externalRef);
+  if ("error" in parsedRef) {
+    return parsedRef;
+  }
+  const externalRef = parsedRef.ref;
+  if (externalRef && !data.listId) {
+    return { error: EXTERNAL_REF_NEEDS_LIST_ERROR };
+  }
 
   // A given status must exist. Outside the web app it must belong to the target
   // list. The web also accepts any list of the same project, because the Sprint
@@ -1647,11 +1805,19 @@ export async function createTask(
     }
 
     if (!statusId) {
-      const fallback = await defaultStatusId(effectiveListId);
-      if ("error" in fallback) {
-        return fallback;
+      const landing = await landingStatusId(db, effectiveListId);
+      if (!landing) {
+        return { error: "List has no statuses" };
       }
-      statusId = fallback.id;
+      statusId = landing;
+    }
+
+    // A repeat of an earlier create: answer with that task, write nothing.
+    if (externalRef) {
+      const held = await findTaskIdByRef(db, effectiveListId, externalRef);
+      if (held) {
+        return heldRefResult(held);
+      }
     }
   }
 
@@ -1676,55 +1842,76 @@ export async function createTask(
   const selfAssign =
     data.assignSelf !== false && actorAgentId(actor) !== undefined;
 
-  const created = await db.transaction(async (tx) => {
-    // Workspace task-limit gate + seq reservation (locks the workspace row).
-    const capacity = await requireTaskCapacity(tx, workspaceId, 1);
-    if ("error" in capacity) {
-      return capacity;
-    }
-    const taskSeq = capacity.seqBase + 1;
+  let created: CapacityRefusal | null;
+  try {
+    created = await db.transaction(async (tx) => {
+      // Workspace task-limit gate + seq reservation (locks the workspace row).
+      const capacity = await requireTaskCapacity(tx, workspaceId, 1);
+      if ("error" in capacity) {
+        return capacity;
+      }
+      // The gate's lock serializes creates per workspace, so this second look
+      // closes the race with a create that committed since the first one.
+      if (externalRef && effectiveListId) {
+        const held = await findTaskIdByRef(tx, effectiveListId, externalRef);
+        if (held) {
+          throw new RefShortCircuit(heldRefResult(held));
+        }
+      }
+      const taskSeq = capacity.seqBase + 1;
 
-    await tx.insert(task).values({
-      id: taskId,
-      seqNumber: taskSeq,
-      workspaceId,
-      spaceId,
-      listId: effectiveListId,
-      statusId: statusId ?? null,
-      title,
-      description: (data.description as Record<string, unknown>) ?? null,
-      priority: data.priority ?? "NONE",
-      dueDateStart: data.dueDateStart ?? null,
-      dueDateEnd: data.dueDateEnd ?? null,
-      reporterId: actor.userId,
-      reporterAgentId: actorAgentId(actor),
-      orderIndex: taskSeq * 1000,
+      await tx.insert(task).values({
+        id: taskId,
+        seqNumber: taskSeq,
+        workspaceId,
+        spaceId,
+        listId: effectiveListId,
+        statusId: statusId ?? null,
+        title,
+        type: data.type ?? DEFAULT_TASK_TYPE,
+        externalRef,
+        description: (data.description as Record<string, unknown>) ?? null,
+        priority: data.priority ?? "NONE",
+        dueDateStart: data.dueDateStart ?? null,
+        dueDateEnd: data.dueDateEnd ?? null,
+        reporterId: actor.userId,
+        reporterAgentId: actorAgentId(actor),
+        orderIndex: taskSeq * 1000,
+      });
+      if (selfAssign) {
+        await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
+      }
+      // Auto-watch: creator + assignees
+      const watcherIds = [...new Set([actor.userId, ...assigneeIds])];
+      await tx
+        .insert(taskWatcher)
+        .values(watcherIds.map((userId) => ({ taskId, userId })))
+        .onConflictDoNothing();
+
+      if (assigneeIds.length > 0) {
+        await tx
+          .insert(taskAssignee)
+          .values(assigneeIds.map((userId) => ({ taskId, userId })))
+          .onConflictDoNothing();
+      }
+
+      if (tagIds.length > 0) {
+        await tx
+          .insert(taskTag)
+          .values(tagIds.map((tagId) => ({ taskId, tagId })))
+          .onConflictDoNothing();
+      }
+      return null;
     });
-    if (selfAssign) {
-      await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
+  } catch (error) {
+    if (error instanceof RefShortCircuit) {
+      return error.result;
     }
-    // Auto-watch: creator + assignees
-    const watcherIds = [...new Set([actor.userId, ...assigneeIds])];
-    await tx
-      .insert(taskWatcher)
-      .values(watcherIds.map((userId) => ({ taskId, userId })))
-      .onConflictDoNothing();
-
-    if (assigneeIds.length > 0) {
-      await tx
-        .insert(taskAssignee)
-        .values(assigneeIds.map((userId) => ({ taskId, userId })))
-        .onConflictDoNothing();
+    if (externalRef && effectiveListId && isExternalRefConflict(error)) {
+      return await refRaceResult(effectiveListId, externalRef);
     }
-
-    if (tagIds.length > 0) {
-      await tx
-        .insert(taskTag)
-        .values(tagIds.map((tagId) => ({ taskId, tagId })))
-        .onConflictDoNothing();
-    }
-    return null;
-  });
+    throw error;
+  }
   if (created) {
     return created;
   }
@@ -1803,7 +1990,7 @@ export async function createTask(
   if (refreshPaths.length > 0) {
     void refreshWorkspace(workspaceId, refreshPaths, { taskId });
   }
-  return { taskId };
+  return { taskId, created: true };
 }
 
 // ─── createSubtask ────────────────────────────────────────────────────────────
@@ -1821,11 +2008,22 @@ export type CreateSubtaskInput = {
   assigneeIds?: string[];
   // See CreateTaskInput.assignSelf.
   assignSelf?: boolean;
+  // A status of the parent's own list. Without one the subtask lands where a
+  // new task would.
+  statusId?: string;
+  // The card type (default `task`). A subtask can't be an epic.
+  type?: TaskType;
+  // See CreateTaskInput.externalRef. A repeat is only answered with the task
+  // when that task is a subtask of this same parent.
+  externalRef?: string | null;
+  // Workspace tags, checked like createTask's.
+  tagIds?: string[];
 };
 
 // Creates a subtask one level under a task. Needs Edit on the parent's project.
-// The list and status come from the parent. The task limit is checked first in
-// the inserting transaction.
+// The list comes from the parent, the status from `statusId` or the landing
+// status of that list. The task limit is checked first in the inserting
+// transaction.
 export async function createSubtask(
   actor: Actor,
   data: CreateSubtaskInput
@@ -1837,6 +2035,18 @@ export async function createSubtask(
   if (!trimmedTitle) {
     return { error: "Subtask title is required" };
   }
+  const badType = typeError(data.type);
+  if (badType) {
+    return { error: badType };
+  }
+  if (data.type === "epic") {
+    return { error: EPIC_SUBTASK_ERROR };
+  }
+  const parsedRef = parseCreateRef(data.externalRef);
+  if ("error" in parsedRef) {
+    return parsedRef;
+  }
+  const externalRef = parsedRef.ref;
   const { parentTaskId } = data;
 
   // Load the parent first: its own list decides which space the permission
@@ -1897,64 +2107,133 @@ export async function createSubtask(
   }
 
   const listId = parentTask.listId;
+  if (externalRef && !listId) {
+    return { error: EXTERNAL_REF_NEEDS_LIST_ERROR };
+  }
 
+  // A given status must belong to the parent's own list; a listless parent has
+  // none. Otherwise the subtask lands where a new task would.
   let statusId: string | null = null;
-  if (listId) {
-    const fallback = await defaultStatusId(listId);
-    if ("error" in fallback) {
-      return fallback;
+  if (data.statusId) {
+    if (!listId) {
+      return { error: "Status not found" };
     }
-    statusId = fallback.id;
+    const [known] = await db
+      .select({ id: listStatus.id })
+      .from(listStatus)
+      .where(
+        and(eq(listStatus.id, data.statusId), eq(listStatus.listId, listId))
+      )
+      .limit(1);
+    if (!known) {
+      return { error: "Status not found" };
+    }
+    statusId = known.id;
+  } else if (listId) {
+    const landing = await landingStatusId(db, listId);
+    if (!landing) {
+      return { error: "List has no statuses" };
+    }
+    statusId = landing;
+  }
+
+  // Every tag must belong to this workspace.
+  const tagIds = [...new Set(data.tagIds ?? [])];
+  if (tagIds.length > 0) {
+    const knownTags = await db
+      .select({ id: tag.id })
+      .from(tag)
+      .where(and(inArray(tag.id, tagIds), eq(tag.workspaceId, workspaceId)));
+    if (knownTags.length !== tagIds.length) {
+      return { error: "Tag not found" };
+    }
+  }
+
+  // A repeat of an earlier create: answer with that subtask, write nothing.
+  if (externalRef && listId) {
+    const held = await findTaskIdByRef(db, listId, externalRef);
+    if (held) {
+      return heldRefResult(held, parentTaskId);
+    }
   }
 
   const taskId = createId();
   const selfAssign =
     data.assignSelf !== false && actorAgentId(actor) !== undefined;
 
-  const created = await db.transaction(async (tx) => {
-    // Workspace task-limit gate + seq reservation (locks the workspace row).
-    const capacity = await requireTaskCapacity(tx, workspaceId, 1);
-    if ("error" in capacity) {
-      return capacity;
-    }
-    const taskSeq = capacity.seqBase + 1;
+  let created: CapacityRefusal | null;
+  try {
+    created = await db.transaction(async (tx) => {
+      // Workspace task-limit gate + seq reservation (locks the workspace row).
+      const capacity = await requireTaskCapacity(tx, workspaceId, 1);
+      if ("error" in capacity) {
+        return capacity;
+      }
+      // See createTask: the lock makes this second look final.
+      if (externalRef && listId) {
+        const held = await findTaskIdByRef(tx, listId, externalRef);
+        if (held) {
+          throw new RefShortCircuit(heldRefResult(held, parentTaskId));
+        }
+      }
+      const taskSeq = capacity.seqBase + 1;
 
-    await tx.insert(task).values({
-      id: taskId,
-      seqNumber: taskSeq,
-      workspaceId,
-      listId: listId ?? null,
-      statusId,
-      title: trimmedTitle,
-      ...(data.description === undefined
-        ? {}
-        : { description: data.description as Record<string, unknown> }),
-      priority: data.priority ?? "NONE",
-      ...(data.dueDateStart === undefined
-        ? {}
-        : { dueDateStart: data.dueDateStart }),
-      ...(data.dueDateEnd === undefined ? {} : { dueDateEnd: data.dueDateEnd }),
-      reporterId: actor.userId,
-      reporterAgentId: actorAgentId(actor),
-      parentTaskId,
-      orderIndex: taskSeq * 1000,
+      await tx.insert(task).values({
+        id: taskId,
+        seqNumber: taskSeq,
+        workspaceId,
+        listId: listId ?? null,
+        statusId,
+        title: trimmedTitle,
+        type: data.type ?? DEFAULT_TASK_TYPE,
+        externalRef,
+        ...(data.description === undefined
+          ? {}
+          : { description: data.description as Record<string, unknown> }),
+        priority: data.priority ?? "NONE",
+        ...(data.dueDateStart === undefined
+          ? {}
+          : { dueDateStart: data.dueDateStart }),
+        ...(data.dueDateEnd === undefined
+          ? {}
+          : { dueDateEnd: data.dueDateEnd }),
+        reporterId: actor.userId,
+        reporterAgentId: actorAgentId(actor),
+        parentTaskId,
+        orderIndex: taskSeq * 1000,
+      });
+      if (selfAssign) {
+        await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
+      }
+
+      if (assigneeIds.length > 0) {
+        await tx
+          .insert(taskWatcher)
+          .values(assigneeIds.map((userId) => ({ taskId, userId })))
+          .onConflictDoNothing();
+        await tx
+          .insert(taskAssignee)
+          .values(assigneeIds.map((userId) => ({ taskId, userId })))
+          .onConflictDoNothing();
+      }
+
+      if (tagIds.length > 0) {
+        await tx
+          .insert(taskTag)
+          .values(tagIds.map((tagId) => ({ taskId, tagId })))
+          .onConflictDoNothing();
+      }
+      return null;
     });
-    if (selfAssign) {
-      await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
+  } catch (error) {
+    if (error instanceof RefShortCircuit) {
+      return error.result;
     }
-
-    if (assigneeIds.length > 0) {
-      await tx
-        .insert(taskWatcher)
-        .values(assigneeIds.map((userId) => ({ taskId, userId })))
-        .onConflictDoNothing();
-      await tx
-        .insert(taskAssignee)
-        .values(assigneeIds.map((userId) => ({ taskId, userId })))
-        .onConflictDoNothing();
+    if (externalRef && listId && isExternalRefConflict(error)) {
+      return await refRaceResult(listId, externalRef, parentTaskId);
     }
-    return null;
-  });
+    throw error;
+  }
   if (created) {
     return created;
   }
@@ -2006,7 +2285,7 @@ export async function createSubtask(
     workspaceId,
     refreshPaths.length > 0 ? refreshPaths : undefined
   );
-  return { taskId };
+  return { taskId, created: true };
 }
 
 // ─── updateTask ───────────────────────────────────────────────────────────────
@@ -2020,9 +2299,13 @@ export type UpdateTaskPatch = {
   dueDateStart?: string | null;
   dueDateEnd?: string | null;
   timeEstimate?: number | null;
+  // Absent leaves it alone. A subtask can't become an epic.
+  type?: TaskType;
+  // Absent leaves it alone, null clears it. Needs a task that is in a list.
+  externalRef?: string | null;
 };
 
-// Changes the title, priority, description or dates of a task. Needs Edit.
+// Changes the title, priority, description, dates, type or ref of a task. Needs Edit.
 // Notifies watchers of a changed due date, assignees and watchers of a changed
 // priority, and only the NEWLY mentioned users of a description.
 export async function updateTask(
@@ -2050,6 +2333,19 @@ export async function updateTask(
   if (!(isOptionalDay(data.dueDateStart) && isOptionalDay(data.dueDateEnd))) {
     return { error: "Invalid due date" };
   }
+  const badType = typeError(data.type);
+  if (badType) {
+    return { error: badType };
+  }
+  // undefined: leave the ref alone. null: clear it.
+  let newRef: string | null | undefined;
+  if (data.externalRef !== undefined) {
+    newRef =
+      data.externalRef === null ? null : normalizeExternalRef(data.externalRef);
+    if (newRef === null && data.externalRef !== null) {
+      return { error: EXTERNAL_REF_INVALID_ERROR };
+    }
+  }
 
   const [existing] = await db
     .select({
@@ -2057,12 +2353,30 @@ export async function updateTask(
       priority: task.priority,
       description: task.description,
       dueDateEnd: task.dueDateEnd,
+      type: task.type,
+      externalRef: task.externalRef,
+      parentTaskId: task.parentTaskId,
+      listId: task.listId,
     })
     .from(task)
     .where(and(eq(task.id, taskId), notDeleted()))
     .limit(1);
   if (!existing) {
     return { error: "Task not found" };
+  }
+  if (data.type === "epic" && existing.parentTaskId) {
+    return { error: EPIC_SUBTASK_ERROR };
+  }
+  // Checked before anything is written, so a refusal leaves the task as it was.
+  const refChanged =
+    newRef !== undefined && newRef !== (existing.externalRef ?? null);
+  if (refChanged && typeof newRef === "string") {
+    if (!existing.listId) {
+      return { error: EXTERNAL_REF_NEEDS_LIST_ERROR };
+    }
+    if (await findRefClash(db, existing.listId, [newRef], [taskId])) {
+      return { error: EXTERNAL_REF_TAKEN_ERROR };
+    }
   }
 
   const updates: Partial<typeof task.$inferInsert> = { updatedAt: new Date() };
@@ -2088,6 +2402,33 @@ export async function updateTask(
         actor.userId,
         "priority_changed",
         withActorSource(actor, { from: existing.priority, to: data.priority })
+      )
+    );
+  }
+
+  if (data.type !== undefined && data.type !== existing.type) {
+    updates.type = data.type;
+    logs.push(() =>
+      writeActivityLog(
+        taskId,
+        actor.userId,
+        "type_changed",
+        withActorSource(actor, { from: existing.type, to: data.type })
+      )
+    );
+  }
+
+  if (refChanged) {
+    updates.externalRef = newRef;
+    logs.push(() =>
+      writeActivityLog(
+        taskId,
+        actor.userId,
+        "external_ref_changed",
+        withActorSource(actor, {
+          from: existing.externalRef ?? null,
+          to: newRef,
+        })
       )
     );
   }
@@ -2176,7 +2517,15 @@ export async function updateTask(
   }
 
   if (Object.keys(updates).length > 1) {
-    await db.update(task).set(updates).where(eq(task.id, taskId));
+    try {
+      await db.update(task).set(updates).where(eq(task.id, taskId));
+    } catch (error) {
+      // Another task took the ref between the look-up and this write.
+      if (refChanged && isExternalRefConflict(error)) {
+        return { error: EXTERNAL_REF_TAKEN_ERROR };
+      }
+      throw error;
+    }
   }
 
   await Promise.all(logs.map((fn) => fn()));
@@ -2264,6 +2613,9 @@ export type TaskCard = {
   id: string;
   seqNumber: number;
   title: string;
+  type: TaskType;
+  externalRef: string | null;
+  archived: boolean;
   priority: string;
   dueDateStart: string | null;
   dueDateEnd: string | null;
@@ -2296,6 +2648,9 @@ export async function getTaskCard(
       id: task.id,
       seqNumber: task.seqNumber,
       title: task.title,
+      type: task.type,
+      externalRef: task.externalRef,
+      isArchived: task.isArchived,
       priority: task.priority,
       dueDateStart: task.dueDateStart,
       dueDateEnd: task.dueDateEnd,
@@ -2323,6 +2678,9 @@ export async function getTaskCard(
       id: row.id,
       seqNumber: row.seqNumber,
       title: row.title,
+      type: row.type,
+      externalRef: row.externalRef ?? null,
+      archived: row.isArchived,
       priority: row.priority,
       dueDateStart: row.dueDateStart,
       dueDateEnd: row.dueDateEnd,

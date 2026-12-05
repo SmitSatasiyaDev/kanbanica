@@ -16,6 +16,8 @@ export type TaskContext = {
   listId: string | null;
   statusId: string | null;
   title: string;
+  // The caller's own stable key for the task, unique per list among live tasks.
+  externalRef: string | null;
 };
 
 export type CommentContext = TaskContext & {
@@ -60,6 +62,7 @@ export async function resolveTaskContext(
       listId: task.listId,
       statusId: task.statusId,
       title: task.title,
+      externalRef: task.externalRef,
       parentTaskId: task.parentTaskId,
       workspaceStatus: workspace.status,
     })
@@ -117,6 +120,7 @@ export async function resolveTaskContext(
     listId: row.listId,
     statusId: row.statusId,
     title: row.title,
+    externalRef: row.externalRef ?? null,
   };
 }
 

@@ -9,6 +9,7 @@ import {
   type ValidationContext,
   validateImportRow,
 } from "@/lib/import-export/validate-row";
+import { EPIC_SUBTASK_ERROR } from "@/lib/task-types";
 
 function baseContext(
   overrides: Partial<ValidationContext> = {}
@@ -535,6 +536,164 @@ describe("validateImportRow", () => {
   });
 });
 
+describe("task type", () => {
+  const mapping = { Title: "title", Type: "type" };
+
+  it("a blank type is task", async () => {
+    const result = await validateImportRow(
+      { Title: "Fix bug", Type: "" },
+      mapping,
+      baseContext(),
+      1
+    );
+    expect(result.status).toBe("valid");
+    expect(result.data?.type).toBe("task");
+  });
+
+  it("a file without a type column gives every row the type task", async () => {
+    const result = await validateImportRow(
+      { Title: "Fix bug" },
+      { Title: "title" },
+      baseContext(),
+      1
+    );
+    expect(result.data?.type).toBe("task");
+  });
+
+  it.each([
+    ["bug", "bug"],
+    ["BUG", "bug"],
+    ["  Feature ", "feature"],
+    ["Epic", "epic"],
+  ])("import maps a Type column case-insensitively (%s)", async (raw, type) => {
+    const result = await validateImportRow(
+      { Title: "Fix bug", Type: raw },
+      mapping,
+      baseContext(),
+      1
+    );
+    expect(result.status).toBe("valid");
+    expect(result.data?.type).toBe(type);
+  });
+
+  it("an unknown type is a row error with the valid list", async () => {
+    const result = await validateImportRow(
+      { Title: "Fix bug", Type: "story" },
+      mapping,
+      baseContext(),
+      1
+    );
+    expect(result.status).toBe("invalid");
+    expect(result.errors).toContain(
+      'Type "story" is invalid. Valid values: task, feature, bug, chore, spike, epic'
+    );
+  });
+
+  it("epic on a subtask row is a row error", async () => {
+    const ctx = baseContext({
+      existingTasksByRef: new Map([
+        ["parent", { taskId: "t-parent", hasParent: false }],
+      ]),
+    });
+    const result = await validateImportRow(
+      { Title: "Child", Type: "epic", Parent: "Parent" },
+      { ...mapping, Parent: "parentTask" },
+      ctx,
+      1
+    );
+    expect(result.status).toBe("invalid");
+    expect(result.errors).toContain(EPIC_SUBTASK_ERROR);
+  });
+
+  it("epic on a row whose parent is in the same file is a row error", async () => {
+    const ctx = baseContext({
+      fileRowTitleToIndex: new Map([["parent", 2]]),
+    });
+    const result = await validateImportRow(
+      { Title: "Child", Type: "epic", Parent: "Parent" },
+      { ...mapping, Parent: "parentTask" },
+      ctx,
+      1
+    );
+    expect(result.errors).toContain(EPIC_SUBTASK_ERROR);
+  });
+
+  it("an epic with no parent is fine", async () => {
+    const result = await validateImportRow(
+      { Title: "Big thing", Type: "epic" },
+      mapping,
+      baseContext(),
+      1
+    );
+    expect(result.status).toBe("valid");
+    expect(result.data?.type).toBe("epic");
+  });
+
+  it("a Type column mapped to Do not import is ignored, even with a bad value", async () => {
+    const result = await validateImportRow(
+      { Title: "Fix bug", Type: "story" },
+      { Title: "title", Type: IGNORE_TARGET },
+      baseContext(),
+      1
+    );
+    expect(result.status).toBe("valid");
+    expect(result.data?.type).toBe("task");
+  });
+});
+
+describe("blank status lands where a new task would", () => {
+  it("prefers the todo role over an earlier OPEN status", async () => {
+    const ctx = baseContext({
+      listStatuses: [
+        {
+          id: "s-plans",
+          name: "Plans",
+          type: "OPEN",
+          role: "backlog",
+          orderIndex: 1000,
+        },
+        {
+          id: "s-todo",
+          name: "Todo",
+          type: "OPEN",
+          role: "todo",
+          orderIndex: 2000,
+        },
+        {
+          id: "s-done",
+          name: "Done",
+          type: "CLOSED",
+          role: "done",
+          orderIndex: 9000,
+        },
+      ],
+    });
+    const result = await validateImportRow(
+      { Title: "Fix bug", Status: "" },
+      { Title: "title", Status: "status" },
+      ctx,
+      1
+    );
+    expect(result.data?.statusId).toBe("s-todo");
+    expect(result.warnings).toContain(
+      'Status not specified — defaulting to "Todo"'
+    );
+  });
+
+  it("falls back to the first OPEN, then the first status, when no role is set", async () => {
+    const noOpen = baseContext({
+      listStatuses: [{ id: "s-done", name: "Done", type: "CLOSED" }],
+    });
+    const result = await validateImportRow(
+      { Title: "Fix bug", Status: "" },
+      { Title: "title", Status: "status" },
+      noOpen,
+      1
+    );
+    expect(result.data?.statusId).toBe("s-done");
+  });
+});
+
 describe("findUnmappedRequiredFixedFields", () => {
   it("flags Title when it isn't mapped", () => {
     expect(
@@ -576,6 +735,7 @@ describe("detectDuplicateRowIndexes", () => {
         title: "Fix bug",
         description: null,
         statusId: "status-open",
+        type: "task",
         priority: "NONE",
         assigneeIds: [],
         dueDateStart: null,

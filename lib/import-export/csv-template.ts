@@ -13,6 +13,7 @@ export const CSV_TEMPLATE_HEADERS: Record<ImportFieldKey, string> = {
   description: "Description",
   status: "Status",
   priority: "Priority",
+  type: "Type",
   assignees: "Assignees",
   dueDateStart: "Start Date",
   dueDateEnd: "Due Date",
@@ -27,6 +28,7 @@ const EXAMPLE_ROW: Partial<Record<ImportFieldKey, string>> = {
   title: "Example task - delete this row before importing",
   description: "Optional details about the task",
   priority: "MEDIUM",
+  type: "task",
   dueDateStart: "2030-01-01",
   dueDateEnd: "2030-01-31",
 };

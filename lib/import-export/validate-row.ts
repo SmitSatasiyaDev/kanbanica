@@ -1,6 +1,13 @@
 import type { CustomFieldRow } from "@/app/actions/custom-field";
 import { validateCustomFieldValue } from "@/lib/custom-fields/validation";
 import { isValidDateStr } from "@/lib/due-date";
+import { pickLandingStatus, type StatusRole } from "@/lib/status-templates";
+import {
+  DEFAULT_TASK_TYPE,
+  EPIC_SUBTASK_ERROR,
+  TASK_TYPES,
+  type TaskType,
+} from "@/lib/task-types";
 import {
   FIXED_MAPPABLE_FIELDS,
   IGNORE_TARGET,
@@ -13,6 +20,10 @@ const PRIORITIES: Priority[] = ["NONE", "LOW", "MEDIUM", "HIGH", "URGENT"];
 export interface ListStatusOption {
   id: string;
   name: string;
+  // Board position and role, which decide where a row with no status lands. A
+  // list passed in board order without them lands on its first OPEN status.
+  orderIndex?: number;
+  role?: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 
@@ -59,6 +70,7 @@ export interface MappedTaskData {
   statusId: string | null;
   tagNames: string[];
   title: string;
+  type: TaskType;
 }
 
 export type RowStatus = "valid" | "warning" | "invalid" | "skipped";
@@ -102,11 +114,15 @@ function splitList(raw: string): string[] {
     .filter(Boolean);
 }
 
+// Where a row with no status lands: where a new task would (the todo role,
+// else the first OPEN status, else the first status). Statuses come in board
+// order, which stands in for a missing `orderIndex`.
 function resolveDefaultStatus(
   statuses: ListStatusOption[]
 ): ListStatusOption | null {
-  const firstOpen = statuses.find((s) => s.type === "OPEN");
-  return firstOpen ?? statuses[0] ?? null;
+  return pickLandingStatus(
+    statuses.map((s, i) => ({ ...s, orderIndex: s.orderIndex ?? i }))
+  );
 }
 
 function parseCheckboxValue(raw: string): boolean | null {
@@ -204,6 +220,21 @@ export async function validateImportRow(
     }
   }
 
+  // ─── Type ────────────────────────────────────────────────────────────────
+  // Blank (or no Type column) is a plain task; a value matches in any case.
+  const typeRaw = cell(row, mapping, "type");
+  let type: TaskType = DEFAULT_TASK_TYPE;
+  if (typeRaw) {
+    const match = TASK_TYPES.find((t) => t === typeRaw.toLowerCase());
+    if (match) {
+      type = match;
+    } else {
+      errors.push(
+        `Type "${typeRaw}" is invalid. Valid values: ${TASK_TYPES.join(", ")}`
+      );
+    }
+  }
+
   // ─── Dates ───────────────────────────────────────────────────────────────
   // Due dates are calendar days. Accepts `YYYY-MM-DD` (what the export writes)
   // and, for older exports, a full ISO timestamp — whose leading date part is used.
@@ -273,6 +304,9 @@ export async function validateImportRow(
     } else {
       errors.push(`Parent task "${parentRaw}" was not found`);
     }
+  }
+  if (type === "epic" && parentRef !== null) {
+    errors.push(EPIC_SUBTASK_ERROR);
   }
 
   // ─── Custom fields ───────────────────────────────────────────────────────
@@ -359,6 +393,7 @@ export async function validateImportRow(
     title,
     description: cell(row, mapping, "description") || null,
     statusId,
+    type,
     priority,
     assigneeIds,
     dueDateStart,
