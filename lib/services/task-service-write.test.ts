@@ -116,6 +116,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { taskAgentAssignee } from "@/db/schema";
 import { db } from "@/lib/db";
 import {
   getAccessibleSpaceIds,
@@ -839,6 +840,152 @@ describe("agent authorship", () => {
     const sent = h.createNotifications.mock.calls[0][0];
     expect(sent.actorAgentId).toBe("ag-1");
     expect(sent.title).toBe('Release Bot (agent) completed "Task"');
+  });
+});
+
+describe("agent self-assignment on create", () => {
+  const sessionActor = () =>
+    actor({
+      session: {
+        id: "se-1",
+        name: "Claude Code laptop · 3fa2",
+        label: null,
+        parentAgentId: null,
+        hasWritten: true,
+      },
+    });
+  const namedAgent = () =>
+    actor({
+      agent: {
+        id: "ag-1",
+        name: "Release Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { "sp-1": "full_access" },
+      },
+    });
+  const parentRow = () => [
+    {
+      id: "p1",
+      listId: null,
+      spaceId: "sp-1",
+      workspaceId: "ws-1",
+      parentTaskId: null,
+    },
+  ];
+  const assignInserts = () =>
+    h.txInserts.filter((i) => i.table === taskAgentAssignee);
+
+  // The cap needs the real level ladder and a readable owner level.
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions"
+      );
+    vi.mocked(hasPermissionLevel).mockImplementation(actual.hasPermissionLevel);
+    vi.mocked(getSpacePermission).mockResolvedValue("full_access");
+  });
+  afterEach(() => {
+    vi.mocked(hasPermissionLevel).mockReset();
+    vi.mocked(getSpacePermission).mockReset();
+  });
+
+  it("createTask by a session assigns the task to it in the same transaction", async () => {
+    const res = await createTask(sessionActor(), base);
+    expect(res).toHaveProperty("taskId");
+    const inserts = assignInserts();
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].values).toMatchObject({
+      taskId: (res as { taskId: string }).taskId,
+      agentId: "se-1",
+      workspaceId: "ws-1",
+      assignedByUserId: "u1",
+    });
+    expect(typeof (inserts[0].values as { id: unknown }).id).toBe("string");
+    // After the task row, inside the transaction, never on the plain client.
+    expect(h.txInserts[0].values).toMatchObject({ reporterAgentId: "se-1" });
+    expect(h.txInserts.indexOf(inserts[0])).toBeGreaterThan(0);
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("createTask by a named agent assigns the agent", async () => {
+    await createTask(namedAgent(), base);
+    expect(assignInserts()[0].values).toMatchObject({ agentId: "ag-1" });
+  });
+
+  it("assignSelf false skips it", async () => {
+    await createTask(sessionActor(), { ...base, assignSelf: false });
+    expect(assignInserts()).toHaveLength(0);
+    await createSubtask(sessionActor(), {
+      parentTaskId: "p1",
+      title: "Sub",
+      assignSelf: false,
+    });
+    expect(assignInserts()).toHaveLength(0);
+  });
+
+  it("createSubtask by a named agent assigns the agent", async () => {
+    h.selectQueue.push(parentRow());
+    const res = await createSubtask(namedAgent(), {
+      parentTaskId: "p1",
+      title: "Sub",
+    });
+    expect(res).toHaveProperty("taskId");
+    expect(assignInserts()).toHaveLength(1);
+    expect(assignInserts()[0].values).toMatchObject({
+      agentId: "ag-1",
+      workspaceId: "ws-1",
+      assignedByUserId: "u1",
+    });
+  });
+
+  it("createSubtask by a session assigns the session", async () => {
+    h.selectQueue.push(parentRow());
+    await createSubtask(sessionActor(), { parentTaskId: "p1", title: "Sub" });
+    expect(assignInserts()[0].values).toMatchObject({ agentId: "se-1" });
+  });
+
+  it("a web createTask records no agent assignee write", async () => {
+    await createTask(web(), base);
+    expect(assignInserts()).toHaveLength(0);
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("a personal token without a session records no agent assignee write", async () => {
+    await createTask(actor(), base);
+    h.selectQueue.push(parentRow());
+    await createSubtask(actor(), { parentTaskId: "p1", title: "Sub" });
+    expect(assignInserts()).toHaveLength(0);
+  });
+
+  it("a rejected create writes no assignment", async () => {
+    h.requireTaskCapacity.mockResolvedValue(LIMIT_ERROR);
+    await createTask(sessionActor(), base);
+    expect(assignInserts()).toHaveLength(0);
+  });
+
+  it("refreshes the agents page when it assigned, and only then", async () => {
+    await createTask(sessionActor(), base);
+    expect(h.refreshWorkspace).toHaveBeenCalledWith(
+      "ws-1",
+      ["/ws-1/agents"],
+      { taskId: expect.any(String) }
+    );
+    h.refreshWorkspace.mockClear();
+    await createTask(web(), base);
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+    await createTask(sessionActor(), { ...base, assignSelf: false });
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a subtask refresh adds the agents page next to the list page", async () => {
+    h.selectQueue.push([{ ...parentRow()[0], listId: "l1" }]);
+    h.selectQueue.push([{ id: "s-open" }]);
+    await createSubtask(sessionActor(), { parentTaskId: "p1", title: "Sub" });
+    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", [
+      "/ws-1/sp-1/list/l1",
+      "/ws-1/agents",
+    ]);
   });
 });
 
