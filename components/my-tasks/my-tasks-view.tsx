@@ -39,7 +39,12 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { formatDay, toDay, weekRange } from "@/lib/due-date";
-import { splitWaitingFirst, waitingSubLine } from "@/lib/my-tasks-waiting";
+import {
+  formatWaitingDate,
+  splitWaitingFirst,
+  tasksFromSettled,
+  waitingSubLine,
+} from "@/lib/my-tasks-waiting";
 import { setTaskNavContext, type TaskNavContext } from "@/lib/task-nav-context";
 import { cn } from "@/lib/utils";
 
@@ -507,7 +512,7 @@ function TaskGroup({
       <tr className="bg-base-200/20">
         <td className="py-2 pl-4 pr-3" colSpan={4}>
           <button
-            className="flex items-center gap-2 select-none"
+            className="flex items-center gap-2 rounded-md select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
             onClick={() => setCollapsed((v) => !v)}
             type="button"
           >
@@ -551,11 +556,7 @@ function WaitingSubLine({
   timezone: string;
 }) {
   const line = waitingSubLine(waiting);
-  const absolute = new Intl.DateTimeFormat("en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: timezone,
-  }).format(new Date(waiting.since));
+  const absolute = formatWaitingDate(waiting.since, timezone);
   return (
     <span
       className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 text-xs text-base-content/60"
@@ -613,18 +614,21 @@ export function MyTasksView(_props: MyTasksViewProps) {
     requestId.current += 1;
     const mine = requestId.current;
     try {
-      const [res, waitingRes] = await Promise.all([
+      // allSettled: one call that throws must not discard the other's data.
+      const [res, waitingRes] = await Promise.allSettled([
         getMyTasks({ showCompleted }),
         getWaitingOnMe(),
       ]);
       if (mine !== requestId.current) {
         return;
       }
-      if (!("error" in res)) {
-        setTasks(res.tasks);
+      const nextTasks = tasksFromSettled(res);
+      if (nextTasks) {
+        setTasks(nextTasks);
       }
-      if (!("error" in waitingRes)) {
-        setWaitingTasks(waitingRes.tasks);
+      const nextWaiting = tasksFromSettled(waitingRes);
+      if (nextWaiting) {
+        setWaitingTasks(nextWaiting);
       }
     } finally {
       if (mine === requestId.current) {
@@ -818,7 +822,6 @@ export function MyTasksView(_props: MyTasksViewProps) {
           )}
           {!showCompleted &&
             totalCount > 0 &&
-            groups.length === 0 &&
             search && (
               <button
                 className="text-xs text-primary hover:underline"

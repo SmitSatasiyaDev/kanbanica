@@ -660,7 +660,6 @@ function WorkspaceShellInner({
                   href={href}
                   key={href}
                   onClick={() => setSidebarOpen(false)}
-                  title={badgeLabel ?? undefined}
                 >
                   {icon}
                   <span className="flex-1">{label}</span>

@@ -19,6 +19,38 @@ export function splitWaitingFirst<
   return { waiting, rest: tasks.filter((t) => !waitingIds.has(t.id)) };
 }
 
+/**
+ * The tasks of one settled server-action call, or null when it threw or
+ * answered with an error, so the caller keeps what it already shows.
+ */
+export function tasksFromSettled<T>(
+  result: PromiseSettledResult<{ tasks: T[] } | { error: string }>
+): T[] | null {
+  if (result.status === "rejected" || "error" in result.value) {
+    return null;
+  }
+  return result.value.tasks;
+}
+
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * "Dec 5, 2026, 11:30 PM" in the user's time zone, for the tooltip of a
+ * waiting row. One formatter per zone, shared by every row.
+ */
+export function formatWaitingDate(iso: string, timeZone: string): string {
+  let formatter = dateFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone,
+    });
+    dateFormatters.set(timeZone, formatter);
+  }
+  return formatter.format(new Date(iso));
+}
+
 export interface WaitingSubLine {
   // True when an agent moved the task into the waiting status.
   byAgent: boolean;
