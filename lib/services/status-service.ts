@@ -2,6 +2,7 @@ import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, isNotNull, ne, or, sql } from "drizzle-orm";
 import { list, listStatus, space, task } from "@/db/schema";
 import { db } from "@/lib/db";
+import { firstListOrder } from "@/lib/list-order";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
@@ -339,7 +340,7 @@ export async function statusSeedsFromProject(
     .select({ id: list.id })
     .from(list)
     .where(and(eq(list.spaceId, sourceProjectId), eq(list.isArchived, false)))
-    .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id))
+    .orderBy(...firstListOrder())
     .limit(1);
   if (!source) {
     return { error: COPY_SOURCE_NO_LIST };

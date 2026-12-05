@@ -2,6 +2,7 @@
 ## feedback
 - [Changelog lists only changes since the last released version](feedback-changelog-describes-released-behavior.md) — Fixes to code that never shipped (added earlier in the same unreleased branch) do…
 ## reference
+- [Dev database reset command is pnpm db:reset](reference-dev-db-reset-command.md) — Docs for edited-in-place migrations tell people to run pnpm db:reset, not pnpm db:local
 - [Project map file is not in agent worktrees](reference-project-map-absent-in-worktrees.md) — reference-project-map.md is not present in agent worktrees, so map lines go in the report
 - [Running pnpm docs:check without pnpm](reference-docs-check-container.md) — docs:check is a plain node script; run it in a node container with only the worktree mounted
 - [SDD briefs and plans live in the main checkout, untracked](reference-sdd-briefs-in-main-checkout.md) — Task briefs, implementer reports and plan rulings are in the main checkout .superpowers folde…

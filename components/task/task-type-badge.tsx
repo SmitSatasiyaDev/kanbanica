@@ -1,0 +1,132 @@
+"use client";
+
+import {
+  BugIcon,
+  CheckSquareIcon,
+  FlaskIcon,
+  LightningIcon,
+  type Icon as PhosphorIcon,
+  SparkleIcon,
+  WrenchIcon,
+} from "@phosphor-icons/react";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
+  isTaskType,
+  TASK_TYPE_LABELS,
+  TASK_TYPES,
+  type TaskType,
+} from "@/lib/task-types";
+import { cn } from "@/lib/utils";
+
+export const TASK_TYPE_ICONS: Record<TaskType, PhosphorIcon> = {
+  task: CheckSquareIcon,
+  feature: SparkleIcon,
+  bug: BugIcon,
+  chore: WrenchIcon,
+  spike: FlaskIcon,
+  epic: LightningIcon,
+};
+
+// Text color per type, from the theme tokens so it follows light and dark.
+export const TASK_TYPE_COLOR: Record<TaskType, string> = {
+  task: "text-base-content/60",
+  feature: "text-success",
+  bug: "text-error",
+  chore: "text-base-content/60",
+  spike: "text-info",
+  epic: "text-primary",
+};
+
+// The same hues as a CSS value, for places that paint with `style` (a row's
+// accent bar). `task` and `chore` stay a soft neutral.
+export const TASK_TYPE_ACCENT: Record<TaskType, string> = {
+  task: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
+  feature: "var(--color-success)",
+  bug: "var(--color-error)",
+  chore: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
+  spike: "var(--color-info)",
+  epic: "var(--color-primary)",
+};
+
+// One option per type, with its icon, for the Type facet on List and Board.
+export const TASK_TYPE_FILTER_OPTIONS = TASK_TYPES.map((type) => {
+  const TypeIcon = TASK_TYPE_ICONS[type];
+  return {
+    value: type,
+    label: TASK_TYPE_LABELS[type],
+    icon: <TypeIcon className={cn("size-3.5", TASK_TYPE_COLOR[type])} />,
+  };
+});
+
+export function TaskTypeIcon({
+  type,
+  className,
+}: {
+  type: TaskType;
+  className?: string;
+}) {
+  const TypeIcon = TASK_TYPE_ICONS[type];
+  return (
+    <TypeIcon
+      aria-hidden="true"
+      className={cn("size-3.5 shrink-0", TASK_TYPE_COLOR[type], className)}
+    />
+  );
+}
+
+/**
+ * The type's icon in its color. `task` shows nothing unless `showTask`, so an
+ * old board looks the same as before. Without `withLabel` the label sits in a
+ * tooltip and in the accessible name.
+ */
+export function TaskTypeBadge({
+  type,
+  showTask = false,
+  withLabel = false,
+  className,
+}: {
+  type: string | null | undefined;
+  showTask?: boolean;
+  withLabel?: boolean;
+  className?: string;
+}) {
+  const known: TaskType = isTaskType(type) ? type : "task";
+  if (known === "task" && !showTask) {
+    return null;
+  }
+  const label = TASK_TYPE_LABELS[known];
+
+  if (withLabel) {
+    return (
+      <span
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1 text-xs font-medium",
+          TASK_TYPE_COLOR[known],
+          className
+        )}
+      >
+        <TaskTypeIcon type={known} />
+        {label}
+      </span>
+    );
+  }
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          aria-label={label}
+          className={cn("inline-flex shrink-0 items-center", className)}
+          role="img"
+        >
+          <TaskTypeIcon type={known} />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}

@@ -68,7 +68,10 @@ import {
 import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+import { TaskExternalRef } from "@/components/task/task-external-ref";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+import { TaskTypeBadge } from "@/components/task/task-type-badge";
+import { TaskTypeSelect } from "@/components/task/task-type-select";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -115,6 +118,7 @@ import { reporterDisplay } from "@/lib/author";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
+import type { TaskType } from "@/lib/task-types";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 
@@ -490,6 +494,29 @@ export function TaskDetailPanel({
     load();
   }
 
+  async function handleTypeChange(next: TaskType) {
+    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+      type: next,
+    });
+    if ("error" in res) {
+      toast.error(res.error);
+    }
+    load();
+  }
+
+  async function handleExternalRefSave(
+    next: string | null
+  ): Promise<{ error?: string }> {
+    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+      externalRef: next,
+    });
+    if ("error" in res) {
+      return { error: res.error };
+    }
+    load();
+    return {};
+  }
+
   async function handleDueDateChange(
     field: "start" | "end",
     date: Date | null
@@ -703,6 +730,7 @@ export function TaskDetailPanel({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 text-xs text-base-content/60 mb-1">
             <ClipboardTextIcon className="size-3.5" />
+            <TaskTypeBadge type={t.type} withLabel />
             <span className="font-mono">#{t.seqNumber}</span>
             <button
               className="flex items-center gap-1 hover:text-base-content"
@@ -754,6 +782,12 @@ export function TaskDetailPanel({
               </button>
             </h2>
           )}
+          <TaskExternalRef
+            canEdit={canEdit}
+            className="mt-1"
+            onSave={handleExternalRefSave}
+            value={t.externalRef}
+          />
         </div>
         {/* Header actions */}
         <div className="flex items-center gap-1 shrink-0">
@@ -928,6 +962,13 @@ export function TaskDetailPanel({
                 </SelectGroup>
               </SelectContent>
             </Select>
+
+            <TaskTypeSelect
+              disabled={!canEdit}
+              epicDisabled={!!t.parentTaskId}
+              onChange={(next) => void handleTypeChange(next)}
+              value={t.type}
+            />
           </div>
 
           {/* Mobile-only compact Assignee + Due date (< sm) — the sidebar's

@@ -56,6 +56,7 @@ import {
 } from "@/lib/dashboard-category";
 import {
   NO_ROLE_VALUE,
+  roleClearsOnSave,
   roleFromValue,
   roleOptionsForType,
   roleToSend,
@@ -329,10 +330,9 @@ function EditRow({
   const [error, setError] = React.useState("");
 
   const role = shownRole(pickedRole, status.role, type);
-  // A role is set but does not fit the type being edited: the server clears it.
-  const roleWillClear =
-    (pickedRole === undefined ? status.role : pickedRole) !== null &&
-    role === null;
+  // The save leaves the role out and the saved role does not fit the type
+  // being edited: the server clears it.
+  const roleWillClear = roleClearsOnSave(pickedRole, status.role, type);
 
   async function save() {
     if (!name.trim()) {
