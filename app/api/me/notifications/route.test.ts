@@ -1,3 +1,4 @@
+import { getTableName } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -128,6 +129,50 @@ describe("GET /api/me/notifications — agent actors", () => {
     expect(body).toMatchObject({ unreadCount: 0, totalCount: 1, page: 1 });
   });
 
+  it("a session's notification carries actorAgentVia", async () => {
+    h.selectQueue.push(
+      [
+        {
+          ...base,
+          actorAgentId: "s-1",
+          actorAgentName: "Claude Code · 3fa2",
+          actorAgentParentId: "ag-1",
+          actorAgentParentName: "Triage bot",
+        },
+        {
+          ...base,
+          id: "n2",
+          actorAgentId: "s-2",
+          actorAgentName: "Claude Code laptop · 9c1d",
+          actorAgentParentId: null,
+          actorAgentParentName: null,
+        },
+        {
+          ...base,
+          id: "n3",
+          actorAgentId: "s-3",
+          actorAgentName: "Claude Code · 77aa",
+          actorAgentParentId: "ag-gone",
+          actorAgentParentName: null,
+        },
+        { ...base, id: "n4" },
+      ],
+      [{ count: 4 }],
+      [{ count: 4 }]
+    );
+
+    const body = await (await get()).json();
+
+    expect(
+      body.notifications.map(
+        (n: { actorAgentVia: string | null }) => n.actorAgentVia
+      )
+    ).toEqual(["Triage bot", null, "Deleted agent", null]);
+    // The parent columns are a join detail, not part of the payload.
+    expect(body.notifications[0]).not.toHaveProperty("actorAgentParentId");
+    expect(body.notifications[0]).not.toHaveProperty("actorAgentParentName");
+  });
+
   it("joins agent on the list query only, not the two count queries", async () => {
     h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
 
@@ -135,6 +180,10 @@ describe("GET /api/me/notifications — agent actors", () => {
 
     expect(h.leftJoins).toHaveLength(3);
     expect(h.leftJoins[0]).toContain(agent);
+    // The session's named agent is one more join, on an alias of agent.
+    expect(h.leftJoins[0].map((t) => getTableName(t as never))).toContain(
+      "parent_agent"
+    );
     expect(h.leftJoins[1]).not.toContain(agent);
     expect(h.leftJoins[2]).not.toContain(agent);
   });

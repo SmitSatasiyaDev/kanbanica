@@ -11,6 +11,7 @@ import {
   inArray,
   isNull,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
 import {
   activityLog,
@@ -32,7 +33,11 @@ import {
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
-import { DELETED_USER_LABEL, normalizeAgentFields } from "@/lib/author";
+import {
+  authorDisplay,
+  DELETED_USER_LABEL,
+  normalizeAgentFields,
+} from "@/lib/author";
 import { db } from "@/lib/db";
 import {
   type BulkNotifyTaskInfo,
@@ -69,6 +74,9 @@ import {
 import { notDeleted } from "@/lib/task-visibility";
 import { softDeleteTasks } from "@/lib/trash";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
+
+// The named agent a session ran under, for "via <agent>" in the activity feed.
+const parentAgent = alias(agent, "parent_agent");
 
 // ─── Permission helpers ──────────────────────────────────────────────────────
 // `requireEditAccess` / `requireViewAccess` now live in `lib/permissions.ts`
@@ -925,12 +933,14 @@ export async function moveTask(
 /**
  * One activity row. `userId` / `name` are the user of record (the owner, for
  * an agent's action); the agent fields say which agent acted for them. A
- * deleted agent's name is "Deleted agent".
+ * deleted agent's name is "Deleted agent". `agentVia` is the named agent a
+ * session ran under ("via <agent>"), null for everyone else.
  */
 export type TaskActivityEntry = {
   agentId: string | null;
   agentImage: string | null;
   agentName: string | null;
+  agentVia: string | null;
   createdAt: Date;
   email: string | null;
   eventType: string;
@@ -980,23 +990,36 @@ export async function getTaskActivity(
       agentId: activityLog.agentId,
       agentName: agent.name,
       agentImage: agent.image,
+      agentParentId: agent.parentAgentId,
+      agentParentName: parentAgent.name,
     })
     .from(activityLog)
     .leftJoin(user, eq(user.id, activityLog.userId))
     .leftJoin(agent, eq(agent.id, activityLog.agentId))
+    .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
     .where(eq(activityLog.taskId, taskId))
     .orderBy(desc(activityLog.createdAt))
     .limit(50);
 
   return {
     logs: logs.map(
-      (l): TaskActivityEntry => ({
-        ...l,
-        name: l.name ?? DELETED_USER_LABEL,
-        email: l.email ?? null,
-        image: l.image ?? null,
-        ...normalizeAgentFields(l),
-      })
+      ({ agentParentId, agentParentName, ...l }): TaskActivityEntry => {
+        const a = normalizeAgentFields(l);
+        return {
+          ...l,
+          name: l.name ?? DELETED_USER_LABEL,
+          email: l.email ?? null,
+          image: l.image ?? null,
+          ...a,
+          agentVia: authorDisplay({
+            ...a,
+            userName: null,
+            userImage: null,
+            agentParentId,
+            agentParentName,
+          }).via,
+        };
+      }
     ),
   };
 }
