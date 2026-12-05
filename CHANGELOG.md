@@ -30,6 +30,67 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-05
+
+### Added
+- Agent sessions. Each MCP connection from a client that sends the `Mcp-Session-Id`
+  header back registers itself as a disposable agent on its first tool call, with no
+  setup. The session id is signed and bound to the token it was issued for. The
+  session's comments, changes and new tasks show under its own name with an Agent
+  badge and "for `<owner>`". It has exactly the access of its token.
+- `start_session` gives a session a name and a short label for what it is doing, and
+  `end_session` ends it. `DELETE /api/mcp` ends it too. A session that sits idle for 8
+  hours ends by itself.
+- Tasks that an agent session creates are assigned to it. Pass `assignSelf: false` to
+  `create_task` or `create_subtask` to skip that.
+- `assign_agent` assigns the calling agent to a task, or takes it off with `unassign`.
+  `list_agent_tasks` lists the open tasks assigned to the calling agent.
+- "Working now". `start_work` marks a task as being worked on, with an optional note of
+  up to 280 characters, and `stop_work` clears it. Any later tool call that names the
+  task refreshes a heartbeat. A claim stops showing after 30 minutes without one, and
+  it clears when the task is closed. One agent can work on 10 tasks at a time.
+- A new Agents page after My Tasks in the sidebar. It lists what agents are working on
+  now, what is assigned to them and what they finished in the last 7 days, grouped by
+  owner. It is hidden for guests and while API access (MCP) is off.
+- Agent chips on List, Board and Sprint rows and cards, and an agents block in the task
+  detail. A person with Edit permission on the project can remove an agent from a task.
+  `get_task` returns the task's agents as `agentAssignees`.
+- The task activity feed shows when an agent took a task, left it, or started or
+  stopped working on it.
+- A notification caused by an agent session is titled "`<session>` (agent for `<owner>`)",
+  so email, push and the digest say whose agent acted.
+- A background job, `agents.session-sweep`, runs every 15 minutes and once when the
+  worker starts. It ends sessions idle for 8 hours and deletes sessions that never
+  wrote anything, a day after they ended. Sessions that wrote are kept.
+- The MCP server now has 33 tools. The new ones are `start_session`, `end_session`,
+  `assign_agent`, `start_work`, `stop_work` and `list_agent_tasks`.
+
+### Changed
+- Writes made through a personal API token by a client that keeps its MCP session now
+  show as an agent session acting "for you", instead of under your own name. Clients
+  that don't send the session header back are unchanged.
+- When a connection's agent session can't be attached, write tools answer "Could not
+  attach this connection's agent session. Try again." and change nothing. Read tools
+  still run as the token.
+- Removing a member clears "Working now" on that workspace's tasks for the agents they
+  own. Deleting an account ends their agent sessions and clears all their "Working now"
+  claims. Assignments stay in both cases.
+
+### Upgrade notes
+- Migration `0045_agents_view_and_sessions` runs automatically on start. It adds the
+  `task_agent_assignee` table, eight columns on `agent` (all nullable or defaulted) and
+  new indexes. It makes `agent.workspace_id` nullable and rebuilds the agent name index
+  as a partial index. It deletes no rows.
+- The migration holds locks until it finishes. Writes to `activity_log`, `comment`,
+  `notification`, `task` and `workspace` wait while it runs, which is short on most
+  instances. It sets a 5-second lock timeout, so if a lock can't be taken in that time
+  the migration rolls back and nothing is half applied. On a busy instance, stop the app
+  before upgrading, or run it again at a quieter time if it times out. See
+  `DEPLOYMENT.md` § 8, "Upgrading to 0.11.0".
+- The worker must be running, because it schedules the `agents.session-sweep` job.
+- A local development database that applied an earlier draft of `0045` must be reset
+  (`pnpm db:reset`), because the migration was edited after it first ran.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added
