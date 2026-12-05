@@ -4,6 +4,7 @@ import {
   checkSpaceAccess,
   getAccessibleSpaceIds,
   getSpacePermission,
+  getWorkspaceMembership,
   hasPermissionLevel,
   requireEditAccess,
   requireViewAccess,
@@ -42,6 +43,24 @@ export function capByAgent(
     return null;
   }
   return hasPermissionLevel(level, grant) ? grant : level;
+}
+
+// The actor's role in a workspace, for the few actions that need Owner/Admin
+// rather than a project level. Null for an agent or a session (an agent never
+// holds a workspace role), for a token restricted to another workspace, and for
+// a user who is not an ACTIVE member. Web actors are never restricted.
+export async function actorWorkspaceRole(
+  actor: Actor,
+  workspaceId: string
+): Promise<"OWNER" | "ADMIN" | "MEMBER" | "GUEST" | null> {
+  if (actor.agent || actor.session) {
+    return null;
+  }
+  if (actor.workspaceId && actor.workspaceId !== workspaceId) {
+    return null;
+  }
+  const membership = await getWorkspaceMembership(actor.userId, workspaceId);
+  return membership?.role ?? null;
 }
 
 export async function actorSpacePermission(

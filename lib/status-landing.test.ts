@@ -6,7 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 // behavior, and a mocked select cannot observe it. The fake database below
 // records what the helper passes to each builder step, and the test renders
 // that SQL with the Postgres dialect.
-import { doneStatusId, landingStatusId } from "@/lib/status-landing";
+import {
+  doneStatusId,
+  landingStatusId,
+  statusIdByRole,
+} from "@/lib/status-landing";
 
 const dialect = new PgDialect();
 const render = (value: SQL) => dialect.sqlToQuery(value);
@@ -114,5 +118,31 @@ describe("doneStatusId", () => {
   it("returns null for a list with no CLOSED status", async () => {
     const { database } = fakeDb([]);
     expect(await doneStatusId(database, "list-1")).toBeNull();
+  });
+});
+
+describe("statusIdByRole", () => {
+  it("statusIdByRole renders where role = ? order by order_index, id collate C", async () => {
+    const { database, calls } = fakeDb([{ id: "st-cancelled" }]);
+
+    const id = await statusIdByRole(database, "list-1", "cancelled");
+
+    expect(id).toBe("st-cancelled");
+    expect(calls.select).toHaveBeenCalledTimes(1);
+    const where = render(calls.where.mock.calls[0][0] as SQL);
+    expect(where.sql).toBe(
+      `("list_status"."list_id" = $1 and "list_status"."role" = $2)`
+    );
+    expect(where.params).toEqual(["list-1", "cancelled"]);
+    expect(renderedOrder(calls)).toEqual([
+      `"list_status"."order_index" asc`,
+      `"list_status"."id" collate "C"`,
+    ]);
+    expect(calls.limit).toHaveBeenCalledWith(1);
+  });
+
+  it("returns null when the list has no status with that role", async () => {
+    const { database } = fakeDb([]);
+    expect(await statusIdByRole(database, "list-1", "done")).toBeNull();
   });
 });

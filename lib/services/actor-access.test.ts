@@ -10,6 +10,7 @@ vi.mock("@/lib/permissions", async () => {
     getSpacePermission: vi.fn(),
     canAccessSpace: vi.fn(),
     getAccessibleSpaceIds: vi.fn(),
+    getWorkspaceMembership: vi.fn(),
     checkSpaceAccess: vi.fn(),
     requireViewAccess: vi.fn(),
     requireEditAccess: vi.fn(),
@@ -21,6 +22,7 @@ import {
   checkSpaceAccess,
   getAccessibleSpaceIds,
   getSpacePermission,
+  getWorkspaceMembership,
   requireEditAccess,
   requireViewAccess,
 } from "@/lib/permissions";
@@ -33,6 +35,7 @@ import {
   actorRequireEditAccess,
   actorRequireViewAccess,
   actorSpacePermission,
+  actorWorkspaceRole,
   agentMaySee,
   capByAgent,
 } from "@/lib/services/actor-access";
@@ -61,6 +64,7 @@ const permissionFns = [
   getSpacePermission,
   canAccessSpace,
   getAccessibleSpaceIds,
+  getWorkspaceMembership,
   checkSpaceAccess,
   requireViewAccess,
   requireEditAccess,
@@ -249,5 +253,74 @@ describe("agent actor", () => {
       "owner",
       "ws-1"
     );
+  });
+});
+
+describe("actorWorkspaceRole", () => {
+  const member = (role: "OWNER" | "ADMIN" | "MEMBER" | "GUEST") =>
+    ({ role, status: "ACTIVE" }) as never;
+
+  it("actorWorkspaceRole returns the role for a web actor", async () => {
+    vi.mocked(getWorkspaceMembership).mockResolvedValue(member("ADMIN"));
+
+    expect(await actorWorkspaceRole(web, "ws-1")).toBe("ADMIN");
+    expect(getWorkspaceMembership).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      "ws-1"
+    );
+  });
+
+  it("returns the role for a token actor inside its workspace restriction", async () => {
+    vi.mocked(getWorkspaceMembership).mockResolvedValue(member("MEMBER"));
+    const token: Actor = {
+      ...web,
+      source: "mcp",
+      tokenId: "tok",
+      workspaceId: "ws-1",
+    };
+
+    expect(await actorWorkspaceRole(token, "ws-1")).toBe("MEMBER");
+  });
+
+  it("is null for a user who is not an active member", async () => {
+    // getWorkspaceMembership only returns ACTIVE rows; an INVITED or missing
+    // row comes back as null.
+    vi.mocked(getWorkspaceMembership).mockResolvedValue(null as never);
+
+    expect(await actorWorkspaceRole(web, "ws-1")).toBeNull();
+  });
+
+  it("is null for an agent and for a session, with no membership lookup", async () => {
+    vi.mocked(getWorkspaceMembership).mockResolvedValue(member("OWNER"));
+
+    expect(await actorWorkspaceRole(agentActor({ s1: "edit" }), "ws-1")).toBeNull();
+    const session: Actor = {
+      ...web,
+      source: "mcp",
+      tokenId: "tok",
+      workspaceId: "ws-1",
+      session: {
+        id: "se-1",
+        name: "Session",
+        label: null,
+        parentAgentId: null,
+        hasWritten: false,
+      },
+    };
+    expect(await actorWorkspaceRole(session, "ws-1")).toBeNull();
+    expect(getWorkspaceMembership).not.toHaveBeenCalled();
+  });
+
+  it("is null outside the token's workspace", async () => {
+    vi.mocked(getWorkspaceMembership).mockResolvedValue(member("OWNER"));
+    const token: Actor = {
+      ...web,
+      source: "mcp",
+      tokenId: "tok",
+      workspaceId: "ws-1",
+    };
+
+    expect(await actorWorkspaceRole(token, "ws-2")).toBeNull();
+    expect(getWorkspaceMembership).not.toHaveBeenCalled();
   });
 });

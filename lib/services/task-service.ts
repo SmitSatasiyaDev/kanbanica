@@ -76,6 +76,10 @@ import {
   actorSpacePermission,
 } from "@/lib/services/actor-access";
 import {
+  applyCardTemplate,
+  type TemplateMissing,
+} from "@/lib/services/card-template-service";
+import {
   type CommentPageKey,
   type CommentWithReplies,
   loadCommentsPage,
@@ -87,6 +91,12 @@ import {
   pageOf,
   readCursor,
 } from "@/lib/services/cursor";
+import {
+  type CustomFieldInput,
+  insertCustomFieldValues,
+  prepareCustomFieldValues,
+} from "@/lib/services/custom-field-service";
+import { checkEpicForCreate } from "@/lib/services/epic-service";
 import {
   effectiveTaskSpaceId,
   resolveTaskContext,
@@ -1757,13 +1767,19 @@ export type CreateTaskInput = {
   // task_assigned, mention_description) for a quiet bulk create. The activity
   // row, refresh and assignments are unchanged.
   notify?: boolean;
+  // The epic the task belongs to (checked by checkEpicForCreate).
+  epicId?: string | null;
+  // Custom field values, by field id or slug (checked and stored by the custom
+  // field service).
+  customFields?: CustomFieldInput[];
 };
 
 // `created: false` is a repeat of an earlier create (same external ref): the
-// existing task, with nothing written.
+// existing task, with nothing written. `missing` is set when a card template
+// refuses the create.
 export type CreateResult =
   | { taskId: string; created: boolean }
-  | { error: string; code?: string };
+  | { error: string; code?: string; missing?: TemplateMissing[] };
 
 export const ASSIGNEE_ACCESS_ERROR = "User cannot access this task";
 
@@ -1899,6 +1915,43 @@ export async function createTask(
     }
   }
 
+  // Epic, then custom field values, then the card template (which sees the
+  // validated values). Each runs before the transaction, so a refusal writes
+  // nothing and burns no task number.
+  const type = data.type ?? DEFAULT_TASK_TYPE;
+  const epic = await checkEpicForCreate(actor, {
+    workspaceId,
+    epicId: data.epicId ?? null,
+    isSubtask: false,
+    type,
+  });
+  if ("error" in epic) {
+    return epic;
+  }
+  const prepared = await prepareCustomFieldValues(
+    actor,
+    { workspaceId, spaceId, listId: effectiveListId },
+    data.customFields ?? []
+  );
+  if ("error" in prepared) {
+    return prepared;
+  }
+  const templated = await applyCardTemplate({
+    workspaceId,
+    spaceId,
+    type,
+    description: data.description,
+    priority: data.priority ?? "NONE",
+    dueDateEnd: data.dueDateEnd ?? null,
+    assigneeIds,
+    tagIds,
+    fieldValues: prepared.values,
+  });
+  if ("error" in templated) {
+    return templated;
+  }
+  const { description } = templated;
+
   const taskId = createId();
   const selfAssign =
     data.assignSelf !== false && actorAgentId(actor) !== undefined;
@@ -1929,15 +1982,16 @@ export async function createTask(
         listId: effectiveListId,
         statusId: statusId ?? null,
         title,
-        type: data.type ?? DEFAULT_TASK_TYPE,
+        type,
         externalRef,
-        description: (data.description as Record<string, unknown>) ?? null,
+        description: (description as Record<string, unknown>) ?? null,
         priority: data.priority ?? "NONE",
         dueDateStart: data.dueDateStart ?? null,
         dueDateEnd: data.dueDateEnd ?? null,
         reporterId: actor.userId,
         reporterAgentId: actorAgentId(actor),
         orderIndex: taskSeq * 1000,
+        ...(data.epicId ? { epicId: data.epicId } : {}),
       });
       if (selfAssign) {
         await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
@@ -1962,6 +2016,7 @@ export async function createTask(
           .values(tagIds.map((tagId) => ({ taskId, tagId })))
           .onConflictDoNothing();
       }
+      await insertCustomFieldValues(tx, taskId, prepared.values);
       return null;
     });
   } catch (error) {
@@ -2031,7 +2086,7 @@ export async function createTask(
   }
 
   // @mentions in the initial description.
-  const descMentions = notify ? extractMentionIds(data.description) : [];
+  const descMentions = notify ? extractMentionIds(description) : [];
   if (descMentions.length > 0) {
     createNotifications({
       workspaceId,
@@ -2084,6 +2139,8 @@ export type CreateSubtaskInput = {
   tagIds?: string[];
   // See CreateTaskInput.notify.
   notify?: boolean;
+  // See CreateTaskInput.customFields. A subtask never belongs to an epic.
+  customFields?: CustomFieldInput[];
 };
 
 // Creates a subtask one level under a task. Needs Edit on the parent's project.
@@ -2223,6 +2280,33 @@ export async function createSubtask(
     }
   }
 
+  // Custom field values, then the card template. The same order and rules as
+  // createTask; a subtask never belongs to an epic, so there is no epic check.
+  const type = data.type ?? DEFAULT_TASK_TYPE;
+  const prepared = await prepareCustomFieldValues(
+    actor,
+    { workspaceId, spaceId, listId: listId ?? null },
+    data.customFields ?? []
+  );
+  if ("error" in prepared) {
+    return prepared;
+  }
+  const templated = await applyCardTemplate({
+    workspaceId,
+    spaceId,
+    type,
+    description: data.description,
+    priority: data.priority ?? "NONE",
+    dueDateEnd: data.dueDateEnd ?? null,
+    assigneeIds,
+    tagIds,
+    fieldValues: prepared.values,
+  });
+  if ("error" in templated) {
+    return templated;
+  }
+  const { description } = templated;
+
   const taskId = createId();
   const selfAssign =
     data.assignSelf !== false && actorAgentId(actor) !== undefined;
@@ -2251,11 +2335,11 @@ export async function createSubtask(
         listId: listId ?? null,
         statusId,
         title: trimmedTitle,
-        type: data.type ?? DEFAULT_TASK_TYPE,
+        type,
         externalRef,
-        ...(data.description === undefined
+        ...(description === undefined
           ? {}
-          : { description: data.description as Record<string, unknown> }),
+          : { description: description as Record<string, unknown> }),
         priority: data.priority ?? "NONE",
         ...(data.dueDateStart === undefined
           ? {}
@@ -2289,6 +2373,7 @@ export async function createSubtask(
           .values(tagIds.map((tagId) => ({ taskId, tagId })))
           .onConflictDoNothing();
       }
+      await insertCustomFieldValues(tx, taskId, prepared.values);
       return null;
     });
   } catch (error) {
@@ -2329,7 +2414,7 @@ export async function createSubtask(
       muteCheckEntityIds: [taskId],
     });
   }
-  const descMentions = notify ? extractMentionIds(data.description) : [];
+  const descMentions = notify ? extractMentionIds(description) : [];
   if (descMentions.length > 0) {
     createNotifications({
       workspaceId,

@@ -1,6 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { listStatus } from "@/db/schema";
 import type { db } from "@/lib/db";
+import type { StatusRole } from "@/lib/status-templates";
 
 // Server-side twins of `pickLandingStatus` / `pickDoneStatus`
 // (lib/status-templates.ts): the same order, as one query, for callers that do
@@ -28,6 +29,22 @@ export async function landingStatusId(
       asc(listStatus.orderIndex),
       sql`${listStatus.id} collate "C"`
     )
+    .limit(1);
+  return row?.id ?? null;
+}
+
+// The first status of the list that carries this role (board order). Null when
+// no status has it: a list may have no `cancelled` status, for example.
+export async function statusIdByRole(
+  database: StatusDb,
+  listId: string,
+  role: StatusRole
+): Promise<string | null> {
+  const [row] = await database
+    .select({ id: listStatus.id })
+    .from(listStatus)
+    .where(and(eq(listStatus.listId, listId), eq(listStatus.role, role)))
+    .orderBy(asc(listStatus.orderIndex), sql`${listStatus.id} collate "C"`)
     .limit(1);
   return row?.id ?? null;
 }
