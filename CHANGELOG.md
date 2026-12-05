@@ -30,6 +30,82 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+
+### Added
+- Card types: Feature, Bug, Task, Chore, Spike and Epic. A task has one type (Task is
+  the default and shows no badge), and the other types show a badge on List and Board
+  cards. List and Board have a Type filter and Group by Type, and the create-task
+  dialog has a Type select. An Epic can only be a top-level task.
+- External refs, for safe and repeatable task creation from other systems. A task can
+  carry a ref that is unique within its list. Creating a task with a ref that already
+  exists returns that task (`created: false`) and writes nothing, so a retry never
+  makes a copy. The ref shows as a chip on rows and cards, with Copy, Edit, Clear and
+  Add ref on the task, and search finds it.
+- Links between tasks. "Relates to" and "Duplicate of" join the existing blocks and
+  blocked-by links. A task has at most one original, and a duplicate of a duplicate is
+  refused. Pull request, branch, commit and URL links can be added to a task too, and
+  a pull request carries a state (Open, Draft, Merged or Closed).
+- A Links section on the task page and panel, with a "Link a task" picker that
+  searches by title or `#number`, and a "Duplicate of #N" line on a task that is a
+  duplicate. Rows and cards show indicators for pull requests, linked tasks and
+  duplicates, and the type, pull request and link indicators can be reached from the
+  keyboard. List and Board have a Links filter.
+- Status roles. A status can have a role (Plans, Todo, On Hold, In Progress, In Review,
+  Waiting on You, Blocked, Done or Cancelled) that fits its type, set in the status
+  settings.
+- A Full workflow template (Plans, Todo, On Hold, In Progress, In Review, Waiting on
+  You, Blocked, Done, Cancelled) when you create a project or a list. The Default
+  template is the old four statuses.
+- MCP: `list_tasks`, `list_tags`, `set_task_tags`, `link_tasks`, `unlink_tasks`,
+  `add_external_link` and `remove_external_link`; `type`, `externalRef` and `tags` on
+  `create_task` and `update_task`; `statusId` on `create_subtask`; `statusTemplate` on
+  `create_project` and `create_list`; and `role` on statuses. The server now has 40
+  tools.
+
+### Changed
+- New tasks land in the list's Todo-role status. On a list without roles that is the
+  first open status, as before.
+- `complete_task` prefers the Done-role status.
+- Search also matches external refs.
+- CSV export adds Type and External Ref columns, and CSV import reads Type. An unknown
+  Type value is a warning and the row imports as a Task. An Epic on a subtask is still
+  an error.
+- A new workspace's first list uses the default statuses.
+- The List and Sprint list scroll sideways as one block, and the ref chip is hidden on
+  narrow rows.
+
+### Fixed
+- The activity feeds no longer show the title of a linked or dependent task in a
+  project the viewer can't open, and the project activity search no longer finds it.
+- Restoring tasks from the Trash whose external ref is now taken by another task
+  retries, and then answers "Some tasks changed while restoring. Try again." instead
+  of failing.
+- The status options menu, dropdown menus and tooltips work from the keyboard.
+- The status pills and count pills had low contrast.
+
+### Upgrade notes
+- Migration `0046_pm_card_model` runs automatically on start. It adds `task.type`
+  (default `task`) and `task.external_ref`, one partial unique index on `task`
+  (`task_list_external_ref_unique`, a ref is unique per list among tasks that are not in
+  the Trash), `list_status.role` (nullable), and the tables `task_link` and
+  `task_external_link` with their indexes. It sets roles on statuses whose name and type
+  match a template name exactly, which includes the old defaults Todo, In Progress,
+  Review and Done. It deletes no rows.
+- A board with an open status before "Todo" (for example Backlog, then Todo) now lands
+  new tasks in Todo instead of the first open status, because the migration gives the
+  status named "Todo" the Todo role. To get the old landing back, clear the role of that
+  status in the status settings.
+- The migration takes locks on `task` and `list_status` and holds them until the whole
+  file finishes, so reads and writes on those tables wait meanwhile, which is short on
+  most instances. It sets a 5-second lock timeout, so if a conflicting lock is held the
+  migration rolls back and nothing is half applied. On a busy instance, stop the app
+  before upgrading, or run it again at a quieter time if it times out.
+- A local development database that applied an earlier draft of `0046` must be reset
+  (`pnpm db:reset`, which deletes local data), because the migration was edited after it
+  first ran.
+- See `docs/task-model.md` for the full model.
+
 ## [0.11.0] - 2026-12-05
 
 ### Added
