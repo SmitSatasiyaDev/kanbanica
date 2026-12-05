@@ -89,11 +89,11 @@ An agent is a named identity for an AI tool. An Owner or Admin creates it and gi
 
 When an agent comments, creates a task, changes a status or assigns someone, the item shows the agent's name and avatar. A badge marks it as an agent, and the line "for" names the admin it acts for. Activity and the inbox show the same. When a task's activity feed holds agent items, you can narrow the feed to people or to agents.
 
-To create an agent, open Workspace Settings → Agents as an Owner or Admin. Set its name, its scope, the projects it can reach and the level for each, and how long its token lasts. The token is shown once, as your own token is. Connect the agent as in section 2, using the agent's token.
+To create an agent, open Workspace Settings → Agents as an Owner or Admin. Set its name, its scope, the projects it can reach and the level for each, and how long its token lasts. The token is shown once, as your own token is. The setup command shown with the token registers the agent under its own server name, `kanbanica-<agent-slug>` (for example `kanbanica-release-bot`), so it does not replace the entry for your own token. Copy the command from that screen. It is not the same command as in section 2.
 
 An agent never gets more access than the admin it acts for, and it sees no project it has no grant on. With View, it can comment and upload files, the same as a viewer. A View grant doesn't let it change tasks.
 
-Some things are refused for agents. They can't create projects. `list_notifications` and `mark_notifications_read` return an error, because an agent has no inbox. An agent can't be assigned to a task or mentioned, and `assign_task` without a `userId` assigns the admin the agent acts for.
+Some things are refused for agents. They can't create projects. `list_notifications` and `mark_notifications_read` return an error, because an agent has no inbox. An agent can't be assigned to a task or mentioned, and `assign_task` without a `userId` assigns the admin the agent acts for. When an agent assigns the admin it acts for, or mentions them, the admin gets a notification. The admin is not notified of the agent's other changes.
 
 If that admin leaves the workspace, the agent's tokens stop working, and an admin has to issue a new one. Whoever issues a token becomes the agent's owner. Deleting an agent keeps its comments and activity, which then show as "Deleted agent".
 
