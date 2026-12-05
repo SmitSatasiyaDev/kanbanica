@@ -103,10 +103,14 @@ describe("endIdleSessions", () => {
     expect(q.sql).toMatch(/"ended_at" is null/);
     expect(q.sql).toMatch(/"last_seen_at" < \$/);
     expect(q.sql).toMatch(/limit \$/);
+    const cutoff = new Date(NOW.getTime() - SESSION_IDLE_END_MS).toISOString();
     expect(boundParams(q.params)).toEqual([
       "session",
-      new Date(NOW.getTime() - SESSION_IDLE_END_MS).toISOString(),
+      cutoff,
       SESSION_SWEEP_BATCH,
+      // The same conditions again on the update itself.
+      "session",
+      cutoff,
     ]);
 
     // Working state goes, the assignment row stays (it is updated, not deleted).
@@ -120,6 +124,22 @@ describe("endIdleSessions", () => {
     const wq = render(workCall.where);
     expect(wq.sql).toMatch(/"agent_id" in \(\$1, \$2\)/);
     expect(wq.params).toEqual(["s1", "s2"]);
+  });
+
+  it("re-checks the idle conditions on the update itself, so a session touched meanwhile is not ended", async () => {
+    // After waiting on a row lock, an UPDATE only re-checks its own WHERE. A
+    // session touched between the subquery snapshot and the update has a fresh
+    // last_seen_at: the outer conditions are what keep it alive.
+    h.returning.push([]);
+
+    await endIdleSessions(NOW);
+
+    const [endCall] = callsTo(agent, "update");
+    const { sql: text } = render(endCall.where);
+    const afterSubquery = text.slice(text.lastIndexOf("limit"));
+    expect(afterSubquery).toContain('"kind" = $');
+    expect(afterSubquery).toContain('"ended_at" is null');
+    expect(afterSubquery).toContain('"last_seen_at" < $');
   });
 
   it("leaves assignee rows alone when no session ended", async () => {
@@ -183,7 +203,20 @@ describe("purgeWritelessSessions", () => {
       "session",
       new Date(NOW.getTime() - SESSION_PURGE_AFTER_MS).toISOString(),
       SESSION_SWEEP_BATCH,
+      "session",
     ]);
+  });
+
+  it("re-checks that the session never wrote on the delete itself, so one that wrote meanwhile is kept", async () => {
+    h.returning.push([]);
+
+    await purgeWritelessSessions(NOW);
+
+    const [del] = callsTo(agent, "delete");
+    const { sql: text } = render(del.where);
+    const afterSubquery = text.slice(text.lastIndexOf("limit"));
+    expect(afterSubquery).toContain('"kind" = $');
+    expect(afterSubquery).toContain('"first_write_at" is null');
   });
 
   it("keeps a write-less session that any history row or assignment points at", async () => {

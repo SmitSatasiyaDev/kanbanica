@@ -2,12 +2,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
-  endConnectionSession,
-  markSessionWrite,
   SESSION_ATTACH_ERROR,
   SESSION_LABEL_ERROR,
   SESSION_NAME_ERROR,
   SESSION_UNAVAILABLE_ERROR,
+} from "@/lib/agent-limits";
+import {
+  endConnectionSession,
+  markSessionWrite,
   startNamedSession,
 } from "@/lib/agent-sessions";
 import { authorDisplay } from "@/lib/author";
@@ -504,6 +506,10 @@ type ToolDef<S extends z.ZodRawShape> = {
   // must not stamp the session's first write, or naming a fresh session would
   // make the next start_session end it and start another.
   sessionAdmin?: boolean;
+  // A read tool whose answer depends on the connection's session (not just the
+  // token's identity): refused with the attach error when the session could not
+  // be attached, instead of answering for the named agent behind the token.
+  needsSession?: boolean;
   // An agent token is refused with this message before any rate limit is
   // counted, so a refused call costs the owner's budget nothing.
   agentRefusal?: string;
@@ -608,7 +614,10 @@ export function createMcpServer(
           result = errorResult(READ_ONLY_ERROR);
         } else if (actor.agent && def.agentRefusal) {
           result = errorResult(def.agentRefusal);
-        } else if (!def.readOnly && options.sessionAttachFailed) {
+        } else if (
+          (!def.readOnly || def.needsSession) &&
+          options.sessionAttachFailed
+        ) {
           result = errorResult(SESSION_ATTACH_ERROR);
         } else {
           const blocked = def.readOnly
@@ -729,8 +738,9 @@ export function createMcpServer(
 
   define("list_agent_tasks", {
     description:
-      "List the tasks assigned to this agent session (or to this named agent when the client keeps no session), with the list_my_tasks fields plus working. Use it to pick up where you left off.",
+      "List the tasks assigned to this agent session, or to this named agent when the client keeps no session, with the list_my_tasks fields plus working. A new connection starts a new session with no assignments, so after a reconnect this returns nothing from before. Use it to see what this session has taken on.",
     readOnly: true,
+    needsSession: true,
     shape: {
       includeCompleted: z
         .boolean()
@@ -1973,7 +1983,7 @@ export function createMcpServer(
 
   define("start_session", {
     description:
-      "Name this connection's agent session, and optionally say what it is working on (label). Your comments, changes and tasks show under this name with an Agent badge. Calling it after the session has already written something starts a fresh session with the new name. Use one session per piece of work.",
+      "Name this connection's agent session, and optionally say what it is working on (label). Your comments, changes and tasks show under this name with an Agent badge. Calling it after the session has already written something starts a fresh session with the new name. Use one session per piece of work. The name and label are shown on every task this session is on, to everyone who can see that task, so write nothing in them that should stay private to one project or workspace.",
     readOnly: false,
     sessionAdmin: true,
     shape: {

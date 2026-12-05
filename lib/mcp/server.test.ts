@@ -611,6 +611,14 @@ describe("agent sessions", () => {
       expect(mocks.listWorkspaces).toHaveBeenCalledWith(writeActor);
     });
 
+    it("list_agent_tasks is refused too: it would list the named agent's tasks, not the session's", async () => {
+      const res = await call(writeActor, "list_agent_tasks", {}, failed);
+      expect(res).toMatchObject({ isError: true, text: ATTACH_ERROR });
+      expect(mocks.listAgentTasks).not.toHaveBeenCalled();
+      // It is still a read: the write limit is not touched.
+      expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+    });
+
     it("a read-only token still gets the read-only message", async () => {
       const res = await call(readActor, "add_comment", { taskId: "t1", text: "x" }, failed);
       expect(res.text).toBe("This token is read-only.");
@@ -854,6 +862,27 @@ describe("reads", () => {
     expect(description("assign_task")).toContain(
       "for an agent token that is the person it acts for"
     );
+  });
+
+  it("start_session warns that its name and label show on every task the session is on", async () => {
+    const client = await connect(sessionActor);
+    const { tools } = await client.listTools();
+    const description =
+      tools.find((t) => t.name === "start_session")?.description ?? "";
+    expect(description).toContain(
+      "The name and label are shown on every task this session is on, to everyone who can see that task"
+    );
+  });
+
+  it("list_agent_tasks says a new connection starts with no assignments", async () => {
+    const client = await connect(sessionActor);
+    const { tools } = await client.listTools();
+    const description =
+      tools.find((t) => t.name === "list_agent_tasks")?.description ?? "";
+    expect(description).toContain(
+      "A new connection starts a new session with no assignments"
+    );
+    expect(description).not.toContain("pick up where you left off");
   });
 
   it("get_task marks comment authors human or agent", async () => {

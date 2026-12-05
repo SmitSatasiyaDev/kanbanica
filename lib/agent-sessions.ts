@@ -7,10 +7,15 @@ import {
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { agent, taskAgentAssignee } from "@/db/schema";
 import {
+  cleanText,
   isSessionIdle,
+  SESSION_ATTACH_ERROR,
+  SESSION_LABEL_ERROR,
   SESSION_LABEL_MAX_LENGTH,
+  SESSION_NAME_ERROR,
   SESSION_NAME_MAX_LENGTH,
   SESSION_TOUCH_THROTTLE_MS,
+  SESSION_UNAVAILABLE_ERROR,
   SESSIONS_PER_USER_PER_HOUR,
 } from "@/lib/agent-limits";
 import { db } from "@/lib/db";
@@ -26,14 +31,14 @@ import type { Actor } from "@/lib/services/actor";
 // the first tool call of a connection. A session carries identity only: access
 // is always the token's (`Actor.agent` grants and `Actor.userId`).
 
-export const SESSION_UNAVAILABLE_ERROR =
-  "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.";
-export const SESSION_NAME_ERROR = "Names are 1 to 60 characters.";
-export const SESSION_LABEL_ERROR = "Keep the label under 200 characters.";
-// Shown when a verified connection id was sent but its session could not be
-// looked up or created: write tools are refused rather than run unattributed.
-export const SESSION_ATTACH_ERROR =
-  "Could not attach this connection's agent session. Try again.";
+// The messages live in lib/agent-limits.ts (pure, client-safe); services and
+// tools import them from here or from there.
+export {
+  SESSION_ATTACH_ERROR,
+  SESSION_LABEL_ERROR,
+  SESSION_NAME_ERROR,
+  SESSION_UNAVAILABLE_ERROR,
+};
 
 const MAX_CONNECTION_ID_LENGTH = 100;
 const SIGNATURE_LENGTH = 22;
@@ -107,40 +112,9 @@ export function defaultSessionName(
   connectionUuid: string
 ): string {
   const suffix = `${NAME_SEPARATOR}${connectionUuid.slice(0, 4)}`;
-  const base = (actor.agent?.name ?? actor.tokenName ?? "MCP session").trim();
+  const base =
+    cleanText(actor.agent?.name ?? actor.tokenName ?? "") || "MCP session";
   return `${base.slice(0, SESSION_NAME_MAX_LENGTH - suffix.length).trimEnd()}${suffix}`;
-}
-
-// Control characters and the marks that reorder or hide text (bidi overrides,
-// embeddings, isolates, direction marks, the Arabic letter mark).
-const BIDI_MARK_CODE_POINTS = [
-  0x06_1c, // Arabic letter mark
-  0x20_0e, // left-to-right mark
-  0x20_0f, // right-to-left mark
-  0x20_2a, // left-to-right embedding
-  0x20_2b, // right-to-left embedding
-  0x20_2c, // pop directional formatting
-  0x20_2d, // left-to-right override
-  0x20_2e, // right-to-left override
-  0x20_66, // left-to-right isolate
-  0x20_67, // right-to-left isolate
-  0x20_68, // first strong isolate
-  0x20_69, // pop directional isolate
-];
-const CONTROL_AND_BIDI = new RegExp(
-  `[\\p{Cc}${BIDI_MARK_CODE_POINTS.map((c) => String.fromCodePoint(c)).join("")}]`,
-  "gu"
-);
-
-// Names and labels are shown to other people next to an agent's work, so they
-// cannot carry characters that disguise or break the line. Whitespace
-// (including tabs and newlines) collapses to single spaces.
-function cleanText(value: string): string {
-  return value
-    .replace(/\s+/gu, " ")
-    .replace(CONTROL_AND_BIDI, "")
-    .replace(/\s+/gu, " ")
-    .trim();
 }
 
 // ─── Session rows ─────────────────────────────────────────────────────────────
@@ -241,9 +215,10 @@ async function sessionAllowed(actor: Actor): Promise<boolean> {
 // The connection's active session row, if any. A select only.
 async function selectActiveSession(
   tokenId: string,
-  connectionUuid: string
+  connectionUuid: string,
+  runner: Pick<typeof db, "select"> = db
 ): Promise<SessionRow | undefined> {
-  const [found] = await db
+  const [found] = await runner
     .select({
       id: agent.id,
       name: agent.name,
@@ -416,7 +391,35 @@ export async function startNamedSession(
     }
   }
 
-  return db.transaction(async (tx): Promise<StartSessionResult> => {
+  const { result, clearedWorkspaceIds } = await restartSession(
+    actor,
+    current.id,
+    { name, label },
+    now
+  );
+  // Ending the old session cleared its claims: open pages must drop them, as
+  // they do when the session ends through `endConnectionSession`.
+  await Promise.all(
+    clearedWorkspaceIds.map((workspaceId) =>
+      refreshWorkspace(workspaceId, [`/${workspaceId}/agents`])
+    )
+  );
+  return result;
+}
+
+// Ends the session and starts a new one on the same connection, in one
+// transaction. Two parallel calls both try the insert; the partial unique index
+// lets one win and the other reads the winner's row instead of failing.
+function restartSession(
+  actor: Actor,
+  currentId: string,
+  input: { name?: string; label?: string | null },
+  now: Date
+): Promise<{
+  result: StartSessionResult;
+  clearedWorkspaceIds: string[];
+}> {
+  return db.transaction(async (tx) => {
     const [old] = await tx
       .select({
         tokenId: agent.tokenId,
@@ -427,35 +430,63 @@ export async function startNamedSession(
         parentAgentId: agent.parentAgentId,
       })
       .from(agent)
-      .where(and(eq(agent.id, current.id), eq(agent.kind, "session")))
+      .where(and(eq(agent.id, currentId), eq(agent.kind, "session")))
       .limit(1);
     if (!(old?.tokenId && old.connectionId)) {
-      return { error: SESSION_UNAVAILABLE_ERROR };
+      return {
+        result: { error: SESSION_UNAVAILABLE_ERROR },
+        clearedWorkspaceIds: [],
+      };
     }
-    await endSessionRows(tx, current.id, now);
+    const clearedWorkspaceIds = await endSessionRows(tx, currentId, now);
     const id = randomUUID();
-    const nextName = name ?? defaultSessionName(actor, old.connectionId);
-    const nextLabel = label ?? null;
-    await tx.insert(agent).values({
-      id,
-      kind: "session",
-      workspaceId: old.workspaceId,
-      ownerUserId: old.ownerUserId,
-      name: nextName,
-      image: null,
-      scope: old.scope,
-      parentAgentId: old.parentAgentId,
-      tokenId: old.tokenId,
-      connectionId: old.connectionId,
-      label: nextLabel,
-      lastSeenAt: now,
-    });
+    const nextName = input.name ?? defaultSessionName(actor, old.connectionId);
+    const nextLabel = input.label ?? null;
+    const inserted = await tx
+      .insert(agent)
+      .values({
+        id,
+        kind: "session",
+        workspaceId: old.workspaceId,
+        ownerUserId: old.ownerUserId,
+        name: nextName,
+        image: null,
+        scope: old.scope,
+        parentAgentId: old.parentAgentId,
+        tokenId: old.tokenId,
+        connectionId: old.connectionId,
+        label: nextLabel,
+        lastSeenAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({ id: agent.id });
+    if (inserted.length > 0) {
+      return {
+        result: {
+          ok: true,
+          sessionId: id,
+          name: nextName,
+          label: nextLabel,
+          renamed: false,
+        },
+        clearedWorkspaceIds,
+      };
+    }
+
+    // A parallel start_session on this connection inserted first: use its row.
+    const winner = await selectActiveSession(old.tokenId, old.connectionId, tx);
+    if (!winner) {
+      throw new Error("Agent session insert conflicted but no row was found");
+    }
     return {
-      ok: true,
-      sessionId: id,
-      name: nextName,
-      label: nextLabel,
-      renamed: false,
+      result: {
+        ok: true,
+        sessionId: winner.id,
+        name: winner.name,
+        label: winner.label,
+        renamed: false,
+      },
+      clearedWorkspaceIds,
     };
   });
 }
