@@ -46,6 +46,12 @@ const web = webActor({
 });
 const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
 const mcpRead: Actor = { ...mcp, scope: "read" };
+const agentWith = (
+  grants: Record<string, "view" | "edit" | "full_access">
+): Actor => ({
+  ...mcp,
+  agent: { id: "ag-1", name: "Bot", image: null, workspaceId: "ws-1", grants },
+});
 
 const ownList = () =>
   listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
@@ -149,6 +155,22 @@ describe("listStatuses", () => {
 
     expect(res).toEqual({ error: "List not found" });
   });
+
+  it("an agent sees the statuses only of a project it holds a grant on", async () => {
+    dbState.selectQueue.push([ownList()]);
+    const denied = await listStatuses(
+      agentWith({ "space-other": "full_access" }),
+      "list-A"
+    );
+    expect(denied).toEqual({ error: "List not found" });
+
+    dbState.selectQueue.push([ownList()], [viewRow()]);
+    const allowed = await listStatuses(
+      agentWith({ "space-A": "view" }),
+      "list-A"
+    );
+    expect(allowed).toMatchObject({ ok: true, listId: "list-A" });
+  });
 });
 
 describe("createStatus", () => {
@@ -245,6 +267,17 @@ describe("createStatus", () => {
 });
 
 describe("updateStatus", () => {
+  it("an edit grant is not enough for an agent although the owner has full access", async () => {
+    dbState.selectQueue.push([ownStatus()]);
+
+    const res = await updateStatus(agentWith({ "space-A": "edit" }), "st-A", {
+      name: "Renamed",
+    });
+
+    expect(res).toEqual({ error: "You need Full Access to manage statuses" });
+    expect(dbState.writes).toEqual([]);
+  });
+
   it("hides a status in another workspace", async () => {
     dbState.selectQueue.push([statusRow()]);
 
@@ -429,6 +462,17 @@ describe("statusSeedsFromProject", () => {
     authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
 
     const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+
+    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("refuses a source project the agent holds no grant on", async () => {
+    const res = await statusSeedsFromProject(
+      agentWith({ "space-A": "full_access" }),
+      "ws-1",
+      "space-S"
+    );
 
     expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
     expect(db.select).not.toHaveBeenCalled();

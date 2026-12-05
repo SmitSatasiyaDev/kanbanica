@@ -1,5 +1,5 @@
 import { PgDialect } from "drizzle-orm/pg-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/lib/services/actor";
 
 const h = vi.hoisted(() => ({
@@ -116,6 +116,8 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { db } from "@/lib/db";
+import { hasPermissionLevel } from "@/lib/permissions";
 import { encodeCursor } from "@/lib/services/cursor";
 import {
   createSubtask,
@@ -125,6 +127,7 @@ import {
   resolveProjectUsers,
   resolveTaskMentionTargets,
   searchTasks,
+  setTaskStatus,
   updateTask,
 } from "@/lib/services/task-service";
 
@@ -600,6 +603,68 @@ describe("updateTask", () => {
     const sent = h.createNotifications.mock.calls[0][0];
     expect(sent.triggerType).toBe("task_due_date_changed");
     expect(sent.recipientIds).toEqual(["u2"]);
+  });
+});
+
+describe("agent access cap", () => {
+  const agentActor = (
+    grants: Record<string, "view" | "edit" | "full_access">
+  ) =>
+    actor({
+      agent: {
+        id: "ag-1",
+        name: "Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants,
+      },
+    });
+
+  // The permissions mock stubs hasPermissionLevel; the cap needs the real one.
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions"
+      );
+    vi.mocked(hasPermissionLevel).mockImplementation(actual.hasPermissionLevel);
+  });
+  afterEach(() => {
+    vi.mocked(hasPermissionLevel).mockReset();
+  });
+
+  it("setTaskStatus by an agent with a view grant is refused although the owner is Admin", async () => {
+    // The owner passes the edit check (Admin); only the grant says view.
+    h.requireEditAccess.mockResolvedValue(null);
+
+    const res = await setTaskStatus(
+      agentActor({ "sp-1": "view" }),
+      "t1",
+      "s2",
+      {
+        sameListOnly: true,
+      }
+    );
+
+    expect(res).toEqual({ error: "Forbidden" });
+    expect(db.update).not.toHaveBeenCalled();
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("setTaskStatus by an agent with an edit grant gets past the permission check", async () => {
+    h.requireEditAccess.mockResolvedValue(null);
+
+    const res = await setTaskStatus(
+      agentActor({ "sp-1": "edit" }),
+      "t1",
+      "s2",
+      {
+        sameListOnly: true,
+      }
+    );
+
+    // No status row is queued, so it stops at the status lookup.
+    expect(res).toEqual({ error: "Status not found" });
+    expect(h.requireEditAccess).toHaveBeenCalledWith("u1", "ws-1", "sp-1");
   });
 });
 

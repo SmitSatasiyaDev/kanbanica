@@ -10,8 +10,8 @@ import {
 } from "drizzle-orm";
 import { list, notification, sprint, task } from "@/db/schema";
 import { db } from "@/lib/db";
-import { getAccessibleSpaceIds } from "@/lib/permissions";
 import { type Actor, READ_ONLY_ERROR } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
 import {
   encodeCursor,
   INVALID_CURSOR_ERROR,
@@ -71,7 +71,7 @@ export async function listNotifications(
   const workspaceIds = workspaces.map((w) => w.workspaceId);
 
   const spaceLists = await Promise.all(
-    workspaceIds.map((id) => getAccessibleSpaceIds(actor.userId, id))
+    workspaceIds.map((id) => actorAccessibleSpaceIds(actor, id))
   );
   const spaceIds = [...new Set(spaceLists.flat())];
 

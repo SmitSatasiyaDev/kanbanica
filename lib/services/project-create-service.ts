@@ -22,6 +22,9 @@ import { allowedWorkspaces } from "@/lib/services/task-context";
 import { authorizeWithGate } from "@/lib/services/workspace-gate";
 
 export const PROJECT_ADMIN_ERROR = "Only Admin and Owner can create Spaces";
+// Creating a project is workspace-level, not project-scoped, so no project
+// grant can cover it.
+export const AGENT_PROJECT_ERROR = "Agents can't create projects.";
 const PROJECT_NOT_FOUND = "Project not found";
 const WORKSPACE_NOT_FOUND = "Workspace not found";
 const FULL_ACCESS_ERROR = "You need Full Access to create lists in this space";
@@ -91,6 +94,9 @@ export async function createProject(
 > {
   if (actor.scope === "read") {
     return { error: READ_ONLY_ERROR };
+  }
+  if (actor.agent) {
+    return { error: AGENT_PROJECT_ERROR };
   }
   const { workspaceId } = input;
 

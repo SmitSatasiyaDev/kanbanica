@@ -3,6 +3,7 @@ import { comment, list, task, workspace, workspaceMember } from "@/db/schema";
 import { db } from "@/lib/db";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import type { Actor } from "@/lib/services/actor";
+import { agentMaySee } from "@/lib/services/actor-access";
 import { notDeleted } from "@/lib/task-visibility";
 
 // Where a task really lives. Actions derive this from the task row and use it
@@ -37,10 +38,10 @@ export const effectiveTaskSpaceId = sql<
 // missing, in the Trash, has no space, or its workspace is being deleted.
 //
 // When an `actor` is given, the task is also hidden (null) when the actor's
-// token is restricted to another workspace, or when an MCP actor is not an
-// ACTIVE member of the task's workspace or is only a GUEST there (guests get no
-// token access). Web callers may omit the actor; project-level permission is
-// still checked by the caller.
+// token is restricted to another workspace, when an MCP actor is not an ACTIVE
+// member of the task's workspace or is only a GUEST there (guests get no token
+// access), or when an agent holds no grant on the task's project. Web callers
+// may omit the actor; project-level permission is still checked by the caller.
 //
 // A task's space comes from its list when it has one, otherwise from
 // `task.spaceId` (same rule as `getTaskLocation`). The list is LEFT joined on
@@ -102,6 +103,10 @@ export async function resolveTaskContext(
       if (!membership || membership.role === "GUEST") {
         return null;
       }
+    }
+    // An agent only reaches projects it holds a grant on.
+    if (!agentMaySee(actor, spaceId)) {
+      return null;
     }
   }
 

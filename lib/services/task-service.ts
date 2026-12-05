@@ -43,12 +43,8 @@ import {
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
   canAccessSpace,
-  getAccessibleSpaceIds,
-  getSpacePermission,
   getWorkspaceMembership,
   hasPermissionLevel,
-  requireEditAccess,
-  requireViewAccess,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
@@ -57,6 +53,12 @@ import {
   READ_ONLY_ERROR,
   withActorSource,
 } from "@/lib/services/actor";
+import {
+  actorAccessibleSpaceIds,
+  actorRequireEditAccess,
+  actorRequireViewAccess,
+  actorSpacePermission,
+} from "@/lib/services/actor-access";
 import {
   type CommentPageKey,
   type CommentWithReplies,
@@ -239,7 +241,7 @@ export async function listMyTasks(
 
   // Union of accessible space ids across those workspaces.
   const spaceIdLists = await Promise.all(
-    workspaces.map((w) => getAccessibleSpaceIds(actor.userId, w.workspaceId))
+    workspaces.map((w) => actorAccessibleSpaceIds(actor, w.workspaceId))
   );
   const accessibleSpaceIds = [...new Set(spaceIdLists.flat())];
   if (accessibleSpaceIds.length === 0) {
@@ -544,8 +546,8 @@ export async function searchTasks(
     return { error: "Workspace not found" };
   }
 
-  const accessibleSpaceIds = await getAccessibleSpaceIds(
-    actor.userId,
+  const accessibleSpaceIds = await actorAccessibleSpaceIds(
+    actor,
     opts.workspaceId
   );
   if (accessibleSpaceIds.length === 0) {
@@ -593,18 +595,14 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
   const { workspaceId, spaceId } = ctx;
 
   // No access looks the same as a missing task, so ids can't be probed.
-  const permErr = await requireViewAccess(actor.userId, workspaceId, spaceId);
+  const permErr = await actorRequireViewAccess(actor, workspaceId, spaceId);
   if (permErr) {
     return { error: "Task not found" };
   }
 
   // Whether the viewer can edit (add/remove dependencies). View-only users see
   // dependencies but no add/remove controls; the server still enforces this.
-  const permission = await getSpacePermission(
-    actor.userId,
-    workspaceId,
-    spaceId
-  );
+  const permission = await actorSpacePermission(actor, workspaceId, spaceId);
   const canEdit = permission !== null && hasPermissionLevel(permission, "edit");
 
   const [t] = await db
@@ -965,8 +963,8 @@ export async function listTaskStatuses(
   if (!ctx) {
     return { error: "Task not found" };
   }
-  const permErr = await requireViewAccess(
-    actor.userId,
+  const permErr = await actorRequireViewAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId
   );
@@ -1025,7 +1023,7 @@ export async function setTaskStatus(
   const { workspaceId, spaceId } = ctx;
 
   // Changing a status is an edit: view-only members cannot do it.
-  const permErr = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const permErr = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (permErr) {
     return permErr;
   }
@@ -1188,11 +1186,7 @@ export async function assignTask(
   const { workspaceId, spaceId } = ctx;
   const targetUserId = opts.userId ?? actor.userId;
 
-  const permission = await getSpacePermission(
-    actor.userId,
-    workspaceId,
-    spaceId
-  );
+  const permission = await actorSpacePermission(actor, workspaceId, spaceId);
   if (permission === null || !hasPermissionLevel(permission, "edit")) {
     return { error: "Forbidden" };
   }
@@ -1517,7 +1511,7 @@ export async function createTask(
     return { error: "Workspace not found" };
   }
 
-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }
@@ -1789,7 +1783,7 @@ export async function createSubtask(
     return { error: "Parent task not found" };
   }
 
-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }
@@ -1940,7 +1934,7 @@ export async function updateTask(
   }
   const { workspaceId, spaceId, listId } = ctx;
 
-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }
@@ -2178,8 +2172,8 @@ export async function getTaskCard(
   if (!ctx) {
     return { error: "Task not found" };
   }
-  const permErr = await requireViewAccess(
-    actor.userId,
+  const permErr = await actorRequireViewAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId
   );

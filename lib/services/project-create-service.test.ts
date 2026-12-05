@@ -12,6 +12,7 @@ import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
 import {
+  AGENT_PROJECT_ERROR,
   createList,
   createProject,
   nextListOrderIndex,
@@ -28,6 +29,12 @@ const web = webActor({
 });
 const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
 const mcpRead: Actor = { ...mcp, scope: "read" };
+const agentWith = (
+  grants: Record<string, "view" | "edit" | "full_access">
+): Actor => ({
+  ...mcp,
+  agent: { id: "ag-1", name: "Bot", image: null, workspaceId: "ws-1", grants },
+});
 
 const projectInput = {
   workspaceId: "ws-1",
@@ -53,6 +60,20 @@ describe("createProject", () => {
     expect(res).toEqual({ error: READ_ONLY_ERROR });
     expect(dbState.writes).toEqual([]);
     expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("createProject refuses an agent before any query", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+
+    const res = await createProject(
+      agentWith({ "space-A": "full_access" }),
+      projectInput
+    );
+
+    expect(res).toEqual({ error: AGENT_PROJECT_ERROR });
+    expect(AGENT_PROJECT_ERROR).toBe("Agents can't create projects.");
+    expect(db.select).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
   });
 
   it("refuses a MEMBER", async () => {
@@ -287,6 +308,48 @@ describe("createList", () => {
     expect(res).toEqual({
       error: "You need Full Access to create lists in this space",
     });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("createList by an agent with an edit grant is refused; with full_access it succeeds", async () => {
+    dbState.selectQueue.push([ownSpace()]);
+
+    const refused = await createList(
+      agentWith({ "space-A": "edit" }),
+      "space-A",
+      { name: "Backlog" }
+    );
+
+    expect(refused).toEqual({
+      error: "You need Full Access to create lists in this space",
+    });
+    expect(dbState.writes).toEqual([]);
+
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const created = await createList(
+      agentWith({ "space-A": "full_access" }),
+      "space-A",
+      { name: "Backlog" }
+    );
+
+    expect(created).toMatchObject({ ok: true, projectId: "space-A" });
+    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
+      ["insert", list],
+      ["insert", listStatus],
+    ]);
+  });
+
+  it("createList by an agent without a grant on the project gets not found", async () => {
+    dbState.selectQueue.push([ownSpace()]);
+
+    const res = await createList(
+      agentWith({ "space-other": "full_access" }),
+      "space-A",
+      { name: "Backlog" }
+    );
+
+    expect(res).toEqual({ error: "Project not found" });
     expect(dbState.writes).toEqual([]);
   });
 

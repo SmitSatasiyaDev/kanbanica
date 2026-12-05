@@ -2,10 +2,10 @@ import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
 import { list, listStatus, task } from "@/db/schema";
 import { db } from "@/lib/db";
-import { canAccessSpace } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
+import { actorCanAccessSpace } from "@/lib/services/actor-access";
 import {
   resolveListContext,
   resolveStatusContext,
@@ -152,13 +152,14 @@ async function hasOtherClosedStatus(
 
 // Seeds for a new list taken from the source project's first active list (the
 // sidebar order), renumbered 1000, 2000, ... The caller needs View on the
-// source (canAccessSpace: same workspace, not archived, visible to them).
+// source (actorCanAccessSpace: same workspace, not archived, visible to them,
+// and for an agent also granted).
 export async function statusSeedsFromProject(
   actor: Actor,
   workspaceId: string,
   sourceProjectId: string
 ): Promise<{ ok: true; seeds: StatusSeed[] } | StatusServiceError> {
-  if (!(await canAccessSpace(actor.userId, workspaceId, sourceProjectId))) {
+  if (!(await actorCanAccessSpace(actor, workspaceId, sourceProjectId))) {
     return { error: COPY_SOURCE_NOT_FOUND };
   }
 

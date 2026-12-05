@@ -11,7 +11,7 @@ import { writeActivityLog } from "@/lib/activity-log";
 import { db } from "@/lib/db";
 import { extractInlineAttachmentIds, extractMentionIds } from "@/lib/notes";
 import { createNotifications } from "@/lib/notifications/create-notification";
-import { canAccessSpace, getWorkspaceMembership } from "@/lib/permissions";
+import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
@@ -19,6 +19,7 @@ import {
   READ_ONLY_ERROR,
   withActorSource,
 } from "@/lib/services/actor";
+import { actorCanAccessSpace } from "@/lib/services/actor-access";
 import { deleteStoredFiles } from "@/lib/services/attachment-service";
 import {
   resolveTaskContext,
@@ -76,11 +77,11 @@ export type CommentServiceError = { error: string };
 
 // Comments use "Unauthorized" when the caller cannot see the task's project.
 async function requireSpaceAccess(
-  userId: string,
+  actor: Actor,
   workspaceId: string,
   spaceId: string
 ): Promise<CommentServiceError | null> {
-  const accessible = await canAccessSpace(userId, workspaceId, spaceId);
+  const accessible = await actorCanAccessSpace(actor, workspaceId, spaceId);
   if (!accessible) {
     return { error: "Unauthorized" };
   }
@@ -353,11 +354,7 @@ export async function listComments(
     return { error: "Task not found" };
   }
 
-  const err = await requireSpaceAccess(
-    actor.userId,
-    ctx.workspaceId,
-    ctx.spaceId
-  );
+  const err = await requireSpaceAccess(actor, ctx.workspaceId, ctx.spaceId);
   if (err) {
     return err;
   }
@@ -410,7 +407,7 @@ async function createCommentInner(
   }
   const { workspaceId, spaceId } = ctx;
 
-  const err = await requireSpaceAccess(actor.userId, workspaceId, spaceId);
+  const err = await requireSpaceAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }

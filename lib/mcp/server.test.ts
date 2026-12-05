@@ -96,6 +96,7 @@ vi.mock("@/lib/services/status-service", () => ({
 vi.mock("@/lib/services/project-create-service", () => ({
   createProject: mocks.createProject,
   createList: mocks.createList,
+  AGENT_PROJECT_ERROR: "Agents can't create projects.",
 }));
 vi.mock("@/lib/services/comment-service", () => ({
   createComment: mocks.createComment,
@@ -124,6 +125,16 @@ const writeActor: Actor = {
   workspaceId: null,
 };
 const readActor: Actor = { ...writeActor, scope: "read" };
+const agentActor: Actor = {
+  ...writeActor,
+  agent: {
+    id: "ag1",
+    name: "Bot",
+    image: null,
+    workspaceId: "w1",
+    grants: { s1: "edit" },
+  },
+};
 
 async function connect(actor: Actor) {
   const server = createMcpServer(actor);
@@ -379,9 +390,21 @@ describe("errors", () => {
     const line = String(info.mock.calls[0][0]);
     expect(line).toContain("tool=complete_task");
     expect(line).toContain("token=tok1");
+    expect(line).toContain("agent=- ");
     expect(line).toContain("user=u1");
     expect(line).toContain("result=ok");
     expect(line).not.toContain("secret-task-id");
+  });
+
+  it("names the agent in the log line of an agent call", async () => {
+    mocks.completeTask.mockResolvedValue({
+      ok: true,
+      status: { id: "c", name: "Done", type: "CLOSED" },
+      changed: true,
+    });
+    await call(agentActor, "complete_task", { taskId: "t1" });
+    const line = String(vi.mocked(console.info).mock.calls[0][0]);
+    expect(line).toContain("token=tok1 agent=ag1 user=u1");
   });
 });
 
@@ -1625,6 +1648,42 @@ describe("add_comment mentions", () => {
     expect(
       JSON.stringify(mocks.createComment.mock.calls[0][2].body)
     ).not.toContain("mention");
+  });
+});
+
+describe("agent tokens", () => {
+  it("list_notifications and mark_notifications_read refuse agent tokens", async () => {
+    const list = await call(agentActor, "list_notifications", {});
+    const mark = await call(agentActor, "mark_notifications_read", {
+      all: true,
+    });
+
+    expect(list).toMatchObject({
+      isError: true,
+      text: "Agents have no inbox.",
+    });
+    expect(mark).toMatchObject({
+      isError: true,
+      text: "Agents have no inbox.",
+    });
+    expect(mocks.listNotifications).not.toHaveBeenCalled();
+    expect(mocks.markNotificationsRead).not.toHaveBeenCalled();
+  });
+
+  it("create_project passes the agent refusal through", async () => {
+    mocks.createProject.mockResolvedValue({
+      error: "Agents can't create projects.",
+    });
+
+    const res = await call(agentActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+    });
+
+    expect(res).toMatchObject({
+      isError: true,
+      text: "Agents can't create projects.",
+    });
   });
 });
 
