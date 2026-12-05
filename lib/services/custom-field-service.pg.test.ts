@@ -25,7 +25,10 @@ import {
 // migrations applied. Off by default: set CUSTOM_FIELD_PG_TEST=1 and
 // DATABASE_URL to a scratch database. It writes rows under the "cfpg-" id
 // prefix and deletes them afterwards.
-const enabled = process.env.CUSTOM_FIELD_PG_TEST === "1";
+// DATABASE_URL must be set explicitly: lib/env.ts falls back to the developer's
+// dev database when it is unset, and this test must never write there.
+const enabled =
+  process.env.CUSTOM_FIELD_PG_TEST === "1" && Boolean(process.env.DATABASE_URL);
 
 // revalidatePath needs a Next request; the realtime refresh is not under test.
 vi.mock("@/lib/realtime/refresh", () => ({
