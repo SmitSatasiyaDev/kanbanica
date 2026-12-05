@@ -39,13 +39,29 @@ describe("actorDisplayName", () => {
     expect(actorDisplayName(agent)).toBe("Release Bot (agent)");
   });
 
-  it("actorDisplayName uses the session name", () => {
+  it("actorDisplayName uses the session name and says whose agent it is", () => {
     expect(actorDisplayName(personalSession)).toBe(
-      "Claude Code laptop · 3fa2 (agent)"
+      "Claude Code laptop · 3fa2 (agent for Dana)"
     );
     expect(actorDisplayName(agentSession)).toBe(
-      "Claude Code laptop · 3fa2 (agent)"
+      "Claude Code laptop · 3fa2 (agent for Dana)"
     );
+  });
+
+  it("a session named like another person still names its owner", () => {
+    // Anyone with a write token can pick the session name; the owner suffix is
+    // what email, push and the digest show to tell them apart.
+    const alice: Actor = {
+      ...personal,
+      session: { ...session, name: "Alice Smith" },
+    };
+    expect(actorDisplayName(alice)).toBe("Alice Smith (agent for Dana)");
+  });
+
+  it("a session whose owner has no name falls back to the owner's email", () => {
+    expect(
+      actorDisplayName({ ...personalSession, name: null, email: "d@x.io" })
+    ).toBe("Claude Code laptop · 3fa2 (agent for d@x.io)");
   });
 
   it("falls back to the email for a human without a name", () => {
