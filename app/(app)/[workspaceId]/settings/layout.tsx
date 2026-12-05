@@ -3,7 +3,10 @@ import { redirect } from "next/navigation";
 import { TopbarTitle } from "@/components/common/topbar-title";
 import { SettingsNav } from "@/components/workspace/settings-nav";
 import { auth } from "@/lib/auth";
-import { isMcpEnabled } from "@/lib/integration-settings";
+import {
+  isGithubWebhooksEnabled,
+  isMcpEnabled,
+} from "@/lib/integration-settings";
 import { getWorkspaceMembership } from "@/lib/permissions";
 
 interface SettingsLayoutProps {
@@ -35,6 +38,7 @@ export default async function SettingsLayout({
         <SettingsNav
           isOwner={membership.role === "OWNER"}
           showAgents={await isMcpEnabled()}
+          showIntegrations={await isGithubWebhooksEnabled()}
           workspaceId={workspaceId}
         />
         <div className="flex-1 min-w-0">{children}</div>

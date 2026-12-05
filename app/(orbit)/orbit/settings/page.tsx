@@ -1,5 +1,6 @@
 import {
   BellIcon,
+  GithubLogoIcon,
   PlugsConnectedIcon,
   UserPlusIcon,
 } from "@phosphor-icons/react/dist/ssr";
@@ -37,6 +38,13 @@ const SETTINGS_SECTIONS = [
     description:
       "Let users connect tools like Claude Code with personal API tokens.",
     icon: PlugsConnectedIcon,
+  },
+  {
+    href: "/orbit/settings/github",
+    title: "GitHub webhooks",
+    description:
+      "Let workspaces connect GitHub repositories to link pull requests and branches to cards.",
+    icon: GithubLogoIcon,
   },
 ];
 

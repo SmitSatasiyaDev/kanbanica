@@ -8,6 +8,9 @@ interface SettingsNavProps {
   isOwner: boolean;
   /** Agents are managed over MCP, so the item only shows while MCP is on. */
   showAgents: boolean;
+  /** GitHub is connected from here, so the item only shows while the platform
+   * switch for GitHub webhooks is on. */
+  showIntegrations: boolean;
   workspaceId: string;
 }
 
@@ -15,6 +18,7 @@ export function SettingsNav({
   workspaceId,
   isOwner,
   showAgents,
+  showIntegrations,
 }: SettingsNavProps) {
   const pathname = usePathname();
 
@@ -24,6 +28,14 @@ export function SettingsNav({
     { label: "Limits", href: `/${workspaceId}/settings/limits` },
     ...(showAgents
       ? [{ label: "Agents", href: `/${workspaceId}/settings/agents` }]
+      : []),
+    ...(showIntegrations
+      ? [
+          {
+            label: "Integrations",
+            href: `/${workspaceId}/settings/integrations`,
+          },
+        ]
       : []),
     ...(isOwner
       ? [{ label: "Security", href: `/${workspaceId}/settings/security` }]

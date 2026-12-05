@@ -17,9 +17,11 @@ const CASES: [string, string][] = [
   ["app/(orbit)/orbit/settings/page.tsx", "requireAdmin("],
   ["app/(orbit)/orbit/settings/authentication/page.tsx", "requireAdmin("],
   ["app/(orbit)/orbit/settings/mcp/page.tsx", "requireAdmin("],
+  ["app/(orbit)/orbit/settings/github/page.tsx", "requireAdmin("],
   ["app/(orbit)/orbit/settings/notifications/page.tsx", "requireAdmin("],
   [`${WORKSPACE_SETTINGS}/general/page.tsx`, "requireWorkspaceAdminPage("],
   [`${WORKSPACE_SETTINGS}/limits/page.tsx`, "requireWorkspaceAdminPage("],
+  [`${WORKSPACE_SETTINGS}/integrations/page.tsx`, "requireWorkspaceAdminPage("],
   [`${WORKSPACE_SETTINGS}/members/page.tsx`, "requireWorkspaceAdminPage("],
   [`${SPACE_SETTINGS}/general/page.tsx`, "requireSpaceSettingsPage("],
   [`${SPACE_SETTINGS}/sprints/page.tsx`, "requireSpaceSettingsPage("],
@@ -87,6 +89,26 @@ describe("space settings pages guard before any data read", () => {
     const guard = body.indexOf("requireSpaceSettingsPage(");
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(body.indexOf(firstRead));
+  });
+});
+
+// The Integrations page is hidden, not forbidden, while the platform switch is
+// off: it guards first, then 404s before it reads any binding.
+describe("workspace Integrations page", () => {
+  it("guards, then 404s when the switch is off, before listing bindings", () => {
+    const source = readFileSync(
+      join(process.cwd(), `${WORKSPACE_SETTINGS}/integrations/page.tsx`),
+      "utf8"
+    );
+    const body = source.slice(source.indexOf("export default async function"));
+    const guard = body.indexOf("requireWorkspaceAdminPage(");
+    const gate = body.indexOf("isGithubWebhooksEnabled(");
+    const notFoundCall = body.indexOf("notFound()");
+    const read = body.indexOf("listRepoBindingsAction(");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(gate);
+    expect(gate).toBeLessThan(notFoundCall);
+    expect(notFoundCall).toBeLessThan(read);
   });
 });
 

@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
+import { CardKeyPrefixForm } from "@/components/workspace/card-key-prefix-form";
 import { GeneralSettingsForm } from "@/components/workspace/general-settings-form";
 import { PRODUCT_NAME } from "@/config/platform";
 import { workspace } from "@/db/schema";
@@ -24,6 +25,7 @@ export default async function GeneralSettingsPage({
       name: workspace.name,
       slug: workspace.slug,
       logoEmoji: workspace.logoEmoji,
+      cardKeyPrefix: workspace.cardKeyPrefix,
     })
     .from(workspace)
     .where(eq(workspace.id, workspaceId));
@@ -32,5 +34,15 @@ export default async function GeneralSettingsPage({
     notFound();
   }
 
-  return <GeneralSettingsForm workspace={ws} />;
+  const { cardKeyPrefix, ...general } = ws;
+
+  return (
+    <div className="space-y-6">
+      <GeneralSettingsForm workspace={general} />
+      <CardKeyPrefixForm
+        initialPrefix={cardKeyPrefix}
+        workspaceId={workspaceId}
+      />
+    </div>
+  );
 }
