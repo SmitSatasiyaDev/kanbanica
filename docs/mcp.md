@@ -272,7 +272,7 @@ Notes:
 - **`url`:** `${env.APP_URL}/${workspaceId}/task/${taskId}`.
 - **Phase 2 candidates:** timer tools. (`create_task` and `update_task` shipped in Phase 5.)
 - **Never exposed:** bulk operations, the Trash and settings. Delete and archive tools exist only where they enforce exactly the matching web action's permission and safeguards (today: `delete_status`, section 12). Members are read-only through `list_members`.
-- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6).
+- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6). `set_task_tags` with `createMissing: true` also counts against `mcp:create`.
 
 ### 5.2 Tool descriptions and annotations
 
@@ -509,7 +509,7 @@ The Phase 3 limiter was in memory: per process, reset on restart, and per token 
   | `mcp:token:<id>` | 120 | every request (HTTP 429 + `Retry-After`) |
   | `mcp:user:<id>` | 300 | every request, across all of a user's tokens (429) |
   | `mcp:write:<userId>` | 60 | every write tool (`isError` "Rate limit reached, try again in N seconds") |
-  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status` |
+  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` when `createMissing` is true |
   | `task-attachment:<userId>` | 60 | per uploaded file, MCP uploads only (the web upload route keeps its in-memory limiter) |
 
 - If the database limiter errors, fail **open** for reads and **closed** for writes, and log it.
@@ -645,7 +645,7 @@ The product side is in `docs/agents.md`. This section covers the MCP route and t
 - **Lazy creation.** The first `tools/call` creates the row, with `last_seen_at` set. It counts against 300 new sessions per user per hour (`mcp:session:<userId>`, the shared limiter), checked only when an insert is about to happen. Over the limit, or with the limiter down, the call runs as the token and without a session.
 - **Parallel first calls.** A unique index on active `(token_id, connection_id)` lets one insert win. The others select the winner's row.
 - **Idle sessions.** A session unused for 8 hours is ended when its connection returns. That call gets a fresh session.
-- **Fail closed.** If the lookup, the idle end or the insert fails with a database error, the route builds the server with `sessionAttachFailed`. Every non-read-only tool, `start_session` and `end_session` included, returns "Could not attach this connection's agent session. Try again." It does so after the read-only check and before the write rate limit, so a refused call costs nothing. `list_agent_tasks` is refused the same way, since it would answer for the named agent behind the token instead of the session. Other read tools run as the token. The caller held a verified connection id, so a write would otherwise land under the owner's own name.
+- **Fail closed.** If the lookup, the idle end or the insert fails with a database error, the route builds the server with `sessionAttachFailed`. Every non-read-only tool, `start_session` and `end_session` included, returns "Could not attach this connection's agent session. Try again." It does so after the read-only check and before the write rate limit, so a refused call costs nothing. `list_agent_tasks` is refused the same way, since it would answer for the named agent behind the token instead of the session. So is `list_tasks` with `agentAssigneeId: "me"` (every other `list_tasks` call runs). Other read tools run as the token. The caller held a verified connection id, so a write would otherwise land under the owner's own name.
 - **First write.** Before a write tool runs, `markSessionWrite` sets `agent.first_write_at` (once per session). If that update fails, the call is refused. `start_session` and `end_session` are exempt, so naming a session doesn't mark it as having written. Only sessions that wrote are kept by the sweep (see `docs/agents.md`, "Scale and disposal").
 
 ### 14.2 `actor.session` and `actor.agent`
@@ -729,7 +729,7 @@ Over-long input is rejected by the SDK's input validation, as a schema error, be
 | "state is only for pull_request links." | `add_external_link` with `state` on a branch, commit or plain URL. |
 | "title must be at most 200 characters." | `add_external_link` with a title over 200 characters (the schema stops it first). |
 | "A task can have at most 50 external links." | An external link over the cap. |
-| "External link not found" | `remove_external_link` by a `linkId` the task doesn't have. |
+| "External link not found" | `add_external_link` when the link it just matched was removed by another call before it could be read (rare). `remove_external_link` of a link the task doesn't have is not an error: it returns `{ removed: false }`. |
 | "Give exactly one of linkId or url." | `remove_external_link` with neither or both. |
 | "Pass add or remove." | `set_task_tags` with neither (the tool's own text). |
 | "Give exactly one of workspaceId, projectId or listId." | `list_tasks` with none or several scopes. |
@@ -747,7 +747,7 @@ Over-long input is rejected by the SDK's input validation, as a schema error, be
 
 ## 15. Card model tools (0.12.0)
 
-Seven new tools (40 in all), and new parameters on seven existing ones. The logic is in `lib/services/` (`task-service.ts`, `task-list-service.ts`, `tag-service.ts`, `task-link-service.ts`, `status-service.ts`, `project-create-service.ts`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §14.5. The product side of types, refs, links and roles is in the task and status docs.
+Seven new tools (40 in all), and new parameters on seven existing ones. The logic is in `lib/services/` (`task-service.ts`, `task-list-service.ts`, `tag-service.ts`, `task-link-service.ts`, `status-service.ts`, `project-create-service.ts`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §14.5. The data model behind types, refs, links and roles is in `docs/task-model.md`.
 
 ### 15.1 Card type, external ref and tags on tasks
 
@@ -764,6 +764,7 @@ Seven new tools (40 in all), and new parameters on seven existing ones. The logi
   - `links`: `{ blockedBy, blocks, relatesTo, duplicateOf, duplicates, hiddenCount }`. Each entry is `{ id, number, numberLabel, title, status: { name, type } | null, projectId }`; `duplicateOf` is one entry or `null`. A linked task in a project the caller can't open is left out and counted in `hiddenCount`. The caller's own project always counts as open, also when it is archived.
   - `externalLinks`: `[{ id, kind, url, title, state, label }]`.
   - The content notice now also names the titles in `links` and `externalLinks[].title` as text written by other people.
+- **Activity.** A changed type writes `type_changed` and a changed ref writes `external_ref_changed` (`{ from, to }`), with the agent's id when there is one. Neither notifies anyone.
 - `list_my_tasks` and `list_agent_tasks` items carry `type`. `search_tasks` items carry `type` and `externalRef`.
 
 ### 15.2 `list_tasks`
@@ -807,18 +808,18 @@ A status may carry a role, which says what it means apart from its name: `backlo
 
 ### 15.5 Links
 
-- `link_tasks` and `unlink_tasks` take `{ taskId, targetTaskId, type }` and return `{ changed, links }` with the task's links as `get_task` shows them. `type`:
+- `link_tasks` and `unlink_tasks` take `{ taskId, targetTaskId, type }` and return `{ changed, links }` with the task's links as `get_task` shows them. `links` is `null` when the task can't be re-read after the change (the change itself is made). `type`:
   - `blocks`: `taskId` blocks the target (the target waits for it). Stored as a dependency. Needs Edit on both tasks' projects.
   - `blocked_by`: `taskId` waits for the target. Stored as a dependency. Needs Edit on `taskId`'s project.
   - `relates_to`: symmetric, stored once.
   - `duplicate_of`: `taskId` duplicates the target. A task duplicates at most one task, the target can't itself be a duplicate, and a task that has duplicates can't become one, so there are no chains.
 - Every type needs View on the target and both tasks in one workspace. A target the caller can't see reads "Target task not found". Linking twice, or unlinking a link that isn't there, returns `changed: false`. A task has at most 100 `relates_to` and `duplicate_of` links in either direction. `unlink_tasks` of a target the caller can no longer see still removes the link by id for `relates_to`, `duplicate_of` and `blocked_by`.
-- `add_external_link({ taskId, url, kind?, title?, state? })` attaches an http or https URL (up to 2000 characters, no user name or password). `kind` (`pull_request`, `branch`, `commit`, `url`) is detected from GitHub and GitLab URLs when omitted. `state` (`open`, `draft`, `merged`, `closed`) is only for pull requests. `title` is up to 200 characters. A URL the task already has, in any spelling the provider treats as the same object (a pull request with a trailing slash, `/files` or a fragment), returns the existing link with `created: false`, after updating its title and state. At most 50 per task. Returns `{ created, link: { id, kind, url, title, state, label } }`; `label` is derived (`owner/repo#12`, `owner/repo@abc1234`, `owner/repo:branch`, `group/proj!7`, or host plus path).
+- `add_external_link({ taskId, url, kind?, title?, state? })` attaches an http or https URL (up to 2000 characters, no user name or password). `kind` (`pull_request`, `branch`, `commit`, `url`) is detected from GitHub and GitLab URLs when omitted. A branch is given as its web URL (`https://github.com/<owner>/<repo>/tree/<branch>`); a bare branch name is refused as not a URL. `state` (`open`, `draft`, `merged`, `closed`) is only for pull requests. `title` is up to 200 characters. A URL the task already has, in any spelling the provider treats as the same object (a pull request with a trailing slash, `/files` or a fragment), returns the existing link with `created: false`, after updating its title and state. At most 50 per task. Returns `{ created, link: { id, kind, url, title, state, label } }`; `label` is derived (`owner/repo#12`, `owner/repo@abc1234`, `owner/repo:branch`, `group/proj!7`, or host plus path).
 - `remove_external_link({ taskId, linkId? , url? })` removes one link of that task. Give exactly one of `linkId` (from `get_task`) or `url`. Returns `{ removed }`.
 - Each write refreshes both tasks' views and writes `link_added`, `link_removed`, `external_link_added`, `external_link_updated` or `external_link_removed` activity on `taskId` (`dependency_added` / `dependency_removed` for `blocks` and `blocked_by`), with the agent's id when there is one.
 
 ### 15.6 Gates and limits
 
-The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). None of the new tools counts against `mcp:create`: they create at most a link, a tag name or an external link on an existing task. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
+The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). Only `set_task_tags` with `createMissing: true` also counts against `mcp:create` (30 a minute), because it can create tags for the whole workspace; without `createMissing` it counts against `mcp:write` only, like the other four write tools, which create at most a link or an external link on an existing task. `list_tasks` with `agentAssigneeId: "me"` is refused with the attach text when the session could not be attached. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
 
 Tool flags: `list_tasks` and `list_tags` are read tools (`readOnlyHint`). `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` are write tools with `destructiveHint: false` and `idempotentHint: true`.

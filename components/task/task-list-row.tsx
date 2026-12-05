@@ -1557,11 +1557,11 @@ export function TaskListRow({
             className="shrink-0"
             seconds={task.trackedSeconds}
           />
-          {/* Only when the name cell is wide enough (28rem) that the chip
-              doesn't crowd the title; the ref stays on the task page. */}
+          {/* Narrow (max-w-24, truncated) until the name cell is 28rem wide;
+              the whole ref is in the tooltip. */}
           {task.externalRef && (
             <ExternalRefChip
-              className="hidden @md:inline-block"
+              className="max-w-24 @md:max-w-full"
               value={task.externalRef}
             />
           )}

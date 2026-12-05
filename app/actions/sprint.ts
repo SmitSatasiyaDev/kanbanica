@@ -48,6 +48,7 @@ import {
 } from "@/lib/services/resource-context";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import { closeSprintAndRollover } from "@/lib/sprint/rollover";
+import type { StatusRole } from "@/lib/status-templates";
 import { notDeleted } from "@/lib/task-visibility";
 import { getUserToday } from "@/lib/user-timezone";
 
@@ -1036,9 +1037,11 @@ export async function getActiveSprintView(
       ? await db
           .select({
             id: listStatus.id,
+            listId: listStatus.listId,
             name: listStatus.name,
             color: listStatus.color,
             type: listStatus.type,
+            role: listStatus.role,
             orderIndex: listStatus.orderIndex,
           })
           .from(listStatus)
@@ -1115,9 +1118,11 @@ export async function getActiveSprintView(
 
   let allStatuses: {
     id: string;
+    listId: string;
     name: string;
     color: string;
     type: "OPEN" | "ACTIVE" | "CLOSED";
+    role: StatusRole | null;
     orderIndex: number;
   }[] = [];
   // List new tasks should be created in (first list among the sprint's tasks,
@@ -1128,9 +1133,11 @@ export async function getActiveSprintView(
     allStatuses = await db
       .select({
         id: listStatus.id,
+        listId: listStatus.listId,
         name: listStatus.name,
         color: listStatus.color,
         type: listStatus.type,
+        role: listStatus.role,
         orderIndex: listStatus.orderIndex,
       })
       .from(listStatus)
@@ -1150,9 +1157,11 @@ export async function getActiveSprintView(
       allStatuses = await db
         .select({
           id: listStatus.id,
+          listId: listStatus.listId,
           name: listStatus.name,
           color: listStatus.color,
           type: listStatus.type,
+          role: listStatus.role,
           orderIndex: listStatus.orderIndex,
         })
         .from(listStatus)

@@ -19,7 +19,7 @@ Base: e8e3640. Branch: wt-pm-task7. No migration (0046 stays the only one).
 
 `lib/filters/task-filter.ts`
 - `TaskFilterState.typeFilter?: string[]` (empty or missing means no filter; a task with no `type` counts as `task`).
-- `FilterableTask.type?: string | null`, `FilterableTask.externalRef?: string | null`. Search also matches `externalRef`.
+- `FilterableTask.type?: string`, `FilterableTask.externalRef?: string | null`. Search also matches `externalRef`.
 
 `lib/status-ui-picks.ts`
 - `type UiPickStatus = { id: string; type: StatusType; role?: StatusRole | null; orderIndex?: number }`
@@ -69,3 +69,30 @@ Base: e8e3640. Branch: wt-pm-task7. No migration (0046 stays the only one).
 - Sprint rows have no type badge: out of scope for this task. The Sprint create path inherits the landing status through the modal; whether role data reaches Sprint's status list was not checked (the pick falls back to the first OPEN status without roles).
 - The seeded user passwords were not recoverable in the session, so two extra seed users were added by sign-up for the render checks; they lived only in the removed stack.
 - `.claude/memory/reference-project-map.md` could not be read: the folder `.claude/memory` is missing from this worktree. Proposed map line for the lead: "Card type and external ref UI: `components/task/task-type-badge.tsx`, `task-type-select.tsx`, `external-ref-chip.tsx`, `task-external-ref.tsx`; UI status picks in `lib/status-ui-picks.ts` (wraps `pickLandingStatus` / `pickDoneStatus`); Type filter lives in `lib/filters/task-filter.ts`."
+
+## Fix round 1
+
+Review ruling items, in the order they were sent. These replace the matching notes above (Epic color, the hidden ref chip, the unchecked Sprint status roles).
+
+1. **Sprint create landed in Plans on a Full workflow list.** `getActiveSprintView` (`app/actions/sprint.ts`) now selects `listStatus.role` and `listStatus.listId` in all three status selects, and the Sprint `Status` interface (`components/sprint/sprint-list-view.tsx`) has `listId?: string | null` and `role?: StatusRole | null`. `CreateTaskModal` passes its `listId` to `landingStatusOf(statuses, listId)`, which now takes an optional second argument: only that list's statuses are considered; with no list id, no status carrying a list id, or no status in that list, every status is considered (the old behavior). The modal's form-reset effect does not depend on `listId`, so a list change can't wipe a half-typed title. New exported shape: `UiPickStatus.listId?: string | null` and `landingStatusOf<T>(statuses, listId?: string | null)`. Five new tests in `lib/status-ui-picks.test.ts` cover the pick (own list, no borrowing of another list's Todo role, no list ids, no list id given, list id with no match). The tests were written before the code but I did not run them red first.
+2. **Ref chip at all widths.** `ExternalRefChip` is now `max-w-24` (truncated, full ref in the tooltip) below the 28rem name cell and `@md:max-w-full` above it, instead of hidden.
+3. **896px floor on two more groups.** The List `PinnedSection` card now scrolls sideways (`overflow-x-auto overflow-y-hidden` in place of `overflow-hidden`) and its rows wrapper has `md:min-w-224`. The Sprint "No Status" rows sit in an `overflow-x-auto` wrapper with an inner `md:min-w-224` div (the rows are re-indented one level).
+4. **Epic color (lead ruling, replaces the plan-mandated value).** Epic uses the fixed token `text-warning` (accent `var(--color-warning)`) instead of the accent-dependent `text-primary`; no other type uses warning (Feature is success, Bug error, Spike info). Measured from the rendered icon against the page background: dark 12.11:1 (`#fcd34d` on `#161a20`), light 3.19:1 (`#d97706` on `#ffffff`), both at least 3:1.
+5. **Formatting and report.** `task-detail-page.tsx` is formatted with `biome format --write` (it only changed the lines I had touched). `FilterableTask.type` is `string`, corrected in the interface list above.
+6. **No old ref flash.** `handleExternalRefSave` in `task-detail-panel.tsx` and `task-detail-page.tsx` now does `await load()` before returning, so the editor stays open until the refetch lands. Sampled every 30ms after Enter on the task page: `[editor]` then `EPIC-9`, never the old `EPIC-3`.
+
+### Verification
+
+- Typecheck clean; `pnpm lint:tokens` clean; `pnpm test` (once, at the end): 190 test files passed.
+- Rendered with BrowserOS Neo on a fresh local Docker stack (compose project kanbanica-pm7f, port 3971, SQL seed with a Roadmap list on the Full workflow and a Support list whose Todo sorts first, both in an active sprint). The remote host was not used. Stack, volume, network, temp files and tab group are removed.
+  - Sprint create (toolbar Create Task, Full workflow list): the modal's status pill reads "Todo", and the task is stored in list `l1` with status `l1-todo` (not Plans, and not Support's Todo). It appears in the Todo group.
+  - Narrow ref chip at 1280 with the sidebar open: 96px for long refs (`LAUNCH-2026-Q4-T…`, `ops/runbook/2026…`), 48 to 60px for short ones; titles keep 97 to 145px.
+  - Pinned rows at 1024 with the sidebar open: name cell 261px, the card scrolls 896 in 692.
+  - Sprint "No Status" rows at 1024: name cell 261px, scrolls 896 in 734.
+  - Epic on the Board in dark and light, next to a green Feature card.
+- Not re-rendered: Sprint at 768 and 390, and light mode on List and Sprint (unchanged by this round).
+
+### Concerns
+
+- Light-mode Epic is 3.19:1, just over the 3:1 line; a darker light-theme warning token would give more margin but changes a shared token.
+- Pinned titles are heavily truncated at 1024 when the ref is long (for example "Pinned: l…" with a 96px chip). That follows from the narrow-chip ruling plus the 261px name cell.

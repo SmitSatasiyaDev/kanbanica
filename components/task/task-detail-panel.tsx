@@ -516,7 +516,8 @@ export function TaskDetailPanel({
     if ("error" in res) {
       return { error: res.error };
     }
-    load();
+    // Wait for the refetch so the old ref doesn't flash after the editor closes.
+    await load();
     return {};
   }
 

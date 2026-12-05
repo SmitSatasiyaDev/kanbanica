@@ -38,6 +38,7 @@ frees capacity.
 - `restoreDeletedTasks` — `restoreTasks()` clears the flags and restores the
   subtasks tagged with that parent. A subtask trashed on its own can't be
   restored while its parent is still trashed.
+- A restore never fails on an external ref. See "External refs and restore" below.
 - `permanentlyDeleteTasks` / `emptyTrash` — `purgeTasks()` deletes storage
   files first (`deleteStorageForTasks`), then rows (FK cascade). Only rows with
   `deletedAt` set can be purged. Writes an `audit_logs` entry.
@@ -45,6 +46,33 @@ frees capacity.
 - **One shared safe purge** (`purgeTrashedTask` / `purgeTasks` in `lib/trash.ts`) is used by the job, *Delete forever* and *Empty trash*. Per top-level task, one transaction: lock the row + its trashed subtasks `FOR UPDATE SKIP LOCKED` and re-check it is still trashed (and still past the cutoff for retention) → delete all attachment files from storage → delete the rows (FK cascade). A task restored, purged or locked by someone else meanwhile is skipped, so restore/manual/auto never race. If any file fails to delete (a missing file counts as done) the transaction rolls back: the task stays in the Trash with its metadata and is retried next run.
 - Audit entries: `trash.auto_purged` (retention, no actor) and `trash.purged` (manual, with actor), each with workspace id, task id/title, deletedAt/deletedBy, reason and subtask ids. Task activity rows cascade away with the task, so `audit_logs` is the durable record.
 - The Trash page shows "Purges in Nd" (whole days left) or "Pending purge" once a task is past 30 days but not yet processed.
+
+## External refs and restore
+A task's `external_ref` is unique per list among tasks that are not in the Trash
+(`task_list_external_ref_unique`, a partial index on `deleted_at is null`). A
+trashed task therefore gives its ref back, and a new task in the same list can
+take it. See `docs/task-model.md`.
+
+`restoreTasks()` (`lib/trash.ts`) handles the clash when the trashed task comes
+back. It returns `{ restored, clearedRefs }` instead of a bare id list.
+
+- Its first statement clears the ref of every task about to be restored (and of
+  the subtasks restored with it) when a live task in the same list holds that
+  ref. It runs while the rows are still in the Trash, so the restore itself
+  can't hit the unique index.
+- When two tasks restored in the same call share a ref, the smaller id keeps it
+  and the other one loses it.
+- A task that loses its ref is still restored. `restoreDeletedTasks` writes one
+  `external_ref_cleared_on_restore` activity row for it, with the lost ref in
+  `meta.ref`. The task feed reads "cleared the ref `<ref>` when restoring
+  (another task uses it)".
+- A task created between the clearing step and the restore can still take a ref
+  first. Each attempt runs in its own savepoint, so a unique violation on the
+  ref index undoes only that attempt, and the whole restore runs once more.
+- The ids are bound one by one with `sql.join`. A postgres-js array parameter
+  does not bind as an array inside a raw `sql` template.
+
+Archiving doesn't free a ref. An archived task keeps it.
 
 ## Deleting a list / project / workspace
 Still a hard cascade — it also removes any trashed tasks inside (their rows

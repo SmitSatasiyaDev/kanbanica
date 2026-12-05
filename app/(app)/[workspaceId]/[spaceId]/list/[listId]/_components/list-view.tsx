@@ -373,7 +373,9 @@ function PinnedSection({
   }
 
   return (
-    <div className="flex flex-col border border-primary/20 rounded-xl overflow-hidden bg-primary/2 mb-2">
+    // The card scrolls sideways (rows keep a 896px floor, like the status
+    // groups) so the Name column isn't squeezed at 1024px with the sidebar open.
+    <div className="flex flex-col border border-primary/20 rounded-xl overflow-x-auto overflow-y-hidden bg-primary/2 mb-2">
       {/* Header */}
       {/* biome-ignore lint/a11y/useSemanticElements: wraps a nested interactive "select all" button, so it can't literally be a <button>; kept keyboard-accessible via role+tabIndex+onKeyDown */}
       <div
@@ -436,7 +438,7 @@ function PinnedSection({
       </div>
 
       {!collapsed && (
-        <div className="flex flex-col overflow-x-auto border-t border-primary/15">
+        <div className="flex flex-col border-t border-primary/15 md:min-w-224">
           {tasks.map((t) => {
             const statusColor =
               statuses.find((s) => s.id === t.statusId)?.color ?? "#6B7280";
