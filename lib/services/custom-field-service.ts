@@ -646,11 +646,12 @@ export async function insertCustomFieldValues(
 
 // ─── Read ─────────────────────────────────────────────────────────────────────
 
-// The id, slug and name of fields by id, archived fields left out. No access
-// check: the caller got the ids from rows it was already allowed to read (a
-// card template's required fields), and the card template service only stores
-// ids of fields that apply in its own workspace.
+// The id, slug and name of fields by id, archived fields left out, and only
+// fields of this workspace: an id from another workspace gives nothing. No
+// access check: the caller got the workspace from an access check it already
+// passed (listCardTemplates) and the ids from that workspace's template rows.
 export async function fieldRefsById(
+  workspaceId: string,
   ids: string[]
 ): Promise<Map<string, { id: string; slug: string; name: string }>> {
   if (ids.length === 0) {
@@ -665,6 +666,7 @@ export async function fieldRefsById(
     .from(customFieldDefinition)
     .where(
       and(
+        eq(customFieldDefinition.workspaceId, workspaceId),
         inArray(customFieldDefinition.id, ids),
         eq(customFieldDefinition.isArchived, false)
       )

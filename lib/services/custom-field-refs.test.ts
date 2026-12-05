@@ -36,7 +36,7 @@ beforeEach(() => {
 
 describe("fieldRefsById", () => {
   it("asks the database nothing for no ids", async () => {
-    expect(await fieldRefsById([])).toEqual(new Map());
+    expect(await fieldRefsById("ws-1", [])).toEqual(new Map());
     expect(h.selects).toBe(0);
   });
 
@@ -45,7 +45,7 @@ describe("fieldRefsById", () => {
       { id: "f1", slug: "severity", name: "Severity" },
       { id: "f2", slug: "points", name: "Points" },
     ];
-    const refs = await fieldRefsById(["f1", "f2", "f3"]);
+    const refs = await fieldRefsById("ws-1", ["f1", "f2", "f3"]);
     expect(refs).toEqual(
       new Map([
         ["f1", { id: "f1", slug: "severity", name: "Severity" }],
@@ -59,5 +59,14 @@ describe("fieldRefsById", () => {
     expect(where.params).toEqual(
       expect.arrayContaining(["f1", "f2", "f3", false])
     );
+  });
+
+  it("only reads fields of the given workspace, so another workspace's field id gives nothing", async () => {
+    await fieldRefsById("ws-1", ["f-other"]);
+    const where = render(h.wheres[0]);
+    expect(where.sql).toContain('"custom_field_definition"."workspace_id" = $');
+    expect(where.params).toEqual(expect.arrayContaining(["ws-1", "f-other"]));
+    // The workspace guard is ANDed with the id list, not an alternative to it.
+    expect(where.sql).not.toContain(" or ");
   });
 });

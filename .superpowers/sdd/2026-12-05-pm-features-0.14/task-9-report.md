@@ -82,3 +82,23 @@ Setup: Postgres 16 and `next dev --turbopack` on one network, all 48 migrations 
 - `lib/services/custom-field-service.ts` `fieldRefsById(ids)`: id, slug and name of non-archived fields, for `list_card_templates`.
 - `lib/services/task-service.ts` `getTask` returns `cardKeyPrefix` (read last), used for `get_task.key`.
 - Cleanup duty: a new tool whose output shows admin-written text (field names, template names, section names) carries a `notice` and caps names at 200 characters.
+
+## Fix round 1
+
+The lead's four items. Tests were changed first; three failed for the right reason (description and label caps, `get_task` name cap, the `fieldRefsById` call shape). For item 3 I wrote the service line before the test, so I checked the test by removing the workspace line: it failed, and the line is back.
+
+1. **`get_task` custom field names**: `customFields[].name` goes through `capName` (200). `CONTENT_NOTICE` now names `customFields[].name`, then `customFields[].value and display`, then `epic.title`.
+2. **`list_custom_fields`**: `description` is cut at 1000 characters and each `options[].label` at 200 in the MCP view (names stay at 200). A null description stays null.
+3. **`fieldRefsById(workspaceId, ids)`** filters `custom_field_definition.workspace_id`. To give the tool the workspace, `listCardTemplates` now also returns `workspaceId` (the workspace of the project it just checked View access on; the workspace listing returns the one it was given). `list_card_templates` passes `res.workspaceId`. Tests: `custom-field-refs.test.ts` renders the where clause (workspace id and field id both bound, ANDed, no `or`), `card-template-service.test.ts` checks the returned `workspaceId` for both call shapes, `server.test.ts` checks the call is `("w1", ["f1"])`. The web action `listCardTemplatesAction` returns the same object, so its result gains `workspaceId`; no caller reads it.
+4. **Coercion messages**: `OPTION_NOT_FOUND_ERROR`, `OPTION_AMBIGUOUS_ERROR`, `DATE_ERROR`, `TEXT_LENGTH_ERROR` and `PERSON_ERROR` are exported from `lib/custom-fields/mcp-values.ts` and used in SAFE_ERRORS. The literal drift test stays, and a new test checks the exported constants equal the literals.
+
+Verification (remote Docker, whole worktree): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 230 files passed (5 skipped), 4391 tests passed (8 skipped). Biome format clean on the touched source files.
+
+### Extra keys in tool output, for the Task 13 docs
+
+- `create_task` and `create_subtask` template refusal: error text is JSON `{ error, code: "TEMPLATE_REQUIREMENTS", missing: [{ kind: "section" | "field" | "customField", name, id? }], notice }`.
+- `mark_duplicate`: `note` (only when a comment was given and `commentId` is null).
+- `list_custom_fields` and `list_card_templates`: `notice` next to `items` and `nextCursor`.
+- `get_task`: `key`, `epic`, `epicProgress`, `customFields` (names capped at 200).
+- `list_custom_fields` items: `description` capped at 1000, `name` and `options[].label` at 200.
+- `list_tasks` items: `epicId`.

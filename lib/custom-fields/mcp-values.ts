@@ -14,13 +14,15 @@ export const TEXT_MAX = 5000;
 export const FIELD_VALUE_MESSAGE_PATTERN =
   /^(Value must be (text|a number|true or false|a single option id|a list of option ids|a valid date|a user id|at least -?\d+(\.\d+)?|at most -?\d+(\.\d+)?)|Not a valid option for this field|User is not an active workspace member)$/;
 
-const OPTION_NOT_FOUND_ERROR =
+// The messages written for the model. The MCP server lists them as safe errors.
+export const OPTION_NOT_FOUND_ERROR =
   "Option not found. Use list_custom_fields to see the options.";
-const OPTION_AMBIGUOUS_ERROR =
+export const OPTION_AMBIGUOUS_ERROR =
   "Two options have that label. Pass the option id.";
-const DATE_ERROR = "DATE values are written as YYYY-MM-DD.";
-const TEXT_LENGTH_ERROR = `TEXT values are at most ${TEXT_MAX} characters.`;
-const PERSON_ERROR = "PERSON values are a userId from list_members, or me.";
+export const DATE_ERROR = "DATE values are written as YYYY-MM-DD.";
+export const TEXT_LENGTH_ERROR = `TEXT values are at most ${TEXT_MAX} characters.`;
+export const PERSON_ERROR =
+  "PERSON values are a userId from list_members, or me.";
 
 type Coerced = { value: unknown } | { error: string };
 

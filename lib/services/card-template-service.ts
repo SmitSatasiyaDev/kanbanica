@@ -300,7 +300,10 @@ async function requireProjectAccess(
 export async function listCardTemplates(
   actor: Actor,
   where: { projectId: string } | { workspaceId: string }
-): Promise<{ ok: true; templates: CardTemplateView[] } | TaskServiceError> {
+): Promise<
+  | { ok: true; workspaceId: string; templates: CardTemplateView[] }
+  | TaskServiceError
+> {
   let workspaceId: string;
   let rows: TemplateRow[];
 
@@ -358,6 +361,7 @@ export async function listCardTemplates(
 
   return {
     ok: true,
+    workspaceId,
     templates: rows.map((row) =>
       toView(
         row,

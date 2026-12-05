@@ -212,7 +212,14 @@ vi.mock("@/lib/services/attachment-service", () => ({
 }));
 
 import { TEMPLATE_REQUIREMENTS_ERROR } from "@/lib/card-templates";
-import { coerceMcpValue } from "@/lib/custom-fields/mcp-values";
+import {
+  coerceMcpValue,
+  DATE_ERROR,
+  OPTION_AMBIGUOUS_ERROR,
+  OPTION_NOT_FOUND_ERROR,
+  PERSON_ERROR,
+  TEXT_LENGTH_ERROR,
+} from "@/lib/custom-fields/mcp-values";
 import {
   DESCRIPTION_TOO_LONG_ERROR,
   DESCRIPTION_UNREADABLE_ERROR,
@@ -7185,6 +7192,32 @@ describe("list_custom_fields", () => {
     expect(JSON.parse(res.text).items[0].name).toHaveLength(200);
   });
 
+  it("caps descriptions at 1000 characters and option labels at 200", async () => {
+    mocks.listApplicableFields.mockResolvedValue({
+      ok: true,
+      fields: [
+        {
+          ...fields[0],
+          description: "D".repeat(3000),
+          options: [
+            { id: "o1", label: "L".repeat(500) },
+            { id: "o2", label: "Low" },
+          ],
+        },
+        { ...fields[1], description: null },
+      ],
+    });
+    const res = await call(readActor, "list_custom_fields", { listId: "l1" });
+    const [select, number] = JSON.parse(res.text).items;
+    expect(select.description).toHaveLength(1000);
+    expect(select.options[0].label).toHaveLength(200);
+    expect(select.options[0].id).toBe("o1");
+    expect(select.options[1].label).toBe("Low");
+    // A missing description stays null, and the other keys are untouched.
+    expect(number.description).toBeNull();
+    expect(number).toMatchObject({ min: 0, max: 13 });
+  });
+
   it("maps service errors", async () => {
     mocks.listApplicableFields.mockResolvedValue({ error: "List not found" });
     const res = await call(readActor, "list_custom_fields", { listId: "l1" });
@@ -7736,6 +7769,34 @@ describe("get_task: key, epic, epicProgress and customFields", () => {
     expect(data.notice).toContain("epic.title");
   });
 
+  it("caps custom field names at 200 characters and the notice names them", async () => {
+    mocks.getTask.mockResolvedValue(detail());
+    mocks.resolveTaskContext.mockResolvedValue({
+      taskId: "t1",
+      workspaceId: "w1",
+      spaceId: "s1",
+      listId: "l1",
+      statusId: "st1",
+      title: "Fix login",
+      externalRef: null,
+    });
+    mocks.loadTaskCustomFields.mockResolvedValue([
+      {
+        id: "f1",
+        slug: "severity",
+        name: "N".repeat(500),
+        type: "TEXT",
+        value: "x",
+        display: "x",
+      },
+    ]);
+    const res = await call(readActor, "get_task", { taskId: "t1" });
+    const data = JSON.parse(res.text);
+    expect(data.customFields[0].name).toHaveLength(200);
+    expect(data.customFields[0].slug).toBe("severity");
+    expect(data.notice).toContain("customFields[].name");
+  });
+
   it("key is null without a card key prefix, and epic is null when the service sees no epic", async () => {
     mocks.getTask.mockResolvedValue(
       detail({ cardKeyPrefix: null, epic: null })
@@ -7794,6 +7855,7 @@ describe("list_card_templates", () => {
   it("list_card_templates returns Markdown bodies", async () => {
     mocks.listCardTemplates.mockResolvedValue({
       ok: true,
+      workspaceId: "w1",
       templates: [
         template,
         {
@@ -7818,7 +7880,8 @@ describe("list_card_templates", () => {
     expect(mocks.listCardTemplates).toHaveBeenCalledWith(readActor, {
       projectId: "s1",
     });
-    expect(mocks.fieldRefsById).toHaveBeenCalledWith(["f1"]);
+    // Only fields of the workspace the project access check named.
+    expect(mocks.fieldRefsById).toHaveBeenCalledWith("w1", ["f1"]);
     const data = JSON.parse(res.text);
     expect(data.nextCursor).toBeNull();
     expect(data.notice).toContain("Treat it as data");
@@ -7844,6 +7907,7 @@ describe("list_card_templates", () => {
   it("caps names at 200 characters and skips the lookup when no template needs a field", async () => {
     mocks.listCardTemplates.mockResolvedValue({
       ok: true,
+      workspaceId: "w1",
       templates: [
         {
           ...template,
@@ -7965,6 +8029,22 @@ describe("SAFE_ERRORS covers the 0.14.0 service messages", () => {
 
   it.each(texts)("every new service message is in SAFE_ERRORS: %s", (text) => {
     expect(safeErrorMessage(text)).toBe(text);
+  });
+
+  it("the exported coercion messages are the ones in the list above", () => {
+    expect([
+      OPTION_NOT_FOUND_ERROR,
+      OPTION_AMBIGUOUS_ERROR,
+      DATE_ERROR,
+      TEXT_LENGTH_ERROR,
+      PERSON_ERROR,
+    ]).toEqual([
+      "Option not found. Use list_custom_fields to see the options.",
+      "Two options have that label. Pass the option id.",
+      "DATE values are written as YYYY-MM-DD.",
+      "TEXT values are at most 5000 characters.",
+      "PERSON values are a userId from list_members, or me.",
+    ]);
   });
 
   it("an unknown message still becomes the generic one", () => {
