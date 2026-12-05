@@ -66,7 +66,10 @@ vi.mock("@/lib/services/status-service", async (orig) => ({
   deleteStatus: vi.fn(),
 }));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
-vi.mock("@/lib/services/task-context", () => ({ resolveTaskContext: vi.fn() }));
+vi.mock("@/lib/services/task-context", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/task-context")>()),
+  resolveTaskContext: vi.fn(),
+}));
 vi.mock("@/lib/services/comment-service", () => ({
   createComment: mocks.createComment,
 }));
@@ -297,7 +300,7 @@ describe("/api/mcp checks", () => {
 });
 
 describe("/api/mcp protocol", () => {
-  it("answers initialize and then lists the thirty-three tools", async () => {
+  it("answers initialize and then lists the forty tools", async () => {
     const init = await post(INITIALIZE);
     expect(init.status).toBe(200);
     expect(init.headers.get("Content-Type")).toContain("application/json");
@@ -327,8 +330,9 @@ describe("/api/mcp protocol", () => {
     const listBody = (await list.json()) as {
       result: { tools: { name: string }[] };
     };
-    expect(listBody.result.tools).toHaveLength(33);
+    expect(listBody.result.tools).toHaveLength(40);
     expect(listBody.result.tools.map((t) => t.name)).toContain("add_comment");
+    expect(listBody.result.tools.map((t) => t.name)).toContain("list_tasks");
   });
 
   it("runs a tool call for the token's user", async () => {
@@ -414,7 +418,7 @@ describe("/api/mcp connection sessions", () => {
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { result: { tools: unknown[] } };
-    expect(body.result.tools).toHaveLength(33);
+    expect(body.result.tools).toHaveLength(40);
     // Listing tools never creates a session.
     expect(mocks.withConnectionSession).not.toHaveBeenCalled();
     // An id the transport knows nothing about is passed through, not refused.

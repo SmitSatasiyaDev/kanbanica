@@ -233,24 +233,31 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | Tool | Input | Returns | Needs |
 |------|-------|---------|-------|
 | `list_workspaces` | — | `[{ id, name }]`. ACTIVE memberships in ACTIVE workspaces, after the token restriction. | read |
-| `list_my_tasks` | `workspaceId?`, `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [{ id, number, title, status{ id, name, type }, priority, dueDate, project, list, workspace, url }], nextCursor }` (since Phase 5; was a bare array) | read · view |
-| `search_tasks` | `workspaceId`, `query` (≥ 2 chars), `projectId?`, `includeArchived?` (false), `limit?` (25, max 100), `cursor?` | `{ items, nextCursor }`, same item shape | read · view |
-| `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, description (Markdown), status, priority, due dates, assignees, `agentAssignees` (§14), subtasks, 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url` | read · view |
+| `list_my_tasks` | `workspaceId?`, `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [{ id, number, title, type, status{ id, name, type }, priority, dueDate, project, list, workspace, url }], nextCursor }` (since Phase 5; was a bare array; `type` since 0.12.0) | read · view |
+| `search_tasks` | `workspaceId`, `query` (≥ 2 chars; also matches the external ref), `projectId?`, `includeArchived?` (false), `limit?` (25, max 100), `cursor?` | `{ items, nextCursor }`, same item shape plus `externalRef` | read · view |
+| `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, `type`, `externalRef`, description (Markdown), status (`{ id, name, type, role }`), priority, due dates, assignees, `agentAssignees` (§14), subtasks, tags, `links` and `externalLinks` (§15), 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url` | read · view |
 | `get_attachment` | `attachmentId` | images → MCP `image` content (base64). Other files → `resource` content (base64 blob) up to 5 MB, else an error with the file name and size. | read · view |
-| `list_task_statuses` | `taskId` | the task's list statuses, `[{ id, name, type }]`, ordered by `orderIndex` | read · view |
+| `list_task_statuses` | `taskId` | the task's list statuses, `[{ id, name, type, role }]`, ordered by `orderIndex` | read · view |
 | `set_task_status` | `taskId`, `statusId` | new status | write · **edit** |
-| `complete_task` | `taskId` | new status: the first `CLOSED` status by `orderIndex` of the task's list. Every list has at least one (new lists are seeded with one, and `lib/services/status-service.ts` refuses to retype or delete the last one, under a lock on the list row). | write · **edit** |
+| `complete_task` | `taskId` | new status: the first status with role `done` by `orderIndex` of the task's list, else the first `CLOSED` status (so a Cancelled status that sits earlier on the board no longer wins). Every list has at least one `CLOSED` status (new lists are seeded with one, and `lib/services/status-service.ts` refuses to retype or delete the last one, under a lock on the list row). | write · **edit** |
 | `assign_task` | `taskId`, `userId?` (default me), `unassign?` | assignee list | write · edit |
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
 | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
 | `start_session` | `name?` (1-60), `label?` (up to 200) | `{ sessionId, name, label, renamed }` | write token · a session (§14) |
 | `end_session` | — | `{ ended }` | write token (§14) |
 | `assign_agent` | `taskId`, `unassign?` | `{ changed, agentAssignees }` | write · edit · an agent identity (§14) |
-| `list_agent_tasks` | `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [list_my_tasks fields + working], nextCursor }` | read · an agent identity (§14) |
+| `list_agent_tasks` | `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [list_my_tasks fields + working], nextCursor }`; the items carry `type` since 0.12.0 | read · an agent identity (§14) |
 | `start_work` | `taskId`, `note?` (up to 280) | `{ resumed }` | write · **edit** · an agent identity (§14) |
 | `stop_work` | `taskId` | `{ stopped }` | write · view · an agent identity (§14) |
+| `list_tasks` | exactly one of `workspaceId`, `projectId`, `listId`, plus filters (§15.2) | `{ items, nextCursor }` | read · view |
+| `list_tags` | `workspaceId`, `query?`, `limit?` (100, max 200), `cursor?` | `{ items: [{ id, name, color }], nextCursor }` | read · member of the workspace |
+| `set_task_tags` | `taskId`, `add?`, `remove?`, `createMissing?` | `{ tags: string[], changed }` | write · **edit** |
+| `link_tasks` | `taskId`, `targetTaskId`, `type` (`blocks`, `blocked_by`, `relates_to`, `duplicate_of`) | `{ changed, links }` | write · **edit** (and edit on the target for `blocks`) · view on the target |
+| `unlink_tasks` | same as `link_tasks` | `{ changed, links }` | write · same as `link_tasks` |
+| `add_external_link` | `taskId`, `url`, `kind?`, `title?`, `state?` | `{ created, link }` | write · **edit** |
+| `remove_external_link` | `taskId`, exactly one of `linkId`, `url` | `{ removed }` | write · **edit** |
 
-Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27. Release 0.11.0 adds the six agent session tools in the last six rows of the table, for 33 tools in all (§14).
+Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27. Release 0.11.0 adds the six agent session tools (§14), for 33 tools in all. Release 0.12.0 adds the last seven rows of the table above (`list_tasks`, `list_tags`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link`, `remove_external_link`, specified in §15), for **40 tools in all**.
 
 Notes:
 
@@ -265,10 +272,11 @@ Notes:
 - **`url`:** `${env.APP_URL}/${workspaceId}/task/${taskId}`.
 - **Phase 2 candidates:** timer tools. (`create_task` and `update_task` shipped in Phase 5.)
 - **Never exposed:** bulk operations, the Trash and settings. Delete and archive tools exist only where they enforce exactly the matching web action's permission and safeguards (today: `delete_status`, section 12). Members are read-only through `list_members`.
+- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6).
 
 ### 5.2 Tool descriptions and annotations
 
-Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `assign_agent`, `start_work`, `stop_work`, `end_session`, `update_task`, `update_status` and `mark_notifications_read` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
+Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `assign_agent`, `start_work`, `stop_work`, `end_session`, `update_task`, `update_status`, `mark_notifications_read`, `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
 
 ### 5.3 Text format (Markdown ↔ Tiptap)
 
@@ -461,9 +469,9 @@ Each phase ships on its own and is additive. Every phase ends with `pnpm test`, 
 | `list_projects` | `workspaceId?`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, workspaceId, isPrivate, isArchived }], nextCursor }`, i.e. the projects the actor can see (`getAccessibleSpaceIds`; archived via `archivedOnly`) | read · view |
 | `list_lists` | `projectId`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, projectId, isArchived }], nextCursor }` | read · view |
 | `list_members` | `workspaceId`, `query?` (name/email contains), `cursor?`, `limit?` | `{ items: [{ userId, name, email, role }], nextCursor }`: ACTIVE members, same data the web members list shows | read · member of the workspace |
-| `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?`, `assignSelf?` (default true, §14) | the new task (same shape as `list_my_tasks` items) | write · edit on the list's project |
-| `create_subtask` | `parentTaskId`, `title`, `description?`, `priority?`, `dueDate?`, `assigneeIds?`, `assignSelf?` (default true, §14) | the new subtask | write · edit |
-| `update_task` | `taskId` + any of `title`, `description` (Markdown, replaces the whole description), `priority`, `startDate`, `dueDate` (`null` clears) | the updated task | write · edit |
+| `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `type?`, `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14). `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the task card (`id`, `number`, `numberLabel`, `title`, `type`, `externalRef`, `archived`, `status`, `priority`, `startDate`, `dueDate`, `project`, `list`, `workspace`, `url`) plus `created` | write · edit on the list's project |
+| `create_subtask` | `parentTaskId`, `title`, `description?`, `statusId?`, `type?`, `priority?`, `startDate?`, `dueDate?`, `assigneeIds?`, `externalRef?`, `tags?`, `assignSelf?` (default true, §14). `statusId`, `type`, `externalRef` and `tags` since 0.12.0 (§15.1) | the new subtask, same shape as `create_task` | write · edit |
+| `update_task` | `taskId` + any of `title`, `description` (Markdown, replaces the whole description), `type`, `priority`, `startDate`, `dueDate` (`null` clears), `externalRef` (`null` clears) | the updated task card | write · edit |
 | `list_notifications` | `unreadOnly?` (true), `workspaceId?`, `cursor?`, `limit?` | `{ items: [{ id, type, title, body, isRead, createdAt, workspaceId, task: { id, number, url } \| null }], nextCursor }` for the actor only, honouring the token's workspace restriction and the guest rule | read |
 | `mark_notifications_read` | `ids?` or `all: true` (+ `workspaceId?`) | `{ marked }`, only the actor's own notifications | write |
 | `get_current_sprint` | `projectId`, `cursor?`, `limit?` | `{ sprint: { id, name, goal, startDate, endDate, status } \| null, tasks: { items, nextCursor } }`. "Current" = the project's `ACTIVE` sprint; if none, `sprint: null` and the next `PLANNED` sprint by `startDate` in `upcoming` | read · view |
@@ -513,7 +521,7 @@ Setup docs for other AI tools (Cursor, VS Code, ChatGPT, …) are skipped for no
 
 ### 11.6 As built (2026-10-27)
 
-**Cursors.** Each is base64url JSON `{ k: <kind>, ... }`. The kind is checked, so a cursor from one list is refused on another, and every field is checked against a strict shape (`lib/services/cursor.ts`). They only ever reach SQL as parameters in a row comparison (`(a, b, id) > (…)`), never as an offset.
+**Cursors.** Each is base64url JSON `{ k: <kind>, ... }`. The kind is checked, so a cursor from one list is refused on another, and every field is checked against a strict shape (`lib/services/cursor.ts`). A timestamp field must be a real instant (`isRealInstant`: a month from 1 to 12, a day the month has, a time up to 23:59:59, an offset up to 15:59), so a forged `2026-13-45 99:99:99` is "Invalid cursor" and never reaches the database cast. They only ever reach SQL as parameters in a row comparison (`(a, b, id) > (…)`), never as an offset.
 
 | List | Order | Cursor fields |
 |---|---|---|
@@ -525,6 +533,10 @@ Setup docs for other AI tools (Cursor, VS Code, ChatGPT, …) are skipped for no
 | `list_notifications` | created at (newest first), notification id | `c` (timestamp text), `i` |
 | `get_current_sprint` tasks | order index, task id | `o`, `i` |
 | `get_task` comments | created at (newest first window), comment id | `c`, `i` |
+| `list_tags` | lower-cased name, tag id | `n`, `i` |
+| `list_tasks` (`orderBy: updated`) | last update (newest first), task id | `u`, `id` (kind `tasks_updated`) |
+| `list_tasks` (`orderBy: created`) | created at (newest first), task id | `c`, `id` (kind `tasks_created`) |
+| `list_tasks` (`orderBy: position`) | status order index, task order index, task id | `s`, `o`, `id` (kind `tasks_position`) |
 
 Timestamps travel as the database's own text (`created_at::text`) and are cast back with `::timestamptz`, so microseconds are not lost. Services fetch `limit + 1` rows to know whether another page exists. The web My Tasks page still passes `limit: null` and loads everything.
 
@@ -548,17 +560,17 @@ Seven tools (`reorder_statuses` was added in 0.10.0). The logic lives in `lib/se
 
 | Tool | Input | Returns | Needs |
 |------|-------|---------|-------|
-| `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory }]`, board order | read · view |
-| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false), `copyStatusesFrom?` (a `projectId` in the same workspace) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
-| `create_list` | `projectId`, `name` (1-100) | `{ id, name, projectId, statuses: [{ id, name, type }], url }` | write · **full access** |
-| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?`, `position?` (integer from 0) | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
-| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory`, `position` | same shape as `create_status` | write · **full access** |
-| `reorder_statuses` | `listId`, `statusIds` (1-200 ids) | `[{ id, name, type, color, dashboardCategory }]` in the new board order | write (not create) · idempotent · **full access** |
+| `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory, role }]`, board order | read · view |
+| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false), `copyStatusesFrom?` (a `projectId` in the same workspace), `statusTemplate?` (`default` or `full_workflow`, not together with `copyStatusesFrom`) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type, role }], url }` | write · workspace Owner or Admin |
+| `create_list` | `projectId`, `name` (1-100), `statusTemplate?` (`default` or `full_workflow`), `copyStatusesFrom?` (a `projectId` in the same workspace; not together with `statusTemplate`) | `{ id, name, projectId, statuses: [{ id, name, type, role }], url }` | write · **full access** |
+| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?`, `role?` (one of the nine roles, §15.3), `position?` (integer from 0) | `{ id, name, type, color, dashboardCategory, role, listId }` | write · **full access** |
+| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory`, `role` (`null` clears), `position` | same shape as `create_status`, plus `roleCleared` | write · **full access** |
+| `reorder_statuses` | `listId`, `statusIds` (1-200 ids) | `[{ id, name, type, color, dashboardCategory, role }]` in the new board order | write (not create) · idempotent · **full access** |
 | `delete_status` | `statusId` | `{ deleted: true, id, listId }` | write · **full access** |
 
 `url` for a project or list is `${env.APP_URL}/${workspaceId}/${projectId}/list/${listId}`.
 
-**Status scoping.** A status belongs to a list (`list_status.list_id`), never to a project. A new project starts with one list named "List", and every new list starts with the same four statuses: Todo, In Progress, Review, Done. That is why `create_status` and `list_statuses` take a `listId`, and `update_status` and `delete_status` take a `statusId`.
+**Status scoping.** A status belongs to a list (`list_status.list_id`), never to a project. A new project starts with one list named "List", and every new list starts with the same four statuses (Todo, In Progress, Review, Done) unless `statusTemplate` or `copyStatusesFrom` says otherwise (§15.3). That is why `create_status` and `list_statuses` take a `listId`, and `update_status` and `delete_status` take a `statusId`.
 
 **Copy statuses.** `create_project` (and the web "New project" form, through `createSpace`) can take `copyStatusesFrom`, a project id in the same workspace. The new project's first list then gets the statuses of the source project's first active list instead of the four defaults. The source list is the first non-archived list ordered by `orderIndex`, `createdAt`, `id`, the same order as the sidebar. Name, color, type and dashboard category are copied, in board order, and renumbered 1000, 2000, and so on. The caller needs View on the source project (`canAccessSpace`: same workspace, not archived, visible to them). Nothing is written when the copy is refused, with one of three fixed errors: "Project to copy statuses from not found" (missing, other workspace, archived or not visible; one message, so a project cannot be probed), "That project has no lists to copy statuses from", or "That project's first list has no closed status, so its statuses can't be copied". Without `copyStatusesFrom` the defaults are used. The logic is `statusSeedsFromProject` in `lib/services/status-service.ts`.
 
@@ -651,7 +663,7 @@ The product side is in `docs/agents.md`. This section covers the MCP route and t
 
 ### 14.3 Tools
 
-Six tools, 33 in total (counted from `define(...)` in `lib/mcp/server.ts`).
+Six tools, which made 33 in all in 0.11.0 (40 since 0.12.0, §15; counted from `define(...)` in `lib/mcp/server.ts`).
 
 - `start_session({ name?, label? })`. Names the connection's session. `name` is 1 to 60 characters and `label` up to 200. Both are cleaned: whitespace collapses, and control characters, text-direction marks and zero-width characters are removed. The name and label are shown on every task this session is on, to everyone who can see that task, so write nothing in them that should stay private to one project or workspace. Before the session has written anything it is renamed in place. After that, the session ends and a new one starts on the same connection, so past history keeps the old name. Two parallel calls on one connection converge on one new session (the loser gets the winner's, `renamed: false`). Returns `{ sessionId, name, label, renamed }`. Without a session it returns the "no agent session" error below.
 - `end_session()`. Ends the session now. It stops showing as working, and its assignments stay. Returns `{ ended }`. The next call starts a new session.
@@ -687,8 +699,126 @@ Six tools, 33 in total (counted from `define(...)` in `lib/mcp/server.ts`).
 
 Over-long input is rejected by the SDK's input validation, as a schema error, before any of these texts could be produced. All six are in `SAFE_ERRORS`. Anything else a service throws becomes the generic message.
 
+**Card model errors (0.12.0).** These are the fixed texts the card model tools (§15) can return. Each is in `SAFE_ERRORS` and reaches the model unchanged, except "Tag not found" (the create paths' own text), which is shown as the tag text below.
+
+| Text | When |
+|---|---|
+| "A subtask can't be an epic." | `create_subtask` or `update_task` with `type: "epic"` on a subtask. |
+| "Unknown task type." | A type outside the six, from a call that skipped the schema. |
+| "externalRef must be 1 to 200 characters, with no line breaks or control characters." | `externalRef` that is blank after trimming, too long or holds a control character. |
+| "Another task in this list already uses that external ref." | `update_task` (or a move) that would give a task a ref that another task in the list holds. A create returns that task with `created: false` instead. |
+| "externalRef needs a task that is in a list." | A ref on a task that has no list. |
+| "Pass copyStatusesFrom or statusTemplate, not both." | `create_project` or `create_list` with both. |
+| "Unknown status template." | A template id outside `default` and `full_workflow`, from a call that skipped the schema. |
+| "The roles backlog, todo and on_hold need an OPEN status." | A role of that group on a status of another type. |
+| "The roles in_progress, in_review, waiting_on_owner and blocked need an ACTIVE status." | Same, for the ACTIVE group. |
+| "The roles done and cancelled need a CLOSED status." | Same, for the CLOSED group. The text is keyed by the role's own type. |
+| "The status type, dashboard category or role is not valid." | A status value outside its enum, from a call that skipped the schema. |
+| "One or more tags don't exist. Use list_tags, or pass createMissing: true." | `create_task`, `create_subtask` or `set_task_tags` with a tag name the workspace doesn't have. |
+| "Agents can't create tags. Use list_tags to find existing ones." | `set_task_tags` with `createMissing: true` from a named agent's token. |
+| "Tag names are 1 to 50 characters." | A blank or over-long tag name. |
+| "A task can't be linked to itself." | `link_tasks` or `unlink_tasks` with the same id twice. |
+| "Target task not found" | The target is missing, in the Trash, or in a project the caller can't open. |
+| "Tasks in different workspaces can't be linked." | The two tasks are in different workspaces. |
+| "Adding this dependency would create a circular reference" | `blocks` or `blocked_by` that would close a cycle. |
+| "This task is already marked as a duplicate of another task. Unlink it first." | `duplicate_of` on a task that duplicates another task. |
+| "That task is itself a duplicate. Link to the original task instead." | `duplicate_of` to a task that is itself a duplicate. |
+| "This task has duplicates of its own, so it can't be marked as a duplicate." | `duplicate_of` on a task that other tasks already duplicate. |
+| "A task can have at most 100 links." | A link that would pass 100 on either task. |
+| "url must be an http or https URL of at most 2000 characters, with no user name or password." | `add_external_link` or `remove_external_link` with another kind of URL. |
+| "state is only for pull_request links." | `add_external_link` with `state` on a branch, commit or plain URL. |
+| "title must be at most 200 characters." | `add_external_link` with a title over 200 characters (the schema stops it first). |
+| "A task can have at most 50 external links." | An external link over the cap. |
+| "External link not found" | `remove_external_link` by a `linkId` the task doesn't have. |
+| "Give exactly one of linkId or url." | `remove_external_link` with neither or both. |
+| "Pass add or remove." | `set_task_tags` with neither (the tool's own text). |
+| "Give exactly one of workspaceId, projectId or listId." | `list_tasks` with none or several scopes. |
+| "orderBy position needs listId." | `list_tasks` ordered by position without a list. |
+| "Use assigneeId or unassigned, not both." | `list_tasks` with both. |
+| "updatedSince must be an ISO date-time." | `list_tasks` with a value the schema's check let through but `Date` can't read. |
+
 ### 14.6 Not changed
 
 - No new credentials, and no new rate-limit keys for tools. Sessions share their token's bucket and the owner's write and create budgets. The only new key is `mcp:session:<userId>`.
 - `DELETE` runs the platform switch, the `Origin` rule, the token check and the request rate limits, in the same order as `POST`. It has no body.
 - Time tracking stays people-only. There are no agent timer tools.
+
+---
+
+## 15. Card model tools (0.12.0)
+
+Seven new tools (40 in all), and new parameters on seven existing ones. The logic is in `lib/services/` (`task-service.ts`, `task-list-service.ts`, `tag-service.ts`, `task-link-service.ts`, `status-service.ts`, `project-create-service.ts`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §14.5. The product side of types, refs, links and roles is in the task and status docs.
+
+### 15.1 Card type, external ref and tags on tasks
+
+| Tool | New parameters | Result additions |
+|---|---|---|
+| `create_task` | `type?` (`task` default, `feature`, `bug`, `chore`, `spike`, `epic`), `externalRef?` (1-200 characters), `tags?` (names, up to 20, 1-50 characters each) | `type`, `externalRef`, `archived`, `created` |
+| `create_subtask` | `statusId?` (a status of the parent's list), `type?` (not `epic`), `externalRef?`, `tags?` | same as `create_task` |
+| `update_task` | `type?`, `externalRef?` (`null` clears) | `type`, `externalRef`, `archived` |
+
+- **Landing status.** Without `statusId`, a new task or subtask lands in the list's first status with role `todo` (board order), else its first OPEN status, else its first status. A list without roles behaves as before: the first OPEN status. The same rule is the fallback of the web create paths and of a move to a list that has no status of the same name.
+- **`externalRef`.** The caller's own stable key, exact and case-sensitive, unique per list among tasks not in the Trash, and needs a task that is in a list. A `create_task` or `create_subtask` whose ref is already held in that list (or, for a subtask, held by a subtask of the same parent) returns the existing task, with `created: false` and `archived: true` when it is archived, and writes, notifies and self-assigns nothing. So a retry after a timeout is safe. The check runs a second time inside the create transaction, under the workspace row lock, so two retries at once make one task and burn no task number. A subtask whose ref is held by a task that is not under the same parent is refused with "Another task in this list already uses that external ref." Restoring a task from the Trash clears its ref when a live task holds it. `search_tasks` also matches the ref (substring, case-insensitive); `list_tasks` matches it exactly.
+- **`tags`.** Names from `list_tags`. They must exist: `create_task` and `create_subtask` never create tags. The lookup runs before anything is created, so an unknown name creates nothing.
+- **`get_task`** adds `type`, `externalRef`, `status.role`, `links` and `externalLinks`:
+  - `links`: `{ blockedBy, blocks, relatesTo, duplicateOf, duplicates, hiddenCount }`. Each entry is `{ id, number, numberLabel, title, status: { name, type } | null, projectId }`; `duplicateOf` is one entry or `null`. A linked task in a project the caller can't open is left out and counted in `hiddenCount`. The caller's own project always counts as open, also when it is archived.
+  - `externalLinks`: `[{ id, kind, url, title, state, label }]`.
+  - The content notice now also names the titles in `links` and `externalLinks[].title` as text written by other people.
+- `list_my_tasks` and `list_agent_tasks` items carry `type`. `search_tasks` items carry `type` and `externalRef`.
+
+### 15.2 `list_tasks`
+
+`list_tasks` returns the tasks of one list (`listId`), one project (`projectId`) or a whole workspace (`workspaceId`). Give exactly one. It only returns tasks in projects the caller can view; a named agent only sees the projects it holds a grant on. Notes: a project that is archived can still be read by its own `projectId` or `listId`; the workspace scope leaves archived projects out unless `includeArchived` is true, and then includes them.
+
+| Parameter | Meaning |
+|---|---|
+| `statusIds` (up to 50) | Only these statuses. Overrides `statusTypes`. |
+| `statusTypes` (up to 3 of `OPEN`, `ACTIVE`, `CLOSED`) | Default `OPEN` and `ACTIVE`. A task without a status counts as `OPEN`. |
+| `statusRoles` (up to 9 roles) | Only statuses with these roles. Giving roles drops the default status-type filter. |
+| `types` (up to 6) | Only these card types. |
+| `parentTaskId` | Only the subtasks of this task. |
+| `includeSubtasks` | Default false: top-level tasks only. |
+| `assigneeId` | A `userId`, or `"me"` (the token's user). |
+| `unassigned` | Tasks with no person assigned. Not together with `assigneeId`. |
+| `agentAssigneeId` | An agent id, or `"me"` (this session, else the named agent). `"me"` without an agent identity returns the "no agent session" text. |
+| `tags` (up to 20 names) | A task matches when it has any of them. Names are trimmed and compared case-insensitively. |
+| `externalRef` | Exact match. It also finds subtasks and tasks of every status type (a duplicate made by a retry lives there), unless `includeSubtasks: false` or `statusTypes` say otherwise. |
+| `updatedSince` | An ISO 8601 date-time with `Z` or an offset: tasks changed at or after it. |
+| `includeArchived` | Default false. |
+| `orderBy` | `updated` (default, newest first), `created`, or `position` (board order: status order, then task order; needs `listId`). |
+| `limit`, `cursor` | Default 50, max 200. `nextCursor` is bound to its `orderBy`: another order refuses it. |
+
+Filters combine with AND. An empty array means no filter. Item: `{ id, number, numberLabel, title, type, status: { id, name, type, role } | null, priority, startDate, dueDate, externalRef, parentTaskId, project: { id, name }, list: { id, name } | null, workspace: { id }, tags, assignees: [{ userId, name }], agentAssignees: [{ id, name, working }], archived, createdAt, updatedAt, url }`. `updatedSince` is checked by the schema (`datetime` with an offset); the service backs it with "updatedSince must be an ISO date-time." The tool runs on `task_workspace_id_idx` (workspace) or `task_list_id_idx` (list) plus a sort: there is no dedicated index for the workspace-wide order.
+
+### 15.3 Status roles and templates
+
+A status may carry a role, which says what it means apart from its name: `backlog`, `todo`, `on_hold` (OPEN); `in_progress`, `in_review`, `waiting_on_owner`, `blocked` (ACTIVE); `done`, `cancelled` (CLOSED). A role must fit the status type, in the service and in the database. Several statuses may share a role; readers take the first by board order.
+
+- `list_statuses`, `list_task_statuses`, `create_status`, `update_status`, `reorder_statuses` and the status arrays of `create_project` and `create_list` return `role` (`null` when none). `get_task` returns it on the task's status.
+- `create_status` takes `role?`. `update_status` takes `role?` (`null` clears). Changing a status's type clears a role that no longer fits and returns `roleCleared: true`; a role given in the same call is checked against the new type instead. `update_status` needs at least one of `name`, `color`, `type`, `dashboardCategory`, `position` or `role` ("Pass at least one of name, color, type, dashboardCategory, position or role."); a call with only `position` or only `role` is valid.
+- `create_project` and `create_list` take `statusTemplate?`: `default` (Todo, In Progress, Review, Done, with roles `todo`, `in_progress`, `in_review`, `done`) or `full_workflow` (Plans, Todo, On Hold, In Progress, In Review, Waiting on You, Blocked, Done, Cancelled, with roles `backlog`, `todo`, `on_hold`, `in_progress`, `in_review`, `waiting_on_owner`, `blocked`, `done`, `cancelled`). `create_list` also takes `copyStatusesFrom?` (a `projectId` in the same workspace: the new list gets the statuses and roles of that project's first list, with the same rules as `create_project`). A template and `copyStatusesFrom` together are refused. There is no tool to apply a template to an existing list.
+- `complete_task` moves a task to the list's first status with role `done`, else the first CLOSED status.
+- Roles drive the landing status (§15.1) and `complete_task`. Migration 0046 gave existing statuses a role where the name and type match a template name exactly.
+
+### 15.4 Tags
+
+- `list_tags({ workspaceId, query?, limit?, cursor? })` returns the workspace's tags `{ id, name, color }` ordered by name; `query` keeps names that contain the text. Tags belong to the whole workspace.
+- `set_task_tags({ taskId, add?, remove?, createMissing? })` adds and removes tags by name, case-insensitively, and returns `{ tags, changed }` (the task's tag names). It needs `add` or `remove` ("Pass add or remove."). An unknown name in `add` is refused unless `createMissing` is true, which creates it for the whole workspace. A named agent's token can attach existing tags but can't create them; a session on a personal token can. `remove` ignores unknown names and never creates. A bad name (blank or over 50 characters) in either list refuses the whole call before anything is written. Only real changes write `tag_added` or `tag_removed` activity (with the agent's id when there is one). Tags notify nobody.
+
+### 15.5 Links
+
+- `link_tasks` and `unlink_tasks` take `{ taskId, targetTaskId, type }` and return `{ changed, links }` with the task's links as `get_task` shows them. `type`:
+  - `blocks`: `taskId` blocks the target (the target waits for it). Stored as a dependency. Needs Edit on both tasks' projects.
+  - `blocked_by`: `taskId` waits for the target. Stored as a dependency. Needs Edit on `taskId`'s project.
+  - `relates_to`: symmetric, stored once.
+  - `duplicate_of`: `taskId` duplicates the target. A task duplicates at most one task, the target can't itself be a duplicate, and a task that has duplicates can't become one, so there are no chains.
+- Every type needs View on the target and both tasks in one workspace. A target the caller can't see reads "Target task not found". Linking twice, or unlinking a link that isn't there, returns `changed: false`. A task has at most 100 `relates_to` and `duplicate_of` links in either direction. `unlink_tasks` of a target the caller can no longer see still removes the link by id for `relates_to`, `duplicate_of` and `blocked_by`.
+- `add_external_link({ taskId, url, kind?, title?, state? })` attaches an http or https URL (up to 2000 characters, no user name or password). `kind` (`pull_request`, `branch`, `commit`, `url`) is detected from GitHub and GitLab URLs when omitted. `state` (`open`, `draft`, `merged`, `closed`) is only for pull requests. `title` is up to 200 characters. A URL the task already has, in any spelling the provider treats as the same object (a pull request with a trailing slash, `/files` or a fragment), returns the existing link with `created: false`, after updating its title and state. At most 50 per task. Returns `{ created, link: { id, kind, url, title, state, label } }`; `label` is derived (`owner/repo#12`, `owner/repo@abc1234`, `owner/repo:branch`, `group/proj!7`, or host plus path).
+- `remove_external_link({ taskId, linkId? , url? })` removes one link of that task. Give exactly one of `linkId` (from `get_task`) or `url`. Returns `{ removed }`.
+- Each write refreshes both tasks' views and writes `link_added`, `link_removed`, `external_link_added`, `external_link_updated` or `external_link_removed` activity on `taskId` (`dependency_added` / `dependency_removed` for `blocks` and `blocked_by`), with the agent's id when there is one.
+
+### 15.6 Gates and limits
+
+The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). None of the new tools counts against `mcp:create`: they create at most a link, a tag name or an external link on an existing task. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
+
+Tool flags: `list_tasks` and `list_tags` are read tools (`readOnlyHint`). `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` are write tools with `destructiveHint: false` and `idempotentHint: true`.

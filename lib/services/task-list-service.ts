@@ -231,6 +231,15 @@ export async function listTasks(
       return { error: "Workspace not found" };
     }
     spaceIds = await actorAccessibleSpaceIds(actor, workspaceId);
+    if (filters.includeArchived) {
+      // The default set leaves archived projects out; asking for archived
+      // tasks asks for their projects too. Same access rules (an agent: only
+      // granted projects).
+      spaceIds = [
+        ...spaceIds,
+        ...(await actorAccessibleSpaceIds(actor, workspaceId, true)),
+      ];
+    }
     if (spaceIds.length === 0) {
       return { ok: true, tasks: [], nextCursor: null };
     }

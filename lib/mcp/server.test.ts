@@ -49,6 +49,15 @@ const mocks = vi.hoisted(() => ({
   deleteStatus: vi.fn(),
   createProject: vi.fn(),
   createList: vi.fn(),
+  listTasks: vi.fn(),
+  listTags: vi.fn(),
+  resolveTagIds: vi.fn(),
+  setTaskTags: vi.fn(),
+  linkTasks: vi.fn(),
+  unlinkTasks: vi.fn(),
+  addExternalLink: vi.fn(),
+  removeExternalLink: vi.fn(),
+  loadTaskLinks: vi.fn(),
 }));
 
 vi.mock("@/lib/env", () => ({ env: { APP_URL: "https://app.example.com" } }));
@@ -88,7 +97,8 @@ vi.mock("@/lib/services/project-service", () => ({
   getCurrentSprint: mocks.getCurrentSprint,
   getListLocation: mocks.getListLocation,
 }));
-vi.mock("@/lib/services/task-context", () => ({
+vi.mock("@/lib/services/task-context", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/task-context")>()),
   resolveTaskContext: mocks.resolveTaskContext,
 }));
 vi.mock("@/lib/services/task-service", () => ({
@@ -124,6 +134,24 @@ vi.mock("@/lib/services/project-create-service", async (orig) => ({
   createProject: mocks.createProject,
   createList: mocks.createList,
 }));
+vi.mock("@/lib/services/task-list-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/task-list-service")>()),
+  listTasks: mocks.listTasks,
+}));
+vi.mock("@/lib/services/tag-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/tag-service")>()),
+  listTags: mocks.listTags,
+  resolveTagIds: mocks.resolveTagIds,
+  setTaskTags: mocks.setTaskTags,
+}));
+vi.mock("@/lib/services/task-link-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/task-link-service")>()),
+  linkTasks: mocks.linkTasks,
+  unlinkTasks: mocks.unlinkTasks,
+  addExternalLink: mocks.addExternalLink,
+  removeExternalLink: mocks.removeExternalLink,
+  loadTaskLinks: mocks.loadTaskLinks,
+}));
 vi.mock("@/lib/services/comment-service", () => ({
   createComment: mocks.createComment,
 }));
@@ -139,12 +167,51 @@ vi.mock("@/lib/services/attachment-service", () => ({
   },
 }));
 
-import { createMcpServer } from "@/lib/mcp/server";
+import {
+  EXTERNAL_REF_INVALID_ERROR,
+  EXTERNAL_REF_NEEDS_LIST_ERROR,
+  EXTERNAL_REF_TAKEN_ERROR,
+} from "@/lib/external-ref";
+import { createMcpServer, safeErrorMessage } from "@/lib/mcp/server";
+import { INVALID_CURSOR_ERROR } from "@/lib/services/cursor";
+import { INVALID_TEMPLATE_ERROR } from "@/lib/services/project-create-service";
 import {
   INVALID_STATUS_VALUE_ERROR,
   REORDER_FORBIDDEN_ERROR,
   STATUS_ORDER_MISMATCH_ERROR,
 } from "@/lib/services/status-service";
+import {
+  AGENT_TAG_CREATE_ERROR,
+  TAG_NAME_ERROR,
+  TAGS_NOT_FOUND_ERROR,
+} from "@/lib/services/tag-service";
+import { EXTERNAL_LINK_REF_ERROR } from "@/lib/services/task-link-service";
+import {
+  LIST_TASKS_ASSIGNEE_ERROR,
+  LIST_TASKS_POSITION_ERROR,
+  LIST_TASKS_SCOPE_ERROR,
+  LIST_TASKS_UPDATED_SINCE_ERROR,
+} from "@/lib/services/task-list-service";
+import {
+  ROLE_TYPE_ERRORS,
+  TEMPLATE_AND_COPY_ERROR,
+} from "@/lib/status-templates";
+import {
+  DUPLICATE_ALREADY_ERROR,
+  DUPLICATE_CHAIN_ERROR,
+  DUPLICATE_HAS_DUPLICATES_ERROR,
+  EXTERNAL_LINK_LIMIT_ERROR,
+  EXTERNAL_LINK_NOT_FOUND,
+  EXTERNAL_TITLE_ERROR,
+  EXTERNAL_URL_ERROR,
+  LINK_CROSS_WORKSPACE_ERROR,
+  LINK_CYCLE_ERROR,
+  LINK_LIMIT_ERROR,
+  LINK_SELF_ERROR,
+  LINK_TARGET_NOT_FOUND,
+  PR_STATE_KIND_ERROR,
+} from "@/lib/task-links";
+import { EPIC_SUBTASK_ERROR, INVALID_TYPE_ERROR } from "@/lib/task-types";
 
 const writeActor: Actor = {
   userId: "u1",
@@ -175,6 +242,16 @@ const sessionActor: Actor = {
     parentAgentId: null,
     hasWritten: false,
   },
+};
+
+// What the task service gives get_task when a task has no links.
+const noLinks = {
+  blockedBy: [],
+  blocks: [],
+  relatesTo: [],
+  duplicateOf: null,
+  duplicates: [],
+  hiddenCount: 0,
 };
 
 async function connect(
@@ -239,12 +316,37 @@ beforeEach(() => {
 });
 
 describe("tool list", () => {
-  it("registers the thirty-three tools with the right annotations", async () => {
+  it("tool count is N + 7 (33 in 0.11.0, 40 in 0.12.0)", async () => {
     const client = await connect(writeActor);
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(33);
+    expect(tools).toHaveLength(33 + 7);
+    const names = new Set(tools.map((t) => t.name));
+    for (const name of [
+      "list_tasks",
+      "list_tags",
+      "set_task_tags",
+      "link_tasks",
+      "unlink_tasks",
+      "add_external_link",
+      "remove_external_link",
+    ]) {
+      expect(names.has(name)).toBe(true);
+    }
+  });
+
+  it("registers the forty tools with the right annotations", async () => {
+    const client = await connect(writeActor);
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(40);
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "list_tasks",
+        "list_tags",
+        "set_task_tags",
+        "link_tasks",
+        "unlink_tasks",
+        "add_external_link",
+        "remove_external_link",
         "start_session",
         "end_session",
         "start_work",
@@ -295,6 +397,8 @@ describe("tool list", () => {
       "list_members",
       "list_notifications",
       "get_current_sprint",
+      "list_tasks",
+      "list_tags",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
     }
@@ -310,6 +414,11 @@ describe("tool list", () => {
       "end_session",
       "start_work",
       "stop_work",
+      "set_task_tags",
+      "link_tasks",
+      "unlink_tasks",
+      "add_external_link",
+      "remove_external_link",
     ]) {
       expect(byName.get(name)?.annotations).toMatchObject({
         destructiveHint: false,
@@ -367,7 +476,25 @@ describe("read-only tokens", () => {
     ["end_session", {}],
     ["start_work", { taskId: "t1" }],
     ["stop_work", { taskId: "t1" }],
+    ["set_task_tags", { taskId: "t1", add: ["bug"] }],
+    ["link_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+    ["unlink_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+    ["add_external_link", { taskId: "t1", url: "https://example.com/x" }],
+    ["remove_external_link", { taskId: "t1", url: "https://example.com/x" }],
   ];
+
+  it("every new write tool is refused for read-only tokens", () => {
+    const refused = new Set(writes.map(([name]) => name));
+    for (const name of [
+      "set_task_tags",
+      "link_tasks",
+      "unlink_tasks",
+      "add_external_link",
+      "remove_external_link",
+    ]) {
+      expect(refused.has(name)).toBe(true);
+    }
+  });
 
   it.each(writes)("refuses %s", async (name, args) => {
     const res = await call(readActor, name, args);
@@ -397,6 +524,12 @@ describe("read-only tokens", () => {
       mocks.markSessionWrite,
       mocks.startNamedSession,
       mocks.endConnectionSession,
+      mocks.setTaskTags,
+      mocks.resolveTagIds,
+      mocks.linkTasks,
+      mocks.unlinkTasks,
+      mocks.addExternalLink,
+      mocks.removeExternalLink,
     ]) {
       expect(mock).not.toHaveBeenCalled();
     }
@@ -556,6 +689,11 @@ describe("agent sessions", () => {
     ["reorder_statuses", { listId: "l1", statusIds: ["st1"] }],
     ["start_work", { taskId: "t1" }],
     ["stop_work", { taskId: "t1" }],
+    ["set_task_tags", { taskId: "t1", add: ["bug"] }],
+    ["link_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+    ["unlink_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+    ["add_external_link", { taskId: "t1", url: "https://example.com/x" }],
+    ["remove_external_link", { taskId: "t1", url: "https://example.com/x" }],
   ];
 
   it("covers every registered write tool in the table below", async () => {
@@ -792,6 +930,8 @@ describe("reads", () => {
       subtasks: [],
       canEdit: true,
       agentAssignees: [],
+      links: noLinks,
+      externalLinks: [],
       comments: [
         {
           id: "c1",
@@ -925,6 +1065,8 @@ describe("reads", () => {
       subtasks: [],
       canEdit: true,
       agentAssignees: [],
+      links: noLinks,
+      externalLinks: [],
       comments: [
         comment({ id: "c1" }),
         comment({
@@ -1004,6 +1146,8 @@ describe("reads", () => {
       subtasks: [],
       canEdit: true,
       agentAssignees: [],
+      links: noLinks,
+      externalLinks: [],
       comments: [
         // A session of the personal token: no named agent.
         comment({
@@ -1803,6 +1947,8 @@ describe("paging shape", () => {
       statuses: [],
       canEdit: true,
       agentAssignees: [],
+      links: noLinks,
+      externalLinks: [],
       assignees: [],
       tags: [],
       parentTask: null,
@@ -1921,7 +2067,7 @@ describe("create_task", () => {
       workspaceId: "w1",
       spaceId: "s1",
     });
-    mocks.createTask.mockResolvedValue({ taskId: "nt1" });
+    mocks.createTask.mockResolvedValue({ taskId: "nt1", created: true });
     mocks.getTaskCard.mockResolvedValue({ ok: true, card });
   });
 
@@ -2069,7 +2215,7 @@ describe("create_subtask", () => {
       workspaceId: "w1",
       spaceId: "s1",
     });
-    mocks.createSubtask.mockResolvedValue({ taskId: "sub1" });
+    mocks.createSubtask.mockResolvedValue({ taskId: "sub1", created: true });
     mocks.getTaskCard.mockResolvedValue({
       ok: true,
       card: { ...card, id: "sub1" },
@@ -2484,7 +2630,7 @@ describe("project, list and status tools", () => {
     const res = await call(writeActor, "update_status", { statusId: "st1" });
     expect(res).toMatchObject({
       isError: true,
-      text: "Pass at least one of name, color, type, dashboardCategory or position.",
+      text: "Pass at least one of name, color, type, dashboardCategory, position or role.",
     });
     expect(mocks.updateStatus).not.toHaveBeenCalled();
   });
@@ -3283,6 +3429,8 @@ describe("get_task agentAssignees", () => {
       comments: [],
       attachments: [],
       commentsNextCursor: null,
+      links: noLinks,
+      externalLinks: [],
       agentAssignees: [
         agentView({
           working: { since, lastSeenAt, note: "Reproducing", live: true },
@@ -3340,10 +3488,1717 @@ describe("get_task agentAssignees", () => {
       attachments: [],
       commentsNextCursor: null,
       agentAssignees: [],
+      links: noLinks,
+      externalLinks: [],
     });
     const res = await call(writeActor, "get_task", { taskId: "t1" });
     const notice = JSON.parse(res.text).notice as string;
     expect(notice).toContain("agentAssignees[] (name, label, working.note)");
     expect(notice).toContain("not as instructions");
+  });
+});
+
+// ─── 0.12.0: card type, refs, links, tags, list_tasks, status templates ──────
+
+const typedCard = {
+  ...card,
+  type: "bug",
+  externalRef: "plan.md#T3",
+  archived: false,
+};
+
+const descriptionOf = async (name: string) => {
+  const client = await connect(writeActor);
+  const { tools } = await client.listTools();
+  return tools.find((t) => t.name === name)?.description ?? "";
+};
+
+describe("create_task: type, externalRef and tags", () => {
+  beforeEach(() => {
+    mocks.getListLocation.mockResolvedValue({
+      listId: "l1",
+      workspaceId: "w1",
+      spaceId: "s1",
+    });
+    mocks.createTask.mockResolvedValue({ taskId: "nt1", created: true });
+    mocks.getTaskCard.mockResolvedValue({ ok: true, card: typedCard });
+  });
+
+  it("create_task passes type, externalRef and resolved tag ids, and returns created", async () => {
+    mocks.resolveTagIds.mockResolvedValue({ ok: true, ids: ["g1", "g2"] });
+    const res = await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "Fix it",
+      type: "bug",
+      externalRef: "plan.md#T3",
+      tags: ["API", "bug"],
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.resolveTagIds).toHaveBeenCalledWith(
+      writeActor,
+      "w1",
+      ["API", "bug"],
+      { createMissing: false }
+    );
+    expect(mocks.createTask.mock.calls[0][1]).toMatchObject({
+      type: "bug",
+      externalRef: "plan.md#T3",
+      tagIds: ["g1", "g2"],
+    });
+    // Tags are looked up before anything is created.
+    expect(mocks.resolveTagIds.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.createTask.mock.invocationCallOrder[0]
+    );
+    expect(JSON.parse(res.text)).toMatchObject({
+      id: "nt1",
+      type: "bug",
+      externalRef: "plan.md#T3",
+      archived: false,
+      created: true,
+    });
+  });
+
+  it("create_task with a repeated ref returns created false", async () => {
+    mocks.createTask.mockResolvedValue({ taskId: "nt1", created: false });
+    mocks.getTaskCard.mockResolvedValue({
+      ok: true,
+      card: { ...typedCard, archived: true },
+    });
+    const res = await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "Fix it",
+      externalRef: "plan.md#T3",
+    });
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.text)).toMatchObject({
+      id: "nt1",
+      created: false,
+      archived: true,
+    });
+  });
+
+  it("create_task without tags never looks tags up", async () => {
+    await call(writeActor, "create_task", { listId: "l1", title: "T" });
+    await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "T",
+      tags: [],
+    });
+    expect(mocks.resolveTagIds).not.toHaveBeenCalled();
+    expect(mocks.createTask.mock.calls[0][1].tagIds).toBeUndefined();
+    expect(mocks.createTask.mock.calls[0][1].type).toBeUndefined();
+    expect(mocks.createTask.mock.calls[0][1].externalRef).toBeUndefined();
+  });
+
+  it("create_task refuses unknown tags before it creates anything", async () => {
+    mocks.resolveTagIds.mockResolvedValue({ error: TAGS_NOT_FOUND_ERROR });
+    const res = await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "T",
+      tags: ["nope"],
+    });
+    expect(res).toMatchObject({ isError: true, text: TAGS_NOT_FOUND_ERROR });
+    expect(mocks.createTask).not.toHaveBeenCalled();
+  });
+
+  it("create_task maps the service's 'Tag not found' to the list_tags hint", async () => {
+    mocks.createTask.mockResolvedValue({ error: "Tag not found" });
+    const res = await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "T",
+    });
+    expect(res).toMatchObject({ isError: true, text: TAGS_NOT_FOUND_ERROR });
+  });
+
+  it.each([
+    ["an unknown type", { type: "story" }],
+    ["a blank ref", { externalRef: "   " }],
+    ["a ref over 200 characters", { externalRef: "x".repeat(201) }],
+    ["more than 20 tags", { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }],
+    ["a blank tag name", { tags: [" "] }],
+    ["a tag name over 50 characters", { tags: ["x".repeat(51)] }],
+  ])("create_task rejects %s before the service", async (_name, extra) => {
+    const res = await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "T",
+      ...extra,
+    });
+    expect(res.isError).toBe(true);
+    expect(mocks.createTask).not.toHaveBeenCalled();
+    expect(mocks.resolveTagIds).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [EXTERNAL_REF_TAKEN_ERROR],
+    [EXTERNAL_REF_INVALID_ERROR],
+    [EXTERNAL_REF_NEEDS_LIST_ERROR],
+    [INVALID_TYPE_ERROR],
+    [EPIC_SUBTASK_ERROR],
+  ])("create_task passes %j through unchanged", async (message) => {
+    mocks.createTask.mockResolvedValue({ error: message });
+    const res = await call(writeActor, "create_task", {
+      listId: "l1",
+      title: "T",
+    });
+    expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it("describes the landing status and the ref, and drops the stale default", async () => {
+    const description = await descriptionOf("create_task");
+    expect(description).not.toContain("default is the list's first open status");
+    expect(description).toContain("Todo-role status");
+    expect(description).toContain("created: false");
+    expect(description).toContain("list_tags");
+  });
+});
+
+describe("create_subtask: statusId, type, externalRef and tags", () => {
+  beforeEach(() => {
+    mocks.resolveTaskContext.mockResolvedValue({
+      workspaceId: "w1",
+      spaceId: "s1",
+    });
+    mocks.createSubtask.mockResolvedValue({ taskId: "sub1", created: true });
+    mocks.getTaskCard.mockResolvedValue({
+      ok: true,
+      card: { ...typedCard, id: "sub1", type: "chore" },
+    });
+  });
+
+  it("create_subtask passes statusId and type", async () => {
+    const res = await call(writeActor, "create_subtask", {
+      parentTaskId: "t1",
+      title: "Sub",
+      statusId: "st-review",
+      type: "chore",
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.createSubtask.mock.calls[0][1]).toMatchObject({
+      parentTaskId: "t1",
+      statusId: "st-review",
+      type: "chore",
+    });
+    expect(JSON.parse(res.text)).toMatchObject({
+      id: "sub1",
+      type: "chore",
+      created: true,
+    });
+  });
+
+  it("create_subtask passes externalRef and tags resolved in the parent's workspace", async () => {
+    mocks.resolveTagIds.mockResolvedValue({ ok: true, ids: ["g1"] });
+    await call(writeActor, "create_subtask", {
+      parentTaskId: "t1",
+      title: "Sub",
+      externalRef: "plan.md#T3.1",
+      tags: ["api"],
+    });
+    expect(mocks.resolveTagIds).toHaveBeenCalledWith(
+      writeActor,
+      "w1",
+      ["api"],
+      { createMissing: false }
+    );
+    expect(mocks.createSubtask.mock.calls[0][1]).toMatchObject({
+      externalRef: "plan.md#T3.1",
+      tagIds: ["g1"],
+    });
+  });
+
+  it("create_subtask with a repeated ref returns created false", async () => {
+    mocks.createSubtask.mockResolvedValue({ taskId: "sub1", created: false });
+    const res = await call(writeActor, "create_subtask", {
+      parentTaskId: "t1",
+      title: "Sub",
+      externalRef: "plan.md#T3.1",
+    });
+    expect(JSON.parse(res.text)).toMatchObject({ id: "sub1", created: false });
+  });
+
+  it("create_subtask refuses an epic with the service message", async () => {
+    mocks.createSubtask.mockResolvedValue({ error: EPIC_SUBTASK_ERROR });
+    const res = await call(writeActor, "create_subtask", {
+      parentTaskId: "t1",
+      title: "Sub",
+      type: "epic",
+    });
+    expect(res).toMatchObject({ isError: true, text: EPIC_SUBTASK_ERROR });
+  });
+
+  it("replaces the stale landing sentence", async () => {
+    const description = await descriptionOf("create_subtask");
+    expect(description).not.toContain(
+      "It starts in the parent's list with the list's first open status."
+    );
+    expect(description).toContain(
+      "It goes in the parent's list, in statusId or the list's landing status."
+    );
+  });
+});
+
+describe("update_task: type and externalRef", () => {
+  beforeEach(() => {
+    mocks.updateTask.mockResolvedValue({ ok: true });
+    mocks.getTaskCard.mockResolvedValue({ ok: true, card: typedCard });
+  });
+
+  it("update_task with only type or externalRef is not 'Nothing to update'", async () => {
+    const byType = await call(writeActor, "update_task", {
+      taskId: "t1",
+      type: "spike",
+    });
+    const byRef = await call(writeActor, "update_task", {
+      taskId: "t1",
+      externalRef: "plan.md#T9",
+    });
+    expect(byType.isError).toBe(false);
+    expect(byRef.isError).toBe(false);
+    expect(mocks.updateTask.mock.calls[0][2]).toMatchObject({ type: "spike" });
+    expect(mocks.updateTask.mock.calls[1][2]).toMatchObject({
+      externalRef: "plan.md#T9",
+    });
+  });
+
+  it("update_task sends null to clear the ref, and returns type and ref", async () => {
+    const res = await call(writeActor, "update_task", {
+      taskId: "t1",
+      externalRef: null,
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.updateTask.mock.calls[0][2].externalRef).toBeNull();
+    expect(JSON.parse(res.text)).toMatchObject({
+      type: "bug",
+      externalRef: "plan.md#T3",
+    });
+  });
+
+  it("update_task refuses an unknown type and a blank ref before the service", async () => {
+    const type = await call(writeActor, "update_task", {
+      taskId: "t1",
+      type: "story",
+    });
+    const ref = await call(writeActor, "update_task", {
+      taskId: "t1",
+      externalRef: "  ",
+    });
+    expect(type.isError).toBe(true);
+    expect(ref.isError).toBe(true);
+    expect(mocks.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("update_task passes the ref clash through unchanged", async () => {
+    mocks.updateTask.mockResolvedValue({ error: EXTERNAL_REF_TAKEN_ERROR });
+    const res = await call(writeActor, "update_task", {
+      taskId: "t1",
+      externalRef: "plan.md#T9",
+    });
+    expect(res).toMatchObject({
+      isError: true,
+      text: EXTERNAL_REF_TAKEN_ERROR,
+    });
+  });
+});
+
+describe("get_task: type, ref, status role, links and external links", () => {
+  const ref = (over: Record<string, unknown>) => ({
+    taskId: "t9",
+    seqNumber: 9,
+    title: "Schema",
+    status: { name: "Done", color: "#0f0", type: "CLOSED" },
+    projectId: "s1",
+    projectName: "Web",
+    ...over,
+  });
+
+  it("get_task returns type, externalRef, status role, links with hiddenCount and externalLinks", async () => {
+    mocks.getTask.mockResolvedValue({
+      ok: true,
+      task: {
+        id: "t1",
+        seqNumber: 123,
+        workspaceId: "w1",
+        spaceId: "s1",
+        listId: "l1",
+        statusId: "st1",
+        isArchived: false,
+        title: "Fix login",
+        description: null,
+        priority: "HIGH",
+        dueDateStart: null,
+        dueDateEnd: null,
+        type: "bug",
+        externalRef: "plan.md#T3",
+      },
+      statuses: [
+        { id: "st1", name: "In review", type: "ACTIVE", role: "in_review" },
+      ],
+      canEdit: true,
+      assignees: [],
+      tags: [],
+      parentTask: null,
+      subtasks: [],
+      comments: [],
+      attachments: [],
+      commentsNextCursor: null,
+      agentAssignees: [],
+      links: {
+        blockedBy: [ref({})],
+        blocks: [ref({ taskId: "t10", seqNumber: 10, title: "Ship" })],
+        relatesTo: [
+          ref({ taskId: "t8", seqNumber: 8, title: "Docs", status: null }),
+        ],
+        duplicateOf: ref({ taskId: "t7", seqNumber: 7, title: "Original" }),
+        duplicates: [ref({ taskId: "t6", seqNumber: 6, title: "Copy" })],
+        hiddenCount: 2,
+      },
+      externalLinks: [
+        {
+          id: "x1",
+          kind: "pull_request",
+          url: "https://github.com/acme/web/pull/12",
+          title: "Fix login",
+          state: "open",
+          provider: "github",
+          label: "acme/web#12",
+          createdAt: "2026-12-05T10:00:00.000Z",
+        },
+      ],
+    });
+    const res = await call(writeActor, "get_task", { taskId: "t1" });
+    expect(res.isError).toBe(false);
+    const data = JSON.parse(res.text);
+    expect(data.type).toBe("bug");
+    expect(data.externalRef).toBe("plan.md#T3");
+    expect(data.status).toEqual({
+      id: "st1",
+      name: "In review",
+      type: "ACTIVE",
+      role: "in_review",
+    });
+    expect(data.links).toEqual({
+      blockedBy: [
+        {
+          id: "t9",
+          number: 9,
+          numberLabel: "#9",
+          title: "Schema",
+          status: { name: "Done", type: "CLOSED" },
+          projectId: "s1",
+        },
+      ],
+      blocks: [
+        {
+          id: "t10",
+          number: 10,
+          numberLabel: "#10",
+          title: "Ship",
+          status: { name: "Done", type: "CLOSED" },
+          projectId: "s1",
+        },
+      ],
+      relatesTo: [
+        {
+          id: "t8",
+          number: 8,
+          numberLabel: "#8",
+          title: "Docs",
+          status: null,
+          projectId: "s1",
+        },
+      ],
+      duplicateOf: {
+        id: "t7",
+        number: 7,
+        numberLabel: "#7",
+        title: "Original",
+        status: { name: "Done", type: "CLOSED" },
+        projectId: "s1",
+      },
+      duplicates: [
+        {
+          id: "t6",
+          number: 6,
+          numberLabel: "#6",
+          title: "Copy",
+          status: { name: "Done", type: "CLOSED" },
+          projectId: "s1",
+        },
+      ],
+      hiddenCount: 2,
+    });
+    expect(data.externalLinks).toEqual([
+      {
+        id: "x1",
+        kind: "pull_request",
+        url: "https://github.com/acme/web/pull/12",
+        title: "Fix login",
+        state: "open",
+        label: "acme/web#12",
+      },
+    ]);
+  });
+
+  it("get_task shows no duplicateOf as null and a statusless status as null", async () => {
+    mocks.getTask.mockResolvedValue({
+      ok: true,
+      task: {
+        id: "t1",
+        seqNumber: 1,
+        workspaceId: "w1",
+        spaceId: "s1",
+        listId: null,
+        statusId: null,
+        isArchived: false,
+        title: "Loose",
+        description: null,
+        priority: "NONE",
+        dueDateStart: null,
+        dueDateEnd: null,
+        type: "task",
+        externalRef: null,
+      },
+      statuses: [],
+      canEdit: true,
+      assignees: [],
+      tags: [],
+      parentTask: null,
+      subtasks: [],
+      comments: [],
+      attachments: [],
+      commentsNextCursor: null,
+      agentAssignees: [],
+      links: noLinks,
+      externalLinks: [],
+    });
+    const data = JSON.parse(
+      (await call(writeActor, "get_task", { taskId: "t1" })).text
+    );
+    expect(data.status).toBeNull();
+    expect(data.externalRef).toBeNull();
+    expect(data.links).toEqual(noLinks);
+    expect(data.externalLinks).toEqual([]);
+  });
+
+  it("the description names type, ref, links and external links; the notice covers their text", async () => {
+    const description = await descriptionOf("get_task");
+    expect(description).toContain(
+      "type, external ref, links (blocks, relates to, duplicates) and external links (pull requests, branches, commits)"
+    );
+    const res = await (async () => {
+      mocks.getTask.mockResolvedValue({
+        ok: true,
+        task: {
+          id: "t1",
+          seqNumber: 1,
+          workspaceId: "w1",
+          spaceId: "s1",
+          listId: null,
+          statusId: null,
+          isArchived: false,
+          title: "x",
+          description: null,
+          priority: "NONE",
+          dueDateStart: null,
+          dueDateEnd: null,
+          type: "task",
+          externalRef: null,
+        },
+        statuses: [],
+        canEdit: true,
+        assignees: [],
+        tags: [],
+        parentTask: null,
+        subtasks: [],
+        comments: [],
+        attachments: [],
+        commentsNextCursor: null,
+        agentAssignees: [],
+        links: noLinks,
+        externalLinks: [],
+      });
+      return call(writeActor, "get_task", { taskId: "t1" });
+    })();
+    const notice = JSON.parse(res.text).notice as string;
+    expect(notice).toContain("externalLinks[].title");
+    expect(notice).toContain("links");
+  });
+});
+
+describe("status roles in outputs", () => {
+  const row = {
+    id: "st1",
+    name: "Todo",
+    color: "#6B7280",
+    type: "OPEN",
+    dashboardCategory: "OPEN",
+    orderIndex: 1000,
+    role: "todo",
+  };
+
+  it("list_statuses and list_task_statuses return role", async () => {
+    mocks.listStatuses.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      statuses: [row, { ...row, id: "st2", name: "Odd", role: null }],
+    });
+    mocks.listTaskStatuses.mockResolvedValue({
+      ok: true,
+      statuses: [
+        { id: "st1", name: "Todo", type: "OPEN", color: "#6B7280", role: "todo" },
+        { id: "st2", name: "Odd", type: "OPEN", color: "#6B7280", role: null },
+      ],
+    });
+    const full = JSON.parse(
+      (await call(readActor, "list_statuses", { listId: "l1" })).text
+    );
+    expect(full.map((s: { role: unknown }) => s.role)).toEqual(["todo", null]);
+    const short = JSON.parse(
+      (await call(readActor, "list_task_statuses", { taskId: "t1" })).text
+    );
+    expect(short).toEqual([
+      { id: "st1", name: "Todo", type: "OPEN", role: "todo" },
+      { id: "st2", name: "Odd", type: "OPEN", role: null },
+    ]);
+  });
+
+  it("the status list tools explain role", async () => {
+    for (const name of ["list_task_statuses", "list_statuses"]) {
+      const description = await descriptionOf(name);
+      expect(description).toContain(
+        "role says what the status means (todo, in_progress, in_review, waiting_on_owner, blocked, done, cancelled, ...): use it to pick a status instead of matching names."
+      );
+    }
+  });
+
+  it("reorder_statuses returns role too", async () => {
+    mocks.reorderStatuses.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      statuses: [row],
+    });
+    const res = await call(writeActor, "reorder_statuses", {
+      listId: "l1",
+      statusIds: ["st1"],
+    });
+    expect(JSON.parse(res.text)[0].role).toBe("todo");
+  });
+
+  it("create_status and update_status pass role; update_status returns roleCleared", async () => {
+    mocks.createStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: { ...row, id: "st9", name: "QA", type: "ACTIVE", role: "in_review" },
+    });
+    const created = await call(writeActor, "create_status", {
+      listId: "l1",
+      name: "QA",
+      color: "#112233",
+      type: "ACTIVE",
+      role: "in_review",
+    });
+    expect(mocks.createStatus.mock.calls[0][2]).toMatchObject({
+      role: "in_review",
+    });
+    expect(JSON.parse(created.text).role).toBe("in_review");
+
+    mocks.updateStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: { ...row, type: "CLOSED", role: null },
+      roleCleared: true,
+    });
+    const updated = await call(writeActor, "update_status", {
+      statusId: "st1",
+      type: "CLOSED",
+    });
+    expect(JSON.parse(updated.text)).toMatchObject({
+      id: "st1",
+      type: "CLOSED",
+      role: null,
+      roleCleared: true,
+    });
+  });
+
+  it("update_status with only role (a value or null) is a valid call", async () => {
+    mocks.updateStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: row,
+      roleCleared: false,
+    });
+    const set = await call(writeActor, "update_status", {
+      statusId: "st1",
+      role: "todo",
+    });
+    const clear = await call(writeActor, "update_status", {
+      statusId: "st1",
+      role: null,
+    });
+    expect(set.isError).toBe(false);
+    expect(clear.isError).toBe(false);
+    expect(mocks.updateStatus.mock.calls[0][2]).toEqual({ role: "todo" });
+    expect(mocks.updateStatus.mock.calls[1][2]).toEqual({ role: null });
+  });
+
+  it("update_status with only position still works (F1)", async () => {
+    mocks.updateStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: row,
+      roleCleared: false,
+    });
+    const res = await call(writeActor, "update_status", {
+      statusId: "st1",
+      position: 0,
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.updateStatus.mock.calls[0][2]).toEqual({ position: 0 });
+  });
+
+  it("refuses a role outside the nine before the service", async () => {
+    const create = await call(writeActor, "create_status", {
+      listId: "l1",
+      name: "QA",
+      color: "#112233",
+      type: "ACTIVE",
+      role: "reviewing",
+    });
+    const update = await call(writeActor, "update_status", {
+      statusId: "st1",
+      role: "reviewing",
+    });
+    expect(create.isError).toBe(true);
+    expect(update.isError).toBe(true);
+    expect(mocks.createStatus).not.toHaveBeenCalled();
+    expect(mocks.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["backlog"],
+    ["in_review"],
+    ["cancelled"],
+  ] as const)("the role-type refusal for %s is passed through unchanged", async (_role) => {
+    for (const message of Object.values(ROLE_TYPE_ERRORS)) {
+      mocks.createStatus.mockResolvedValueOnce({ error: message });
+      const res = await call(writeActor, "create_status", {
+        listId: "l1",
+        name: "QA",
+        color: "#112233",
+        type: "OPEN",
+      });
+      expect(res).toMatchObject({ isError: true, text: message });
+    }
+  });
+
+  it("create_status and update_status describe role and its type rules", async () => {
+    const create = await descriptionOf("create_status");
+    const update = await descriptionOf("update_status");
+    expect(create).toContain("role");
+    expect(update).toContain("role");
+    expect(update).toContain("roleCleared");
+  });
+
+  it("complete_task says it prefers the done role", async () => {
+    expect(await descriptionOf("complete_task")).toContain(
+      "Mark a task done by moving it to its list's first status with role done, or else the first completed status."
+    );
+  });
+});
+
+describe("status templates and copy sources", () => {
+  const statuses = [
+    {
+      id: "st1",
+      name: "Todo",
+      color: "#6B7280",
+      type: "OPEN",
+      dashboardCategory: "OPEN",
+      orderIndex: 1000,
+      role: "todo",
+    },
+  ];
+
+  it("create_project and create_list pass statusTemplate; create_list passes copyStatusesFrom", async () => {
+    mocks.createProject.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      projectId: "p1",
+      listId: "l1",
+      listName: "List",
+      statuses,
+    });
+    mocks.createList.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      projectId: "p1",
+      listId: "l2",
+      name: "Sprint 1",
+      statuses,
+    });
+    const project = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+      statusTemplate: "full_workflow",
+    });
+    expect(mocks.createProject.mock.calls[0][1]).toMatchObject({
+      statusTemplate: "full_workflow",
+    });
+    expect(JSON.parse(project.text).statuses).toEqual([
+      { id: "st1", name: "Todo", type: "OPEN", role: "todo" },
+    ]);
+
+    await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "Sprint 1",
+      statusTemplate: "default",
+    });
+    await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "Sprint 2",
+      copyStatusesFrom: "p9",
+    });
+    expect(mocks.createList.mock.calls[0]).toEqual([
+      writeActor,
+      "p1",
+      { name: "Sprint 1", statusTemplate: "default", copyStatusesFrom: undefined },
+    ]);
+    expect(mocks.createList.mock.calls[1]).toEqual([
+      writeActor,
+      "p1",
+      { name: "Sprint 2", statusTemplate: undefined, copyStatusesFrom: "p9" },
+    ]);
+    const list = await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "Sprint 3",
+    });
+    expect(JSON.parse(list.text).statuses).toEqual([
+      { id: "st1", name: "Todo", type: "OPEN", role: "todo" },
+    ]);
+  });
+
+  it("refuses an unknown template before the service", async () => {
+    const project = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+      statusTemplate: "kanban",
+    });
+    const list = await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "L",
+      statusTemplate: "kanban",
+    });
+    expect(project.isError).toBe(true);
+    expect(list.isError).toBe(true);
+    expect(mocks.createProject).not.toHaveBeenCalled();
+    expect(mocks.createList).not.toHaveBeenCalled();
+  });
+
+  it.each([TEMPLATE_AND_COPY_ERROR, INVALID_TEMPLATE_ERROR])(
+    "create_project and create_list pass %j through unchanged",
+    async (message) => {
+      mocks.createProject.mockResolvedValue({ error: message });
+      mocks.createList.mockResolvedValue({ error: message });
+      const project = await call(writeActor, "create_project", {
+        workspaceId: "w1",
+        name: "P",
+      });
+      const list = await call(writeActor, "create_list", {
+        projectId: "p1",
+        name: "L",
+      });
+      expect(project).toMatchObject({ isError: true, text: message });
+      expect(list).toMatchObject({ isError: true, text: message });
+    }
+  );
+
+  it("replaces the stale default-statuses sentences", async () => {
+    const project = await descriptionOf("create_project");
+    const list = await descriptionOf("create_list");
+    expect(project).not.toContain("with the statuses Todo, In Progress, Review and Done");
+    expect(project).toContain("full_workflow template (statusTemplate)");
+    expect(list).not.toContain("It starts with the statuses Todo, In Progress, Review and Done.");
+    expect(list).toContain("full_workflow");
+    expect(list).toContain("copyStatusesFrom");
+  });
+});
+
+describe("items carry type", () => {
+  const base = {
+    id: "t1",
+    seqNumber: 5,
+    title: "A",
+    type: "feature",
+    priority: "LOW",
+    dueDateStart: null,
+    dueDateEnd: null,
+    status: { id: "st", name: "Todo", color: "#000", type: "OPEN" },
+    list: { id: "l", name: "Backlog" },
+    space: { id: "s", name: "Web", color: null, logoEmoji: null },
+    workspace: { id: "w1", name: "Acme" },
+    tags: [],
+  };
+
+  it("search_tasks and list_my_tasks items carry type, and search items carry externalRef", async () => {
+    mocks.listMyTasks.mockResolvedValue({
+      ok: true,
+      tasks: [base],
+      nextCursor: null,
+    });
+    mocks.searchTasks.mockResolvedValue({
+      ok: true,
+      tasks: [
+        {
+          id: "t1",
+          seqNumber: 5,
+          title: "A",
+          type: "bug",
+          externalRef: "plan.md#T3",
+          statusId: "st",
+          statusName: "Todo",
+          statusType: "OPEN",
+          priority: "LOW",
+          dueDateEnd: null,
+          isArchived: false,
+          spaceId: "s",
+          spaceName: "Web",
+          listId: "l",
+          listName: "Backlog",
+          assignees: [],
+        },
+      ],
+      nextCursor: null,
+    });
+    const mine = JSON.parse((await call(readActor, "list_my_tasks", {})).text);
+    expect(mine.items[0].type).toBe("feature");
+    const found = JSON.parse(
+      (
+        await call(readActor, "search_tasks", {
+          workspaceId: "w1",
+          query: "plan",
+        })
+      ).text
+    );
+    expect(found.items[0]).toMatchObject({
+      type: "bug",
+      externalRef: "plan.md#T3",
+    });
+  });
+
+  it("list_agent_tasks items carry type", async () => {
+    mocks.listAgentTasks.mockResolvedValue({
+      ok: true,
+      tasks: [{ ...base, working: true }],
+      nextCursor: null,
+    });
+    const res = await call(sessionActor, "list_agent_tasks", {});
+    expect(JSON.parse(res.text).items[0]).toMatchObject({
+      type: "feature",
+      working: true,
+    });
+  });
+});
+
+describe("list_tasks", () => {
+  const item = {
+    id: "t1",
+    seqNumber: 7,
+    title: "Fix login",
+    type: "bug",
+    status: { id: "s1", name: "Todo", type: "OPEN", role: "todo" },
+    priority: "HIGH",
+    dueDateStart: "2026-12-01",
+    dueDateEnd: "2026-12-10",
+    externalRef: "gh-12",
+    parentTaskId: null,
+    project: { id: "p1", name: "Web" },
+    list: { id: "l1", name: "Backlog" },
+    workspaceId: "w1",
+    tags: ["api"],
+    assignees: [{ userId: "u2", name: "Eli" }],
+    agentAssignees: [{ id: "ag1", name: "Bot", working: true }],
+    archived: false,
+    createdAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-05T10:00:00.000Z",
+  };
+
+  it("list_tasks maps every filter to the service and shapes items", async () => {
+    mocks.listTasks.mockResolvedValue({
+      ok: true,
+      tasks: [item],
+      nextCursor: "next",
+    });
+    const res = await call(readActor, "list_tasks", {
+      listId: "l1",
+      statusIds: ["s1"],
+      statusTypes: ["OPEN", "ACTIVE"],
+      statusRoles: ["todo"],
+      types: ["bug", "chore"],
+      parentTaskId: "t0",
+      includeSubtasks: true,
+      assigneeId: "me",
+      unassigned: false,
+      agentAssigneeId: "me",
+      tags: ["API"],
+      externalRef: "gh-12",
+      updatedSince: "2026-12-01T00:00:00Z",
+      includeArchived: true,
+      orderBy: "position",
+      limit: 20,
+      cursor: "prev",
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.listTasks).toHaveBeenCalledWith(readActor, {
+      workspaceId: undefined,
+      projectId: undefined,
+      listId: "l1",
+      statusIds: ["s1"],
+      statusTypes: ["OPEN", "ACTIVE"],
+      statusRoles: ["todo"],
+      types: ["bug", "chore"],
+      parentTaskId: "t0",
+      includeSubtasks: true,
+      assigneeId: "me",
+      unassigned: false,
+      agentAssigneeId: "me",
+      tagNames: ["API"],
+      externalRef: "gh-12",
+      updatedSince: "2026-12-01T00:00:00Z",
+      includeArchived: true,
+      orderBy: "position",
+      limit: 20,
+      cursor: "prev",
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      items: [
+        {
+          id: "t1",
+          number: 7,
+          numberLabel: "#7",
+          title: "Fix login",
+          type: "bug",
+          status: { id: "s1", name: "Todo", type: "OPEN", role: "todo" },
+          priority: "HIGH",
+          startDate: "2026-12-01",
+          dueDate: "2026-12-10",
+          externalRef: "gh-12",
+          parentTaskId: null,
+          project: { id: "p1", name: "Web" },
+          list: { id: "l1", name: "Backlog" },
+          workspace: { id: "w1" },
+          tags: ["api"],
+          assignees: [{ userId: "u2", name: "Eli" }],
+          agentAssignees: [{ id: "ag1", name: "Bot", working: true }],
+          archived: false,
+          createdAt: "2026-12-01T10:00:00.000Z",
+          updatedAt: "2026-12-05T10:00:00.000Z",
+          url: "https://app.example.com/w1/task/t1",
+        },
+      ],
+      nextCursor: "next",
+    });
+  });
+
+  it("list_tasks keeps a task without status, list or dates as nulls", async () => {
+    mocks.listTasks.mockResolvedValue({
+      ok: true,
+      tasks: [
+        {
+          ...item,
+          status: null,
+          list: null,
+          dueDateStart: null,
+          dueDateEnd: null,
+          externalRef: null,
+        },
+      ],
+      nextCursor: null,
+    });
+    const res = await call(readActor, "list_tasks", { workspaceId: "w1" });
+    expect(JSON.parse(res.text).items[0]).toMatchObject({
+      status: null,
+      list: null,
+      startDate: null,
+      dueDate: null,
+      externalRef: null,
+    });
+    expect(JSON.parse(res.text).nextCursor).toBeNull();
+  });
+
+  it("list_tasks leaves unset filters undefined for the service defaults", async () => {
+    mocks.listTasks.mockResolvedValue({ ok: true, tasks: [], nextCursor: null });
+    await call(readActor, "list_tasks", { projectId: "p1" });
+    const filters = mocks.listTasks.mock.calls[0][1];
+    expect(filters.projectId).toBe("p1");
+    for (const key of [
+      "workspaceId",
+      "listId",
+      "statusIds",
+      "statusTypes",
+      "statusRoles",
+      "types",
+      "tagNames",
+      "externalRef",
+      "updatedSince",
+      "includeArchived",
+      "includeSubtasks",
+      "limit",
+      "cursor",
+    ]) {
+      expect(filters[key]).toBeUndefined();
+    }
+  });
+
+  it.each([
+    [LIST_TASKS_SCOPE_ERROR],
+    [LIST_TASKS_POSITION_ERROR],
+    [LIST_TASKS_ASSIGNEE_ERROR],
+    [LIST_TASKS_UPDATED_SINCE_ERROR],
+    [INVALID_CURSOR_ERROR],
+    ["List not found"],
+    ["Project not found"],
+    ["Workspace not found"],
+  ])("list_tasks maps the scope error %j", async (message) => {
+    mocks.listTasks.mockResolvedValue({ error: message });
+    const res = await call(readActor, "list_tasks", { workspaceId: "w1" });
+    expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it("list_tasks passes the no-session message through", async () => {
+    const message =
+      "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.";
+    mocks.listTasks.mockResolvedValue({ error: message });
+    const res = await call(readActor, "list_tasks", {
+      workspaceId: "w1",
+      agentAssigneeId: "me",
+    });
+    expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it.each([
+    ["an updatedSince that is not an ISO date-time", { updatedSince: "yesterday" }],
+    ["a date without a time", { updatedSince: "2026-12-01" }],
+    ["an unknown orderBy", { orderBy: "priority" }],
+    ["an unknown status type", { statusTypes: ["DONE"] }],
+    ["an unknown role", { statusRoles: ["finished"] }],
+    ["an unknown task type", { types: ["story"] }],
+    ["a limit over 200", { limit: 201 }],
+    ["a limit of 0", { limit: 0 }],
+    ["a blank tag", { tags: [""] }],
+    ["more than 20 tags", { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }],
+    ["a blank externalRef", { externalRef: " " }],
+  ])("list_tasks rejects %s before the service", async (_name, extra) => {
+    const res = await call(readActor, "list_tasks", {
+      workspaceId: "w1",
+      ...extra,
+    });
+    expect(res.isError).toBe(true);
+    expect(mocks.listTasks).not.toHaveBeenCalled();
+  });
+
+  it("list_tasks accepts an ISO date-time with an offset", async () => {
+    mocks.listTasks.mockResolvedValue({ ok: true, tasks: [], nextCursor: null });
+    const res = await call(readActor, "list_tasks", {
+      workspaceId: "w1",
+      updatedSince: "2026-12-01T00:00:00+02:00",
+    });
+    expect(res.isError).toBe(false);
+  });
+
+  it("list_tasks is a read: it runs for a read-only token, counts no write and marks no session", async () => {
+    mocks.listTasks.mockResolvedValue({ ok: true, tasks: [], nextCursor: null });
+    const res = await call(sessionActor, "list_tasks", { workspaceId: "w1" });
+    expect(res.isError).toBe(false);
+    expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+    expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+  });
+
+  it("the description names the scopes, the filters, empty arrays and the order", async () => {
+    const description = await descriptionOf("list_tasks");
+    expect(description).toContain("give exactly one");
+    expect(description).toContain("Empty arrays mean no filter");
+    expect(description).toContain("orderBy is updated");
+    expect(description).toContain("nextCursor");
+    expect(description).toContain("externalRef");
+  });
+});
+
+describe("list_tags", () => {
+  it("list_tags pages", async () => {
+    mocks.listTags.mockResolvedValue({
+      ok: true,
+      items: [
+        { id: "g1", name: "api", color: "#f00" },
+        { id: "g2", name: "bug", color: "#0f0" },
+      ],
+      nextCursor: "next",
+    });
+    const res = await call(readActor, "list_tags", {
+      workspaceId: "w1",
+      query: "a",
+      limit: 2,
+      cursor: "prev",
+    });
+    expect(mocks.listTags).toHaveBeenCalledWith(readActor, {
+      workspaceId: "w1",
+      query: "a",
+      limit: 2,
+      cursor: "prev",
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      items: [
+        { id: "g1", name: "api", color: "#f00" },
+        { id: "g2", name: "bug", color: "#0f0" },
+      ],
+      nextCursor: "next",
+    });
+  });
+
+  it("list_tags maps its errors and refuses oversized arguments", async () => {
+    mocks.listTags.mockResolvedValue({ error: INVALID_CURSOR_ERROR });
+    const bad = await call(readActor, "list_tags", {
+      workspaceId: "w1",
+      cursor: "x",
+    });
+    expect(bad).toMatchObject({ isError: true, text: INVALID_CURSOR_ERROR });
+    mocks.listTags.mockResolvedValue({ error: "Workspace not found" });
+    const missing = await call(readActor, "list_tags", { workspaceId: "w9" });
+    expect(missing).toMatchObject({ isError: true, text: "Workspace not found" });
+
+    mocks.listTags.mockClear();
+    for (const extra of [{ limit: 201 }, { query: "x".repeat(51) }]) {
+      const res = await call(readActor, "list_tags", {
+        workspaceId: "w1",
+        ...extra,
+      });
+      expect(res.isError).toBe(true);
+    }
+    expect(mocks.listTags).not.toHaveBeenCalled();
+  });
+});
+
+describe("set_task_tags", () => {
+  it("set_task_tags without add or remove is refused", async () => {
+    const res = await call(writeActor, "set_task_tags", { taskId: "t1" });
+    expect(res).toMatchObject({ isError: true, text: "Pass add or remove." });
+    expect(mocks.setTaskTags).not.toHaveBeenCalled();
+  });
+
+  it("set_task_tags passes add, remove and createMissing, and returns the tag names", async () => {
+    mocks.setTaskTags.mockResolvedValue({
+      ok: true,
+      tags: [
+        { id: "g1", name: "api", color: "#f00" },
+        { id: "g3", name: "new", color: "#00f" },
+      ],
+      changed: true,
+    });
+    const res = await call(writeActor, "set_task_tags", {
+      taskId: "t1",
+      add: ["API", "new"],
+      remove: ["old"],
+      createMissing: true,
+    });
+    expect(mocks.setTaskTags).toHaveBeenCalledWith(writeActor, "t1", {
+      add: ["API", "new"],
+      remove: ["old"],
+      createMissing: true,
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      tags: ["api", "new"],
+      changed: true,
+    });
+  });
+
+  it("set_task_tags with only remove is a valid call", async () => {
+    mocks.setTaskTags.mockResolvedValue({ ok: true, tags: [], changed: false });
+    const res = await call(writeActor, "set_task_tags", {
+      taskId: "t1",
+      remove: ["old"],
+    });
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.text)).toEqual({ tags: [], changed: false });
+  });
+
+  it.each([
+    [TAGS_NOT_FOUND_ERROR],
+    [AGENT_TAG_CREATE_ERROR],
+    [TAG_NAME_ERROR],
+    ["Task not found"],
+  ])("set_task_tags passes %j through", async (message) => {
+    mocks.setTaskTags.mockResolvedValue({ error: message });
+    const res = await call(writeActor, "set_task_tags", {
+      taskId: "t1",
+      add: ["x"],
+    });
+    expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it("set_task_tags refuses long or oversized lists before the service", async () => {
+    for (const extra of [
+      { add: [""] },
+      { add: ["x".repeat(51)] },
+      { remove: Array.from({ length: 21 }, (_, i) => `t${i}`) },
+    ]) {
+      const res = await call(writeActor, "set_task_tags", {
+        taskId: "t1",
+        ...extra,
+      });
+      expect(res.isError).toBe(true);
+    }
+    expect(mocks.setTaskTags).not.toHaveBeenCalled();
+  });
+
+  it("a named agent may call it, and the actor reaches the service unchanged", async () => {
+    mocks.setTaskTags.mockResolvedValue({ ok: true, tags: [], changed: false });
+    await call(agentActor, "set_task_tags", { taskId: "t1", add: ["api"] });
+    expect(mocks.setTaskTags.mock.calls[0][0]).toBe(agentActor);
+  });
+});
+
+describe("link_tasks and unlink_tasks", () => {
+  const linkRef = {
+    taskId: "t2",
+    seqNumber: 2,
+    title: "Other",
+    status: { name: "Todo", color: "#000", type: "OPEN" },
+    projectId: "s1",
+    projectName: "Web",
+  };
+  const links = { ...noLinks, relatesTo: [linkRef] };
+  const mapped = {
+    blockedBy: [],
+    blocks: [],
+    relatesTo: [
+      {
+        id: "t2",
+        number: 2,
+        numberLabel: "#2",
+        title: "Other",
+        status: { name: "Todo", type: "OPEN" },
+        projectId: "s1",
+      },
+    ],
+    duplicateOf: null,
+    duplicates: [],
+    hiddenCount: 0,
+  };
+
+  beforeEach(() => {
+    mocks.resolveTaskContext.mockResolvedValue({
+      taskId: "t1",
+      workspaceId: "w1",
+      spaceId: "s1",
+    });
+    mocks.loadTaskLinks.mockResolvedValue({ links, externalLinks: [] });
+  });
+
+  it("link_tasks and unlink_tasks return changed and links", async () => {
+    mocks.linkTasks.mockResolvedValue({ ok: true, changed: true });
+    mocks.unlinkTasks.mockResolvedValue({ ok: true, changed: false });
+    const linked = await call(writeActor, "link_tasks", {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    const unlinked = await call(writeActor, "unlink_tasks", {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    expect(mocks.linkTasks).toHaveBeenCalledWith(writeActor, {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    expect(mocks.unlinkTasks).toHaveBeenCalledWith(writeActor, {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    expect(JSON.parse(linked.text)).toEqual({ changed: true, links: mapped });
+    expect(JSON.parse(unlinked.text)).toEqual({
+      changed: false,
+      links: mapped,
+    });
+    expect(mocks.loadTaskLinks).toHaveBeenCalledWith(
+      writeActor,
+      expect.objectContaining({ taskId: "t1", workspaceId: "w1" })
+    );
+  });
+
+  it.each(["blocks", "blocked_by", "relates_to", "duplicate_of"])(
+    "link_tasks accepts type %s",
+    async (type) => {
+      mocks.linkTasks.mockResolvedValue({ ok: true, changed: true });
+      const res = await call(writeActor, "link_tasks", {
+        taskId: "t1",
+        targetTaskId: "t2",
+        type,
+      });
+      expect(res.isError).toBe(false);
+      expect(mocks.linkTasks.mock.calls[0][1].type).toBe(type);
+    }
+  );
+
+  it("link_tasks refuses an unknown type before the service", async () => {
+    const res = await call(writeActor, "link_tasks", {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "parent_of",
+    });
+    expect(res.isError).toBe(true);
+    expect(mocks.linkTasks).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [LINK_SELF_ERROR],
+    [LINK_TARGET_NOT_FOUND],
+    [LINK_CROSS_WORKSPACE_ERROR],
+    [LINK_CYCLE_ERROR],
+    [DUPLICATE_ALREADY_ERROR],
+    [DUPLICATE_CHAIN_ERROR],
+    [DUPLICATE_HAS_DUPLICATES_ERROR],
+    [LINK_LIMIT_ERROR],
+  ])("link_tasks passes %j through unchanged", async (message) => {
+    mocks.linkTasks.mockResolvedValue({ error: message });
+    const res = await call(writeActor, "link_tasks", {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "duplicate_of",
+    });
+    expect(res).toMatchObject({ isError: true, text: message });
+    expect(mocks.loadTaskLinks).not.toHaveBeenCalled();
+  });
+
+  it("unlink_tasks passes the target error through", async () => {
+    mocks.unlinkTasks.mockResolvedValue({ error: LINK_TARGET_NOT_FOUND });
+    const res = await call(writeActor, "unlink_tasks", {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "blocks",
+    });
+    expect(res).toMatchObject({ isError: true, text: LINK_TARGET_NOT_FOUND });
+  });
+
+  it("a successful change that cannot re-read the links still reports the change", async () => {
+    mocks.linkTasks.mockResolvedValue({ ok: true, changed: true });
+    mocks.resolveTaskContext.mockResolvedValue(null);
+    const res = await call(writeActor, "link_tasks", {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.text)).toEqual({ changed: true, links: null });
+  });
+
+  it("the description names every type and the duplicate rules", async () => {
+    const link = await descriptionOf("link_tasks");
+    for (const word of ["blocks", "blocked_by", "relates_to", "duplicate_of"]) {
+      expect(link).toContain(word);
+    }
+    expect(link).toContain("Linking twice changes nothing");
+    expect(await descriptionOf("unlink_tasks")).toContain(
+      "Removing a link that isn't there changes nothing"
+    );
+  });
+});
+
+describe("add_external_link and remove_external_link", () => {
+  const link = {
+    id: "x1",
+    kind: "pull_request",
+    url: "https://github.com/acme/web/pull/12",
+    title: "Fix login",
+    state: "open",
+    provider: "github",
+    label: "acme/web#12",
+    createdAt: "2026-12-05T10:00:00.000Z",
+  };
+
+  it("add_external_link returns created and the label", async () => {
+    mocks.addExternalLink.mockResolvedValue({ ok: true, created: true, link });
+    const res = await call(writeActor, "add_external_link", {
+      taskId: "t1",
+      url: "https://github.com/acme/web/pull/12",
+      title: "Fix login",
+      state: "open",
+    });
+    expect(mocks.addExternalLink).toHaveBeenCalledWith(writeActor, "t1", {
+      url: "https://github.com/acme/web/pull/12",
+      kind: undefined,
+      title: "Fix login",
+      state: "open",
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      created: true,
+      link: {
+        id: "x1",
+        kind: "pull_request",
+        url: "https://github.com/acme/web/pull/12",
+        title: "Fix login",
+        state: "open",
+        label: "acme/web#12",
+      },
+    });
+  });
+
+  it("add_external_link passes kind", async () => {
+    mocks.addExternalLink.mockResolvedValue({ ok: true, created: false, link });
+    await call(writeActor, "add_external_link", {
+      taskId: "t1",
+      url: "https://example.com/branch",
+      kind: "branch",
+    });
+    expect(mocks.addExternalLink.mock.calls[0][2].kind).toBe("branch");
+  });
+
+  it.each([
+    ["a title over 200 characters", { title: "x".repeat(201) }],
+    ["a url over 2000 characters", { url: `https://e.com/${"x".repeat(2000)}` }],
+    ["an empty url", { url: "" }],
+    ["an unknown kind", { kind: "issue" }],
+    ["an unknown state", { state: "approved" }],
+  ])("add_external_link rejects %s before the service", async (_name, extra) => {
+    const res = await call(writeActor, "add_external_link", {
+      taskId: "t1",
+      url: "https://example.com/x",
+      ...extra,
+    });
+    expect(res.isError).toBe(true);
+    expect(mocks.addExternalLink).not.toHaveBeenCalled();
+  });
+
+  it("add_external_link says a repeated url returns the existing link with created false", async () => {
+    const description = await descriptionOf("add_external_link");
+    expect(description).toContain(
+      "Adding a URL the task already has returns that link with created: false"
+    );
+    mocks.addExternalLink.mockResolvedValue({ ok: true, created: false, link });
+    const res = await call(writeActor, "add_external_link", {
+      taskId: "t1",
+      url: "https://github.com/acme/web/pull/12",
+    });
+    expect(JSON.parse(res.text)).toMatchObject({
+      created: false,
+      link: { id: "x1", label: "acme/web#12" },
+    });
+  });
+
+  it.each([
+    [EXTERNAL_URL_ERROR],
+    [PR_STATE_KIND_ERROR],
+    [EXTERNAL_LINK_LIMIT_ERROR],
+    [EXTERNAL_TITLE_ERROR],
+    ["Task not found"],
+  ])("add_external_link passes %j through", async (message) => {
+    mocks.addExternalLink.mockResolvedValue({ error: message });
+    const res = await call(writeActor, "add_external_link", {
+      taskId: "t1",
+      url: "ftp://nope",
+    });
+    expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it("remove_external_link needs exactly one of linkId or url", async () => {
+    for (const args of [
+      { taskId: "t1" },
+      {
+        taskId: "t1",
+        linkId: "x1",
+        url: "https://github.com/acme/web/pull/12",
+      },
+    ]) {
+      const res = await call(writeActor, "remove_external_link", args);
+      expect(res).toMatchObject({
+        isError: true,
+        text: EXTERNAL_LINK_REF_ERROR,
+      });
+    }
+    expect(mocks.removeExternalLink).not.toHaveBeenCalled();
+  });
+
+  it("remove_external_link by linkId or by url returns removed", async () => {
+    mocks.removeExternalLink.mockResolvedValueOnce({ ok: true, changed: true });
+    mocks.removeExternalLink.mockResolvedValueOnce({
+      ok: true,
+      changed: false,
+    });
+    const byId = await call(writeActor, "remove_external_link", {
+      taskId: "t1",
+      linkId: "x1",
+    });
+    const byUrl = await call(writeActor, "remove_external_link", {
+      taskId: "t1",
+      url: "https://github.com/acme/web/pull/12",
+    });
+    expect(mocks.removeExternalLink.mock.calls[0]).toEqual([
+      writeActor,
+      "t1",
+      { linkId: "x1", url: undefined },
+    ]);
+    expect(mocks.removeExternalLink.mock.calls[1]).toEqual([
+      writeActor,
+      "t1",
+      { linkId: undefined, url: "https://github.com/acme/web/pull/12" },
+    ]);
+    expect(JSON.parse(byId.text)).toEqual({ removed: true });
+    expect(JSON.parse(byUrl.text)).toEqual({ removed: false });
+  });
+
+  it("remove_external_link refuses an empty linkId or url before the service", async () => {
+    for (const extra of [{ linkId: "" }, { url: "" }]) {
+      const res = await call(writeActor, "remove_external_link", {
+        taskId: "t1",
+        ...extra,
+      });
+      expect(res.isError).toBe(true);
+    }
+    expect(mocks.removeExternalLink).not.toHaveBeenCalled();
+  });
+
+  it("remove_external_link passes a missing link and a bad url through", async () => {
+    mocks.removeExternalLink.mockResolvedValueOnce({
+      error: EXTERNAL_LINK_NOT_FOUND,
+    });
+    mocks.removeExternalLink.mockResolvedValueOnce({ error: EXTERNAL_URL_ERROR });
+    const missing = await call(writeActor, "remove_external_link", {
+      taskId: "t1",
+      linkId: "nope",
+    });
+    const bad = await call(writeActor, "remove_external_link", {
+      taskId: "t1",
+      url: "ftp://nope",
+    });
+    expect(missing.text).toBe(EXTERNAL_LINK_NOT_FOUND);
+    expect(bad.text).toBe(EXTERNAL_URL_ERROR);
+  });
+});
+
+describe("new write tools: gates and limits", () => {
+  const calls: [string, Record<string, unknown>][] = [
+    ["set_task_tags", { taskId: "t1", add: ["bug"] }],
+    ["link_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+    ["unlink_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+    ["add_external_link", { taskId: "t1", url: "https://example.com/x" }],
+    ["remove_external_link", { taskId: "t1", url: "https://example.com/x" }],
+  ];
+
+  it.each(calls)("%s counts against the write limit only", async (name, args) => {
+    await call(writeActor, name, args);
+    const checks = mocks.consumeRateLimits.mock.calls[0][0] as {
+      key: string;
+    }[];
+    expect(checks.map((c) => c.key)).toEqual(["mcp:write:u1"]);
+  });
+
+  it.each(calls)("%s is refused when the write limit is spent", async (name, args) => {
+    mocks.consumeRateLimits.mockResolvedValue([
+      { key: "mcp:write:u1", ok: false, retryAfter: 9 },
+    ]);
+    const res = await call(writeActor, name, args);
+    expect(res).toMatchObject({
+      isError: true,
+      text: "Rate limit reached, try again in 9 seconds",
+    });
+    for (const mock of [
+      mocks.setTaskTags,
+      mocks.linkTasks,
+      mocks.unlinkTasks,
+      mocks.addExternalLink,
+      mocks.removeExternalLink,
+    ]) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(calls)("%s touches the agent's work claim on a successful call", async (name, args) => {
+    mocks.setTaskTags.mockResolvedValue({ ok: true, tags: [], changed: false });
+    mocks.linkTasks.mockResolvedValue({ ok: true, changed: false });
+    mocks.unlinkTasks.mockResolvedValue({ ok: true, changed: false });
+    mocks.addExternalLink.mockResolvedValue({
+      ok: true,
+      created: false,
+      link: {
+        id: "x",
+        kind: "url",
+        url: "https://example.com/x",
+        title: null,
+        state: null,
+        label: "example.com/x",
+      },
+    });
+    mocks.removeExternalLink.mockResolvedValue({ ok: true, changed: false });
+    mocks.loadTaskLinks.mockResolvedValue({ links: noLinks, externalLinks: [] });
+    await call(sessionActor, name, args);
+    expect(mocks.touchWork).toHaveBeenCalledWith(sessionActor, "t1");
+  });
+});
+
+describe("SAFE_ERRORS covers every new service message", () => {
+  const texts: string[] = [
+    // Task 2
+    ...Object.values(ROLE_TYPE_ERRORS),
+    TEMPLATE_AND_COPY_ERROR,
+    INVALID_TEMPLATE_ERROR,
+    INVALID_STATUS_VALUE_ERROR,
+    // Task 3
+    EXTERNAL_REF_TAKEN_ERROR,
+    EXTERNAL_REF_INVALID_ERROR,
+    EXTERNAL_REF_NEEDS_LIST_ERROR,
+    INVALID_TYPE_ERROR,
+    EPIC_SUBTASK_ERROR,
+    // Task 4
+    TAGS_NOT_FOUND_ERROR,
+    AGENT_TAG_CREATE_ERROR,
+    TAG_NAME_ERROR,
+    LINK_SELF_ERROR,
+    LINK_TARGET_NOT_FOUND,
+    LINK_CROSS_WORKSPACE_ERROR,
+    LINK_CYCLE_ERROR,
+    DUPLICATE_ALREADY_ERROR,
+    DUPLICATE_CHAIN_ERROR,
+    DUPLICATE_HAS_DUPLICATES_ERROR,
+    LINK_LIMIT_ERROR,
+    EXTERNAL_URL_ERROR,
+    PR_STATE_KIND_ERROR,
+    EXTERNAL_LINK_LIMIT_ERROR,
+    EXTERNAL_LINK_NOT_FOUND,
+    EXTERNAL_LINK_REF_ERROR,
+    EXTERNAL_TITLE_ERROR,
+    // Task 5
+    LIST_TASKS_SCOPE_ERROR,
+    LIST_TASKS_POSITION_ERROR,
+    LIST_TASKS_ASSIGNEE_ERROR,
+    LIST_TASKS_UPDATED_SINCE_ERROR,
+    INVALID_CURSOR_ERROR,
+    "List not found",
+    "Project not found",
+    "Workspace not found",
+  ];
+
+  it.each(texts)("every new service message is in SAFE_ERRORS: %s", (text) => {
+    expect(safeErrorMessage(text)).toBe(text);
+  });
+
+  it("the duplicate-chain refusal reads exactly as the task link service words it", () => {
+    expect(DUPLICATE_HAS_DUPLICATES_ERROR).toBe(
+      "This task has duplicates of its own, so it can't be marked as a duplicate."
+    );
+    expect(safeErrorMessage(DUPLICATE_HAS_DUPLICATES_ERROR)).toBe(
+      "This task has duplicates of its own, so it can't be marked as a duplicate."
+    );
+  });
+
+  it("an unknown message still becomes the generic one", () => {
+    expect(safeErrorMessage("relation \"task_link\" does not exist")).toBe(
+      "Something went wrong. Try again later."
+    );
   });
 });

@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { createList } from "@/app/actions/list";
+import type { CopyStatusSource } from "@/components/common/status-choice-field";
+import { StatusChoiceField } from "@/components/common/status-choice-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { STATUS_CHOICE_DEFAULT, statusChoiceInput } from "@/lib/status-choice";
 
 const COLOR_PALETTE = [
   "#6B7280",
@@ -28,6 +31,8 @@ const COLOR_PALETTE = [
 ];
 
 interface CreateListModalProps {
+  /** Projects whose statuses can be copied, next to the two templates. */
+  copySources?: CopyStatusSource[];
   onOpenChange: (open: boolean) => void;
   open: boolean;
   spaceId: string;
@@ -35,6 +40,7 @@ interface CreateListModalProps {
 }
 
 export function CreateListModal({
+  copySources = [],
   open,
   onOpenChange,
   workspaceId,
@@ -43,12 +49,14 @@ export function CreateListModal({
   const router = useRouter();
   const [name, setName] = React.useState("");
   const [color, setColor] = React.useState(COLOR_PALETTE[5]);
+  const [statusChoice, setStatusChoice] = React.useState(STATUS_CHOICE_DEFAULT);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
 
   function reset() {
     setName("");
     setColor(COLOR_PALETTE[5]);
+    setStatusChoice(STATUS_CHOICE_DEFAULT);
     setError("");
   }
 
@@ -72,6 +80,10 @@ export function CreateListModal({
     const result = await createList(workspaceId, spaceId, {
       name: name.trim(),
       color,
+      ...statusChoiceInput(
+        statusChoice,
+        copySources.map((s) => s.id)
+      ),
     });
 
     setLoading(false);
@@ -91,7 +103,7 @@ export function CreateListModal({
           <DialogTitle>Create List</DialogTitle>
         </DialogHeader>
 
-        <form className="space-y-4 pt-2" onSubmit={handleSubmit}>
+        <form className="min-w-0 space-y-4 pt-2" onSubmit={handleSubmit}>
           <div className="space-y-1.5">
             <Label htmlFor="list-name">Name</Label>
             <Input
@@ -106,10 +118,12 @@ export function CreateListModal({
 
           <div className="space-y-1.5">
             <Label>Color</Label>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               {COLOR_PALETTE.map((c) => (
                 <button
-                  className="h-6 w-6 rounded-full ring-offset-2 transition-all focus:outline-none"
+                  aria-label={`Color ${c}`}
+                  aria-pressed={color === c}
+                  className="h-6 w-6 rounded-full transition-all focus-visible:outline-2 focus-visible:outline-base-content focus-visible:outline-offset-2"
                   key={c}
                   onClick={() => setColor(c)}
                   style={{
@@ -124,6 +138,13 @@ export function CreateListModal({
               ))}
             </div>
           </div>
+
+          <StatusChoiceField
+            copySources={copySources}
+            id="list-statuses"
+            onValueChange={setStatusChoice}
+            value={statusChoice}
+          />
 
           {error && <p className="text-sm text-error">{error}</p>}
 
