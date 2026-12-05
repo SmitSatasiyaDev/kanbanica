@@ -2,6 +2,7 @@
 ## project
 - [Agents assign themselves; people only remove](project-agent-assignment-self-only.md) — Agent assignment rules and the test gotchas they cause (assignee select order, targetAgentId, tool counts)
 - [Assert SQL guards by rendering the where clause](project-testing-drizzle-where-clauses.md) — The shared db mock never evaluates WHERE; spy on and() and render with PgDialect to assert guards
+- [Biome baseline findings in service tests](project-biome-baseline-noise.md) — Existing service and test files already fail some biome style rules; do not chase them in new files
 - [MCP connection sessions ride on a route-issued Mcp-Session-Id](project-mcp-connection-sessions.md) — How agent sessions get identity: stateless transport ignores the header, the route signs and ve…
 - [No named regex groups: tsconfig target is ES2017](project-tsconfig-es2017-no-named-groups.md) — Biome asks for named capture groups but tsc rejects them with TS1503 at target ES2017
 - [Owner cut-offs end agent claims in the same transaction](project-agent-owner-cutoffs.md) — removeMember, changeMemberRole (to GUEST) and purgeUser clear working claims through lib/agent-owner-clea…

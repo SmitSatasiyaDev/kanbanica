@@ -1,0 +1,38 @@
+# Task 4 report: description sections and updateTaskDescription
+
+Branch `wt-13-task4`, from `feat/pm-agent-workflow`. No migration, no schema change.
+
+## Exports for Task 6 (MCP wiring)
+
+`lib/description-sections.ts` (pure, client-safe):
+- Types: `DocNode`, `Doc`, `SectionOutcome = "replaced" | "appended" | "created"`.
+- Constants: `MAX_DESCRIPTION_JSON_LENGTH = 1_000_000`, `MAX_SECTION_HEADING_LENGTH = 200`, `DESCRIPTION_TOO_LONG_ERROR`, `DESCRIPTION_UNREADABLE_ERROR`, `SECTION_HEADING_ERROR` (exact copy from the plan).
+- Functions: `normalizeHeading`, `headingKey`, `headingText`, `asDoc`, `appendBlocks`, `editSection`.
+
+`lib/services/task-description-service.ts`:
+```ts
+export type DescriptionEdit =
+  | { kind: "append"; blocks: DocNode[] }
+  | { kind: "section"; heading: string; blocks: DocNode[]; mode: "replace" | "append" };
+export function updateTaskDescription(actor, taskId, edit):
+  Promise<{ ok: true; changed: boolean; outcome: SectionOutcome } | { error: string }>;
+```
+Errors the tool must add to `SAFE_ERRORS`: `DESCRIPTION_TOO_LONG_ERROR`, `DESCRIPTION_UNREADABLE_ERROR`, `SECTION_HEADING_ERROR`, plus `"Task not found"` and `READ_ONLY_ERROR` (already known).
+The service does not validate block shape: the MCP layer must run `validateTiptapDoc(..., { mode: "description" })` on the blocks first.
+
+## Behavior notes
+- Order: read-only, `resolveTaskContext`, `actorRequireEditAccess`, heading check, one transaction (select `description` and `title` FOR UPDATE with `notDeleted()`, merge, snapshot upsert, update), then attachment deletes (storage first), activity, mentions, `refreshWorkspace`.
+- The heading check also refuses a normalized heading over 200 characters (the plan's error text promises 1 to 200). Task 6's zod schema can cap it too.
+- A JSON-equal result is checked before the size cap, so a no-op on an already oversized document is not refused.
+- The stored column holds an object (MCP) or a JSON string (web editor). `asDoc` reads both; the service always writes an object.
+- Candidate inline attachments are looked up inside the transaction (only when a removed block holds inline ids the new document no longer links). Rows must be this task's, `is_inline`, and have no `comment_id`.
+- Created section: appended at the end of the document, with no lone-empty-paragraph replacement (only whole-document append does that).
+- Activity meta heading is the normalized heading as the caller gave it, not the document's own capitalization.
+
+## Verification (Docker)
+- Red: the three test files failed before the code existed (two with missing modules, one with 3 text failures).
+- Mutation checks: dropping `.for("update")` and the "kept ids" filter made 3 service tests fail; both restored.
+- `pnpm vitest run lib/description-sections.test.ts lib/services/task-description-service.test.ts lib/activity-descriptions.test.ts`: 62 passed.
+- `pnpm typecheck`: clean. `pnpm lint:tokens`: clean.
+- `pnpm test`: 196 files, 3364 tests passed.
+- Biome: new non-test files clean. The new service test file keeps the repo's `vi.mock` then `import` layout, so it reports `useImportsFirst` as `task-service-write.test.ts` does.

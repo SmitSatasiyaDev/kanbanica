@@ -23,6 +23,56 @@ describe("dependency activity text", () => {
   });
 });
 
+describe("description activity text", () => {
+  it("says 'added to the description' for an append", () => {
+    expect(describeEvent("description_updated", { edit: "append" })).toBe(
+      "added to the description"
+    );
+  });
+
+  it("names the section that was replaced or appended to", () => {
+    expect(
+      describeEvent("description_updated", {
+        edit: "section",
+        heading: "Test plan",
+        outcome: "replaced",
+      })
+    ).toBe('updated the "Test plan" section of the description');
+    expect(
+      describeEvent("description_updated", {
+        edit: "section",
+        heading: "Test plan",
+        outcome: "appended",
+      })
+    ).toBe('updated the "Test plan" section of the description');
+  });
+
+  it("says a section was added when it was created", () => {
+    expect(
+      describeEvent("description_updated", {
+        edit: "section",
+        heading: "Risks",
+        outcome: "created",
+      })
+    ).toBe('added a "Risks" section to the description');
+  });
+
+  it("says 'updated the description' for meta without edit", () => {
+    expect(describeEvent("description_updated", {})).toBe(
+      "updated the description"
+    );
+    expect(describeEvent("description_updated", { source: "mcp" })).toBe(
+      "updated the description"
+    );
+  });
+
+  it("never prints 'undefined' when a section edit lost its heading", () => {
+    const text = describeEvent("description_updated", { edit: "section" });
+    expect(text).toBe("updated the description");
+    expect(text).not.toContain("undefined");
+  });
+});
+
 describe("agent activity text", () => {
   it("labels an agent taking a task", () => {
     expect(describeEvent("agent_assignee_added", {})).toBe("took this task");
