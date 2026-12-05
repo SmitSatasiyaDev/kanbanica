@@ -729,7 +729,7 @@ Over-long input is rejected by the SDK's input validation, as a schema error, be
 | "state is only for pull_request links." | `add_external_link` with `state` on a branch, commit or plain URL. |
 | "title must be at most 200 characters." | `add_external_link` with a title over 200 characters (the schema stops it first). |
 | "A task can have at most 50 external links." | An external link over the cap. |
-| "External link not found" | `remove_external_link` by a `linkId` the task doesn't have. |
+| "External link not found" | `add_external_link` when the link it just matched was removed by another call before it could be read (rare). `remove_external_link` of a link the task doesn't have is not an error: it returns `{ removed: false }`. |
 | "Give exactly one of linkId or url." | `remove_external_link` with neither or both. |
 | "Pass add or remove." | `set_task_tags` with neither (the tool's own text). |
 | "Give exactly one of workspaceId, projectId or listId." | `list_tasks` with none or several scopes. |
@@ -747,7 +747,7 @@ Over-long input is rejected by the SDK's input validation, as a schema error, be
 
 ## 15. Card model tools (0.12.0)
 
-Seven new tools (40 in all), and new parameters on seven existing ones. The logic is in `lib/services/` (`task-service.ts`, `task-list-service.ts`, `tag-service.ts`, `task-link-service.ts`, `status-service.ts`, `project-create-service.ts`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §14.5. The product side of types, refs, links and roles is in the task and status docs.
+Seven new tools (40 in all), and new parameters on seven existing ones. The logic is in `lib/services/` (`task-service.ts`, `task-list-service.ts`, `tag-service.ts`, `task-link-service.ts`, `status-service.ts`, `project-create-service.ts`); `lib/mcp/server.ts` only maps arguments and shapes results. The fixed error texts are in §14.5. The data model behind types, refs, links and roles is in `docs/task-model.md`.
 
 ### 15.1 Card type, external ref and tags on tasks
 
@@ -764,6 +764,7 @@ Seven new tools (40 in all), and new parameters on seven existing ones. The logi
   - `links`: `{ blockedBy, blocks, relatesTo, duplicateOf, duplicates, hiddenCount }`. Each entry is `{ id, number, numberLabel, title, status: { name, type } | null, projectId }`; `duplicateOf` is one entry or `null`. A linked task in a project the caller can't open is left out and counted in `hiddenCount`. The caller's own project always counts as open, also when it is archived.
   - `externalLinks`: `[{ id, kind, url, title, state, label }]`.
   - The content notice now also names the titles in `links` and `externalLinks[].title` as text written by other people.
+- **Activity.** A changed type writes `type_changed` and a changed ref writes `external_ref_changed` (`{ from, to }`), with the agent's id when there is one. Neither notifies anyone.
 - `list_my_tasks` and `list_agent_tasks` items carry `type`. `search_tasks` items carry `type` and `externalRef`.
 
 ### 15.2 `list_tasks`
@@ -813,7 +814,7 @@ A status may carry a role, which says what it means apart from its name: `backlo
   - `relates_to`: symmetric, stored once.
   - `duplicate_of`: `taskId` duplicates the target. A task duplicates at most one task, the target can't itself be a duplicate, and a task that has duplicates can't become one, so there are no chains.
 - Every type needs View on the target and both tasks in one workspace. A target the caller can't see reads "Target task not found". Linking twice, or unlinking a link that isn't there, returns `changed: false`. A task has at most 100 `relates_to` and `duplicate_of` links in either direction. `unlink_tasks` of a target the caller can no longer see still removes the link by id for `relates_to`, `duplicate_of` and `blocked_by`.
-- `add_external_link({ taskId, url, kind?, title?, state? })` attaches an http or https URL (up to 2000 characters, no user name or password). `kind` (`pull_request`, `branch`, `commit`, `url`) is detected from GitHub and GitLab URLs when omitted. `state` (`open`, `draft`, `merged`, `closed`) is only for pull requests. `title` is up to 200 characters. A URL the task already has, in any spelling the provider treats as the same object (a pull request with a trailing slash, `/files` or a fragment), returns the existing link with `created: false`, after updating its title and state. At most 50 per task. Returns `{ created, link: { id, kind, url, title, state, label } }`; `label` is derived (`owner/repo#12`, `owner/repo@abc1234`, `owner/repo:branch`, `group/proj!7`, or host plus path).
+- `add_external_link({ taskId, url, kind?, title?, state? })` attaches an http or https URL (up to 2000 characters, no user name or password). `kind` (`pull_request`, `branch`, `commit`, `url`) is detected from GitHub and GitLab URLs when omitted. A branch is given as its web URL (`https://github.com/<owner>/<repo>/tree/<branch>`); a bare branch name is refused as not a URL. `state` (`open`, `draft`, `merged`, `closed`) is only for pull requests. `title` is up to 200 characters. A URL the task already has, in any spelling the provider treats as the same object (a pull request with a trailing slash, `/files` or a fragment), returns the existing link with `created: false`, after updating its title and state. At most 50 per task. Returns `{ created, link: { id, kind, url, title, state, label } }`; `label` is derived (`owner/repo#12`, `owner/repo@abc1234`, `owner/repo:branch`, `group/proj!7`, or host plus path).
 - `remove_external_link({ taskId, linkId? , url? })` removes one link of that task. Give exactly one of `linkId` (from `get_task`) or `url`. Returns `{ removed }`.
 - Each write refreshes both tasks' views and writes `link_added`, `link_removed`, `external_link_added`, `external_link_updated` or `external_link_removed` activity on `taskId` (`dependency_added` / `dependency_removed` for `blocks` and `blocked_by`), with the agent's id when there is one.
 
