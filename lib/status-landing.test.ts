@@ -62,7 +62,7 @@ describe("landingStatusId", () => {
     expect(renderedOrder(calls)).toEqual([
       `case when "list_status"."role" = 'todo' then 0 when "list_status"."type" = 'OPEN' then 1 else 2 end`,
       `"list_status"."order_index" asc`,
-      `"list_status"."id" asc`,
+      `"list_status"."id" collate "C"`,
     ]);
     expect(calls.limit).toHaveBeenCalledWith(1);
   });
@@ -94,7 +94,7 @@ describe("doneStatusId", () => {
     expect(renderedOrder(calls)).toEqual([
       `case when "list_status"."role" = 'done' then 0 else 1 end`,
       `"list_status"."order_index" asc`,
-      `"list_status"."id" asc`,
+      `"list_status"."id" collate "C"`,
     ]);
     expect(calls.limit).toHaveBeenCalledWith(1);
   });

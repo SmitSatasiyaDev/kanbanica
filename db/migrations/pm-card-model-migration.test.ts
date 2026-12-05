@@ -18,10 +18,12 @@ describe("pm card model migration", () => {
       .map((x) => x.trim())
       .filter(Boolean);
 
-  it("is registered in the journal as 0046 and its SQL file exists", () => {
+  // The number is whatever follows the newest migration the base had; only the
+  // suffix is fixed.
+  it("is registered in the journal by its _pm_card_model suffix and its SQL file exists", () => {
     expect(entry).toBeDefined();
-    expect(entry!.idx).toBe(46);
-    expect(entry!.tag).toBe("0046_pm_card_model");
+    expect(entry!.tag).toMatch(/^\d{4}_pm_card_model$/);
+    expect(entry!.tag.slice(0, 4)).toBe(String(entry!.idx).padStart(4, "0"));
     expect(() => sql()).not.toThrow();
   });
 

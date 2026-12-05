@@ -74,7 +74,11 @@ export type ParsedExternalUrl = {
   label: string;
   // The provider's own key for the object (`owner/repo#12`,
   // `owner/repo@<full sha>`, `owner/repo:branch`, `group/proj!7`), the same
-  // value a webhook carries. Null for a plain url.
+  // value a webhook carries. The repo or project path and the sha are
+  // lowercased (both providers match them case-insensitively, and webhooks
+  // send the canonical case), so one object is one key whatever case was typed;
+  // a branch name keeps its case. `url` and `label` keep the case as typed.
+  // Null for a plain url.
   externalId: string | null;
 };
 
@@ -120,7 +124,7 @@ function recognizeGithub(path: string): Recognized | null {
       kind: "pull_request",
       url: `${base}/${owner}/${repo}/pull/${n}`,
       label: key,
-      externalId: key,
+      externalId: key.toLowerCase(),
     };
   }
   const commit = GITHUB_COMMIT.exec(path);
@@ -131,7 +135,7 @@ function recognizeGithub(path: string): Recognized | null {
       kind: "commit",
       url: `${base}/${owner}/${repo}/commit/${sha}`,
       label: `${owner}/${repo}@${sha.slice(0, 7)}`,
-      externalId: `${owner}/${repo}@${sha}`,
+      externalId: `${owner}/${repo}@${sha}`.toLowerCase(),
     };
   }
   const branch = GITHUB_BRANCH.exec(path);
@@ -142,7 +146,8 @@ function recognizeGithub(path: string): Recognized | null {
       kind: "branch",
       url: `${base}/${owner}/${repo}/tree/${name}`,
       label: `${owner}/${repo}:${name}`,
-      externalId: `${owner}/${repo}:${name}`,
+      // The repo path is case-insensitive; a branch name is not.
+      externalId: `${owner}/${repo}`.toLowerCase() + `:${name}`,
     };
   }
   return null;
@@ -158,7 +163,7 @@ function recognizeGitlab(path: string): Recognized | null {
       kind: "pull_request",
       url: `${base}/${project}/-/merge_requests/${n}`,
       label: `${project}!${n}`,
-      externalId: `${project}!${n}`,
+      externalId: `${project}!${n}`.toLowerCase(),
     };
   }
   const commit = GITLAB_COMMIT.exec(path);
@@ -169,7 +174,7 @@ function recognizeGitlab(path: string): Recognized | null {
       kind: "commit",
       url: `${base}/${project}/-/commit/${sha}`,
       label: `${project}@${sha.slice(0, 7)}`,
-      externalId: `${project}@${sha}`,
+      externalId: `${project}@${sha}`.toLowerCase(),
     };
   }
   const branch = GITLAB_BRANCH.exec(path);
@@ -180,7 +185,7 @@ function recognizeGitlab(path: string): Recognized | null {
       kind: "branch",
       url: `${base}/${project}/-/tree/${name}`,
       label: `${project}:${name}`,
-      externalId: `${project}:${name}`,
+      externalId: project.toLowerCase() + `:${name}`,
     };
   }
   return null;
