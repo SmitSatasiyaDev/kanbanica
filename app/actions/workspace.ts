@@ -1,9 +1,10 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
+  apiToken,
   channel,
   channelMember,
   space,
@@ -1242,6 +1243,20 @@ export async function removeMember(data: {
         )
       );
     }
+    // Cut off the agents this user owns here, so a rejoin does not revive them.
+    // An admin has to issue a new token.
+    const now = new Date();
+    await tx
+      .update(apiToken)
+      .set({ revokedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(apiToken.userId, removedUserId),
+          eq(apiToken.workspaceId, data.workspaceId),
+          isNotNull(apiToken.agentId),
+          isNull(apiToken.revokedAt)
+        )
+      );
   });
 
   // Notify the removed member so they understand why they lost access.

@@ -1,0 +1,78 @@
+// Pure, client-safe helpers for showing who wrote something. No db imports.
+//
+// Author type is derived, never stored: a row written by an agent has a
+// non-null agent id. The existing author column (comment.author_id,
+// activity_log.user_id, ...) keeps the agent's owner, so a row's "user" is the
+// owner and the agent fields say which agent acted for them.
+
+export type AuthorType = "human" | "agent";
+
+export const DELETED_AGENT_LABEL = "Deleted agent";
+export const DELETED_USER_LABEL = "Deleted User";
+
+export type AgentFields = {
+  agentId: string | null;
+  agentName: string | null;
+  agentImage: string | null;
+};
+
+// Call on a row after a LEFT JOIN to `agent`. An agent id whose row is gone
+// (agent deleted) gets the "Deleted agent" name and no image; no agent id
+// clears everything.
+export function normalizeAgentFields(row: AgentFields): AgentFields {
+  if (!row.agentId) {
+    return { agentId: null, agentName: null, agentImage: null };
+  }
+  if (row.agentName === null) {
+    return {
+      agentId: row.agentId,
+      agentName: DELETED_AGENT_LABEL,
+      agentImage: null,
+    };
+  }
+  return row;
+}
+
+export function authorTypeOf(agentId: string | null | undefined): AuthorType {
+  return agentId ? "agent" : "human";
+}
+
+export type AuthorDisplay = {
+  type: AuthorType;
+  name: string;
+  image: string | null;
+  // Owner's name for agent authors ("for <owner>"); null for humans.
+  onBehalfOf: string | null;
+};
+
+export function authorDisplay(
+  f: AgentFields & {
+    userName: string | null;
+    userEmail?: string | null;
+    userImage: string | null;
+  }
+): AuthorDisplay {
+  if (!f.agentId) {
+    return {
+      type: "human",
+      name: f.userName ?? f.userEmail ?? DELETED_USER_LABEL,
+      image: f.userImage,
+      onBehalfOf: null,
+    };
+  }
+  return {
+    type: "agent",
+    name: f.agentName ?? DELETED_AGENT_LABEL,
+    image: f.agentName ? f.agentImage : null,
+    onBehalfOf: f.userName ?? f.userEmail ?? DELETED_USER_LABEL,
+  };
+}
+
+export type AuthorFilter = "all" | AuthorType;
+
+export function matchesAuthorFilter(
+  agentId: string | null | undefined,
+  filter: AuthorFilter
+): boolean {
+  return filter === "all" || authorTypeOf(agentId) === filter;
+}

@@ -55,6 +55,8 @@ import {
   getWorkspaceTags,
   removeTaskTag,
 } from "@/app/actions/task-tag";
+import { AuthorName } from "@/components/common/author-name";
+import { UserAvatar } from "@/components/common/user-avatar";
 import { ManageStatusesDialog } from "@/components/list/manage-statuses-dialog";
 import { AttachmentPreviewProvider } from "@/components/task/attachment-preview-modal";
 import { CustomFieldEditor } from "@/components/task/custom-field-editors";
@@ -108,6 +110,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
+import { authorDisplay } from "@/lib/author";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
@@ -433,6 +436,7 @@ export function TaskDetailPanel({
     canEdit,
     statuses,
     currentUserId,
+    reporterAgent,
   } = data;
   const isWatching = watchers.some((w) => w.userId === currentUserId);
   const priority =
@@ -677,6 +681,24 @@ export function TaskDetailPanel({
     ? dateStrToLocalDate(t.dueDateStart)
     : null;
   const dueDateEnd = t.dueDateEnd ? dateStrToLocalDate(t.dueDateEnd) : null;
+
+  // `reporterId` is the owner when an agent created the task; `reporterAgent`
+  // says which agent did. A human reporter who left the workspace stays
+  // "Unknown", as before.
+  // The server sends the owner's name with the agent, so it shows even when
+  // the owner is not in the members list (a guest, or one who has since left).
+  // The members lookup stays as the fallback for a payload without it.
+  const reporterOwnerName =
+    reporterAgent?.ownerName ??
+    members.find((m) => m.userId === t.reporterId)?.name ??
+    null;
+  const reporter = authorDisplay({
+    agentId: reporterAgent?.id ?? null,
+    agentName: reporterAgent?.name ?? null,
+    agentImage: reporterAgent?.image ?? null,
+    userName: reporterOwnerName ?? (reporterAgent ? null : "Unknown"),
+    userImage: null,
+  });
 
   const panelContent = (
     <>
@@ -1476,11 +1498,23 @@ export function TaskDetailPanel({
               Reporter
             </span>
             <div className="flex items-center gap-1.5">
-              <UserIcon className="size-3.5 shrink-0 text-base-content/60" />
-              <span className="min-w-0 flex-1 truncate text-xs">
-                {members.find((m) => m.userId === t.reporterId)?.name ??
-                  "Unknown"}
-              </span>
+              {reporter.type === "agent" ? (
+                <UserAvatar
+                  className="shrink-0"
+                  image={reporter.image}
+                  name={reporter.name}
+                  size="xs"
+                />
+              ) : (
+                <UserIcon className="size-3.5 shrink-0 text-base-content/60" />
+              )}
+              {/* The wrapper takes the row's spare width and the name inside
+                  truncates, so a long agent name can't squeeze to nothing. */}
+              <AuthorName
+                className="min-w-0 max-w-full truncate text-xs"
+                display={reporter}
+                wrapperClassName="min-w-0 flex-1"
+              />
             </div>
           </div>
 

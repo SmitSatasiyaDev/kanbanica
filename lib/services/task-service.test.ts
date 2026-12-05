@@ -121,6 +121,7 @@ import {
   listMyTasks,
   listTaskStatuses,
   listWorkspaces,
+  loadTaskDetail,
   searchTasks,
   setTaskStatus,
 } from "@/lib/services/task-service";
@@ -434,6 +435,98 @@ describe("getTask", () => {
     h.perm = null;
     expect(await getTask(actor(), { taskId: "t1" })).toEqual({
       error: "Task not found",
+    });
+  });
+});
+
+describe("loadTaskDetail reporter agent", () => {
+  // The nine detail queries of a listless task, in the order they run.
+  const detailQueries = () => Array.from({ length: 9 }, () => [] as unknown[]);
+  const taskRow = (reporterAgentId: string | null) => [
+    {
+      id: "t1",
+      listId: null,
+      parentTaskId: null,
+      title: "Task",
+      reporterAgentId,
+    },
+  ];
+
+  beforeEach(() => {
+    h.resolveTaskContext.mockResolvedValue(
+      ctx({ listId: null, statusId: null })
+    );
+  });
+
+  it("loadTaskDetail returns reporterAgent for agent-created tasks", async () => {
+    h.selectQueue.push(taskRow("ag1"), ...detailQueries(), [
+      { id: "ag1", name: "Release Bot", image: "avatars/agents/ag1/a.webp" },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      ok: true,
+      reporterAgent: {
+        id: "ag1",
+        name: "Release Bot",
+        image: "avatars/agents/ag1/a.webp",
+      },
+    });
+  });
+
+  it("loadTaskDetail makes no agent query when reporterAgentId is null", async () => {
+    h.selectQueue.push(taskRow(null), ...detailQueries(), [{ id: "unused" }]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({ ok: true, reporterAgent: null });
+    // The sentinel row was never consumed: no tenth query ran.
+    expect(h.selectQueue).toHaveLength(1);
+  });
+
+  it("loadTaskDetail names a deleted reporter agent", async () => {
+    h.selectQueue.push(taskRow("ag9"), ...detailQueries(), []);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: { id: "ag9", name: "Deleted agent", image: null },
+    });
+  });
+
+  it("loadTaskDetail gives the reporter agent the owner's name", async () => {
+    h.selectQueue.push(taskRow("ag1"), ...detailQueries(), [
+      {
+        id: "ag1",
+        name: "Release Bot",
+        image: null,
+        ownerName: "Dana",
+      },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: { id: "ag1", name: "Release Bot", ownerName: "Dana" },
+    });
+  });
+
+  it("loadTaskDetail keeps the owner's name when the agent is deleted", async () => {
+    // The left join finds no agent row, but the task's reporter is still there.
+    h.selectQueue.push(taskRow("ag9"), ...detailQueries(), [
+      { id: null, name: null, image: null, ownerName: "Dana" },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: {
+        id: "ag9",
+        name: "Deleted agent",
+        image: null,
+        ownerName: "Dana",
+      },
+    });
+  });
+
+  it("loadTaskDetail leaves the owner's name null when that user is gone", async () => {
+    h.selectQueue.push(taskRow("ag1"), ...detailQueries(), [
+      { id: "ag1", name: "Release Bot", image: null, ownerName: null },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: { id: "ag1", ownerName: null },
     });
   });
 });

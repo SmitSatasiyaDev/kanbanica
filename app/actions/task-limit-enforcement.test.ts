@@ -215,4 +215,25 @@ describe("duplicateTask", () => {
     const rows = h.txInsert.mock.calls[0][0] as { seqNumber: number }[];
     expect(rows.map((r) => r.seqNumber)).toEqual([42, 43]);
   });
+
+  it("subtasks keep reporterAgentId; the new parent gets none", async () => {
+    h.selectQueue.push(
+      [{ ...original, reporterAgentId: "ag-1" }],
+      [{ ...sub, reporterAgentId: "ag-2" }],
+      []
+    );
+
+    await duplicateTask("ws-1", "sp-1", "l1", "t1");
+
+    const rows = h.txInsert.mock.calls[0][0] as {
+      title: string;
+      reporterId: string;
+      reporterAgentId: string | null;
+    }[];
+    expect(
+      Object.fromEntries(rows.map((r) => [r.title, r.reporterAgentId]))
+    ).toEqual({ "Orig (Copy)": null, Sub: "ag-2" });
+    // The web user who duplicated is the new parent's reporter.
+    expect(rows.find((r) => r.title === "Orig (Copy)")?.reporterId).toBe("u1");
+  });
 });

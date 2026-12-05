@@ -30,6 +30,50 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-05
+
+### Added
+- **Agents.** Workspace Owners and Admins can create named agents in Workspace Settings →
+  Agents. Each agent has its own MCP token, avatar and project-level access (View, Edit
+  or Full Access, never more than the admin it acts for), and the token can be revoked at
+  any time. You pick the token's expiry (30, 90 or 365 days, or never) when you create or
+  reissue it, and the setup command registers each agent under its own server name, such
+  as `kanbanica-release-bot`. Agents don't take a member seat and can't sign in.
+- **Agent authorship.** Comments, created tasks, status changes, edits, assignments and
+  notifications made through an agent's token show the agent with an "Agent" badge and
+  "for <admin>". The task activity feed can show only people or only agents, and the
+  notification search finds an agent by name. The MCP `get_task` tool and the
+  notifications API mark each author as human or agent.
+- **Owner notifications from agents.** When an agent assigns a task to its owner or
+  mentions them, the owner gets a notification. Watcher and broadcast notifications caused
+  by the owner's own agent stay filtered out.
+- **`reorder_statuses` MCP tool.** It sets the board order of a list's statuses. Send
+  every status id of the list once, in the new order; a partial, repeated or out-of-date
+  list is refused and nothing changes. It needs Full Access on the project.
+- **`position` on `create_status` and `update_status`.** A 0-based place in the board
+  order. A value past the end puts the status last.
+
+### Changed
+- Removing a member also revokes the tokens of agents that act for them in that
+  workspace. Agent tokens can't create projects or read notifications.
+- A new status goes at the end of its type group by default: after the last Open status
+  for Open, after the last Active one for Active, and last for Closed. This applies on
+  the web and over MCP. It used to go to the very end of the list.
+- Changing a status's type moves it to the end of its new type group and updates its
+  dashboard category to match, unless you give a category yourself. Sending the type a
+  status already has changes nothing, so a custom category such as Review stays.
+- Reordering statuses on the web now checks the order against the list. If another tab
+  or person changed the statuses in the meantime, you get a "statuses changed in another
+  tab" message and the list refreshes, instead of a partial order being saved.
+- Archived lists and projects refuse status changes: creating, renaming, reordering and
+  deleting a status answer "List not found" or "Status not found". Creating a list in an
+  archived project answers "Project not found".
+
+### Upgrade notes
+- Migration `0044_agents_as_authors` adds two tables and five nullable columns. It runs
+  automatically on start and needs no manual step. Existing comments and activity stay
+  attributed to people.
+
 ## [0.9.0] - 2026-12-05
 
 ### Added

@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import {
+  agent,
   checklist,
   checklistItem,
   customFieldDefinition,
@@ -33,6 +34,7 @@ import {
   workspaceMember,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
+import { DELETED_AGENT_LABEL } from "@/lib/author";
 import { db } from "@/lib/db";
 import { isOptionalDay } from "@/lib/due-date";
 import {
@@ -43,20 +45,23 @@ import {
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
   canAccessSpace,
-  getAccessibleSpaceIds,
-  getSpacePermission,
   getWorkspaceMembership,
   hasPermissionLevel,
-  requireEditAccess,
-  requireViewAccess,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
+  actorAgentId,
   actorDisplayName,
   READ_ONLY_ERROR,
   withActorSource,
 } from "@/lib/services/actor";
+import {
+  actorAccessibleSpaceIds,
+  actorRequireEditAccess,
+  actorRequireViewAccess,
+  actorSpacePermission,
+} from "@/lib/services/actor-access";
 import {
   type CommentPageKey,
   type CommentWithReplies,
@@ -239,7 +244,7 @@ export async function listMyTasks(
 
   // Union of accessible space ids across those workspaces.
   const spaceIdLists = await Promise.all(
-    workspaces.map((w) => getAccessibleSpaceIds(actor.userId, w.workspaceId))
+    workspaces.map((w) => actorAccessibleSpaceIds(actor, w.workspaceId))
   );
   const accessibleSpaceIds = [...new Set(spaceIdLists.flat())];
   if (accessibleSpaceIds.length === 0) {
@@ -544,8 +549,8 @@ export async function searchTasks(
     return { error: "Workspace not found" };
   }
 
-  const accessibleSpaceIds = await getAccessibleSpaceIds(
-    actor.userId,
+  const accessibleSpaceIds = await actorAccessibleSpaceIds(
+    actor,
     opts.workspaceId
   );
   if (accessibleSpaceIds.length === 0) {
@@ -593,18 +598,14 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
   const { workspaceId, spaceId } = ctx;
 
   // No access looks the same as a missing task, so ids can't be probed.
-  const permErr = await requireViewAccess(actor.userId, workspaceId, spaceId);
+  const permErr = await actorRequireViewAccess(actor, workspaceId, spaceId);
   if (permErr) {
     return { error: "Task not found" };
   }
 
   // Whether the viewer can edit (add/remove dependencies). View-only users see
   // dependencies but no add/remove controls; the server still enforces this.
-  const permission = await getSpacePermission(
-    actor.userId,
-    workspaceId,
-    spaceId
-  );
+  const permission = await actorSpacePermission(actor, workspaceId, spaceId);
   const canEdit = permission !== null && hasPermissionLevel(permission, "edit");
 
   const [t] = await db
@@ -795,6 +796,45 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
       : Promise.resolve(null),
   ]);
 
+  // The agent that created the task, only when there is one, with the name of
+  // the person it acted for (the task's reporter). Both are left joins from the
+  // task row, so a deleted agent keeps its id and gets the "Deleted agent"
+  // label, and a deleted owner leaves the owner name null.
+  let reporterAgent: {
+    id: string;
+    name: string;
+    image: string | null;
+    ownerName: string | null;
+  } | null = null;
+  if (t.reporterAgentId) {
+    const [found] = await db
+      .select({
+        id: agent.id,
+        name: agent.name,
+        image: agent.image,
+        ownerName: user.name,
+      })
+      .from(task)
+      .leftJoin(agent, eq(agent.id, task.reporterAgentId))
+      .leftJoin(user, eq(user.id, task.reporterId))
+      .where(eq(task.id, t.id))
+      .limit(1);
+    reporterAgent =
+      found?.id && found.name
+        ? {
+            id: found.id,
+            name: found.name,
+            image: found.image,
+            ownerName: found.ownerName ?? null,
+          }
+        : {
+            id: t.reporterAgentId,
+            name: DELETED_AGENT_LABEL,
+            image: null,
+            ownerName: found?.ownerName ?? null,
+          };
+  }
+
   // Attach each subtask's assignees (one grouped query for all subtask ids) so
   // the subtask rows can show + edit assignees inline.
   const subtaskIds = subtasks.map((s) => s.id);
@@ -838,6 +878,7 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     snapshot,
     subtasks: subtasksWithAssignees,
     parentTask: parentTaskInfo,
+    reporterAgent,
     canEdit,
   };
 }
@@ -965,8 +1006,8 @@ export async function listTaskStatuses(
   if (!ctx) {
     return { error: "Task not found" };
   }
-  const permErr = await requireViewAccess(
-    actor.userId,
+  const permErr = await actorRequireViewAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId
   );
@@ -1025,7 +1066,7 @@ export async function setTaskStatus(
   const { workspaceId, spaceId } = ctx;
 
   // Changing a status is an edit: view-only members cannot do it.
-  const permErr = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const permErr = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (permErr) {
     return permErr;
   }
@@ -1107,6 +1148,7 @@ export async function setTaskStatus(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: watcherIds,
         triggerType:
           newStatus.type === "CLOSED"
@@ -1188,11 +1230,7 @@ export async function assignTask(
   const { workspaceId, spaceId } = ctx;
   const targetUserId = opts.userId ?? actor.userId;
 
-  const permission = await getSpacePermission(
-    actor.userId,
-    workspaceId,
-    spaceId
-  );
+  const permission = await actorSpacePermission(actor, workspaceId, spaceId);
   if (permission === null || !hasPermissionLevel(permission, "edit")) {
     return { error: "Forbidden" };
   }
@@ -1226,6 +1264,7 @@ export async function assignTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: [targetUserId],
         triggerType: "task_unassigned",
         entityType: "TASK",
@@ -1255,11 +1294,13 @@ export async function assignTask(
       .values({ taskId, userId: targetUserId })
       .onConflictDoNothing();
 
-    // Notify the assignee (skip if assigning to yourself)
-    if (targetUserId !== actor.userId) {
+    // Notify the assignee (skip if a person assigns themselves; an agent that
+    // assigns its owner is addressing them, so the owner is told).
+    if (targetUserId !== actor.userId || actorAgentId(actor)) {
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: [targetUserId],
         triggerType: "task_assigned",
         entityType: "TASK",
@@ -1517,7 +1558,7 @@ export async function createTask(
     return { error: "Workspace not found" };
   }
 
-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }
@@ -1622,6 +1663,7 @@ export async function createTask(
       dueDateStart: data.dueDateStart ?? null,
       dueDateEnd: data.dueDateEnd ?? null,
       reporterId: actor.userId,
+      reporterAgentId: actorAgentId(actor),
       orderIndex: taskSeq * 1000,
     });
     // Auto-watch: creator + assignees
@@ -1659,12 +1701,16 @@ export async function createTask(
 
   const actorName = actorDisplayName(actor);
 
-  // Notify assignees (skip the creator assigning themselves).
-  const notifyIds = assigneeIds.filter((id) => id !== actor.userId);
+  // Notify assignees (skip the creator assigning themselves; an agent's owner
+  // is not "themselves", so the owner is told when their agent assigns them).
+  const notifyIds = assigneeIds.filter(
+    (id) => id !== actor.userId || actorAgentId(actor)
+  );
   if (notifyIds.length > 0) {
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: notifyIds,
       triggerType: "task_assigned",
       entityType: "TASK",
@@ -1686,6 +1732,7 @@ export async function createTask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: createdRecipients,
       triggerType: "task_created",
       entityType: "TASK",
@@ -1701,6 +1748,7 @@ export async function createTask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: descMentions,
       triggerType: "mention_description",
       entityType: "TASK",
@@ -1789,7 +1837,7 @@ export async function createSubtask(
     return { error: "Parent task not found" };
   }
 
-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }
@@ -1845,6 +1893,7 @@ export async function createSubtask(
         : { dueDateStart: data.dueDateStart }),
       ...(data.dueDateEnd === undefined ? {} : { dueDateEnd: data.dueDateEnd }),
       reporterId: actor.userId,
+      reporterAgentId: actorAgentId(actor),
       parentTaskId,
       orderIndex: taskSeq * 1000,
     });
@@ -1873,11 +1922,14 @@ export async function createSubtask(
   );
 
   const actorName = actorDisplayName(actor);
-  const notifyIds = assigneeIds.filter((id) => id !== actor.userId);
+  const notifyIds = assigneeIds.filter(
+    (id) => id !== actor.userId || actorAgentId(actor)
+  );
   if (notifyIds.length > 0) {
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: notifyIds,
       triggerType: "task_assigned",
       entityType: "TASK",
@@ -1891,6 +1943,7 @@ export async function createSubtask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: descMentions,
       triggerType: "mention_description",
       entityType: "TASK",
@@ -1940,7 +1993,7 @@ export async function updateTask(
   }
   const { workspaceId, spaceId, listId } = ctx;
 
-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
+  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
   if (err) {
     return err;
   }
@@ -2096,6 +2149,7 @@ export async function updateTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: dueDateWatcherIds,
         triggerType: "task_due_date_changed",
         entityType: "TASK",
@@ -2113,6 +2167,7 @@ export async function updateTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds,
         triggerType: "task_priority_changed",
         entityType: "TASK",
@@ -2133,6 +2188,7 @@ export async function updateTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: addedMentions,
         triggerType: "mention_description",
         entityType: "TASK",
@@ -2178,8 +2234,8 @@ export async function getTaskCard(
   if (!ctx) {
     return { error: "Task not found" };
   }
-  const permErr = await requireViewAccess(
-    actor.userId,
+  const permErr = await actorRequireViewAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId
   );

@@ -72,6 +72,10 @@ function AvatarImage({
     } else {
       setStatus("loading")
     }
+    // When the image goes away (src changes or it unmounts, e.g. the avatar was
+    // removed), drop back to "idle" so AvatarFallback shows the initials again
+    // instead of staying hidden behind a "loaded" status nobody owns.
+    return () => setStatus("idle")
   }, [src, setStatus])
 
   if (!src || status === "error") return null

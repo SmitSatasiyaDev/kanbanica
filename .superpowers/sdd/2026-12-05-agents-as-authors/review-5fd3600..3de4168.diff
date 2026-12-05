@@ -1,0 +1,309 @@
+# Review package: 5fd3600..3de4168
+
+## Commits
+3de4168 fix(agents): hide lists in ungranted projects from create_task
+
+## Files changed
+ lib/services/list-services.test.ts      | 54 +++++++++++++++++++++++++++++++++
+ lib/services/project-service.ts         |  9 +++++-
+ lib/services/task-service-write.test.ts | 33 +++++++++++++++++++-
+ 3 files changed, 94 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/lib/services/list-services.test.ts b/lib/services/list-services.test.ts
+index 824de09..33b314c 100644
+--- a/lib/services/list-services.test.ts
++++ b/lib/services/list-services.test.ts
+@@ -95,20 +95,30 @@ const actor = (over: Partial<Actor> = {}): Actor => ({
+   userId: "u1",
+   name: "Dana",
+   email: "dana@x.io",
+   source: "mcp",
+   tokenId: "tok",
+   scope: "write",
+   workspaceId: null,
+   ...over,
+ });
+ const readActor = () => actor({ scope: "read" });
++const agentWith = (grants: Record<string, "view" | "edit" | "full_access">) =>
++  actor({
++    agent: {
++      id: "ag-1",
++      name: "Bot",
++      image: null,
++      workspaceId: "ws-1",
++      grants,
++    },
++  });
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.wheres.length = 0;
+   h.orderBys.length = 0;
+   h.limits.length = 0;
+   h.updateSets.length = 0;
+   h.updateWheres.length = 0;
+   h.updateRows = [];
+@@ -202,20 +212,29 @@ describe("listProjects", () => {
+   it("caps the limit at 200 and rejects a bad cursor", async () => {
+     queueMemberships();
+     h.selectQueue.push([]);
+     await listProjects(actor(), { limit: 9999 });
+     expect(h.limits).toEqual([201]);
+     expect(await listProjects(actor(), { cursor: "nope!" })).toEqual({
+       error: "Invalid cursor",
+     });
+   });
+ 
++  it("an agent only sees the owner's projects it is granted", async () => {
++    queueMemberships();
++    h.selectQueue.push([]);
++    await listProjects(agentWith({ "sp-2": "view" }), {});
++    const params = render(h.wheres[1]).params;
++    expect(params).toContain("sp-2");
++    expect(params).not.toContain("sp-1");
++  });
++
+   it("a guest on the web keeps their guest workspace", async () => {
+     queueMemberships();
+     h.selectQueue.push([]);
+     await listProjects(actor({ source: "web" }), {});
+     expect(render(h.wheres[1]).params).toContain("sp-9");
+   });
+ });
+ 
+ describe("listLists", () => {
+   const project = { id: "sp-1", workspaceId: "ws-1", isArchived: false };
+@@ -231,20 +250,30 @@ describe("listLists", () => {
+   it("hides a project in a guest workspace over MCP", async () => {
+     h.selectQueue.push([
+       { id: "sp-9", workspaceId: "ws-2", isArchived: false },
+     ]);
+     queueMemberships();
+     expect(await listLists(actor(), { projectId: "sp-9" })).toEqual({
+       error: "Project not found",
+     });
+   });
+ 
++  it("hides a project the owner can see but the agent holds no grant on", async () => {
++    h.selectQueue.push([project]);
++    queueMemberships();
++    expect(
++      await listLists(agentWith({ "sp-2": "full_access" }), {
++        projectId: "sp-1",
++      })
++    ).toEqual({ error: "Project not found" });
++  });
++
+   it("pages by order index and id, archived lists only on request", async () => {
+     h.selectQueue.push([project]);
+     queueMemberships();
+     h.selectQueue.push([
+       {
+         id: "l1",
+         name: "A",
+         projectId: "sp-1",
+         orderIndex: 1,
+         isArchived: false,
+@@ -291,20 +320,35 @@ describe("getListLocation", () => {
+ 
+     h.selectQueue.push([
+       { listId: "l9", spaceId: "sp-9", workspaceId: "ws-2" },
+     ]);
+     queueMemberships();
+     expect(await getListLocation(actor(), "l9")).toBeNull();
+ 
+     h.selectQueue.push([]);
+     expect(await getListLocation(actor(), "none")).toBeNull();
+   });
++
++  it("an agent gets null for a list in a project it holds no grant on", async () => {
++    const row = { listId: "l1", spaceId: "sp-1", workspaceId: "ws-1" };
++    h.selectQueue.push([row]);
++    queueMemberships();
++    expect(
++      await getListLocation(agentWith({ "sp-2": "full_access" }), "l1")
++    ).toBeNull();
++
++    h.selectQueue.push([row]);
++    queueMemberships();
++    expect(await getListLocation(agentWith({ "sp-1": "edit" }), "l1")).toEqual(
++      row
++    );
++  });
+ });
+ 
+ describe("listMembers", () => {
+   it("needs a non-guest workspace inside the token restriction", async () => {
+     queueMemberships();
+     expect(await listMembers(actor(), { workspaceId: "ws-2" })).toEqual({
+       error: "Workspace not found",
+     });
+     h.selectQueue.length = 0;
+     queueMemberships();
+@@ -359,20 +403,30 @@ describe("getCurrentSprint", () => {
+   };
+ 
+   it("hides a project the actor cannot see", async () => {
+     h.selectQueue.push([{ ...project, id: "sp-x" }]);
+     queueMemberships();
+     expect(await getCurrentSprint(actor(), { projectId: "sp-x" })).toEqual({
+       error: "Project not found",
+     });
+   });
+ 
++  it("hides a project the owner can see but the agent holds no grant on", async () => {
++    h.selectQueue.push([project]);
++    queueMemberships();
++    expect(
++      await getCurrentSprint(agentWith({ "sp-2": "view" }), {
++        projectId: "sp-1",
++      })
++    ).toEqual({ error: "Project not found" });
++  });
++
+   it("without an active sprint returns the next planned one", async () => {
+     h.selectQueue.push([project]);
+     queueMemberships();
+     h.selectQueue.push([], [{ ...sprintRow, status: "PLANNED" }]);
+     const res = await getCurrentSprint(actor(), { projectId: "sp-1" });
+     expect(res).toMatchObject({
+       ok: true,
+       sprint: null,
+       upcoming: { id: "spr1", status: "PLANNED" },
+       tasks: { items: [], nextCursor: null },
+diff --git a/lib/services/project-service.ts b/lib/services/project-service.ts
+index 2620583..ca4737b 100644
+--- a/lib/services/project-service.ts
++++ b/lib/services/project-service.ts
+@@ -15,21 +15,24 @@ import {
+   space,
+   sprint,
+   task,
+   taskAssignee,
+   taskSprint,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import type { Actor } from "@/lib/services/actor";
+-import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
++import {
++  actorAccessibleSpaceIds,
++  agentMaySee,
++} from "@/lib/services/actor-access";
+ import {
+   encodeCursor,
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+ } from "@/lib/services/cursor";
+ import { allowedWorkspaces } from "@/lib/services/task-context";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ export type ProjectServiceError = { error: string };
+@@ -88,20 +91,24 @@ export async function getListLocation(
+     .from(list)
+     .innerJoin(space, eq(list.spaceId, space.id))
+     .where(eq(list.id, listId))
+     .limit(1);
+   if (!found) {
+     return null;
+   }
+   if ((await allowedWorkspaces(actor, found.workspaceId)).length === 0) {
+     return null;
+   }
++  // A list in a project the agent holds no grant on looks like a missing list.
++  if (!agentMaySee(actor, found.spaceId)) {
++    return null;
++  }
+   return found;
+ }
+ 
+ // ─── listProjects ─────────────────────────────────────────────────────────────
+ 
+ export type ProjectItem = {
+   id: string;
+   name: string;
+   workspaceId: string;
+   isPrivate: boolean;
+diff --git a/lib/services/task-service-write.test.ts b/lib/services/task-service-write.test.ts
+index 1e8eb9a..1a06a35 100644
+--- a/lib/services/task-service-write.test.ts
++++ b/lib/services/task-service-write.test.ts
+@@ -110,21 +110,21 @@ vi.mock("@/lib/db", () => ({
+     update: vi.fn(() => writeChain([])),
+     delete: vi.fn(() => {
+       const chain = writeChain(h.deletes);
+       return chain;
+     }),
+     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
+   },
+ }));
+ 
+ import { db } from "@/lib/db";
+-import { hasPermissionLevel } from "@/lib/permissions";
++import { getAccessibleSpaceIds, hasPermissionLevel } from "@/lib/permissions";
+ import { encodeCursor } from "@/lib/services/cursor";
+ import {
+   createSubtask,
+   createTask,
+   listDescriptionAttachments,
+   listMyTasks,
+   resolveProjectUsers,
+   resolveTaskMentionTargets,
+   searchTasks,
+   setTaskStatus,
+@@ -659,20 +659,51 @@ describe("agent access cap", () => {
+       "s2",
+       {
+         sameListOnly: true,
+       }
+     );
+ 
+     // No status row is queued, so it stops at the status lookup.
+     expect(res).toEqual({ error: "Status not found" });
+     expect(h.requireEditAccess).toHaveBeenCalledWith("u1", "ws-1", "sp-1");
+   });
++
++  // The owner can see sp-1 and sp-2; the agent is granted only sp-2.
++  it("searchTasks only searches the owner's projects that the agent is granted", async () => {
++    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1", "sp-2"]);
++    h.selectQueue.push([]);
++
++    await searchTasks(agentActor({ "sp-2": "view" }), {
++      workspaceId: "ws-1",
++      query: "hello",
++    });
++
++    const params = render(h.wheres[0]).params;
++    expect(params).toContain("sp-2");
++    expect(params).not.toContain("sp-1");
++  });
++
++  it("listMyTasks only lists tasks from the owner's projects that the agent is granted", async () => {
++    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1", "sp-2"]);
++    h.selectQueue.push(
++      [{ workspaceId: "ws-1", role: "MEMBER" }],
++      [{ taskId: "t1" }],
++      [],
++      []
++    );
++
++    await listMyTasks(agentActor({ "sp-2": "view" }), {});
++
++    const params = render(h.wheres[2]).params;
++    expect(params).toContain("sp-2");
++    expect(params).not.toContain("sp-1");
++  });
+ });
+ 
+ describe("mention and attachment lookups", () => {
+   it("only active members who can see the project are returned", async () => {
+     // Three ids asked for; the database knows two active members.
+     h.selectQueue.push([
+       { userId: "u2", name: "Eli", email: "e@x.io" },
+       { userId: "u5", name: "Outsider", email: "o@x.io" },
+     ]);
+     h.canSee = new Set(["u2"]);

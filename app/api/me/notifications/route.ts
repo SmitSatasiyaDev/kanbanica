@@ -12,8 +12,9 @@ import {
 } from "drizzle-orm";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { notification, user, workspace } from "@/db/schema";
+import { agent, notification, user, workspace } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { authorTypeOf, normalizeAgentFields } from "@/lib/author";
 import { db } from "@/lib/db";
 import {
   EVENT_TRIGGERS,
@@ -85,14 +86,15 @@ export async function GET(req: NextRequest) {
     scopeConditions.push(lt(notification.createdAt, new Date(before)));
   }
 
-  // Free-text search across the message, actor name and workspace name (the
-  // task title is already embedded in the notification title).
+  // Free-text search across the message, actor name, agent name and workspace
+  // name (the task title is already embedded in the notification title).
   if (search) {
     const like = `%${search}%`;
     const matches = or(
       ilike(notification.title, like),
       ilike(notification.body, like),
       ilike(user.name, like),
+      ilike(agent.name, like),
       ilike(workspace.name, like)
     );
     if (matches) {
@@ -131,28 +133,35 @@ export async function GET(req: NextRequest) {
           createdAt: notification.createdAt,
           actorName: user.name,
           actorImage: user.image,
+          actorAgentId: notification.actorAgentId,
+          actorAgentName: agent.name,
+          actorAgentImage: agent.image,
           workspaceName: workspace.name,
           workspaceIcon: workspace.logoEmoji,
         })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
+        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...conditions))
         .orderBy(desc(notification.createdAt))
         .limit(NOTIFICATIONS_PAGE_SIZE)
         .offset((page - 1) * NOTIFICATIONS_PAGE_SIZE),
       // Unread count for the ACTIVE filter scope — the same joins as the list
-      // query, since the free-text search reaches into `user` / `workspace`.
+      // query, since the free-text search reaches into `user` / `agent` /
+      // `workspace`.
       db
         .select({ count: count() })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
+        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...scopeConditions, eq(notification.isRead, false))),
       db
         .select({ count: count() })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
+        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...conditions)),
     ]);
@@ -160,5 +169,27 @@ export async function GET(req: NextRequest) {
   const unreadCount = unreadCountResult[0]?.count ?? 0;
   const totalCount = totalCountResult[0]?.count ?? 0;
 
-  return NextResponse.json({ notifications, unreadCount, totalCount, page });
+  // actorId / actorName stay the owner's; the agent fields say which agent
+  // acted for them. A deleted agent reads "Deleted agent".
+  const items = notifications.map((n) => {
+    const a = normalizeAgentFields({
+      agentId: n.actorAgentId,
+      agentName: n.actorAgentName,
+      agentImage: n.actorAgentImage,
+    });
+    return {
+      ...n,
+      actorType: authorTypeOf(a.agentId),
+      actorAgentId: a.agentId,
+      actorAgentName: a.agentName,
+      actorAgentImage: a.agentImage,
+    };
+  });
+
+  return NextResponse.json({
+    notifications: items,
+    unreadCount,
+    totalCount,
+    page,
+  });
 }

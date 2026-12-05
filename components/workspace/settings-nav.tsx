@@ -6,16 +6,25 @@ import { cn } from "@/lib/utils";
 
 interface SettingsNavProps {
   isOwner: boolean;
+  /** Agents are managed over MCP, so the item only shows while MCP is on. */
+  showAgents: boolean;
   workspaceId: string;
 }
 
-export function SettingsNav({ workspaceId, isOwner }: SettingsNavProps) {
+export function SettingsNav({
+  workspaceId,
+  isOwner,
+  showAgents,
+}: SettingsNavProps) {
   const pathname = usePathname();
 
   const items = [
     { label: "General", href: `/${workspaceId}/settings/general` },
     { label: "Members", href: `/${workspaceId}/settings/members` },
     { label: "Limits", href: `/${workspaceId}/settings/limits` },
+    ...(showAgents
+      ? [{ label: "Agents", href: `/${workspaceId}/settings/agents` }]
+      : []),
     ...(isOwner
       ? [{ label: "Security", href: `/${workspaceId}/settings/security` }]
       : []),

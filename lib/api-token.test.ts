@@ -1,20 +1,27 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { selectMock, insertMock, updateMock, valuesMock, setMock } = vi.hoisted(
-  () => ({
+const { selectMock, insertMock, updateMock, valuesMock, setMock, isNullMock } =
+  vi.hoisted(() => ({
     selectMock: vi.fn(),
     insertMock: vi.fn(),
     updateMock: vi.fn(),
     valuesMock: vi.fn(),
     setMock: vi.fn(),
-  })
-);
+    isNullMock: vi.fn(),
+  }));
 
 vi.mock("@/lib/db", () => ({
   db: { select: selectMock, insert: insertMock, update: updateMock },
 }));
+// Record the conditions the lib builds; the real builders still run.
+vi.mock("drizzle-orm", async (orig) => {
+  const actual = await orig<typeof import("drizzle-orm")>();
+  isNullMock.mockImplementation(actual.isNull);
+  return { ...actual, isNull: isNullMock };
+});
 
+import { apiToken } from "@/db/schema";
 import {
   ApiTokenError,
   createApiToken,
@@ -278,6 +285,149 @@ describe("resolveApiToken", () => {
       await new Promise((r) => setTimeout(r, 0));
       errorSpy.mockRestore();
     });
+  });
+});
+
+describe("resolveApiToken for agent tokens", () => {
+  // The token row is owned by the agent's owner; the agent columns come from
+  // the left join on `agent`.
+  function agentRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "t1",
+      userId: "owner1",
+      scope: "write",
+      workspaceId: "ws-1",
+      lastUsedAt: new Date(),
+      expiresAt: null,
+      revokedAt: null,
+      name: "Ann",
+      email: "ann@example.com",
+      banned: false,
+      banExpires: null,
+      agentId: "ag1",
+      agentName: "Release Bot",
+      agentImage: null,
+      agentWorkspaceId: "ws-1",
+      agentScope: "write",
+      ...overrides,
+    };
+  }
+
+  it("resolves an agent token to an Actor carrying the agent and its grants", async () => {
+    queueSelects([agentRow()], [{ spaceId: "s1", level: "edit" }]);
+    expect(await resolveApiToken("kbn_agent")).toEqual({
+      userId: "owner1",
+      name: "Ann",
+      email: "ann@example.com",
+      source: "mcp",
+      tokenId: "t1",
+      scope: "write",
+      workspaceId: "ws-1",
+      agent: {
+        id: "ag1",
+        name: "Release Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { s1: "edit" },
+      },
+    });
+  });
+
+  it("reads the agent scope live", async () => {
+    queueSelects([agentRow({ scope: "write", agentScope: "read" })], []);
+    const actor = await resolveApiToken("kbn_agent");
+    expect(actor?.scope).toBe("read");
+  });
+
+  it("pins an agent actor to the agent's workspace", async () => {
+    queueSelects(
+      [agentRow({ workspaceId: "ws-stale", agentWorkspaceId: "ws-1" })],
+      []
+    );
+    const actor = await resolveApiToken("kbn_agent");
+    expect(actor?.workspaceId).toBe("ws-1");
+    expect(actor?.agent?.workspaceId).toBe("ws-1");
+  });
+
+  it("gives an agent with no grants an empty grant map", async () => {
+    queueSelects([agentRow()], []);
+    expect((await resolveApiToken("kbn_agent"))?.agent?.grants).toEqual({});
+  });
+
+  it("rejects an agent token whose agent row is gone", async () => {
+    queueSelects([agentRow({ agentName: null, agentScope: null })]);
+    expect(await resolveApiToken("kbn_agent")).toBeNull();
+    // No grant lookup and no last_used_at write for a rejected token.
+    expect(selectMock).toHaveBeenCalledTimes(1);
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an agent token whose owner is banned", async () => {
+    queueSelects([agentRow({ banned: true, banExpires: null })]);
+    expect(await resolveApiToken("kbn_agent")).toBeNull();
+    expect(selectMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a revoked or expired agent token", async () => {
+    queueSelects([agentRow({ revokedAt: new Date() })]);
+    expect(await resolveApiToken("kbn_agent")).toBeNull();
+    queueSelects([agentRow({ expiresAt: new Date(Date.now() - 1000) })]);
+    expect(await resolveApiToken("kbn_agent")).toBeNull();
+  });
+
+  it("personal tokens make no grant query", async () => {
+    queueSelects([
+      {
+        id: "t1",
+        userId: "u1",
+        scope: "write",
+        workspaceId: null,
+        lastUsedAt: new Date(),
+        expiresAt: null,
+        revokedAt: null,
+        name: "Ann",
+        email: "ann@example.com",
+        banned: false,
+        banExpires: null,
+        agentId: null,
+        agentName: null,
+        agentImage: null,
+        agentWorkspaceId: null,
+        agentScope: null,
+      },
+    ]);
+    const actor = await resolveApiToken("kbn_personal");
+    expect(selectMock).toHaveBeenCalledTimes(1);
+    expect(actor).not.toHaveProperty("agent");
+  });
+});
+
+describe("personal token functions exclude agent tokens", () => {
+  const filteredOnAgentId = () =>
+    isNullMock.mock.calls.some((c: unknown[]) => c[0] === apiToken.agentId);
+
+  it("createApiToken does not count agent tokens toward the cap", async () => {
+    queueSelects([{ id: "w1", name: "Acme" }], [{ n: 0 }]);
+    await createApiToken({
+      userId: "u1",
+      name: "Laptop",
+      scope: "write",
+      workspaceId: null,
+      expiresInDays: 30,
+    });
+    expect(filteredOnAgentId()).toBe(true);
+  });
+
+  it("listApiTokens does not list agent tokens", async () => {
+    queueSelects([]);
+    await listApiTokens("u1");
+    expect(filteredOnAgentId()).toBe(true);
+  });
+
+  it("revokeApiToken cannot revoke an agent token", async () => {
+    queueSelects([]);
+    expect(await revokeApiToken("u1", "t1")).toBe(false);
+    expect(filteredOnAgentId()).toBe(true);
   });
 });
 

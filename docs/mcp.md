@@ -70,6 +70,7 @@ Migration: one additive `CREATE TABLE` (`pnpm db:generate`) plus a sibling `db/m
   - `user.banned` is true **and** `user.banExpires` is null or in the future.
 - The ban is read live on every call because Orbit's `toggleUserBanAction` (`app/actions/orbit-users.ts:51`) sets `banned` but does not delete sessions.
 - Max 20 active tokens per user.
+- Agent tokens (`api_token.agent_id`) are managed in Workspace Settings → Agents, never on this page; see `docs/agents.md`. They don't count toward the 20-token cap.
 - **Guests get no token access.** "Guest" is a role per workspace, not a user type: one person can be GUEST in workspace A and MEMBER in B. So the rule is per workspace, checked live on every call: a token **never** reaches a workspace where its owner's role is `GUEST`.
   - `list_workspaces` leaves those workspaces out, and `resolveTaskContext` returns `null` for their tasks ("Task not found").
   - If a member is changed to guest, token access to that workspace stops at once. If a guest is promoted, it starts.
@@ -89,6 +90,7 @@ type Actor = {
   tokenId?: string;
   scope: "read" | "write";      // web actors are always "write"
   workspaceId: string | null;   // token restriction; null for web
+  agent?: ActorAgent;           // agent tokens only; see section 13
 };
 ```
 
@@ -237,7 +239,7 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
 | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
 
-Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total).
+Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27.
 
 Notes:
 
@@ -531,15 +533,16 @@ Timestamps travel as the database's own text (`created_at::text`) and are cast b
 
 ## 12. Phase 6: projects, lists and statuses (decided 2026-12-05)
 
-Six tools. The logic lives in `lib/services/project-create-service.ts` (`createProject`, `createList`) and `lib/services/status-service.ts` (`listStatuses`, `createStatus`, `updateStatus`, `deleteStatus`), the same code the web actions call, so the permission levels and safeguards are identical for the web and MCP.
+Seven tools (`reorder_statuses` was added in 0.10.0). The logic lives in `lib/services/project-create-service.ts` (`createProject`, `createList`) and `lib/services/status-service.ts` (`listStatuses`, `createStatus`, `updateStatus`, `reorderStatuses`, `deleteStatus`), the same code the web actions call, so the permission levels and safeguards are identical for the web and MCP.
 
 | Tool | Input | Returns | Needs |
 |------|-------|---------|-------|
 | `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory }]`, board order | read · view |
 | `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false), `copyStatusesFrom?` (a `projectId` in the same workspace) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
 | `create_list` | `projectId`, `name` (1-100) | `{ id, name, projectId, statuses: [{ id, name, type }], url }` | write · **full access** |
-| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?` | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
-| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory` | same shape as `create_status` | write · **full access** |
+| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?`, `position?` (integer from 0) | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
+| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory`, `position` | same shape as `create_status` | write · **full access** |
+| `reorder_statuses` | `listId`, `statusIds` (1-200 ids) | `[{ id, name, type, color, dashboardCategory }]` in the new board order | write (not create) · idempotent · **full access** |
 | `delete_status` | `statusId` | `{ deleted: true, id, listId }` | write · **full access** |
 
 `url` for a project or list is `${env.APP_URL}/${workspaceId}/${projectId}/list/${listId}`.
@@ -550,6 +553,21 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 
 **Defaults.** `create_status` without `dashboardCategory` uses the default for its type: `OPEN` gives `OPEN`, `ACTIVE` gives `WORKING`, `CLOSED` gives `COMPLETED`. This is done in the tool only; the service default stays `OPEN` for web parity.
 
+**Board order.** Board order is `orderIndex`, then id. By convention it is the OPEN statuses, then the ACTIVE ones, then the CLOSED ones, and the indexes are 1000, 2000, and so on.
+
+- **Where a new status lands.** Without `position`, `createStatus` puts a new OPEN status right after the last OPEN one, a new ACTIVE status right after the last ACTIVE one (after the last OPEN one when the list has no ACTIVE status, and first when it has no OPEN either), and a new CLOSED status at the end. The list is renumbered 1000, 2000, ... in the same transaction, under the list lock. An OPEN status in a list with no OPEN status goes first.
+- **Type change.** `updateStatus` with a changed `type` and no `position` moves the status to the end of its new type group by the same rule. The same type, or no `type`, doesn't move it.
+- **`position`.** A 0-based index in board order on `create_status` and `update_status`. It overrides the type-group rule. A value past the end puts the status last. The service clamps a negative value to 0; the tools accept integers from 0.
+- **`reorder_statuses`.** `reorderStatuses(actor, { listId, statusIds })`: Full Access (message "You need Full Access to reorder statuses", mapped to "You need Full Access on this project to reorder statuses." for the tools), the list-row lock first, then `statusIds` must be exactly the list's current statuses, each once. A missing, extra, foreign or repeated id returns "The status ids must list every status of this list exactly once." and writes nothing. It renumbers 1000, 2000, ... (only rows whose index changes are written), calls `refreshWorkspace`, and returns the statuses in the new order. An archived list or a list in an archived project answers "List not found". The web action `reorderListStatuses` is a thin wrapper over it, so the web now refuses a stale or partial id list instead of writing a partial order.
+- **Other paths.** `create_project` with `copyStatusesFrom` keeps the source's board order exactly. `create_list` and `DEFAULT_STATUSES` are ordered OPEN, ACTIVE, CLOSED. `duplicateList` copies the source's status types and indexes as they are. The web "add status" action goes through `createStatus` and gets the same placement.
+
+**Service rules** (shared by the web action and the tools, in `lib/services/status-service.ts` and `project-create-service.ts`):
+
+- **Lock.** A status change takes the list row lock first, as `FOR NO KEY UPDATE`. That serializes parallel changes on one list but doesn't block the key-share lock that task and status inserts take for their foreign key. `createProject` locks the workspace row with `FOR UPDATE`, as the task and member limit gates do.
+- **Enum guard.** `createStatus` and `updateStatus` check `type` and `dashboardCategory` against the fixed enum values before the transaction. A bad value returns `INVALID_STATUS_VALUE_ERROR` ("The status type or dashboard category is not valid"), which is in the MCP `SAFE_ERRORS`.
+- **Type change.** `updateStatus` with a `type` that differs from the status's current type, and no `dashboardCategory`, sets the category the new type implies (`DASHBOARD_CATEGORY_BY_TYPE`: `OPEN`, `WORKING`, `COMPLETED`). The current type is the one read under the list lock. A named category wins. A patch without a `type`, or with the type the status already has, leaves the category alone, so a `REVIEW` status of type `ACTIVE` stays `REVIEW` when a client resends `ACTIVE`.
+- **Archived.** `createList` refuses an archived project with "Project not found". `createStatus` refuses an archived list, or a list in an archived project, with "List not found". `updateStatus` and `deleteStatus` refuse a status in either case with "Status not found". A permission failure is still reported first.
+
 **Permission levels.** Create project needs the workspace Owner or Admin role (`createSpace`). Create list needs Full Access on the project (`createList`). Create, update and delete status need Full Access on the status's project. Listing statuses needs View. MCP adds only the token rules: read-scope tokens are refused, a token restricted to another workspace never reaches the resource, and a token never reaches a workspace where its owner is a GUEST.
 
 **Delete safeguards** (shared by the web action and `delete_status`):
@@ -559,8 +577,25 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 - Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
 - The last `OPEN` status may be deleted, as on the web: `createTask` falls back to the list's first status.
 
-**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) as well as `mcp:write` (60 a minute). `update_status` and `delete_status` count against `mcp:write` only.
+**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) as well as `mcp:write` (60 a minute). `update_status`, `reorder_statuses` and `delete_status` count against `mcp:write` only.
 
 **Side effects.** No activity log entries and no notifications, like the web actions. Every mutation calls `refreshWorkspace`, so open browser tabs update live.
 
 **Not built:** `archive_status`. Statuses have no archive state, so there is no web action to mirror.
+
+---
+
+## 13. Agents (0.10.0)
+
+The product side of agents is in `docs/agents.md`. This section covers what the MCP server does with them.
+
+- **Token path.** `resolveApiToken` (`lib/api-token.ts`) left-joins `agent` for a token with `agent_id`. It returns `null` when the agent row is gone. It then reads the agent's grants from `agent_space_grant` in one query and returns an `Actor` with `userId` set to the owner and `agent: { id, name, image, workspaceId, grants }`. The scope and workspace come from the agent row on every request. A personal token makes no extra query and gets no `agent` key.
+- **Actor helpers.** `ActorAgent` and `actorAgentId`, `actorDisplayName` (`"<name> (agent)"`) and `withActorSource` live in `lib/services/actor.ts`. `withActorSource` adds `agentId` to activity meta for agent actors, and `writeActivityLog` moves it into `activity_log.agent_id`.
+- **Access wrappers.** Services check access through `lib/services/actor-access.ts` (`actorCanAccessSpace`, `actorCheckSpaceAccess`, `actorAccessibleSpaceIds` and the rest). Each wrapper calls the owner's `lib/permissions` function once and caps the answer by the agent's grant. A project without a grant is treated as missing, with no query. `resolveTaskContext` and `getListLocation` return `null` for such projects, so `create_task` on a list in one answers like a missing list. `getListLocation` now checks `actorCanAccessSpace` for every actor, so a list in a project the owner can't reach also answers "List not found". A Forbidden from `createTask` reaches the model as "You need Edit permission on this project to create tasks." `actorAccessibleSpaceIds` keeps only the owner's project ids that the agent holds a grant on. The project, list, sprint, search and my-tasks services use it.
+- **Refusals.** `create_project` returns `"Agents can't create projects."` (`AGENT_PROJECT_ERROR`, in `SAFE_ERRORS`), before any query. `list_notifications` and `mark_notifications_read` return `"Agents have no inbox."` (`AGENT_NO_INBOX_ERROR`), before the service call. The three refusals are set as `agentRefusal` on the tool definition in `lib/mcp/server.ts`. `define` returns them for an agent actor before `writeBlocked`, so a refused call consumes no `mcp:write` or `mcp:create` budget. The read-only check still comes first, and the service-level refusals remain.
+- **Notifications.** An agent's notification keeps the owner in `actor_id` and the agent in `actor_agent_id`. The owner is dropped from the recipients of the owner's own agent's actions, except for direct address: `createNotifications` keeps the owner as a recipient when `actorAgentId` is set and the trigger is `task_assigned`, `mention_comment` or `mention_description`. `assignTask`, `createTask` and `createSubtask` therefore no longer skip the owner when the actor is an agent. Watcher and broadcast triggers stay filtered.
+- **Read-only.** A read-scope agent is refused on every mutation, the same as a read-scope person. The check reads the agent's scope from its row.
+- **Defaults that name the owner.** `assign_task` without `userId` assigns the owner. `list_members` is not capped by grants and returns every active workspace member.
+- **Author output.** `get_task` marks each comment author as a person or an agent. An agent comment has `author: { type: "agent", id: <agentId>, name, onBehalfOf: { id: <ownerUserId>, name } }`. A person has `{ type: "human", id, name }`. A deleted agent's name is `"Deleted agent"`. Replies use the same shape.
+- **Log line.** Each call logs `[mcp] tool=<name> token=<tokenId|-> agent=<agentId|-> user=<ownerUserId> ms=<n> result=<ok|error>`.
+- **Rate limits.** An agent token has its own `mcp:token:<tokenId>` bucket and shares the owner's `mcp:user:<userId>`, `mcp:write:<userId>` and `mcp:create:<userId>` buckets.

@@ -1,0 +1,979 @@
+# Review package: 6d56ce0..810a5ae
+
+## Commits
+810a5ae feat(agents): agent fields in activity, overview and inbox payloads
+
+## Files changed
+ app/actions/list-duplicate-limit.test.ts   |  19 +++-
+ app/actions/list.ts                        |   1 +
+ app/actions/space-activity.ts              |  47 ++++++++--
+ app/actions/task-activity-agent.test.ts    | 114 +++++++++++++++++++++++
+ app/actions/task-limit-enforcement.test.ts |  21 +++++
+ app/actions/task.ts                        |  43 +++++++--
+ app/actions/workspace-overview.ts          |  38 ++++++--
+ app/api/me/notifications/route.test.ts     | 141 +++++++++++++++++++++++++++++
+ app/api/me/notifications/route.ts          |  31 ++++++-
+ 9 files changed, 427 insertions(+), 28 deletions(-)
+
+## Diff
+diff --git a/app/actions/list-duplicate-limit.test.ts b/app/actions/list-duplicate-limit.test.ts
+index 592bda7..d04fe8b 100644
+--- a/app/actions/list-duplicate-limit.test.ts
++++ b/app/actions/list-duplicate-limit.test.ts
+@@ -42,21 +42,21 @@ const tx = {
+ };
+ 
+ vi.mock("@/lib/db", () => ({
+   db: {
+     select: vi.fn(selectChain),
+     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
+   },
+ }));
+ 
+ import { duplicateList } from "@/app/actions/list";
+-import { listStatus } from "@/db/schema";
++import { listStatus, task } from "@/db/schema";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { authz, listRow } from "@/test/authz-mock";
+ 
+ // authorizeList reads the list's own location first.
+ const ownList = listRow({
+   workspaceId: "ws-1",
+   spaceId: "sp-1",
+   listId: "l1",
+ });
+ 
+@@ -68,20 +68,21 @@ const source = {
+   description: null,
+ };
+ const mkTask = (id: string, over: Record<string, unknown> = {}) => ({
+   id,
+   parentTaskId: null,
+   statusId: null,
+   title: id,
+   description: null,
+   priority: "NONE",
+   reporterId: "u1",
++  reporterAgentId: null,
+   dueDateStart: null,
+   dueDateEnd: null,
+   orderIndex: 1000,
+   isArchived: false,
+   archivedAt: null,
+   ...over,
+ });
+ 
+ // select order in duplicateList: list context, source, statuses, tasks,
+ // max(order index)
+@@ -226,19 +227,35 @@ describe("duplicateList — task limit", () => {
+       },
+       {
+         name: "Shipped",
+         type: "CLOSED",
+         dashboardCategory: "COMPLETED",
+         orderIndex: 3000,
+       },
+     ]);
+   });
+ 
++  it("duplicateList copies reporterAgentId", async () => {
++    seed([
++      mkTask("a", { reporterAgentId: "ag-1" }),
++      mkTask("b", { parentTaskId: "a", reporterAgentId: "ag-2" }),
++      mkTask("c"),
++    ]);
++
++    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
++
++    const taskInsert = h.inserts.find((i) => i.table === task);
++    const rows = taskInsert?.values as Record<string, unknown>[];
++    expect(
++      Object.fromEntries(rows.map((r) => [r.title, r.reporterAgentId]))
++    ).toEqual({ a: "ag-1", b: "ag-2", c: null });
++  });
++
+   it("a list from another workspace is rejected before any gate", async () => {
+     h.selectQueue.push([listRow()]);
+ 
+     expect(await duplicateList("ws-1", "sp-1", "l1")).toEqual({
+       error: "List not found",
+     });
+     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+   });
+ });
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index e7f17fa..9273d59 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -373,20 +373,21 @@ export async function duplicateList(
+         spaceId: ctx.spaceId,
+         listId: newListId,
+         parentTaskId: t.parentTaskId
+           ? (taskMap.get(t.parentTaskId) ?? null)
+           : null,
+         statusId: t.statusId ? (statusMap.get(t.statusId) ?? null) : null,
+         title: t.title,
+         description: opts.copyDescriptions ? t.description : null,
+         priority: opts.copyPriorities ? t.priority : ("NONE" as const),
+         reporterId: t.reporterId,
++        reporterAgentId: t.reporterAgentId,
+         dueDateStart: opts.copyDueDates ? t.dueDateStart : null,
+         dueDateEnd: opts.copyDueDates ? t.dueDateEnd : null,
+         orderIndex: t.orderIndex,
+         isArchived: opts.copyArchived ? t.isArchived : false,
+         archivedAt: opts.copyArchived ? t.archivedAt : null,
+       }))
+     );
+ 
+     if (opts.copyAssignees) {
+       const rows = await tx
+diff --git a/app/actions/space-activity.ts b/app/actions/space-activity.ts
+index 3ab7f3a..0685f82 100644
+--- a/app/actions/space-activity.ts
++++ b/app/actions/space-activity.ts
+@@ -6,33 +6,45 @@ import {
+   desc,
+   eq,
+   gte,
+   ilike,
+   inArray,
+   or,
+   type SQL,
+   sql,
+ } from "drizzle-orm";
+ import { headers } from "next/headers";
+-import { activityLog, list, listStatus, task, user } from "@/db/schema";
++import {
++  activityLog,
++  agent,
++  list,
++  listStatus,
++  task,
++  user,
++} from "@/db/schema";
+ import { auth } from "@/lib/auth";
++import { normalizeAgentFields } from "@/lib/author";
+ import type { DashboardCategory } from "@/lib/dashboard-category";
+ import { db } from "@/lib/db";
+ import { canAccessSpace } from "@/lib/permissions";
+ import {
+   categoryEventTypes,
+   DEFAULT_ACTIVITY_RANGE,
+   rangeDays,
+ } from "@/lib/space-activity-filters";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ export interface SpaceActivityEntry {
++  /** Set when an agent acted; the actor* user fields then hold its owner. */
++  actorAgentId: string | null;
++  actorAgentImage: string | null;
++  actorAgentName: string | null;
+   actorEmail: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   createdAt: Date;
+   eventType: string;
+   id: string;
+   listId: string;
+   listName: string;
+   meta: unknown;
+   taskId: string;
+@@ -122,20 +134,21 @@ export async function getSpaceActivity(
+ 
+   const search = query.search?.trim().slice(0, 200);
+   if (search) {
+     const pattern = `%${escapeLike(search)}%`;
+     const seqMatch = search.match(/^#?(\d{1,9})$/);
+     conditions.push(
+       or(
+         ilike(task.title, pattern),
+         ilike(user.name, pattern),
+         ilike(user.email, pattern),
++        ilike(agent.name, pattern),
+         ilike(list.name, pattern),
+         // Variable parts of the description (status names, assignee names,
+         // tags, file names, …) live in meta; the verb is the event type.
+         sql`${activityLog.meta}::text ILIKE ${pattern}`,
+         sql`replace(${activityLog.eventType}, '_', ' ') ILIKE ${pattern}`,
+         ...(seqMatch ? [eq(task.seqNumber, Number(seqMatch[1]))] : [])
+       ) as SQL
+     );
+   }
+ 
+@@ -155,25 +168,29 @@ export async function getSpaceActivity(
+       taskTitle: task.title,
+       taskSeq: task.seqNumber,
+       listId: list.id,
+       listName: list.name,
+       eventType: activityLog.eventType,
+       meta: activityLog.meta,
+       createdAt: activityLog.createdAt,
+       actorName: user.name,
+       actorEmail: user.email,
+       actorImage: user.image,
++      actorAgentId: activityLog.agentId,
++      actorAgentName: agent.name,
++      actorAgentImage: agent.image,
+     })
+     .from(activityLog)
+     .innerJoin(task, eq(activityLog.taskId, task.id))
+     .innerJoin(list, eq(task.listId, list.id))
+     .leftJoin(user, eq(activityLog.userId, user.id))
++    .leftJoin(agent, eq(activityLog.agentId, agent.id))
+     .where(and(...conditions))
+     .orderBy(desc(createdAtMs), desc(activityLog.id))
+     // One extra row tells us whether another page exists.
+     .limit(PAGE_SIZE + 1);
+ 
+   const hasMore = rows.length > PAGE_SIZE;
+   const page = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+ 
+   // Resolve the target status's category for this page's `status_changed`
+   // rows (same lookup as Workspace Overview's Recent Activity).
+@@ -191,29 +208,39 @@ export async function getSpaceActivity(
+           id: listStatus.id,
+           dashboardCategory: listStatus.dashboardCategory,
+         })
+         .from(listStatus)
+         .where(inArray(listStatus.id, toStatusIds))
+     : [];
+   const categoryById = new Map(
+     toStatusRows.map((s) => [s.id, s.dashboardCategory])
+   );
+ 
+-  const entries = page.map((r) => ({
+-    ...r,
+-    toDashboardCategory:
+-      r.eventType === "status_changed"
+-        ? (categoryById.get(
+-            (r.meta as Record<string, unknown> | null)?.to as string
+-          ) ?? null)
+-        : null,
+-  }));
++  const entries = page.map((r) => {
++    const a = normalizeAgentFields({
++      agentId: r.actorAgentId,
++      agentName: r.actorAgentName,
++      agentImage: r.actorAgentImage,
++    });
++    return {
++      ...r,
++      actorAgentId: a.agentId,
++      actorAgentName: a.agentName,
++      actorAgentImage: a.agentImage,
++      toDashboardCategory:
++        r.eventType === "status_changed"
++          ? (categoryById.get(
++              (r.meta as Record<string, unknown> | null)?.to as string
++            ) ?? null)
++          : null,
++    };
++  });
+ 
+   const last = entries.at(-1);
+   return {
+     entries,
+     nextCursor:
+       hasMore && last
+         ? { createdAt: new Date(last.createdAt).toISOString(), id: last.id }
+         : null,
+   };
+ }
+diff --git a/app/actions/task-activity-agent.test.ts b/app/actions/task-activity-agent.test.ts
+new file mode 100644
+index 0000000..92ac82d
+--- /dev/null
++++ b/app/actions/task-activity-agent.test.ts
+@@ -0,0 +1,114 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { authz, dbState, taskCtx } from "@/test/authz-mock";
++
++// getTaskActivity returns who acted: the owner's user fields plus the agent
++// that acted for them, if any. Agent author is derived from agent_id.
++
++const h = vi.hoisted(() => ({ getSession: vi.fn() }));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++vi.mock("@/lib/storage", () => ({
++  storage: { url: vi.fn(), delete: vi.fn() },
++}));
++vi.mock("@/lib/workspace-limits", () => ({ requireTaskCapacity: vi.fn() }));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/notifications/create-bulk-notifications", () => ({
++  createBulkNotifications: vi.fn(),
++}));
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++vi.mock("@/lib/services/task-context", async (importOriginal) =>
++  (await import("@/test/authz-mock")).taskContextMock(importOriginal)
++);
++
++import { getTaskActivity } from "@/app/actions/task";
++
++const baseRow = {
++  id: "a1",
++  eventType: "task_created",
++  meta: null,
++  createdAt: new Date("2026-01-01T00:00:00Z"),
++  userId: "owner-1",
++  name: "Olivia Owner",
++  email: "olivia@example.com",
++  image: null,
++  agentId: null,
++  agentName: null,
++  agentImage: null,
++};
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  h.getSession.mockReset().mockResolvedValue({ user: { id: "owner-1" } });
++  authz.memberships = { "ws-1": "OWNER" };
++  authz.spaces = { "sp-1": "ws-1" };
++  authz.resolveTaskContext.mockResolvedValue(
++    taskCtx({ workspaceId: "ws-1", spaceId: "sp-1", taskId: "t1" })
++  );
++});
++
++describe("getTaskActivity — agent authors", () => {
++  it("returns agent fields for agent rows", async () => {
++    dbState.selectQueue.push([
++      {
++        ...baseRow,
++        agentId: "ag-1",
++        agentName: "Triage bot",
++        agentImage: "avatars/agents/ag-1/x.webp",
++      },
++    ]);
++
++    const res = await getTaskActivity("ws-1", "sp-1", "t1");
++
++    expect(res).toMatchObject({
++      logs: [
++        {
++          id: "a1",
++          userId: "owner-1",
++          name: "Olivia Owner",
++          agentId: "ag-1",
++          agentName: "Triage bot",
++          agentImage: "avatars/agents/ag-1/x.webp",
++        },
++      ],
++    });
++  });
++
++  it("a deleted agent's row reads Deleted agent", async () => {
++    dbState.selectQueue.push([
++      { ...baseRow, agentId: "ag-gone", agentName: null, agentImage: null },
++    ]);
++
++    const res = await getTaskActivity("ws-1", "sp-1", "t1");
++
++    expect(res).toMatchObject({
++      logs: [
++        {
++          agentId: "ag-gone",
++          agentName: "Deleted agent",
++          agentImage: null,
++          // The owner stays the user of record; never shown as the author.
++          name: "Olivia Owner",
++        },
++      ],
++    });
++  });
++
++  it("human rows have null agent fields", async () => {
++    dbState.selectQueue.push([baseRow]);
++
++    const res = await getTaskActivity("ws-1", "sp-1", "t1");
++
++    expect(res).toMatchObject({
++      logs: [{ agentId: null, agentName: null, agentImage: null }],
++    });
++  });
++});
+diff --git a/app/actions/task-limit-enforcement.test.ts b/app/actions/task-limit-enforcement.test.ts
+index 5f09c57..9ce223a 100644
+--- a/app/actions/task-limit-enforcement.test.ts
++++ b/app/actions/task-limit-enforcement.test.ts
+@@ -208,11 +208,32 @@ describe("duplicateTask", () => {
+   it("uses the gate's seq block for the copies", async () => {
+     h.selectQueue.push([original], [sub], []);
+ 
+     const res = await duplicateTask("ws-1", "sp-1", "l1", "t1");
+ 
+     expect(res).toHaveProperty("taskId");
+     expect(h.requireTaskCapacity).toHaveBeenCalledWith(tx, "ws-1", 2);
+     const rows = h.txInsert.mock.calls[0][0] as { seqNumber: number }[];
+     expect(rows.map((r) => r.seqNumber)).toEqual([42, 43]);
+   });
++
++  it("subtasks keep reporterAgentId; the new parent gets none", async () => {
++    h.selectQueue.push(
++      [{ ...original, reporterAgentId: "ag-1" }],
++      [{ ...sub, reporterAgentId: "ag-2" }],
++      []
++    );
++
++    await duplicateTask("ws-1", "sp-1", "l1", "t1");
++
++    const rows = h.txInsert.mock.calls[0][0] as {
++      title: string;
++      reporterId: string;
++      reporterAgentId: string | null;
++    }[];
++    expect(
++      Object.fromEntries(rows.map((r) => [r.title, r.reporterAgentId]))
++    ).toEqual({ "Orig (Copy)": null, Sub: "ag-2" });
++    // The web user who duplicated is the new parent's reporter.
++    expect(rows.find((r) => r.title === "Orig (Copy)")?.reporterId).toBe("u1");
++  });
+ });
+diff --git a/app/actions/task.ts b/app/actions/task.ts
+index d237f6c..f91b8d9 100644
+--- a/app/actions/task.ts
++++ b/app/actions/task.ts
+@@ -7,37 +7,39 @@ import {
+   desc,
+   eq,
+   getTableColumns,
+   gt,
+   inArray,
+   isNull,
+ } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import {
+   activityLog,
++  agent,
+   checklist,
+   checklistItem,
+   list,
+   listStatus,
+   space,
+   sprint,
+   task,
+   taskAssignee,
+   taskDependency,
+   taskSprint,
+   taskTag,
+   taskWatcher,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { auth } from "@/lib/auth";
++import { DELETED_USER_LABEL, normalizeAgentFields } from "@/lib/author";
+ import { db } from "@/lib/db";
+ import {
+   type BulkNotifyTaskInfo,
+   createBulkNotifications,
+ } from "@/lib/notifications/create-bulk-notifications";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import {
+   checkSpaceAccess,
+   getSpacePermission,
+   getWorkspaceMembership,
+@@ -548,20 +550,23 @@ export async function duplicateTask(
+           seqNumber: seqBase + i + 1,
+           workspaceId,
+           spaceId: t.spaceId,
+           listId: targetListId,
+           parentTaskId: isParent ? null : newTaskId,
+           statusId: t.statusId,
+           title: isParent ? `${t.title} (Copy)` : t.title,
+           description: t.description,
+           priority: t.priority,
+           reporterId: isParent ? session.user.id : t.reporterId,
++          // The new parent was made by the web user; copied subtasks keep
++          // the agent that reported them.
++          reporterAgentId: isParent ? null : t.reporterAgentId,
+           dueDateStart: t.dueDateStart,
+           dueDateEnd: t.dueDateEnd,
+           orderIndex: isParent ? parentOrderIndex : t.orderIndex,
+         };
+       })
+     );
+ 
+     // Assignees
+     const assignees = await tx
+       .select()
+@@ -910,20 +915,39 @@ export async function moveTask(
+       muteCheckEntityIds: [taskId],
+     });
+   }
+ 
+   void refreshWorkspace(workspaceId, undefined, { taskId });
+   return { ok: true };
+ }
+ 
+ // ─── Get task activity ────────────────────────────────────────────────────────
+ 
++/**
++ * One activity row. `userId` / `name` are the user of record (the owner, for
++ * an agent's action); the agent fields say which agent acted for them. A
++ * deleted agent's name is "Deleted agent".
++ */
++export type TaskActivityEntry = {
++  agentId: string | null;
++  agentImage: string | null;
++  agentName: string | null;
++  createdAt: Date;
++  email: string | null;
++  eventType: string;
++  id: string;
++  image: string | null;
++  meta: unknown;
++  name: string;
++  userId: string;
++};
++
+ export async function getTaskActivity(
+   _workspaceId: string,
+   _spaceId: string,
+   taskId: string
+ ) {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+@@ -946,34 +970,41 @@ export async function getTaskActivity(
+   const logs = await db
+     .select({
+       id: activityLog.id,
+       eventType: activityLog.eventType,
+       meta: activityLog.meta,
+       createdAt: activityLog.createdAt,
+       userId: activityLog.userId,
+       name: user.name,
+       email: user.email,
+       image: user.image,
++      agentId: activityLog.agentId,
++      agentName: agent.name,
++      agentImage: agent.image,
+     })
+     .from(activityLog)
+     .leftJoin(user, eq(user.id, activityLog.userId))
++    .leftJoin(agent, eq(agent.id, activityLog.agentId))
+     .where(eq(activityLog.taskId, taskId))
+     .orderBy(desc(activityLog.createdAt))
+     .limit(50);
+ 
+   return {
+-    logs: logs.map((l) => ({
+-      ...l,
+-      name: l.name ?? "Deleted User",
+-      email: l.email ?? null,
+-      image: l.image ?? null,
+-    })),
++    logs: logs.map(
++      (l): TaskActivityEntry => ({
++        ...l,
++        name: l.name ?? DELETED_USER_LABEL,
++        email: l.email ?? null,
++        image: l.image ?? null,
++        ...normalizeAgentFields(l),
++      })
++    ),
+   };
+ }
+ 
+ // ─── Create subtask ──────────────────────────────────────────────────────────
+ 
+ export async function createSubtask(
+   workspaceId: string,
+   _spaceId: string,
+   parentTaskId: string,
+   title: string
+diff --git a/app/actions/workspace-overview.ts b/app/actions/workspace-overview.ts
+index 0c1372c..fbfb986 100644
+--- a/app/actions/workspace-overview.ts
++++ b/app/actions/workspace-overview.ts
+@@ -1,31 +1,33 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+ import { subDays } from "date-fns";
+ import { and, asc, desc, eq, gte, inArray, isNull, ne } from "drizzle-orm";
+ import { unstable_cache } from "next/cache";
+ import { headers } from "next/headers";
+ import {
+   activityLog,
++  agent,
+   list,
+   listStatus,
+   space,
+   sprint,
+   task,
+   taskAssignee,
+   taskSprint,
+   user,
+   workspaceMember,
+   workspaceOverviewSnapshot,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
++import { normalizeAgentFields } from "@/lib/author";
+ import type { DashboardCategory } from "@/lib/dashboard-category";
+ import { db } from "@/lib/db";
+ import { addDays, daysBetween, todayInTz } from "@/lib/due-date";
+ import { getAccessibleSpaceIds } from "@/lib/permissions";
+ import type { Priority } from "@/lib/priority-config";
+ import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { getUserTimezone } from "@/lib/user-timezone";
+ 
+ // Analytics-only classification, independent of `listStatus.type` (which
+@@ -101,20 +103,24 @@ export interface WorkspaceOverviewData {
+     spaceId: string;
+     spaceName: string;
+     eventType: string;
+     meta: unknown;
+     /** Only set for `status_changed` — the target status's analytics category, so the UI can show ✅ for a completion instead of the generic status-change icon. */
+     toDashboardCategory: DashboardCategory | null;
+     createdAt: Date;
+     actorName: string | null;
+     actorEmail: string | null;
+     actorImage: string | null;
++    /** Set when an agent acted; the actor* user fields then hold its owner. */
++    actorAgentId: string | null;
++    actorAgentName: string | null;
++    actorAgentImage: string | null;
+   }[];
+   statusBreakdown: { type: DashboardCategory; label: string; count: number }[];
+   summary: {
+     totalTasks: number;
+     completedTasks: number;
+     completedThisWeek: number;
+     inProgressTasks: number;
+     startedThisWeek: number;
+     overdueTasks: number;
+     /** overdueTasks minus yesterday's snapshot; null if no snapshot exists yet (e.g. first day). */
+@@ -685,26 +691,30 @@ async function buildWorkspaceOverview(
+       taskSeq: task.seqNumber,
+       taskTitle: task.title,
+       spaceId: space.id,
+       spaceName: space.name,
+       eventType: activityLog.eventType,
+       meta: activityLog.meta,
+       createdAt: activityLog.createdAt,
+       actorName: user.name,
+       actorEmail: user.email,
+       actorImage: user.image,
++      actorAgentId: activityLog.agentId,
++      actorAgentName: agent.name,
++      actorAgentImage: agent.image,
+     })
+     .from(activityLog)
+     .innerJoin(task, eq(activityLog.taskId, task.id))
+     .innerJoin(list, eq(task.listId, list.id))
+     .innerJoin(space, eq(list.spaceId, space.id))
+     .leftJoin(user, eq(activityLog.userId, user.id))
++    .leftJoin(agent, eq(activityLog.agentId, agent.id))
+     .where(
+       and(
+         inArray(space.id, accessibleSpaceIds),
+         eq(list.isArchived, false),
+         notDeleted(),
+         gte(activityLog.createdAt, subDays(new Date(), 30))
+       )
+     )
+     .orderBy(desc(activityLog.createdAt))
+     .limit(ACTIVITY_LIMIT);
+@@ -726,29 +736,39 @@ async function buildWorkspaceOverview(
+         .select({
+           id: listStatus.id,
+           dashboardCategory: listStatus.dashboardCategory,
+         })
+         .from(listStatus)
+         .where(inArray(listStatus.id, activityToStatusIds))
+     : [];
+   const activityToCategoryById = new Map(
+     activityToStatusRows.map((s) => [s.id, s.dashboardCategory])
+   );
+-  const recentActivity = activityRows.map((r) => ({
+-    ...r,
+-    toDashboardCategory:
+-      r.eventType === "status_changed"
+-        ? (activityToCategoryById.get(
+-            (r.meta as Record<string, unknown> | null)?.to as string
+-          ) ?? null)
+-        : null,
+-  }));
++  const recentActivity = activityRows.map((r) => {
++    const a = normalizeAgentFields({
++      agentId: r.actorAgentId,
++      agentName: r.actorAgentName,
++      agentImage: r.actorAgentImage,
++    });
++    return {
++      ...r,
++      actorAgentId: a.agentId,
++      actorAgentName: a.agentName,
++      actorAgentImage: a.agentImage,
++      toDashboardCategory:
++        r.eventType === "status_changed"
++          ? (activityToCategoryById.get(
++              (r.meta as Record<string, unknown> | null)?.to as string
++            ) ?? null)
++          : null,
++    };
++  });
+ 
+   const totalTasks = taskRows.length;
+ 
+   // ─── Overdue trend vs yesterday (needs a persisted snapshot — "overdue" is a
+   // derived state, not a logged event, so there's nothing else to diff against) ───
+   const todayStr = today;
+   const yesterdayStr = addDays(today, -1);
+   const [yesterdaySnapshot] = await db
+     .select({ overdueTasks: workspaceOverviewSnapshot.overdueTasks })
+     .from(workspaceOverviewSnapshot)
+diff --git a/app/api/me/notifications/route.test.ts b/app/api/me/notifications/route.test.ts
+new file mode 100644
+index 0000000..5440968
+--- /dev/null
++++ b/app/api/me/notifications/route.test.ts
+@@ -0,0 +1,141 @@
++import { NextRequest } from "next/server";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The inbox list names the agent that acted (actorId stays the owner), and a
++// deleted agent reads "Deleted agent". The two count queries are unchanged.
++
++const h = vi.hoisted(() => ({
++  selectQueue: [] as unknown[][],
++  leftJoins: [] as unknown[][],
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({
++  auth: {
++    api: { getSession: vi.fn(async () => ({ user: { id: "owner-1" } })) },
++  },
++}));
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(() => {
++      const rows = h.selectQueue.shift() ?? [];
++      const joins: unknown[] = [];
++      h.leftJoins.push(joins);
++      const chain: Record<string, unknown> = {};
++      chain.leftJoin = (table: unknown) => {
++        joins.push(table);
++        return chain;
++      };
++      for (const m of ["from", "where", "orderBy", "limit", "offset"]) {
++        chain[m] = () => chain;
++      }
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        Promise.resolve(rows).then(resolve);
++      return chain;
++    }),
++  },
++}));
++
++import { GET } from "@/app/api/me/notifications/route";
++import { agent } from "@/db/schema";
++
++const base = {
++  id: "n1",
++  workspaceId: "ws-1",
++  actorId: "owner-1",
++  triggerType: "task_assigned",
++  entityType: "TASK",
++  entityId: "t1",
++  title: "x",
++  body: null,
++  isRead: false,
++  readAt: null,
++  createdAt: new Date("2026-01-01T00:00:00Z"),
++  actorName: "Olivia Owner",
++  actorImage: null,
++  actorAgentId: null,
++  actorAgentName: null,
++  actorAgentImage: null,
++  workspaceName: "WS",
++  workspaceIcon: null,
++};
++
++function get() {
++  return GET(new NextRequest("http://localhost/api/me/notifications"));
++}
++
++beforeEach(() => {
++  h.selectQueue.length = 0;
++  h.leftJoins.length = 0;
++});
++
++describe("GET /api/me/notifications — agent actors", () => {
++  it("an agent's notification carries actorType agent and the agent fields", async () => {
++    h.selectQueue.push(
++      [
++        {
++          ...base,
++          actorAgentId: "ag-1",
++          actorAgentName: "Triage bot",
++          actorAgentImage: "avatars/agents/ag-1/x.webp",
++        },
++      ],
++      [{ count: 1 }],
++      [{ count: 1 }]
++    );
++
++    const body = await (await get()).json();
++
++    expect(body.notifications[0]).toMatchObject({
++      actorId: "owner-1",
++      actorName: "Olivia Owner",
++      actorType: "agent",
++      actorAgentId: "ag-1",
++      actorAgentName: "Triage bot",
++      actorAgentImage: "avatars/agents/ag-1/x.webp",
++    });
++  });
++
++  it("a deleted agent's notification reads Deleted agent", async () => {
++    h.selectQueue.push(
++      [{ ...base, actorAgentId: "ag-gone" }],
++      [{ count: 1 }],
++      [{ count: 1 }]
++    );
++
++    const body = await (await get()).json();
++
++    expect(body.notifications[0]).toMatchObject({
++      actorType: "agent",
++      actorAgentId: "ag-gone",
++      actorAgentName: "Deleted agent",
++      actorAgentImage: null,
++    });
++  });
++
++  it("a human's notification has actorType human and null agent fields", async () => {
++    h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
++
++    const body = await (await get()).json();
++
++    expect(body.notifications[0]).toMatchObject({
++      actorType: "human",
++      actorAgentId: null,
++      actorAgentName: null,
++      actorAgentImage: null,
++    });
++    expect(body).toMatchObject({ unreadCount: 0, totalCount: 1, page: 1 });
++  });
++
++  it("joins agent on the list query only, not the two count queries", async () => {
++    h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
++
++    await get();
++
++    expect(h.leftJoins).toHaveLength(3);
++    expect(h.leftJoins[0]).toContain(agent);
++    expect(h.leftJoins[1]).not.toContain(agent);
++    expect(h.leftJoins[2]).not.toContain(agent);
++  });
++});
+diff --git a/app/api/me/notifications/route.ts b/app/api/me/notifications/route.ts
+index 7106f46..91d1eb1 100644
+--- a/app/api/me/notifications/route.ts
++++ b/app/api/me/notifications/route.ts
+@@ -5,22 +5,23 @@ import {
+   eq,
+   gte,
+   ilike,
+   inArray,
+   lt,
+   or,
+   type SQL,
+ } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
+-import { notification, user, workspace } from "@/db/schema";
++import { agent, notification, user, workspace } from "@/db/schema";
+ import { auth } from "@/lib/auth";
++import { authorTypeOf, normalizeAgentFields } from "@/lib/author";
+ import { db } from "@/lib/db";
+ import {
+   EVENT_TRIGGERS,
+   NOTIFICATIONS_PAGE_SIZE,
+ } from "@/lib/notifications/filters";
+ 
+ export async function DELETE(req: NextRequest) {
+   void req;
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+@@ -124,25 +125,29 @@ export async function GET(req: NextRequest) {
+           triggerType: notification.triggerType,
+           entityType: notification.entityType,
+           entityId: notification.entityId,
+           title: notification.title,
+           body: notification.body,
+           isRead: notification.isRead,
+           readAt: notification.readAt,
+           createdAt: notification.createdAt,
+           actorName: user.name,
+           actorImage: user.image,
++          actorAgentId: notification.actorAgentId,
++          actorAgentName: agent.name,
++          actorAgentImage: agent.image,
+           workspaceName: workspace.name,
+           workspaceIcon: workspace.logoEmoji,
+         })
+         .from(notification)
+         .leftJoin(user, eq(user.id, notification.actorId))
++        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
+         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
+         .where(and(...conditions))
+         .orderBy(desc(notification.createdAt))
+         .limit(NOTIFICATIONS_PAGE_SIZE)
+         .offset((page - 1) * NOTIFICATIONS_PAGE_SIZE),
+       // Unread count for the ACTIVE filter scope — the same joins as the list
+       // query, since the free-text search reaches into `user` / `workspace`.
+       db
+         .select({ count: count() })
+         .from(notification)
+@@ -153,12 +158,34 @@ export async function GET(req: NextRequest) {
+         .select({ count: count() })
+         .from(notification)
+         .leftJoin(user, eq(user.id, notification.actorId))
+         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
+         .where(and(...conditions)),
+     ]);
+ 
+   const unreadCount = unreadCountResult[0]?.count ?? 0;
+   const totalCount = totalCountResult[0]?.count ?? 0;
+ 
+-  return NextResponse.json({ notifications, unreadCount, totalCount, page });
++  // actorId / actorName stay the owner's; the agent fields say which agent
++  // acted for them. A deleted agent reads "Deleted agent".
++  const items = notifications.map((n) => {
++    const a = normalizeAgentFields({
++      agentId: n.actorAgentId,
++      agentName: n.actorAgentName,
++      agentImage: n.actorAgentImage,
++    });
++    return {
++      ...n,
++      actorType: authorTypeOf(a.agentId),
++      actorAgentId: a.agentId,
++      actorAgentName: a.agentName,
++      actorAgentImage: a.agentImage,
++    };
++  });
++
++  return NextResponse.json({
++    notifications: items,
++    unreadCount,
++    totalCount,
++    page,
++  });
+ }

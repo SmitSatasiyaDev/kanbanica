@@ -13,8 +13,16 @@ import {
   sql,
 } from "drizzle-orm";
 import { headers } from "next/headers";
-import { activityLog, list, listStatus, task, user } from "@/db/schema";
+import {
+  activityLog,
+  agent,
+  list,
+  listStatus,
+  task,
+  user,
+} from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
 import { canAccessSpace } from "@/lib/permissions";
@@ -26,6 +34,10 @@ import {
 import { notDeleted } from "@/lib/task-visibility";
 
 export interface SpaceActivityEntry {
+  /** Set when an agent acted; the actor* user fields then hold its owner. */
+  actorAgentId: string | null;
+  actorAgentImage: string | null;
+  actorAgentName: string | null;
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -129,6 +141,7 @@ export async function getSpaceActivity(
         ilike(task.title, pattern),
         ilike(user.name, pattern),
         ilike(user.email, pattern),
+        ilike(agent.name, pattern),
         ilike(list.name, pattern),
         // Variable parts of the description (status names, assignee names,
         // tags, file names, …) live in meta; the verb is the event type.
@@ -162,11 +175,15 @@ export async function getSpaceActivity(
       actorName: user.name,
       actorEmail: user.email,
       actorImage: user.image,
+      actorAgentId: activityLog.agentId,
+      actorAgentName: agent.name,
+      actorAgentImage: agent.image,
     })
     .from(activityLog)
     .innerJoin(task, eq(activityLog.taskId, task.id))
     .innerJoin(list, eq(task.listId, list.id))
     .leftJoin(user, eq(activityLog.userId, user.id))
+    .leftJoin(agent, eq(activityLog.agentId, agent.id))
     .where(and(...conditions))
     .orderBy(desc(createdAtMs), desc(activityLog.id))
     // One extra row tells us whether another page exists.
@@ -198,15 +215,25 @@ export async function getSpaceActivity(
     toStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
 
-  const entries = page.map((r) => ({
-    ...r,
-    toDashboardCategory:
-      r.eventType === "status_changed"
-        ? (categoryById.get(
-            (r.meta as Record<string, unknown> | null)?.to as string
-          ) ?? null)
-        : null,
-  }));
+  const entries = page.map((r) => {
+    const a = normalizeAgentFields({
+      agentId: r.actorAgentId,
+      agentName: r.actorAgentName,
+      agentImage: r.actorAgentImage,
+    });
+    return {
+      ...r,
+      actorAgentId: a.agentId,
+      actorAgentName: a.agentName,
+      actorAgentImage: a.agentImage,
+      toDashboardCategory:
+        r.eventType === "status_changed"
+          ? (categoryById.get(
+              (r.meta as Record<string, unknown> | null)?.to as string
+            ) ?? null)
+          : null,
+    };
+  });
 
   const last = entries.at(-1);
   return {

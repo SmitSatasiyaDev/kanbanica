@@ -73,6 +73,7 @@ Workspace-level actions:
 | Create and read tags (`createTag`, `getWorkspaceTags`) | yes | yes | yes | yes |
 | Create a channel | yes | yes | yes | yes |
 | Use an MCP API token | yes | yes | yes | no |
+| Create and manage agents | yes | yes | no | no |
 
 Notes:
 
@@ -267,6 +268,28 @@ Personal API tokens (`lib/api-token.ts`) act as their owner and never exceed the
 
 Full detail: `docs/mcp.md` and `docs/mcp-user-guide.md`.
 
+## 9a. Agents
+
+An agent acts for one owner, who is a workspace Owner or Admin. Its level on a project is the smaller of two values: the owner's live level and the agent's grant on that project.
+
+Grant levels match the project levels. A project without a grant is invisible to the agent. Its tools answer "not found", and the project doesn't appear in its lists. A grant on a project the owner can't see gives nothing.
+
+The owner's level is checked on every call, with the MCP rules on top. The owner must hold an active, non-guest membership in an active workspace, and must not be banned.
+
+Some changes cut access off:
+
+- Removing the owner from the workspace revokes the agent's tokens for that workspace, in the same transaction as the removal. Rejoining doesn't restore them.
+- Demoting the owner to guest makes the agent's tools answer "not found" until the owner is a member again.
+- Banning the owner refuses the agent's token until the ban ends.
+- Deleting the owner's account deletes every `api_token` row for the owner, agent tokens included.
+- Deleting a project removes its grants.
+- A revoked or expired token is refused, and so is the token of a deleted agent.
+- Turning API access off refuses every token, agent tokens included.
+
+Agents can't create projects or read notifications. They aren't members, so nobody can assign them or mention them.
+
+Services check access only through `lib/services/actor-access.ts`. A web actor gets the answer `lib/permissions` gives today. An agent gets the owner's answer, capped by its grant. See `docs/agents.md`.
+
 ## 10. Rules for new code
 
 - Start from the resource's own row (`resolve*Context`, `authorize*`), not from ids the client sent.
@@ -275,12 +298,14 @@ Full detail: `docs/mcp.md` and `docs/mcp-user-guide.md`.
 - A new page under `settings/` calls its guard from `lib/page-guards.ts`. A new `generateMetadata` uses `lib/page-metadata.ts`.
 - A new path that adds a seat or a task goes through `requireMemberCapacity` or `requireTaskCapacity`.
 - Every API route checks the session first and returns 401 if it is missing.
+- Service permission checks go through `lib/services/actor-access.ts` with the `Actor`, never `lib/permissions` with `actor.userId`. Checks on another user, such as an assignee or a mention, keep the user id.
 
 ## Where it is tested
 
 | Area | Test files |
 |---|---|
 | Project permission helpers | `lib/permissions.test.ts` |
+| Agent access cap | `lib/services/actor-access.test.ts`, `lib/agents.test.ts`, `lib/api-token.test.ts` |
 | Resolvers and authorizers | `lib/services/resource-context.test.ts`, `lib/services/task-context.test.ts` |
 | Page guards and titles | `lib/page-guards.test.ts`, `lib/page-metadata.test.ts`, `app/page-auth-guards.test.ts` |
 | Per-action binding | `app/actions/*-scope.test.ts` (space, list, sprint, task, checklist, custom field, channel, tag, dependency, bulk) |

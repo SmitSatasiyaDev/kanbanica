@@ -14,6 +14,7 @@ import {
 import { headers } from "next/headers";
 import {
   activityLog,
+  agent,
   checklist,
   checklistItem,
   list,
@@ -31,6 +32,7 @@ import {
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { auth } from "@/lib/auth";
+import { DELETED_USER_LABEL, normalizeAgentFields } from "@/lib/author";
 import { db } from "@/lib/db";
 import {
   type BulkNotifyTaskInfo,
@@ -555,6 +557,9 @@ export async function duplicateTask(
           description: t.description,
           priority: t.priority,
           reporterId: isParent ? session.user.id : t.reporterId,
+          // The new parent was made by the web user; copied subtasks keep
+          // the agent that reported them.
+          reporterAgentId: isParent ? null : t.reporterAgentId,
           dueDateStart: t.dueDateStart,
           dueDateEnd: t.dueDateEnd,
           orderIndex: isParent ? parentOrderIndex : t.orderIndex,
@@ -917,6 +922,25 @@ export async function moveTask(
 
 // ─── Get task activity ────────────────────────────────────────────────────────
 
+/**
+ * One activity row. `userId` / `name` are the user of record (the owner, for
+ * an agent's action); the agent fields say which agent acted for them. A
+ * deleted agent's name is "Deleted agent".
+ */
+export type TaskActivityEntry = {
+  agentId: string | null;
+  agentImage: string | null;
+  agentName: string | null;
+  createdAt: Date;
+  email: string | null;
+  eventType: string;
+  id: string;
+  image: string | null;
+  meta: unknown;
+  name: string;
+  userId: string;
+};
+
 export async function getTaskActivity(
   _workspaceId: string,
   _spaceId: string,
@@ -953,20 +977,27 @@ export async function getTaskActivity(
       name: user.name,
       email: user.email,
       image: user.image,
+      agentId: activityLog.agentId,
+      agentName: agent.name,
+      agentImage: agent.image,
     })
     .from(activityLog)
     .leftJoin(user, eq(user.id, activityLog.userId))
+    .leftJoin(agent, eq(agent.id, activityLog.agentId))
     .where(eq(activityLog.taskId, taskId))
     .orderBy(desc(activityLog.createdAt))
     .limit(50);
 
   return {
-    logs: logs.map((l) => ({
-      ...l,
-      name: l.name ?? "Deleted User",
-      email: l.email ?? null,
-      image: l.image ?? null,
-    })),
+    logs: logs.map(
+      (l): TaskActivityEntry => ({
+        ...l,
+        name: l.name ?? DELETED_USER_LABEL,
+        email: l.email ?? null,
+        image: l.image ?? null,
+        ...normalizeAgentFields(l),
+      })
+    ),
   };
 }
 

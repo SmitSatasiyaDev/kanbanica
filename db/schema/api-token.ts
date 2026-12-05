@@ -1,4 +1,5 @@
 import { index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { agent } from "./agent";
 import { workspace } from "./workspace";
 
 // Personal API tokens (MCP). The plain token is shown once at creation and
@@ -20,6 +21,11 @@ export const apiToken = pgTable(
     workspaceId: text("workspace_id").references(() => workspace.id, {
       onDelete: "cascade",
     }),
+    // Set for an agent's token; null for personal tokens. Deleting the agent
+    // deletes its tokens.
+    agentId: text("agent_id").references(() => agent.id, {
+      onDelete: "cascade",
+    }),
     // Written at most once per minute per token.
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
@@ -31,5 +37,8 @@ export const apiToken = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [index("api_token_user_id_idx").on(t.userId)]
+  (t) => [
+    index("api_token_user_id_idx").on(t.userId),
+    index("api_token_agent_id_idx").on(t.agentId),
+  ]
 );

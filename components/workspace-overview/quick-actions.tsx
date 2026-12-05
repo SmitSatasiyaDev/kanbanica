@@ -247,6 +247,25 @@ export function QuickActions({
   const [createProjectOpen, setCreateProjectOpen] = React.useState(false);
   const [inviteOpen, setInviteOpen] = React.useState(false);
 
+  // Projects whose statuses can be copied: the same list the sidebar's Create
+  // project dialog gets. A project with no list has no statuses to copy.
+  const copySources = React.useMemo(
+    () =>
+      projects.flatMap((p) =>
+        p.firstListName
+          ? [
+              {
+                id: p.id,
+                name: p.name,
+                logoEmoji: p.logoEmoji,
+                firstListName: p.firstListName,
+              },
+            ]
+          : []
+      ),
+    [projects]
+  );
+
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -287,6 +306,7 @@ export function QuickActions({
       </div>
 
       <CreateSpaceModal
+        copySources={copySources}
         onOpenChange={setCreateProjectOpen}
         open={createProjectOpen}
         workspaceId={workspaceId}

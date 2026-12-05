@@ -4,18 +4,19 @@ import { taskAssignee, taskAttachment } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
-import {
-  canAccessSpace,
-  getWorkspaceMembership,
-  requireViewAccess,
-} from "@/lib/permissions";
+import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
+  actorAgentId,
   actorDisplayName,
   READ_ONLY_ERROR,
   withActorSource,
 } from "@/lib/services/actor";
+import {
+  actorCanAccessSpace,
+  actorRequireViewAccess,
+} from "@/lib/services/actor-access";
 import {
   resolveTaskContext,
   type TaskContext,
@@ -62,9 +63,11 @@ export async function checkUploadAccess(
 
   const [membership, accessible] = await Promise.all([
     getWorkspaceMembership(actor.userId, ctx.workspaceId),
-    canAccessSpace(actor.userId, ctx.workspaceId, ctx.spaceId),
+    actorCanAccessSpace(actor, ctx.workspaceId, ctx.spaceId),
   ]);
-  // Only Edit / Full Access / Admin / Owner can upload; guests cannot.
+  // Uploading needs only View access to the project (the same rule as the web
+  // viewer) plus an ACTIVE workspace membership that is not a guest. It does not
+  // need Edit.
   if (!membership || !accessible || membership.role === "GUEST") {
     return { error: "Forbidden", code: "forbidden" };
   }
@@ -214,6 +217,7 @@ export async function uploadAttachment(
       createNotifications({
         workspaceId: ctx.workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds,
         triggerType: "attachment_added",
         entityType: "TASK",
@@ -284,8 +288,8 @@ export async function readAttachment(
   if (!ctx) {
     return { error: "Attachment not found" };
   }
-  const permErr = await requireViewAccess(
-    actor.userId,
+  const permErr = await actorRequireViewAccess(
+    actor,
     ctx.workspaceId,
     ctx.spaceId
   );

@@ -1,11 +1,11 @@
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
-import { list, listStatus, task } from "@/db/schema";
+import { and, asc, count, eq, isNotNull, ne, or, sql } from "drizzle-orm";
+import { list, listStatus, space, task } from "@/db/schema";
 import { db } from "@/lib/db";
-import { canAccessSpace } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
+import { actorCanAccessSpace } from "@/lib/services/actor-access";
 import {
   resolveListContext,
   resolveStatusContext,
@@ -14,8 +14,23 @@ import { authorizeWithGate } from "@/lib/services/workspace-gate";
 import { normalizeHexColor } from "@/lib/status-color";
 import { notDeleted } from "@/lib/task-visibility";
 
-export type StatusType = "OPEN" | "ACTIVE" | "CLOSED";
-export type DashboardCategory = "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+export const STATUS_TYPES = ["OPEN", "ACTIVE", "CLOSED"] as const;
+export const DASHBOARD_CATEGORIES = [
+  "OPEN",
+  "WORKING",
+  "REVIEW",
+  "COMPLETED",
+] as const;
+export type StatusType = (typeof STATUS_TYPES)[number];
+export type DashboardCategory = (typeof DASHBOARD_CATEGORIES)[number];
+
+// The category a status gets when its type changes and the caller names none.
+export const DASHBOARD_CATEGORY_BY_TYPE: Record<StatusType, DashboardCategory> =
+  {
+    OPEN: "OPEN",
+    ACTIVE: "WORKING",
+    CLOSED: "COMPLETED",
+  };
 export type StatusSeed = {
   name: string;
   color: string;
@@ -64,6 +79,13 @@ export const LAST_CLOSED_STATUS_ERROR =
 export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
   "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
 
+export const INVALID_STATUS_VALUE_ERROR =
+  "The status type or dashboard category is not valid";
+export const STATUS_ORDER_MISMATCH_ERROR =
+  "The status ids must list every status of this list exactly once.";
+export const REORDER_FORBIDDEN_ERROR =
+  "You need Full Access to reorder statuses";
+
 export const COPY_SOURCE_NOT_FOUND = "Project to copy statuses from not found";
 export const COPY_SOURCE_NO_LIST =
   "That project has no lists to copy statuses from";
@@ -106,14 +128,47 @@ type StatusDb = Pick<typeof db, "select">;
 // statuses (unique name, next order index, at least one CLOSED status, no
 // task still using the status); the lock makes parallel changes on one list
 // take turns, so each one checks against the result of the one before it.
-// Returns false when the list is gone.
-async function lockList(tx: StatusDb, listId: string): Promise<boolean> {
+// Returns null when the list is gone, and otherwise whether the list or its
+// project is archived. The context lookup that ran before the lock may be
+// stale by now, so each change refuses on this answer: a list archived while
+// the call waited gets no further change.
+//
+// FOR NO KEY UPDATE, not FOR UPDATE: these changes never touch the list row's
+// key, and FOR UPDATE would also block the FOR KEY SHARE lock that every task
+// or status insert into the list takes for its foreign key, stalling task
+// creation for the length of a status change.
+async function lockList(
+  tx: StatusDb,
+  listId: string
+): Promise<{ archived: boolean } | null> {
+  // The lock is on the list row only (of: list); the project row is read, not
+  // locked.
   const [row] = await tx
-    .select({ id: list.id })
+    .select({
+      id: list.id,
+      isArchived: list.isArchived,
+      spaceIsArchived: space.isArchived,
+    })
     .from(list)
+    .innerJoin(space, eq(space.id, list.spaceId))
     .where(eq(list.id, listId))
-    .for("update");
-  return !!row;
+    .for("no key update", { of: list });
+  return row ? { archived: row.isArchived || row.spaceIsArchived } : null;
+}
+
+// True when a type and a category, if given, are values of the database enums
+// (status_type, dashboard_category). A caller that bypasses the TypeScript
+// types would otherwise reach Postgres and get an enum error back.
+function validStatusValues(values: {
+  type?: unknown;
+  dashboardCategory?: unknown;
+}): boolean {
+  const { type, dashboardCategory } = values;
+  return (
+    (type === undefined || STATUS_TYPES.some((t) => t === type)) &&
+    (dashboardCategory === undefined ||
+      DASHBOARD_CATEGORIES.some((c) => c === dashboardCategory))
+  );
 }
 
 // The status as it is now, read after the list lock is held and bound to the
@@ -184,11 +239,91 @@ async function hasOtherClosedStatus(
   return remaining > 0;
 }
 
+// ─── Board order ──────────────────────────────────────────────────────────────
+
+// Board order is `orderIndex`, then id. A reorder renumbers 1000, 2000, ...
+
+// The list's statuses in board order, read on the lock-holding transaction.
+async function statusesInBoardOrder(tx: StatusDb, listId: string) {
+  return tx
+    .select(statusColumns)
+    .from(listStatus)
+    .where(eq(listStatus.listId, listId))
+    .orderBy(asc(listStatus.orderIndex), asc(listStatus.id));
+}
+
+// `position` is a 0-based index in board order. It is clamped to 0...length,
+// and a value that is not a number puts the status last.
+function clampPosition(position: number, length: number): number {
+  if (!Number.isFinite(position)) {
+    return length;
+  }
+  return Math.min(Math.max(Math.floor(position), 0), length);
+}
+
+// Where a new status of `type` goes when the caller names no position: board
+// order is OPEN statuses, then ACTIVE ones, then CLOSED ones. An OPEN status
+// goes right after the last OPEN, an ACTIVE one right after the last ACTIVE (or
+// after the last OPEN when there is none), and a CLOSED one at the end.
+// `others` is the list's statuses in board order, without the status itself.
+function defaultPosition(
+  others: readonly { type: StatusType }[],
+  type: StatusType
+): number {
+  const after = (t: StatusType) => {
+    for (let i = others.length - 1; i >= 0; i -= 1) {
+      if (others[i].type === t) {
+        return i + 1;
+      }
+    }
+    return 0;
+  };
+  if (type === "CLOSED") {
+    return others.length;
+  }
+  if (type === "OPEN") {
+    return after("OPEN");
+  }
+  return others.some((s) => s.type === "ACTIVE")
+    ? after("ACTIVE")
+    : after("OPEN");
+}
+
+// `ids` with `id` inserted at `position`; `ids` does not hold `id` yet.
+function placeId(ids: string[], id: string, position: number): string[] {
+  const at = clampPosition(position, ids.length);
+  return [...ids.slice(0, at), id, ...ids.slice(at)];
+}
+
+// Gives the listed statuses the indexes 1000, 2000, ... in the given order and
+// writes only the rows whose index changes. Every write is bound to the list.
+async function renumber(
+  tx: StatusDb & Pick<typeof db, "update">,
+  listId: string,
+  orderedIds: string[],
+  current: Map<string, number>
+): Promise<void> {
+  const now = new Date();
+  await Promise.all(
+    orderedIds.flatMap((id, i) =>
+      current.get(id) === (i + 1) * 1000
+        ? []
+        : [
+            tx
+              .update(listStatus)
+              .set({ orderIndex: (i + 1) * 1000, updatedAt: now })
+              .where(and(eq(listStatus.id, id), eq(listStatus.listId, listId))),
+          ]
+    )
+  );
+}
+
 // ─── statusSeedsFromProject ───────────────────────────────────────────────────
 
 // Seeds for a new list taken from the source project's first active list (the
 // sidebar order), renumbered 1000, 2000, ... The caller needs View on the
-// source (canAccessSpace: same workspace, not archived, visible to them).
+// source (actorCanAccessSpace: same workspace, not archived, visible to them,
+// and for an agent also granted).
 //
 // Precondition: the caller has already gated `workspaceId` for this actor (the
 // token's workspace restriction and the GUEST rule for MCP actors, the role
@@ -200,7 +335,7 @@ export async function statusSeedsFromProject(
   workspaceId: string,
   sourceProjectId: string
 ): Promise<{ ok: true; seeds: StatusSeed[] } | StatusServiceError> {
-  if (!(await canAccessSpace(actor.userId, workspaceId, sourceProjectId))) {
+  if (!(await actorCanAccessSpace(actor, workspaceId, sourceProjectId))) {
     return { error: COPY_SOURCE_NOT_FOUND };
   }
 
@@ -277,6 +412,8 @@ export async function createStatus(
     color: string;
     type: StatusType;
     dashboardCategory?: DashboardCategory;
+    // 0-based index in board order. Without it the status goes last.
+    position?: number;
   }
 ): Promise<
   | { ok: true; workspaceId: string; listId: string; status: StatusView }
@@ -296,6 +433,14 @@ export async function createStatus(
     };
   }
   const { ctx } = access;
+  // Changes to an archived list, or a list in an archived project, look like a
+  // missing list.
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: LIST_NOT_FOUND };
+  }
+  if (!validStatusValues(input)) {
+    return { error: INVALID_STATUS_VALUE_ERROR };
+  }
 
   const name = input.name.trim();
   if (!name) {
@@ -308,27 +453,43 @@ export async function createStatus(
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: LIST_NOT_FOUND };
       }
       if (await statusNameTaken(tx, ctx.listId, name)) {
         return duplicateNameError(name);
       }
 
-      const [row] = await tx
-        .select({ maxIdx: max(listStatus.orderIndex) })
-        .from(listStatus)
-        .where(eq(listStatus.listId, ctx.listId));
       const status: StatusView = {
         id: createId(),
         name,
         color,
         type: input.type,
         dashboardCategory: input.dashboardCategory ?? "OPEN",
-        orderIndex: (row?.maxIdx ?? 0) + 1000,
+        orderIndex: 0,
       };
 
+      // The status goes at the position given, or else at the end of its type
+      // group. The list is renumbered around it, so the new index is the one
+      // its place in board order implies.
+      const siblings = await statusesInBoardOrder(tx, ctx.listId);
+      const ordered = placeId(
+        siblings.map((s) => s.id),
+        status.id,
+        input.position ?? defaultPosition(siblings, input.type)
+      );
+      status.orderIndex = (ordered.indexOf(status.id) + 1) * 1000;
       await tx.insert(listStatus).values({ ...status, listId: ctx.listId });
+      await renumber(
+        tx,
+        ctx.listId,
+        ordered,
+        new Map([
+          ...siblings.map((s) => [s.id, s.orderIndex] as const),
+          [status.id, status.orderIndex] as const,
+        ])
+      );
       return { status };
     }
   );
@@ -355,6 +516,8 @@ export async function updateStatus(
     color?: string;
     type?: StatusType;
     dashboardCategory?: DashboardCategory;
+    // 0-based index in board order to move the status to.
+    position?: number;
   }
 ): Promise<
   | { ok: true; workspaceId: string; listId: string; status: StatusView }
@@ -375,10 +538,17 @@ export async function updateStatus(
     };
   }
   const { ctx } = access;
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: STATUS_NOT_FOUND };
+  }
+  if (!validStatusValues(patch)) {
+    return { error: INVALID_STATUS_VALUE_ERROR };
+  }
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
       const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
@@ -406,6 +576,10 @@ export async function updateStatus(
         }
         updates.color = color;
       }
+      // The type counts as changed against the one read under the lock, not
+      // the one the caller last saw.
+      const typeChanged =
+        patch.type !== undefined && patch.type !== currentType;
       if (patch.type !== undefined) {
         if (
           currentType === "CLOSED" &&
@@ -418,6 +592,12 @@ export async function updateStatus(
       }
       if (patch.dashboardCategory !== undefined) {
         updates.dashboardCategory = patch.dashboardCategory;
+      } else if (typeChanged && patch.type !== undefined) {
+        // A new type brings the category it implies, unless the caller named
+        // one: otherwise a CLOSED status could keep counting as Todo. A type
+        // sent unchanged leaves the category alone, so a REVIEW status of
+        // type ACTIVE stays REVIEW.
+        updates.dashboardCategory = DASHBOARD_CATEGORY_BY_TYPE[patch.type];
       }
 
       const bound = and(
@@ -425,6 +605,26 @@ export async function updateStatus(
         eq(listStatus.listId, ctx.listId)
       );
       await tx.update(listStatus).set(updates).where(bound);
+
+      // A named position moves the status there. A type change without one
+      // moves it to the end of its new type group, as a new status goes.
+      if (patch.position !== undefined || typeChanged) {
+        // Take the status out of board order, put it back and renumber the
+        // rows whose index changes.
+        const siblings = await statusesInBoardOrder(tx, ctx.listId);
+        const others = siblings.filter((s) => s.id !== ctx.statusId);
+        const ordered = placeId(
+          others.map((s) => s.id),
+          ctx.statusId,
+          patch.position ?? defaultPosition(others, patch.type ?? currentType)
+        );
+        await renumber(
+          tx,
+          ctx.listId,
+          ordered,
+          new Map(siblings.map((s) => [s.id, s.orderIndex]))
+        );
+      }
 
       const [status] = await tx
         .select(statusColumns)
@@ -474,10 +674,14 @@ export async function deleteStatus(
     };
   }
   const { ctx } = access;
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: STATUS_NOT_FOUND };
+  }
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | null> => {
-      if (!(await lockList(tx, ctx.listId))) {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
       const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
@@ -546,5 +750,84 @@ export async function deleteStatus(
     workspaceId: ctx.workspaceId,
     listId: ctx.listId,
     statusId: ctx.statusId,
+  };
+}
+
+// ─── reorderStatuses ──────────────────────────────────────────────────────────
+
+// Sets the board order of a list's statuses. `statusIds` must be exactly the
+// list's current statuses, each once: a missing, extra, foreign or repeated id
+// is refused and nothing is written. The statuses are renumbered 1000, 2000,
+// ... in the given order, under the same list-row lock as every other status
+// change, and the new order is returned.
+export async function reorderStatuses(
+  actor: Actor,
+  input: { listId: string; statusIds: string[] }
+): Promise<
+  | { ok: true; workspaceId: string; listId: string; statuses: StatusView[] }
+  | StatusServiceError
+> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
+  const access = await authorizeWithGate(
+    actor,
+    await resolveListContext(input.listId),
+    "full_access"
+  );
+  if ("denied" in access) {
+    return {
+      error:
+        access.denied === "not_found"
+          ? LIST_NOT_FOUND
+          : REORDER_FORBIDDEN_ERROR,
+    };
+  }
+  const { ctx } = access;
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: LIST_NOT_FOUND };
+  }
+
+  const outcome = await db.transaction(
+    async (tx): Promise<StatusServiceError | { statuses: StatusView[] }> => {
+      const locked = await lockList(tx, ctx.listId);
+      if (!locked || locked.archived) {
+        return { error: LIST_NOT_FOUND };
+      }
+      const current = await statusesInBoardOrder(tx, ctx.listId);
+      const byId = new Map(current.map((s) => [s.id, s]));
+      const given = new Set(input.statusIds);
+      if (
+        given.size !== input.statusIds.length ||
+        given.size !== byId.size ||
+        input.statusIds.some((id) => !byId.has(id))
+      ) {
+        return { error: STATUS_ORDER_MISMATCH_ERROR };
+      }
+
+      await renumber(
+        tx,
+        ctx.listId,
+        input.statusIds,
+        new Map(current.map((s) => [s.id, s.orderIndex]))
+      );
+      return {
+        statuses: input.statusIds.flatMap((id, i) => {
+          const status = byId.get(id);
+          return status ? [{ ...status, orderIndex: (i + 1) * 1000 }] : [];
+        }),
+      };
+    }
+  );
+  if ("error" in outcome) {
+    return outcome;
+  }
+
+  void refreshWorkspace(ctx.workspaceId);
+  return {
+    ok: true,
+    workspaceId: ctx.workspaceId,
+    listId: ctx.listId,
+    statuses: outcome.statuses,
   };
 }
