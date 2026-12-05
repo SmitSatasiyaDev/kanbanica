@@ -38,6 +38,7 @@ import {
   hasPermissionLevel,
 } from "@/lib/permissions";
 import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+import { loadEpicSummaries } from "@/lib/services/epic-service";
 import { loadLinkSummaries } from "@/lib/services/task-link-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { ListContainer } from "./_components/list-container";
@@ -137,6 +138,9 @@ export default async function ListPage({ params }: ListPageProps) {
         pinnedToListOrder: task.pinnedToListOrder,
         type: task.type,
         externalRef: task.externalRef,
+        // Only to look the epic up below. It never reaches the client: a card
+        // shows the epic the viewer can see, and nothing else.
+        epicId: task.epicId,
       })
       .from(task)
       .where(
@@ -286,6 +290,20 @@ export default async function ListPage({ params }: ListPageProps) {
     loadLinkSummaries(taskIds, accessibleSpaceIds, spaceId),
   ]);
 
+  // The epic each card shows. `loadEpicSummaries` returns only live epics in
+  // projects this viewer can open, so a trashed epic, a task that is not an
+  // epic and an epic in a private project all read as "no epic". Loaded after
+  // every select above so none of them moves; no query when no card has one.
+  const epicIds = [
+    ...new Set(tasks.flatMap((t) => (t.epicId !== null ? [t.epicId] : []))),
+  ];
+  const epicsById = await loadEpicSummaries(
+    epicIds,
+    accessibleSpaceIds.includes(spaceId)
+      ? accessibleSpaceIds
+      : [...accessibleSpaceIds, spaceId]
+  );
+
   const customFields =
     customFieldsRes && !("error" in customFieldsRes)
       ? customFieldsRes.fields
@@ -354,7 +372,14 @@ export default async function ListPage({ params }: ListPageProps) {
     }
   }
 
-  const tasksWithTags = tasks.map((t) => ({
+  // The raw `epic_id` stops here: a card carries the epic the viewer can see
+  // (`epic`) and that epic's id (`epicId`, for the Epic filter), or null.
+  const tasksWithEpic = tasks.map(({ epicId: rawEpicId, ...t }) => {
+    const epic = rawEpicId ? (epicsById.get(rawEpicId) ?? null) : null;
+    return { ...t, epic, epicId: epic?.id ?? null };
+  });
+
+  const tasksWithTags = tasksWithEpic.map((t) => ({
     ...t,
     tags: tagsByTaskId.get(t.id) ?? [],
     assignees: assigneesByTaskId.get(t.id) ?? [],

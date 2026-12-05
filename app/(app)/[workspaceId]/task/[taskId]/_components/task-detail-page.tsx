@@ -21,6 +21,7 @@ import {
   GitBranchIcon,
   HashIcon,
   type Icon,
+  LightningIcon,
   LinkIcon,
   LinkSimpleIcon,
   ListChecksIcon,
@@ -82,7 +83,10 @@ import {
   AttachmentPreviewProvider,
   useAttachmentPreview,
 } from "@/components/task/attachment-preview-modal";
+import { CardKeyChip } from "@/components/task/card-key-chip";
 import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+import { EpicPicker } from "@/components/task/epic-picker";
+import { EpicTasks } from "@/components/task/epic-tasks";
 import { MemberSearchInput } from "@/components/task/member-search-input";
 import { SubtaskRow } from "@/components/task/subtask-row";
 import {
@@ -145,6 +149,9 @@ import { useTaskNavShortcut } from "@/hooks/use-task-nav-shortcut";
 import { useTaskNavigation } from "@/hooks/use-task-navigation";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
+import type { EpicRef } from "@/lib/epics";
+import { hasEpicTasks } from "@/lib/epics-ui";
+import { formatCardKey } from "@/lib/git/card-keys";
 import { filterMembersByQuery } from "@/lib/member-search";
 import { countTaskLinks, hasLinksToShow } from "@/lib/task-links-ui";
 import { isTaskType, type TaskType } from "@/lib/task-types";
@@ -785,6 +792,9 @@ export function TaskDetailPage({
     }
     initedSectionsTaskRef.current = taskId;
     const open: string[] = [];
+    if (data.epicProgress && hasEpicTasks(data)) {
+      open.push("epicTasks");
+    }
     if (!data.task.parentTaskId && (data.subtasks?.length ?? 0) > 0) {
       open.push("subtasks");
     }
@@ -813,6 +823,9 @@ export function TaskDetailPage({
     const hasData = (section: string): boolean => {
       if (!data || "error" in data) {
         return false;
+      }
+      if (section === "epicTasks") {
+        return hasEpicTasks(data);
       }
       if (section === "subtasks") {
         return (data.subtasks?.length ?? 0) > 0;
@@ -1049,6 +1062,11 @@ export function TaskDetailPage({
     parentTask,
     currentUserId,
     agentAssignees,
+    cardKeyPrefix,
+    epic,
+    epicProgress,
+    epicMembers,
+    epicTotalMembers,
   } = data;
   const backUrl = t.parentTaskId
     ? `/${workspaceId}/task/${t.parentTaskId}`
@@ -1059,6 +1077,10 @@ export function TaskDetailPage({
   // being click-to-edit, so the banner's Unarchive is the one thing to do.
   const isArchived = t.isArchived;
   const canEditNow = canEdit && !isArchived;
+  // A top-level task that is not an epic can belong to one. A subtask follows
+  // its parent task, and an epic can't be in one.
+  const showEpicPicker =
+    !t.parentTaskId && t.type !== "epic" && (canEditNow || epic !== null);
   const isWatching = watchers.some((w) => w.userId === currentUserId);
   const currentStatus = statuses.find((s) => s.id === t.statusId);
   const priority =
@@ -1135,6 +1157,21 @@ export function TaskDetailPage({
       toast.error("Couldn't change the type. Try again.");
     } finally {
       setPendingType(null);
+    }
+  }
+
+  async function handleEpicChange(next: EpicRef | null) {
+    try {
+      const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+        epicId: next?.id ?? null,
+      });
+      if ("error" in res) {
+        toast.error(res.error);
+        return;
+      }
+      await load();
+    } catch {
+      toast.error("Couldn't change the epic. Try again.");
     }
   }
 
@@ -1773,6 +1810,12 @@ export function TaskDetailPage({
               state as the desktop title below, and the extracted
               StatusPickerContent/PriorityPickerContent bodies. */}
             <div className="md:hidden">
+              {cardKeyPrefix && (
+                <CardKeyChip
+                  className="-ml-1.5 mb-1"
+                  value={formatCardKey(cardKeyPrefix, t.seqNumber)}
+                />
+              )}
               {titleEditing ? (
                 <textarea
                   autoFocus
@@ -2128,6 +2171,23 @@ export function TaskDetailPage({
                       </div>
                     ))}
 
+                    {/* Epic */}
+                    {showEpicPicker && (
+                      <div className="flex w-full items-center gap-3 px-3 py-2.5 min-h-11">
+                        <span className="w-20 shrink-0 truncate text-xs text-base-content/60">
+                          Epic
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <EpicPicker
+                            disabled={!canEditNow}
+                            onChange={handleEpicChange}
+                            value={epic}
+                            workspaceId={workspaceId}
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     {/* Ref */}
                     {(t.externalRef !== null || canEditNow) && (
                       <div className="flex w-full items-start gap-3 px-3 py-1.5 min-h-11">
@@ -2151,6 +2211,12 @@ export function TaskDetailPage({
 
             {/* ── Desktop/tablet title (`md:`+) — unchanged from before. ── */}
             <div className="hidden md:block">
+              {cardKeyPrefix && (
+                <CardKeyChip
+                  className="-ml-1.5 mb-1"
+                  value={formatCardKey(cardKeyPrefix, t.seqNumber)}
+                />
+              )}
               {/* Title */}
               {titleEditing ? (
                 // Textarea (not a single-line input) so a long title keeps the
@@ -2437,6 +2503,23 @@ export function TaskDetailPage({
                   />
                 </FieldRow>
 
+                {/* Epic: the epic this task belongs to. Not shown for a subtask
+                    or an epic, or to a viewer when there is none to show. */}
+                {showEpicPicker && (
+                  <FieldRow
+                    icon={<LightningIcon className="size-3.5" />}
+                    label="Epic"
+                  >
+                    <EpicPicker
+                      className="border"
+                      disabled={!canEditNow}
+                      onChange={handleEpicChange}
+                      value={epic}
+                      workspaceId={workspaceId}
+                    />
+                  </FieldRow>
+                )}
+
                 {/* Ref: the caller's own key for the task (an agent's retry
                     key, a plan item). A viewer with no ref sees no row. */}
                 {(t.externalRef !== null || canEditNow) && (
@@ -2591,6 +2674,31 @@ export function TaskDetailPage({
                 type="multiple"
                 value={openSections}
               >
+                {/* Epic tasks — only on an epic: its tasks, how many are
+                  closed, and a line for the ones in projects the viewer
+                  can't open. */}
+                {epicProgress && (
+                  <AccordionItem value="epicTasks">
+                    <AccordionTrigger className="hover:no-underline">
+                      <SectionHeader
+                        count={epicProgress.total}
+                        description="Tasks in this epic and how many are closed."
+                        icon={LightningIcon}
+                        title="Epic tasks"
+                      />
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <EpicTasks
+                        hideHeader
+                        members={epicMembers}
+                        progress={epicProgress}
+                        totalMembers={epicTotalMembers}
+                        workspaceId={workspaceId}
+                      />
+                    </AccordionContent>
+                  </AccordionItem>
+                )}
+
                 {/* Subtasks — only shown on parent tasks (not subtask detail pages) */}
                 {!t.parentTaskId && (
                   <AccordionItem value="subtasks">
@@ -3183,11 +3291,17 @@ export function TaskDetailPage({
 
             {/* Task seq footer */}
             <div className="border-t px-3 py-3 shrink-0 sm:px-5">
-              <p className="text-xs text-base-content/60">
-                <TaskTypeBadge className="mr-1.5" type={t.type} withLabel />
-                <span className="font-mono">#{t.seqNumber}</span> · Created{" "}
-                {format(new Date(t.createdAt), "MMM d, yyyy")}
-              </p>
+              <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-base-content/60">
+                <TaskTypeBadge className="mr-0.5" type={t.type} withLabel />
+                <span className="font-mono">
+                  {cardKeyPrefix
+                    ? formatCardKey(cardKeyPrefix, t.seqNumber)
+                    : `#${t.seqNumber}`}
+                </span>
+                <span>
+                  · Created {format(new Date(t.createdAt), "MMM d, yyyy")}
+                </span>
+              </div>
             </div>
           </div>
         </div>

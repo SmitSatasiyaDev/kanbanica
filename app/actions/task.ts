@@ -29,6 +29,7 @@ import {
   taskTag,
   taskWatcher,
   user,
+  workspace,
   workspaceMember,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
@@ -200,7 +201,19 @@ export async function getTaskDetail(
     return { error: detail.error };
   }
   const { ok: _ok, ...rest } = detail;
-  return { ...rest, currentUserId: session.user.id };
+  // The workspace's card key prefix (KAN in KAN-123) for the key chip, read
+  // after the service's own selects so none of them moves. Null when the
+  // workspace has none. It is not a secret: every member sees keys.
+  const [prefixRow] = await db
+    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
+    .from(workspace)
+    .where(eq(workspace.id, detail.task.workspaceId))
+    .limit(1);
+  return {
+    ...rest,
+    currentUserId: session.user.id,
+    cardKeyPrefix: prefixRow?.cardKeyPrefix ?? null,
+  };
 }
 
 // ─── Get workspace members (for assignee picker) ──────────────────────────────

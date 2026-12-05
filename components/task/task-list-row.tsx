@@ -50,6 +50,7 @@ import {
   CustomFieldEditor,
   type CustomFieldMember,
 } from "@/components/task/custom-field-editors";
+import { EpicChip } from "@/components/task/epic-chip";
 import { ExternalRefChip } from "@/components/task/external-ref-chip";
 import {
   TaskDependencyBadge,
@@ -87,6 +88,7 @@ import {
   flashDuplicatedTask,
   useIsDuplicateHighlighted,
 } from "@/lib/duplicate-highlight";
+import type { EpicRef } from "@/lib/epics";
 import {
   avatarSrc,
   formatDueDate,
@@ -106,6 +108,9 @@ export interface TaskListRowData {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd?: string | null;
   dueDateStart: string | null;
+  // The epic this row shows: one the viewer can open. Null or missing when
+  // the task has none or its epic is hidden from the viewer.
+  epic?: EpicRef | null;
   externalRef?: string | null;
   id: string;
   isPinnedToList?: boolean;
@@ -1560,6 +1565,16 @@ export function TaskListRow({
             className="shrink-0"
             seconds={task.trackedSeconds}
           />
+          {/* The epic chip follows the ref chip's rule: hidden until the name
+              cell is 28rem wide, so the title keeps its room. The epic stays
+              on the task panel and page, and its full title is in the
+              tooltip. */}
+          {task.epic && (
+            <EpicChip
+              className="hidden @md:inline-flex max-w-44 shrink-[5]"
+              epic={task.epic}
+            />
+          )}
           {/* Hidden on every row until the name cell is 28rem wide, because
               the title would otherwise shrink to a few letters; the ref stays
               on the task panel and page. When shown it gives way before the
@@ -1628,6 +1643,7 @@ export function TaskListRow({
                 #{task.seqNumber}
               </span>
               <TaskTypeBadge type={task.type} />
+              {task.epic && <EpicChip epic={task.epic} />}
               {task.externalRef && <ExternalRefChip value={task.externalRef} />}
               <TaskLinkIndicators summary={task.linkSummary} />
               {localPriority !== "NONE" && (
