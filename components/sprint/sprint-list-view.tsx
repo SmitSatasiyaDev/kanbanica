@@ -95,6 +95,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
 import type { AgentChipData } from "@/lib/agent-chips";
+import { quickAddError } from "@/lib/card-templates";
 import {
   avatarSrc,
   PRIORITY_CONFIG,
@@ -244,7 +245,7 @@ function QuickCreateRow({
         statusId,
       });
       if ("error" in res) {
-        toast.error(res.error);
+        toast.error(quickAddError(res.error));
         return;
       }
       await addTaskToSprint(workspaceId, spaceId, sprintId, res.taskId);

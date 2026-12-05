@@ -357,7 +357,8 @@ describe("the web create wrappers", () => {
       type: "bug",
     });
     expect(res).toEqual({
-      error: "This card type's template needs: Steps, Priority.",
+      error:
+        "This card type's template needs: add your own text under Steps; set Priority.",
     });
     expect(h.txInserts).toHaveLength(0);
   });
@@ -380,7 +381,7 @@ describe("the web create wrappers", () => {
       customFields: [{ field: "sev", value: "high" }],
     });
     expect(res).toEqual({
-      error: "This card type's template needs: Due date.",
+      error: "This card type's template needs: set Due date.",
     });
     expect(h.prepareCustomFieldValues).toHaveBeenCalledWith(
       expect.anything(),

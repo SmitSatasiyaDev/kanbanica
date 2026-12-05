@@ -11,6 +11,7 @@ import {
   headingText,
   normalizeHeading,
 } from "@/lib/description-sections";
+import { MAX_DOC_DEPTH } from "@/lib/mcp/tiptap-validate";
 import type { TaskType } from "@/lib/task-types";
 
 export const TEMPLATE_REQUIREMENTS_CODE = "TEMPLATE_REQUIREMENTS";
@@ -209,14 +210,93 @@ const FIELD_LABELS = {
   tags: "Tags",
 } as const;
 
-// The text the web shows: "This card type's template needs: A, Priority."
+// The text the web shows. A section needs the person's own text (the
+// template's text under it does not count), a field needs a value:
+// "This card type's template needs: add your own text under A, B; set Priority."
 export function templateRequirementsMessage(
   missing: TemplateMissing[]
 ): string {
-  const names = missing.map((m) =>
-    m.kind === "field" ? FIELD_LABELS[m.name] : m.name
+  const sections = missing.flatMap((m) =>
+    m.kind === "section" ? [m.name] : []
   );
-  return `This card type's template needs: ${names.join(", ")}.`;
+  const fields = missing.flatMap((m) => {
+    if (m.kind === "field") {
+      return [FIELD_LABELS[m.name]];
+    }
+    return m.kind === "customField" ? [m.name] : [];
+  });
+  const parts = [
+    ...(sections.length > 0
+      ? [`${SECTION_REFUSAL} ${sections.join(", ")}`]
+      : []),
+    ...(fields.length > 0 ? [`set ${fields.join(", ")}`] : []),
+  ];
+  return `This card type's template needs: ${parts.join("; ")}.`;
+}
+
+// A quick add has no description editor, so a section the template requires can
+// only be filled in the full create form. A refusal that names sections says so.
+const SECTION_REFUSAL = "add your own text under";
+
+export function quickAddError(message: string): string {
+  return message.includes(SECTION_REFUSAL)
+    ? `${message} Use the full create form to fill the required sections.`
+    : message;
+}
+
+// What the description editor adds to a document that a template body may not
+// keep: `class`, `target` and `rel` on links (an agent could otherwise set a
+// class that covers the page) and the ordered list's `type`. Everything else is
+// left for the check to accept or refuse. Pure, so the editor and the server
+// clean the same way. Nodes deeper than the check's limit lose their children,
+// so a crafted document cannot make this recurse far; the check then refuses it.
+const STRIPPED_LINK_ATTRS = ["class", "target", "rel"];
+
+function withoutKeys(
+  attrs: unknown,
+  keys: string[]
+): Record<string, unknown> | undefined {
+  if (!attrs || typeof attrs !== "object" || Array.isArray(attrs)) {
+    return undefined;
+  }
+  const kept = Object.fromEntries(
+    Object.entries(attrs as Record<string, unknown>).filter(
+      ([key]) => !keys.includes(key)
+    )
+  );
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+export function cleanTemplateBody(node: unknown, depth = 0): unknown {
+  if (!node || typeof node !== "object" || Array.isArray(node)) {
+    return node;
+  }
+  const { attrs, content, marks, ...rest } = node as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...rest };
+  const keptAttrs =
+    rest.type === "orderedList" ? withoutKeys(attrs, ["type"]) : attrs;
+  if (keptAttrs !== undefined) {
+    out.attrs = keptAttrs;
+  }
+  if (Array.isArray(marks)) {
+    out.marks = marks.map((mark) => {
+      if (!mark || typeof mark !== "object") {
+        return mark;
+      }
+      const { attrs: markAttrs, ...markRest } = mark as Record<string, unknown>;
+      const kept =
+        markRest.type === "link"
+          ? withoutKeys(markAttrs, STRIPPED_LINK_ATTRS)
+          : markAttrs;
+      return kept === undefined ? markRest : { ...markRest, attrs: kept };
+    });
+  } else if (marks !== undefined) {
+    out.marks = marks;
+  }
+  if (Array.isArray(content) && depth <= MAX_DOC_DEPTH) {
+    out.content = content.map((child) => cleanTemplateBody(child, depth + 1));
+  }
+  return out;
 }
 
 // The web has no use for the machine-readable list: a template refusal becomes

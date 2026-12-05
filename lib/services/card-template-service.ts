@@ -9,6 +9,7 @@ import {
   MAX_REQUIRED_SECTIONS,
   missingRequirements,
   REQUIRED_FIELD_KEYS,
+  cleanTemplateBody,
   SECTION_NAME_MAX,
   TEMPLATE_BODY_MAX_JSON,
   TEMPLATE_NAME_MAX,
@@ -412,14 +413,27 @@ function hasForbiddenNode(node: unknown): boolean {
   return Array.isArray(content) && content.some(hasForbiddenNode);
 }
 
-function isValidBody(body: unknown): boolean {
-  if (!validateTiptapDoc(body, { mode: "description" }).ok) {
-    return false;
+// The body to store, or null when it is not valid. Never throws: the size is
+// read first (a document that cannot be serialized or is too big stops here),
+// the clean is bounded in depth, and only then does the check walk it.
+function checkedBody(body: unknown): unknown {
+  let size: number;
+  try {
+    size = JSON.stringify(body).length;
+  } catch {
+    return null;
   }
-  return (
-    JSON.stringify(body).length <= TEMPLATE_BODY_MAX_JSON &&
-    !hasForbiddenNode(body)
-  );
+  if (size > TEMPLATE_BODY_MAX_JSON) {
+    return null;
+  }
+  const cleaned = cleanTemplateBody(body);
+  if (
+    !validateTiptapDoc(cleaned, { mode: "description" }).ok ||
+    hasForbiddenNode(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
 }
 
 // Built-in keys first, in their fixed order, then custom fields in the order
@@ -516,8 +530,9 @@ export async function saveCardTemplate(
   if (!sections) {
     return { error: TEMPLATE_SECTIONS_ERROR };
   }
-  const body = input.body ?? null;
-  if (body !== null && !isValidBody(body)) {
+  const given = input.body ?? null;
+  const body = given === null ? null : checkedBody(given);
+  if (given !== null && body === null) {
     return { error: TEMPLATE_BODY_ERROR };
   }
   const present = new Set(headingTexts(body).map(headingKey));

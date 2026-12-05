@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { MAX_DOC_DEPTH, validateTiptapDoc } from "@/lib/mcp/tiptap-validate";
 import {
+  cleanTemplateBody,
   headingTexts,
   isEmptyDoc,
   missingRequirements,
+  quickAddError,
   REQUIRED_FIELD_KEYS,
   sectionText,
   templateRequirementsMessage,
@@ -156,7 +159,21 @@ describe("card template pure helpers", () => {
         { kind: "customField", id: "a", name: "Severity" },
       ])
     ).toBe(
-      "This card type's template needs: Acceptance criteria, Priority, Due date, Severity."
+      "This card type's template needs: add your own text under Acceptance criteria; set Priority, Due date, Severity."
+    );
+  });
+
+  it("the web message names only what is missing", () => {
+    expect(
+      templateRequirementsMessage([
+        { kind: "section", name: "Steps to reproduce" },
+        { kind: "section", name: "Expected result" },
+      ])
+    ).toBe(
+      "This card type's template needs: add your own text under Steps to reproduce, Expected result."
+    );
+    expect(templateRequirementsMessage([{ kind: "field", name: "tags" }])).toBe(
+      "This card type's template needs: set Tags."
     );
   });
 
@@ -168,7 +185,7 @@ describe("card template pure helpers", () => {
         code: "TEMPLATE_REQUIREMENTS",
         missing,
       })
-    ).toEqual({ error: "This card type's template needs: Tags." });
+    ).toEqual({ error: "This card type's template needs: set Tags." });
     expect(webCreateResult({ error: "Tag not found" })).toEqual({
       error: "Tag not found",
     });
@@ -176,5 +193,129 @@ describe("card template pure helpers", () => {
       taskId: "t",
       created: true,
     });
+  });
+});
+
+describe("cleanTemplateBody", () => {
+  const link = (attrs: Record<string, unknown>) => ({
+    type: "text",
+    text: "docs",
+    marks: [{ type: "link", attrs }, { type: "bold" }],
+  });
+
+  // What the description editor really emits (TextAlign, LINK_OPTIONS and the
+  // ordered list's type attribute).
+  const editorDoc = doc(
+    {
+      type: "heading",
+      attrs: { textAlign: null, level: 2 },
+      content: [text("Steps")],
+    },
+    {
+      type: "paragraph",
+      attrs: { textAlign: "center" },
+      content: [
+        link({
+          href: "https://example.test",
+          target: "_blank",
+          rel: "noopener noreferrer nofollow",
+          class: "text-primary underline",
+        }),
+      ],
+    },
+    {
+      type: "orderedList",
+      attrs: { start: 1, type: null },
+      content: [{ type: "listItem", content: [p("one")] }],
+    }
+  );
+
+  it("drops what a link or an ordered list may not carry and keeps alignment", () => {
+    expect(cleanTemplateBody(editorDoc)).toEqual(
+      doc(
+        {
+          type: "heading",
+          attrs: { textAlign: null, level: 2 },
+          content: [text("Steps")],
+        },
+        {
+          type: "paragraph",
+          attrs: { textAlign: "center" },
+          content: [
+            {
+              type: "text",
+              text: "docs",
+              marks: [
+                { type: "link", attrs: { href: "https://example.test" } },
+                { type: "bold" },
+              ],
+            },
+          ],
+        },
+        {
+          type: "orderedList",
+          attrs: { start: 1 },
+          content: [{ type: "listItem", content: [p("one")] }],
+        }
+      )
+    );
+  });
+
+  it("makes what the editor emits pass the server's check", () => {
+    expect(
+      validateTiptapDoc(cleanTemplateBody(editorDoc), { mode: "description" })
+        .ok
+    ).toBe(true);
+  });
+
+  it("leaves other attributes alone, so the check can refuse them", () => {
+    const odd = doc({ type: "paragraph", attrs: { onclick: "x" } });
+    expect(cleanTemplateBody(odd)).toEqual(odd);
+  });
+
+  it("does not change the document it is given", () => {
+    const copy = JSON.stringify(editorDoc);
+    cleanTemplateBody(editorDoc);
+    expect(JSON.stringify(editorDoc)).toBe(copy);
+  });
+
+  it("cuts a document nested far past the limit instead of recursing through it", () => {
+    let inner: unknown = p("deep");
+    for (let i = 0; i < 50_000; i++) {
+      inner = { type: "blockquote", content: [inner] };
+    }
+    const cleaned = cleanTemplateBody(doc(inner));
+    expect(validateTiptapDoc(cleaned, { mode: "description" }).ok).toBe(false);
+    let depth = 0;
+    let node = cleaned as { content?: unknown[] } | undefined;
+    while (node?.content?.[0]) {
+      depth += 1;
+      node = node.content[0] as { content?: unknown[] };
+    }
+    expect(depth).toBeLessThanOrEqual(MAX_DOC_DEPTH + 1);
+  });
+});
+
+describe("quickAddError", () => {
+  it("points a template refusal about sections to the full create form", () => {
+    const refusal = templateRequirementsMessage([
+      { kind: "section", name: "Steps to reproduce" },
+    ]);
+    expect(quickAddError(refusal)).toBe(
+      `${refusal} Use the full create form to fill the required sections.`
+    );
+  });
+
+  it("leaves a refusal about fields alone (the quick add can set those)", () => {
+    const refusal = templateRequirementsMessage([
+      { kind: "field", name: "priority" },
+    ]);
+    expect(quickAddError(refusal)).toBe(refusal);
+  });
+
+  it("leaves every other error alone", () => {
+    expect(quickAddError("You can't create tasks here.")).toBe(
+      "You can't create tasks here."
+    );
   });
 });
