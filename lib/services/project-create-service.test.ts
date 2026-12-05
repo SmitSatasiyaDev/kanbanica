@@ -237,12 +237,13 @@ describe("createProject", () => {
     expect(statusRows).toHaveLength(4);
     expect(
       statusRows.map(
-        ({ name, color, type, dashboardCategory, orderIndex }) => ({
+        ({ name, color, type, dashboardCategory, orderIndex, role }) => ({
           name,
           color,
           type,
           dashboardCategory,
           orderIndex,
+          role,
         })
       )
     ).toEqual(DEFAULT_STATUSES);
@@ -267,6 +268,7 @@ describe("createProject", () => {
       type: "OPEN",
       dashboardCategory: "OPEN",
       orderIndex: 5,
+      role: "backlog",
     };
     const shipped = {
       name: "Shipped",
@@ -274,6 +276,7 @@ describe("createProject", () => {
       type: "CLOSED",
       dashboardCategory: "COMPLETED",
       orderIndex: 9,
+      role: "done",
     };
 
     beforeEach(() => {
@@ -304,6 +307,7 @@ describe("createProject", () => {
         "OPEN",
         "COMPLETED",
       ]);
+      expect(rows.map((r) => r.role)).toEqual(["backlog", "done"]);
       expect(res).toMatchObject({ ok: true });
       if ("ok" in res) {
         expect(res.statuses.map((s) => s.name)).toEqual(["Backlog", "Shipped"]);

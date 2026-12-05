@@ -74,6 +74,7 @@ const viewRow = (o: Record<string, unknown> = {}) => ({
   type: "OPEN",
   dashboardCategory: "OPEN",
   orderIndex: 1000,
+  role: null,
   ...o,
 });
 
@@ -138,6 +139,17 @@ describe("statusRowsFor", () => {
     ]);
     expect(rows.every((r) => r.listId === "list-A")).toBe(true);
     expect(new Set(rows.map((r) => r.id)).size).toBe(4);
+  });
+
+  it("writes each seed's role", () => {
+    const rows = statusRowsFor("list-A", DEFAULT_STATUSES);
+
+    expect(rows.map((r) => r.role)).toEqual([
+      "todo",
+      "in_progress",
+      "in_review",
+      "done",
+    ]);
   });
 });
 
@@ -266,6 +278,7 @@ describe("createStatus", () => {
         type: "ACTIVE",
         dashboardCategory: "OPEN",
         orderIndex: 4000,
+        role: null,
       },
     ]);
     expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");

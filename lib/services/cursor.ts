@@ -19,7 +19,11 @@ export type CursorKind =
   | "members"
   | "notifications"
   | "sprint_tasks"
-  | "comments";
+  | "comments"
+  | "tags"
+  | "tasks_updated"
+  | "tasks_created"
+  | "tasks_position";
 
 export function encodeCursor(kind: CursorKind, position: object): string {
   return Buffer.from(JSON.stringify({ k: kind, ...position }), "utf8").toString(
@@ -110,6 +114,15 @@ export const cursorShapes = {
   sprint_tasks: z.object({ o: sortInt, i: idString }),
   // Created at (text form), comment id.
   comments: z.object({ c: instantString, i: idString }),
+  // Tag name, tag id.
+  tags: z.object({ n: z.string().max(500), i: idString }),
+  // The card list (list_tasks), one kind per order so a cursor can't be
+  // replayed with another order. Last update, task id.
+  tasks_updated: z.object({ u: instantString, id: idString }),
+  // Created at, task id.
+  tasks_created: z.object({ c: instantString, id: idString }),
+  // Board order: status order index, task order index, task id.
+  tasks_position: z.object({ s: sortInt, o: sortInt, id: idString }),
 } as const;
 
 // Decodes a cursor of the given kind with its own shape.

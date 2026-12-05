@@ -53,7 +53,15 @@ export type ActivityEventType =
   | "checklist_item_deleted"
   | "checklist_renamed"
   | "custom_field_value_set"
-  | "custom_field_value_cleared";
+  | "custom_field_value_cleared"
+  | "type_changed"
+  | "external_ref_changed"
+  | "external_ref_cleared_on_restore"
+  | "link_added"
+  | "link_removed"
+  | "external_link_added"
+  | "external_link_updated"
+  | "external_link_removed";
 
 export type ActivityMeta = Record<string, unknown>;
 

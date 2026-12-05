@@ -48,6 +48,56 @@ describe("cursors", () => {
     ).toBeNull();
   });
 
+  it("round-trips the tag and card-list cursors, each under its own kind", () => {
+    const tags = encodeCursor("tags", { n: "area:auth", i: "tag1" });
+    expect(readCursor("tags", tags)).toEqual({ n: "area:auth", i: "tag1" });
+
+    const updated = encodeCursor("tasks_updated", {
+      u: "2026-12-05 10:00:00.123456+00",
+      id: "t1",
+    });
+    expect(readCursor("tasks_updated", updated)).toEqual({
+      u: "2026-12-05 10:00:00.123456+00",
+      id: "t1",
+    });
+    const createdRaw = encodeCursor("tasks_created", {
+      c: "2026-12-05T10:00:00.123Z",
+      id: "t1",
+    });
+    expect(readCursor("tasks_created", createdRaw)).toEqual({
+      c: "2026-12-05T10:00:00.123Z",
+      id: "t1",
+    });
+    const position = encodeCursor("tasks_position", {
+      s: 1000,
+      o: 2_147_483_647,
+      id: "t1",
+    });
+    expect(readCursor("tasks_position", position)).toEqual({
+      s: 1000,
+      o: 2_147_483_647,
+      id: "t1",
+    });
+
+    // A cursor can't be replayed with another order.
+    expect(readCursor("tasks_created", updated)).toBeNull();
+    expect(readCursor("tasks_updated", createdRaw)).toBeNull();
+    expect(readCursor("tasks_position", updated)).toBeNull();
+    expect(readCursor("tags", updated)).toBeNull();
+  });
+
+  it("refuses a tag cursor with a name over 500 characters and a position cursor with a non-integer", () => {
+    expect(
+      readCursor("tags", encodeCursor("tags", { n: "x".repeat(501), i: "t" }))
+    ).toBeNull();
+    expect(
+      readCursor(
+        "tasks_position",
+        encodeCursor("tasks_position", { s: 1.5, o: 1, id: "t" })
+      )
+    ).toBeNull();
+  });
+
   it("refuses a cursor made for another list", () => {
     const raw = encodeCursor("lists", { o: 3, i: "l1" });
     expect(readCursor("projects", raw)).toBeNull();

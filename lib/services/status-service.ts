@@ -12,65 +12,34 @@ import {
 } from "@/lib/services/resource-context";
 import { authorizeWithGate } from "@/lib/services/workspace-gate";
 import { normalizeHexColor } from "@/lib/status-color";
+import type {
+  DashboardCategory,
+  StatusSeed,
+  StatusType,
+} from "@/lib/status-templates";
+import {
+  DASHBOARD_CATEGORIES,
+  DASHBOARD_CATEGORY_BY_TYPE,
+  STATUS_TYPES,
+} from "@/lib/status-templates";
 import { notDeleted } from "@/lib/task-visibility";
 
-export const STATUS_TYPES = ["OPEN", "ACTIVE", "CLOSED"] as const;
-export const DASHBOARD_CATEGORIES = [
-  "OPEN",
-  "WORKING",
-  "REVIEW",
-  "COMPLETED",
-] as const;
-export type StatusType = (typeof STATUS_TYPES)[number];
-export type DashboardCategory = (typeof DASHBOARD_CATEGORIES)[number];
+// The type and category constants, the seeds and the templates live in the pure
+// module lib/status-templates.ts (client code needs them too). They are
+// re-exported here, so server code keeps its imports.
+export type {
+  DashboardCategory,
+  StatusSeed,
+  StatusType,
+} from "@/lib/status-templates";
+export {
+  DASHBOARD_CATEGORIES,
+  DASHBOARD_CATEGORY_BY_TYPE,
+  DEFAULT_STATUSES,
+  STATUS_TYPES,
+} from "@/lib/status-templates";
 
-// The category a status gets when its type changes and the caller names none.
-export const DASHBOARD_CATEGORY_BY_TYPE: Record<StatusType, DashboardCategory> =
-  {
-    OPEN: "OPEN",
-    ACTIVE: "WORKING",
-    CLOSED: "COMPLETED",
-  };
-export type StatusSeed = {
-  name: string;
-  color: string;
-  type: StatusType;
-  dashboardCategory: DashboardCategory;
-  orderIndex: number;
-};
 export type StatusView = StatusSeed & { id: string };
-
-// The one source for the statuses every new list starts with.
-export const DEFAULT_STATUSES: readonly StatusSeed[] = [
-  {
-    name: "Todo",
-    color: "#6B7280",
-    type: "OPEN",
-    dashboardCategory: "OPEN",
-    orderIndex: 1000,
-  },
-  {
-    name: "In Progress",
-    color: "#3B82F6",
-    type: "ACTIVE",
-    dashboardCategory: "WORKING",
-    orderIndex: 2000,
-  },
-  {
-    name: "Review",
-    color: "#F59E0B",
-    type: "ACTIVE",
-    dashboardCategory: "REVIEW",
-    orderIndex: 3000,
-  },
-  {
-    name: "Done",
-    color: "#10B981",
-    type: "CLOSED",
-    dashboardCategory: "COMPLETED",
-    orderIndex: 4000,
-  },
-];
 
 export const DUPLICATE_NAME_CODE = "DUPLICATE_NAME";
 export const STATUS_IN_USE_CODE = "STATUS_IN_USE";
@@ -119,6 +88,7 @@ const statusColumns = {
   type: listStatus.type,
   dashboardCategory: listStatus.dashboardCategory,
   orderIndex: listStatus.orderIndex,
+  role: listStatus.role,
 };
 
 type StatusDb = Pick<typeof db, "select">;
@@ -355,6 +325,7 @@ export async function statusSeedsFromProject(
       color: listStatus.color,
       type: listStatus.type,
       dashboardCategory: listStatus.dashboardCategory,
+      role: listStatus.role,
     })
     .from(listStatus)
     .where(eq(listStatus.listId, source.id))
@@ -468,6 +439,7 @@ export async function createStatus(
         type: input.type,
         dashboardCategory: input.dashboardCategory ?? "OPEN",
         orderIndex: 0,
+        role: null,
       };
 
       // The status goes at the position given, or else at the end of its type
