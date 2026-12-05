@@ -43,13 +43,26 @@ vi.mock("@/lib/services/task-link-service", () => ({
     return h.linkTasks(...args);
   },
 }));
-vi.mock("@/lib/services/task-service", () => ({
-  NO_LIST_ERROR: "This task is not in a list, so it has no statuses.",
-  setTaskStatus: (...args: unknown[]) => {
-    h.order.push("status");
-    return h.setTaskStatus(...args);
-  },
+vi.mock("@/lib/notifications/create-notification", () => ({
+  createNotifications: vi.fn(),
 }));
+vi.mock("@/lib/storage", () => ({
+  storage: { url: vi.fn(), delete: vi.fn() },
+}));
+vi.mock("@/lib/workspace-limits", () => ({ requireTaskCapacity: vi.fn() }));
+vi.mock("@/lib/space-recipients", () => ({ spaceRecipientUserIds: vi.fn() }));
+// The real module supplies NO_LIST_ERROR; only the status move is replaced.
+vi.mock("@/lib/services/task-service", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/services/task-service")>();
+  return {
+    ...actual,
+    setTaskStatus: (...args: unknown[]) => {
+      h.order.push("status");
+      return h.setTaskStatus(...args);
+    },
+  };
+});
 vi.mock("@/lib/services/comment-service", () => ({
   createComment: (...args: unknown[]) => {
     h.order.push("comment");
@@ -106,6 +119,7 @@ import {
   CANCELLED_STATUS_MISSING_ERROR,
   markDuplicate,
 } from "@/lib/services/duplicate-service";
+import { NO_LIST_ERROR } from "@/lib/services/task-service";
 
 const actor = (over: Partial<Actor> = {}): Actor => ({
   userId: "u1",
@@ -141,6 +155,7 @@ const ctx = (over: Partial<TaskContext> = {}): TaskContext => ({
 });
 
 const CANCELLED = { id: "cancel-1", name: "Cancelled", type: "CLOSED" };
+const CURRENT_TODO = { id: "s1", name: "To do", type: "OPEN", role: "todo" };
 const COMMENT = { type: "doc", content: [] };
 const INPUT = { taskId: "t1", duplicateOfTaskId: "t2" };
 
@@ -158,6 +173,8 @@ beforeEach(() => {
     changed: true,
   });
   h.createComment.mockResolvedValue({ ok: true, commentId: "c1" });
+  // The task's current status (read before the move), then the original.
+  h.selectQueue.push([{ ...CURRENT_TODO }]);
   h.selectQueue.push([{ title: "Original", seqNumber: 12 }]);
 });
 
@@ -228,6 +245,52 @@ describe("markDuplicate", () => {
     expect(h.createComment).not.toHaveBeenCalled();
     expect(h.writeActivityLog).not.toHaveBeenCalled();
     expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  describe("a task already in a cancelled-role status", () => {
+    // The list has two cancelled-role statuses; statusIdByRole answers the
+    // first, the task sits in the second.
+    const DROPPED = {
+      id: "cancel-2",
+      name: "Dropped",
+      type: "CLOSED",
+      role: "cancelled",
+    };
+    beforeEach(() => {
+      h.ctxs = { t1: ctx({ statusId: "cancel-2" }) };
+      h.selectQueue.length = 0;
+      h.selectQueue.push([{ ...DROPPED }]);
+      h.selectQueue.push([{ title: "Original", seqNumber: 12 }]);
+    });
+
+    it("a repeat does not move it, comment or log again", async () => {
+      h.linkTasks.mockResolvedValue({ ok: true, changed: false });
+      const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
+      expect(res).toEqual({
+        ok: true,
+        changed: false,
+        linked: false,
+        status: { id: "cancel-2", name: "Dropped", type: "CLOSED" },
+        commentId: null,
+      });
+      expect(h.setTaskStatus).not.toHaveBeenCalled();
+      expect(h.createComment).not.toHaveBeenCalled();
+      expect(h.writeActivityLog).not.toHaveBeenCalled();
+      expect(h.refreshWorkspace).not.toHaveBeenCalled();
+    });
+
+    it("a new link still counts as a change without moving it", async () => {
+      const res = await markDuplicate(actor(), { ...INPUT, comment: COMMENT });
+      expect(res).toMatchObject({
+        ok: true,
+        changed: true,
+        linked: true,
+        status: { id: "cancel-2", name: "Dropped", type: "CLOSED" },
+        commentId: "c1",
+      });
+      expect(h.setTaskStatus).not.toHaveBeenCalled();
+      expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("finishes a half-done call: the link exists, only the status moves", async () => {
@@ -309,9 +372,7 @@ describe("markDuplicate", () => {
   it("a listless task gets the no-list error", async () => {
     h.ctxs = { t1: ctx({ listId: null }) };
     const res = await markDuplicate(actor(), INPUT);
-    expect(res).toEqual({
-      error: "This task is not in a list, so it has no statuses.",
-    });
+    expect(res).toEqual({ error: NO_LIST_ERROR });
     expect(h.statusIdByRole).not.toHaveBeenCalled();
     expect(h.linkTasks).not.toHaveBeenCalled();
   });

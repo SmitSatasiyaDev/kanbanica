@@ -63,3 +63,11 @@ Archive (Ruling 3)
 
 - `lib/services/duplicate-service.ts`: `markDuplicate` composes `linkTasks` (task-link-service), `setTaskStatus` (task-service) and `createComment`; it lives in its own file so those three services do not import each other in a cycle.
 - `lib/services/task-service.ts` `archiveTask` / `unarchiveTask`: shared by the web actions and MCP; log and refresh only when a row changed.
+
+## Fix round 1
+
+1. `markDuplicate` idempotency. After the link step, it reads the task's current status (`ctx.statusId`, one select on `list_status`). When that status has the role `cancelled`, it does not call `setTaskStatus`: the result carries the current status with `changed: false`. A repeat then moves nothing, posts no comment and writes no second `marked_duplicate` row, even when the task sits in a second cancelled-role status that `statusIdByRole` does not return. A new link on a task already cancelled still counts as a change (`linked: true`, comment posted, one log row) with no move. A task with no `statusId` skips the select and moves as before. New tests (two cancelled-role statuses, task in the second): a repeat changes nothing; a new link changes without a move. Both failed first.
+2. `mark-duplicate.test.ts` now imports `NO_LIST_ERROR` from `task-service` instead of repeating the literal. The `task-service` mock keeps the real module (`importOriginal`) and replaces only `setTaskStatus`, so the test also mocks notifications, storage, workspace limits and space recipients, as `task-archive.test.ts` does.
+3. Note for Task 9: `commentId: null` with a comment given means the comment was not posted (it failed, or the call changed nothing). The tool's result text should tell the agent to post it with `add_comment`.
+
+Verification: `pnpm typecheck` clean; `pnpm vitest run lib/services app/actions` 63 files, 1518 tests passed (1 skipped).
