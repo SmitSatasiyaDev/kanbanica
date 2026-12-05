@@ -386,6 +386,7 @@ describe("getTask", () => {
       [],
       [],
       [], // 9 detail queries (listless: no statuses)
+      [], // agent assignees (the last select of loadTaskDetail)
       [], // comments
       [{ id: "a1", fileName: "shot.png", mimeType: "image/png", size: 10 }]
     );
@@ -474,10 +475,14 @@ describe("loadTaskDetail reporter agent", () => {
   });
 
   it("loadTaskDetail makes no agent query when reporterAgentId is null", async () => {
-    h.selectQueue.push(taskRow(null), ...detailQueries(), [{ id: "unused" }]);
+    // The one select after the detail queries is the agent assignees; the
+    // sentinel behind it would be the reporter lookup.
+    h.selectQueue.push(taskRow(null), ...detailQueries(), [], [
+      { id: "unused" },
+    ]);
     const res = await loadTaskDetail(actor(), "t1");
     expect(res).toMatchObject({ ok: true, reporterAgent: null });
-    // The sentinel row was never consumed: no tenth query ran.
+    // The sentinel row was never consumed: no reporter query ran.
     expect(h.selectQueue).toHaveLength(1);
   });
 
@@ -485,8 +490,146 @@ describe("loadTaskDetail reporter agent", () => {
     h.selectQueue.push(taskRow("ag9"), ...detailQueries(), []);
     const res = await loadTaskDetail(actor(), "t1");
     expect(res).toMatchObject({
-      reporterAgent: { id: "ag9", name: "Deleted agent", image: null },
+      reporterAgent: { id: "ag9", name: "Deleted agent", image: null, via: null },
     });
+  });
+
+  it("reporterAgent carries via for a session of a named agent", async () => {
+    h.selectQueue.push(taskRow("se1"), ...detailQueries(), [
+      {
+        id: "se1",
+        name: "Claude Code laptop · 3fa2",
+        image: null,
+        parentAgentId: "ag1",
+        parentName: "Release Bot",
+      },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: {
+        id: "se1",
+        name: "Claude Code laptop · 3fa2",
+        via: "Release Bot",
+      },
+    });
+  });
+
+  it("reporterAgent via reads Deleted agent when the named agent is gone", async () => {
+    h.selectQueue.push(taskRow("se1"), ...detailQueries(), [
+      {
+        id: "se1",
+        name: "Claude Code laptop · 3fa2",
+        image: null,
+        parentAgentId: "gone",
+        parentName: null,
+      },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({ reporterAgent: { via: "Deleted agent" } });
+  });
+
+  it("reporterAgent via is null for a named agent", async () => {
+    h.selectQueue.push(taskRow("ag1"), ...detailQueries(), [
+      {
+        id: "ag1",
+        name: "Release Bot",
+        image: null,
+        parentAgentId: null,
+        parentName: null,
+      },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({ reporterAgent: { id: "ag1", via: null } });
+  });
+});
+
+describe("loadTaskDetail agent assignees", () => {
+  const agentRow = {
+    taskId: "t1",
+    agentId: "se1",
+    name: "Claude Code laptop · 3fa2",
+    kind: "session",
+    parentAgentId: null,
+    parentName: null,
+    ownerUserId: "u1",
+    ownerName: "Dana",
+    label: "Fixing login",
+    endedAt: null,
+    agentLastSeenAt: new Date(),
+    workingSince: null,
+    lastSeenAt: null,
+    note: null,
+    createdAt: new Date("2026-12-05T10:00:00Z"),
+  };
+  const emptyDetails = (count: number) =>
+    Array.from({ length: count }, () => [] as unknown[]);
+  const taskRow = (reporterAgentId: string | null) => [
+    {
+      id: "t1",
+      listId: null,
+      parentTaskId: null,
+      title: "Task",
+      reporterAgentId,
+    },
+  ];
+
+  beforeEach(() => {
+    h.resolveTaskContext.mockResolvedValue(
+      ctx({ listId: null, statusId: null })
+    );
+  });
+
+  it("loadTaskDetail returns agentAssignees from a select after all existing ones", async () => {
+    // A reporter agent and one subtask, so both conditional selects run
+    // (the reporter lookup and the subtasks' assignees) before the new one.
+    h.selectQueue.push(
+      taskRow("ag1"),
+      ...emptyDetails(8),
+      [{ id: "sub1", seqNumber: 2, title: "Sub" }],
+      [{ id: "ag1", name: "Release Bot", image: null }],
+      [],
+      [agentRow]
+    );
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      ok: true,
+      reporterAgent: { id: "ag1" },
+      agentAssignees: [
+        {
+          agentId: "se1",
+          name: "Claude Code laptop · 3fa2",
+          kind: "session",
+          ownerName: "Dana",
+          label: "Fixing login",
+          ended: false,
+          working: null,
+        },
+      ],
+    });
+    expect(h.selectQueue).toHaveLength(0);
+  });
+
+  it("an actor of any kind gets the agent assignees, the web too", async () => {
+    h.selectQueue.push(taskRow(null), ...emptyDetails(9), [agentRow]);
+    const res = await loadTaskDetail(webUser(), "t1");
+    expect(res).toMatchObject({
+      agentAssignees: [{ agentId: "se1" }],
+    });
+  });
+
+  it("is an empty list when the task has none", async () => {
+    h.selectQueue.push(taskRow(null), ...emptyDetails(9), []);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({ ok: true, agentAssignees: [] });
+  });
+
+  it("makes no assignee query for a task the actor cannot see", async () => {
+    h.resolveTaskContext.mockResolvedValue(null);
+    h.selectQueue.push([{ id: "unused" }]);
+    expect(await loadTaskDetail(actor(), "t1")).toEqual({
+      error: "Task not found",
+    });
+    expect(h.selectQueue).toHaveLength(1);
   });
 });
 

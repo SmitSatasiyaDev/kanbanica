@@ -11,6 +11,8 @@ export type ActivityEventType =
   | "description_updated"
   | "assignee_added"
   | "assignee_removed"
+  | "agent_assignee_added"
+  | "agent_assignee_removed"
   | "watcher_added"
   | "watcher_removed"
   | "due_date_set"
