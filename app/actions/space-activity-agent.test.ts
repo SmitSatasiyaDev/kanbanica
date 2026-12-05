@@ -90,3 +90,47 @@ describe("getSpaceActivity: agent via", () => {
     expect(entries[0]).not.toHaveProperty("actorAgentParentName");
   });
 });
+
+describe("getSpaceActivity: link and dependency targets in other projects", () => {
+  it("strips the title of a target the viewer can't open and keeps one they can", async () => {
+    authz.spaces = { "sp-1": "ws-1", "sp-hidden": "ws-1" };
+    dbState.selectQueue.push(
+      [
+        {
+          ...baseRow,
+          id: "a1",
+          eventType: "link_added",
+          meta: {
+            kind: "duplicate_of",
+            targetTaskId: "t-hidden",
+            target_title: "Secret plan",
+            target_number: 45,
+          },
+        },
+        {
+          ...baseRow,
+          id: "a2",
+          eventType: "dependency_removed",
+          meta: {
+            dependsOnTaskId: "t-open",
+            depends_on_task_title: "Open task",
+          },
+        },
+      ],
+      [
+        { id: "t-hidden", spaceId: "sp-hidden" },
+        { id: "t-open", spaceId: "sp-1" },
+      ]
+    );
+
+    const res = await getSpaceActivity("ws-1", "sp-1");
+
+    if ("error" in res) {
+      throw new Error(res.error);
+    }
+    expect(res.entries.map((e) => [e.id, e.meta])).toEqual([
+      ["a1", { kind: "duplicate_of", targetTaskId: "t-hidden" }],
+      ["a2", { dependsOnTaskId: "t-open", depends_on_task_title: "Open task" }],
+    ]);
+  });
+});

@@ -1,5 +1,6 @@
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { formatDuration } from "@/lib/format-duration";
+import { isTaskType, TASK_TYPE_LABELS } from "@/lib/task-types";
 
 /** Older entries stored only the task id (no title) — never print "undefined". */
 function dependencyText(
@@ -10,6 +11,43 @@ function dependencyText(
   return typeof title === "string" && title
     ? `${verb} dependency on "${title}"`
     : `${verb} a dependency`;
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** A type as its label; a value the app does not know is shown as stored. */
+function typeText(value: unknown): string {
+  if (isTaskType(value)) {
+    return TASK_TYPE_LABELS[value];
+  }
+  return text(value) || "—";
+}
+
+/** `#12 Fix login`, or whatever part of it was logged, never "undefined". */
+function linkTargetText(meta: Record<string, unknown>): string {
+  const number =
+    typeof meta.target_number === "number" ||
+    (typeof meta.target_number === "string" && meta.target_number)
+      ? `#${meta.target_number}`
+      : "";
+  return (
+    [number, text(meta.target_title)].filter(Boolean).join(" ") ||
+    "another task"
+  );
+}
+
+const EXTERNAL_LINK_NOUN: Record<string, string> = {
+  pull_request: "a pull request",
+  branch: "a branch",
+  commit: "a commit",
+  url: "a link",
+};
+
+/** What an external-link event names: its label, else its url, else nothing. */
+function externalLinkName(meta: Record<string, unknown>): string {
+  return text(meta.label) || text(meta.url);
 }
 
 export function describeEvent(
@@ -111,6 +149,46 @@ export function describeEvent(
       return meta.reason === "completed"
         ? "finished working on this"
         : "stopped working on this";
+    case "type_changed":
+      return `changed the type from ${typeText(meta.from)} to ${typeText(meta.to)}`;
+    case "external_ref_changed": {
+      const from = text(meta.from);
+      const to = text(meta.to);
+      if (to && from) {
+        return `changed the ref from ${from} to ${to}`;
+      }
+      if (to) {
+        return `set the ref to ${to}`;
+      }
+      return from ? "cleared the ref" : "changed the ref";
+    }
+    case "external_ref_cleared_on_restore":
+      return meta.ref
+        ? `cleared the ref ${text(meta.ref)} when restoring (another task uses it)`
+        : "cleared the ref when restoring (another task uses it)";
+    case "link_added":
+      if (meta.kind === "duplicate_of") {
+        return `marked this as a duplicate of ${linkTargetText(meta)}`;
+      }
+      return meta.kind === "relates_to"
+        ? `linked ${linkTargetText(meta)} (relates to)`
+        : `linked ${linkTargetText(meta)}`;
+    case "link_removed":
+      return `removed the link to ${linkTargetText(meta)}`;
+    case "external_link_added": {
+      const noun =
+        EXTERNAL_LINK_NOUN[text(meta.kind)] ?? EXTERNAL_LINK_NOUN.url;
+      const name = externalLinkName(meta);
+      return name ? `added ${noun} ${name}` : `added ${noun}`;
+    }
+    case "external_link_updated": {
+      const name = externalLinkName(meta);
+      return name ? `updated the link ${name}` : "updated a link";
+    }
+    case "external_link_removed": {
+      const name = externalLinkName(meta);
+      return name ? `removed the link ${name}` : "removed a link";
+    }
     default:
       return eventType.replace(/_/g, " ");
   }

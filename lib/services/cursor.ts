@@ -19,7 +19,11 @@ export type CursorKind =
   | "members"
   | "notifications"
   | "sprint_tasks"
-  | "comments";
+  | "comments"
+  | "tags"
+  | "tasks_updated"
+  | "tasks_created"
+  | "tasks_position";
 
 export function encodeCursor(kind: CursorKind, position: object): string {
   return Buffer.from(JSON.stringify({ k: kind, ...position }), "utf8").toString(
@@ -65,10 +69,63 @@ export function decodeCursor<S extends z.ZodType>(
 // are the database's own text form of a timestamp, kept as text so no
 // precision is lost on the way through JavaScript.
 export const dayString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+// `YYYY-MM-DD[ T]HH:MM:SS[.ffffff][Z | +HH[[:]MM]]`: the database's text form of
+// a timestamp, or ISO 8601.
+// The pattern has no capture groups: the fixed-width head is read by position
+// and the offset by its own pattern (the compile target has no named groups).
+const INSTANT_PATTERN =
+  /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/u;
+const OFFSET_PATTERN = /[+-]\d{2}(?::?\d{2})?$/u;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return isLeapYear(year) ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+// A cursor is client input that goes into a `::timestamptz` cast, so the text
+// has to be a date and a time that exist: a made-up one would fail inside the
+// query instead of reading as an invalid cursor. The offset limit is the one
+// Postgres applies (up to 15:59).
+export function isRealInstant(value: string): boolean {
+  if (!INSTANT_PATTERN.test(value)) {
+    return false;
+  }
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  const hour = Number(value.slice(11, 13));
+  const minute = Number(value.slice(14, 16));
+  const second = Number(value.slice(17, 19));
+  // No offset (or `Z`) counts as 0. The sign takes one character, then the
+  // hours, then the minutes with or without a colon.
+  const offset = OFFSET_PATTERN.exec(value)?.[0] ?? "";
+  const offsetHour = offset ? Number(offset.slice(1, 3)) : 0;
+  const offsetMinute = offset.length > 3 ? Number(offset.slice(-2)) : 0;
+  return (
+    year >= 1 &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonth(year, month) &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59 &&
+    offsetHour <= 15 &&
+    offsetMinute <= 59
+  );
+}
+
 export const instantString = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}[ T][0-9:.]+(Z|[+-]\d{2}(:?\d{2})?)?$/)
-  .max(64);
+  .max(64)
+  .refine(isRealInstant, "not a real timestamp");
 export const idString = z.string().min(1).max(200);
 
 // Fetches one row more than `limit` so the caller knows whether another page
@@ -110,6 +167,15 @@ export const cursorShapes = {
   sprint_tasks: z.object({ o: sortInt, i: idString }),
   // Created at (text form), comment id.
   comments: z.object({ c: instantString, i: idString }),
+  // Tag name, tag id.
+  tags: z.object({ n: z.string().max(500), i: idString }),
+  // The card list (list_tasks), one kind per order so a cursor can't be
+  // replayed with another order. Last update, task id.
+  tasks_updated: z.object({ u: instantString, id: idString }),
+  // Created at, task id.
+  tasks_created: z.object({ c: instantString, id: idString }),
+  // Board order: status order index, task order index, task id.
+  tasks_position: z.object({ s: sortInt, o: sortInt, id: idString }),
 } as const;
 
 // Decodes a cursor of the given kind with its own shape.

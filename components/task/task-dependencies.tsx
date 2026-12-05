@@ -2,7 +2,7 @@
 
 import {
   CheckCircleIcon,
-  LinkIcon,
+  GitBranchIcon,
   PlusIcon,
   WarningIcon,
   XIcon,
@@ -121,7 +121,7 @@ export function TaskDependencies({
     <div>
       {!hideHeader && (
         <div className="mb-2 flex items-center gap-2">
-          <LinkIcon className="size-4 text-base-content/60" />
+          <GitBranchIcon className="size-4 text-base-content/60" />
           <h3 className="text-sm font-semibold">Dependencies</h3>
         </div>
       )}

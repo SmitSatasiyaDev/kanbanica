@@ -90,14 +90,15 @@ Project-level actions. "Edit" includes everything "View" allows, and "Full acces
 | Level | Can do |
 |---|---|
 | **View** | See the project, its lists, tasks, sprints and activity. Export tasks to CSV. Comment, react and edit your own comments. Delete your own comments if you hold a `space_member` row: `deleteComment` uses `getSpacePermission`, so a Member with no row in a public project can comment but can't delete their own comment. Watch a task yourself. Pin a task for yourself. Upload attachments and inline comment images, unless you are a Guest. |
-| **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Remove an agent from a task. Add tags, checklists, dependencies and custom field values. Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
-| **Full access** | Delete tasks (they go to the Trash). Create, edit, archive and duplicate lists. Manage list statuses. Create, start, close and delete sprints; remove tasks from a sprint; edit sprint settings and story points. Manage space-scoped custom fields. Delete other people's comments. Edit other people's time entries. Open the project settings pages. |
+| **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Remove an agent from a task. Add tags, checklists, dependencies and custom field values. Set a task's type and external ref. Link tasks (relates to, duplicate of, blocks, blocked by) and add external links (pull requests, branches, commits, URLs). Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
+| **Full access** | Delete tasks (they go to the Trash). Create, edit, archive and duplicate lists. Manage list statuses and set status roles. Create, start, close and delete sprints; remove tasks from a sprint; edit sprint settings and story points. Manage space-scoped custom fields. Delete other people's comments. Edit other people's time entries. Open the project settings pages. |
 | Owner/Admin only | Everything in the workspace table above. Owners and Admins hold `full_access` in every project without a `space_member` row. |
 
 Other rules that matter:
 
 - A task attachment can be deleted by its uploader or by an Owner/Admin (`app/api/attachments/[id]/route.ts`).
 - Anyone who can view a task can read its comments. Commenting needs View, not Edit.
+- **Links.** Linking needs View on the target; `blocks` needs Edit on the target; links to projects you can't open are hidden. In detail: a link needs Edit on the task you link from, View on the other task, and both tasks in one workspace. Removing a `relates_to`, `duplicate_of` or `blocked_by` link needs only Edit on the task you remove it from. `blocks` (and removing it) also needs Edit on the target, because it changes the target's blockers. Adding, updating or removing an external link needs Edit on its task. A target the caller can't see reads "Target task not found", before the workspace check. Linked tasks in projects the viewer can't open are left out of `get_task` and the task detail. MCP `get_task` counts every hidden link in `links.hiddenCount`, blockers included. The web Links section shows `hiddenLinkCount` as "+N in projects you can't open": hidden related and duplicate links only, because blockers show in Dependencies. The activity rows of a link or dependency name the other task only when it is in the same project (link rows with `target_title` and `target_number`, dependency rows with `depends_on_task_title`), and the feeds drop those keys for a target the viewer can't open. Details: `docs/task-model.md`.
 - Over MCP, Guests are excluded and read-scope tokens are refused on every mutation (see section 9).
 
 ## 3. The binding rule
@@ -287,7 +288,7 @@ Some changes cut access off:
 - A revoked or expired token is refused, and so is the token of a deleted agent.
 - Turning API access off refuses every token, agent tokens included.
 
-Named agents can't create projects or read notifications. Agents aren't members, so nobody can mention them, and people can't assign them: agents assign themselves (below).
+Named agents can't create projects or read notifications. Named agents can't create tags: `set_task_tags` with `createMissing: true` returns "Agents can't create tags. Use list_tags to find existing ones." when a name in `add` doesn't exist yet. They may attach tags that exist. A session on a personal token acts as the person and may create tags. Agents aren't members, so nobody can mention them, and people can't assign them: agents assign themselves (below).
 
 Services check access only through `lib/services/actor-access.ts`. A web actor gets the answer `lib/permissions` gives today. An agent gets the owner's answer, capped by its grant. See `docs/agents.md`.
 
@@ -320,6 +321,7 @@ Every MCP connection runs as an agent session. A session's access is exactly its
 | Agent access cap | `lib/services/actor-access.test.ts`, `lib/agents.test.ts`, `lib/api-token.test.ts` |
 | Agent sessions, assignment and the Agents page | `lib/agent-sessions.test.ts`, `lib/services/agent-assignment-service.test.ts`, `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts` |
 | Resolvers and authorizers | `lib/services/resource-context.test.ts`, `lib/services/task-context.test.ts` |
+| Links, external links and tags | `lib/services/task-link-service.test.ts`, `app/actions/task-link-scope.test.ts`, `lib/services/tag-service.test.ts` |
 | Page guards and titles | `lib/page-guards.test.ts`, `lib/page-metadata.test.ts`, `app/page-auth-guards.test.ts` |
 | Per-action binding | `app/actions/*-scope.test.ts` (space, list, sprint, task, checklist, custom field, channel, tag, dependency, bulk) |
 | Channels | `app/actions/channel-access.test.ts` |

@@ -1,7 +1,18 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  sql,
+} from "drizzle-orm";
 import { task, taskAttachment } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
+import { isExternalRefConflict } from "@/lib/external-ref";
 import { storage } from "@/lib/storage";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -60,22 +71,89 @@ export async function softDeleteTasks(
   });
 }
 
+export type ClearedRef = { id: string; ref: string };
+
 // Restores trashed tasks plus the subtasks that were trashed with them.
+//
+// A restore never fails on an external ref. A ref is unique per list among live
+// tasks, so a task coming back whose ref a live task has taken meanwhile loses
+// it (and so does the larger id of two tasks restored together that share one:
+// the smaller id keeps it). That runs first, while the rows are still in the
+// Trash, and the cleared refs are returned so the caller can log them.
+//
+// A task created between the clearing step and the restore can still take a ref
+// first. Each attempt runs in its own savepoint, so a unique violation on the
+// ref index undoes just that attempt, and the whole thing runs once more: the
+// clearing step then sees the new holder.
 export async function restoreTasks(
   tx: Tx,
   taskIds: string[]
-): Promise<string[]> {
+): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
   if (taskIds.length === 0) {
-    return [];
+    return { restored: [], clearedRefs: [] };
   }
+  const attempt = () => tx.transaction((sp) => restoreOnce(sp, taskIds));
+  try {
+    return await attempt();
+  } catch (error) {
+    if (!isExternalRefConflict(error)) {
+      throw error;
+    }
+    return await attempt();
+  }
+}
+
+async function restoreOnce(
+  tx: Tx,
+  taskIds: string[]
+): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
   const now = new Date();
-  const restored = await tx
-    .update(task)
-    .set({ deletedAt: null, deletedBy: null, updatedAt: now })
-    .where(and(inArray(task.id, taskIds), isNotNull(task.deletedAt)))
-    .returning({ id: task.id });
-  const ids = restored.map((r) => r.id);
-  if (ids.length > 0) {
+  // The ids are bound once, as one JSON text parameter the statement unpacks.
+  // The list is used four times below, so binding each id every time would
+  // pass 4 x N parameters and hit Postgres's limit of 65,535 at about 16,000
+  // ids. (A postgres-js array parameter would not bind as an array inside a
+  // raw `sql` template either.)
+  const idList = JSON.stringify(taskIds);
+  const cleared = await tx.execute<ClearedRef>(sql`
+    WITH ids AS (SELECT jsonb_array_elements_text(${idList}::jsonb) AS id),
+    clash AS (
+      SELECT t.id, t.external_ref AS ref FROM task t
+      WHERE (t.id IN (SELECT id FROM ids) OR t.deleted_with_parent_id IN (SELECT id FROM ids))
+        AND t.deleted_at IS NOT NULL
+        AND t.external_ref IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM task o
+          WHERE o.list_id = t.list_id
+            AND o.external_ref = t.external_ref
+            AND o.id <> t.id
+            AND (
+              o.deleted_at IS NULL
+              OR (
+                (o.id IN (SELECT id FROM ids) OR o.deleted_with_parent_id IN (SELECT id FROM ids))
+                AND o.id < t.id
+              )
+            )
+        )
+      FOR UPDATE
+    )
+    UPDATE task SET external_ref = NULL, updated_at = now()
+    FROM clash
+    WHERE task.id = clash.id
+    RETURNING clash.id, clash.ref
+  `);
+  // The updates below bind one parameter per id, so they run in batches to stay
+  // under the same limit however many tasks are restored. All batches share
+  // this transaction, so the restore is still all or nothing.
+  const restoredIds: string[] = [];
+  for (const batch of chunk(taskIds, RESTORE_BATCH_SIZE)) {
+    const restored = await tx
+      .update(task)
+      .set({ deletedAt: null, deletedBy: null, updatedAt: now })
+      .where(and(inArray(task.id, batch), isNotNull(task.deletedAt)))
+      .returning({ id: task.id });
+    restoredIds.push(...restored.map((r) => r.id));
+  }
+  for (const batch of chunk(restoredIds, RESTORE_BATCH_SIZE)) {
     await tx
       .update(task)
       .set({
@@ -85,10 +163,25 @@ export async function restoreTasks(
         updatedAt: now,
       })
       .where(
-        and(inArray(task.deletedWithParentId, ids), isNotNull(task.deletedAt))
+        and(
+          inArray(task.deletedWithParentId, batch),
+          isNotNull(task.deletedAt)
+        )
       );
   }
-  return ids;
+  return { restored: restoredIds, clearedRefs: Array.from(cleared) };
+}
+
+// Ids per Drizzle update in a restore. Each id is one bind parameter and
+// Postgres allows 65,535 per statement.
+const RESTORE_BATCH_SIZE = 5000;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
 }
 
 // Deletes every stored attachment object (file attachments + inline images) for

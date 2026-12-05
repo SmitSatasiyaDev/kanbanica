@@ -1,5 +1,7 @@
 import { sql } from "drizzle-orm";
-import { date, pgEnum, pgTable, text, timestamp, integer, boolean, json, index, unique } from "drizzle-orm/pg-core";
+import { check, date, pgEnum, pgTable, text, timestamp, integer, boolean, json, index, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import type { ExternalLinkKind, PrState, TaskLinkKind } from "@/lib/task-links";
+import type { TaskType } from "@/lib/task-types";
 import { workspace } from "./workspace";
 import { space } from "./space";
 import { list, listStatus } from "./list";
@@ -23,6 +25,13 @@ export const task = pgTable(
     statusId: text("status_id")
       .references(() => listStatus.id),
     title: text("title").notNull(),
+    // Card type: task, feature, bug, chore, spike or epic. Text plus CHECK, not
+    // a pgEnum, so a type can be added in one migration. Epic is top-level only
+    // (enforced in the service, not here).
+    type: text("type").$type<TaskType>().notNull().default("task"),
+    // The caller's own stable key, unique per list among tasks not in the
+    // Trash (partial unique index below). Null = none.
+    externalRef: text("external_ref"),
     description: json("description"),
     priority: priorityEnum("priority").notNull().default("NONE"),
     reporterId: text("reporter_id").notNull(),
@@ -63,6 +72,14 @@ export const task = pgTable(
     index("task_reporter_agent_id_idx")
       .on(t.reporterAgentId)
       .where(sql`${t.reporterAgentId} is not null`),
+    check(
+      "task_type_check",
+      sql`${t.type} in ('task','feature','bug','chore','spike','epic')`,
+    ),
+    // One live task per ref in a list. A trashed task gives its ref back.
+    uniqueIndex("task_list_external_ref_unique")
+      .on(t.listId, t.externalRef)
+      .where(sql`${t.externalRef} is not null and ${t.deletedAt} is null`),
   ],
 );
 
@@ -112,6 +129,98 @@ export const taskDependency = pgTable("task_dependency", {
   type: dependencyTypeEnum("type").notNull().default("BLOCKED_BY"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [unique("task_dependency_unique").on(t.taskId, t.dependsOnTaskId)]);
+
+// Card links that are not blockers: "relates_to" (symmetric, stored once with
+// the smaller id first) and "duplicate_of" (directional: `taskId` is the
+// duplicate, `targetTaskId` the original). "blocks" and "blocked by" stay in
+// `task_dependency`. Text plus CHECK, not a pgEnum.
+export const taskLink = pgTable(
+  "task_link",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspace.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => task.id, { onDelete: "cascade" }),
+    targetTaskId: text("target_task_id")
+      .notNull()
+      .references(() => task.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<TaskLinkKind>().notNull(),
+    createdBy: text("created_by").notNull(),
+    // Set when an agent made the link (createdBy then holds its owner). Plain
+    // text, no FK.
+    createdByAgentId: text("created_by_agent_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("task_link_unique").on(t.taskId, t.targetTaskId, t.kind),
+    // A task is a duplicate of at most one task.
+    uniqueIndex("task_link_one_duplicate_of")
+      .on(t.taskId)
+      .where(sql`${t.kind} = 'duplicate_of'`),
+    index("task_link_target_idx").on(t.targetTaskId),
+    check("task_link_kind_check", sql`${t.kind} in ('relates_to','duplicate_of')`),
+    check("task_link_not_self", sql`${t.taskId} <> ${t.targetTaskId}`),
+    // A related pair is one row: the smaller id first, compared as plain
+    // code units (see normalizeRelatedPair in lib/task-links.ts).
+    check(
+      "task_link_relates_to_ordered",
+      sql`${t.kind} <> 'relates_to' or ${t.taskId} COLLATE "C" < ${t.targetTaskId} COLLATE "C"`,
+    ),
+  ],
+);
+
+// Links from a card to a pull request, branch, commit or plain URL. The label
+// shown on the card is derived on read, not stored.
+export const taskExternalLink = pgTable(
+  "task_external_link",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspace.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => task.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<ExternalLinkKind>().notNull(),
+    url: text("url").notNull(),
+    title: text("title"),
+    // Pull requests only: open, draft, merged or closed.
+    state: text("state").$type<PrState>(),
+    // "github" | "gitlab" for a recognized URL.
+    provider: text("provider").$type<"github" | "gitlab">(),
+    // The provider's own key for the object (`owner/repo#12`), set from the
+    // URL, so a webhook can find a link a person added by hand.
+    externalId: text("external_id"),
+    createdBy: text("created_by").notNull(),
+    // Plain text, no FK (like task_link.created_by_agent_id).
+    createdByAgentId: text("created_by_agent_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("task_external_link_task_url_unique").on(t.taskId, t.url),
+    // Not unique across tasks: a webhook finds the row by this key, and two
+    // tasks may link the same pull request.
+    index("task_external_link_external_id_idx").on(t.workspaceId, t.provider, t.externalId),
+    // On one task the same object is one link, whatever spelling of its url
+    // was typed (the url itself keeps the typed case).
+    uniqueIndex("task_external_link_task_external_id_unique")
+      .on(t.taskId, t.externalId)
+      .where(sql`${t.externalId} is not null`),
+    check(
+      "task_external_link_kind_check",
+      sql`${t.kind} in ('pull_request','branch','commit','url')`,
+    ),
+    check(
+      "task_external_link_state_check",
+      sql`${t.state} is null or (${t.kind} = 'pull_request' and ${t.state} in ('open','draft','merged','closed'))`,
+    ),
+  ],
+);
 
 export const taskDescriptionSnapshot = pgTable("task_description_snapshot", {
   id: text("id").primaryKey(),

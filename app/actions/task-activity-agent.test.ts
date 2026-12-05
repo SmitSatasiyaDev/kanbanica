@@ -177,3 +177,70 @@ describe("getTaskActivity — agent authors", () => {
     });
   });
 });
+
+describe("getTaskActivity: link and dependency targets in other projects", () => {
+  it("strips the title of a target in a project the viewer can't open, keeps the rest", async () => {
+    authz.spaces = { "sp-1": "ws-1", "sp-hidden": "ws-1" };
+    authz.memberships = { "ws-1": "MEMBER" };
+    authz.perms = { "ws-1/sp-1": "view" };
+    dbState.selectQueue.push(
+      [
+        {
+          ...baseRow,
+          id: "a1",
+          eventType: "link_added",
+          meta: {
+            kind: "relates_to",
+            targetTaskId: "t-hidden",
+            target_title: "Secret plan",
+            target_number: 45,
+          },
+        },
+        {
+          ...baseRow,
+          id: "a2",
+          eventType: "link_added",
+          meta: {
+            kind: "relates_to",
+            targetTaskId: "t-open",
+            target_title: "Open task",
+            target_number: 3,
+          },
+        },
+        {
+          ...baseRow,
+          id: "a3",
+          eventType: "dependency_added",
+          meta: {
+            dependsOnTaskId: "t-hidden",
+            depends_on_task_title: "Secret plan",
+          },
+        },
+      ],
+      // One lookup for every target on the page.
+      [
+        { id: "t-hidden", spaceId: "sp-hidden" },
+        { id: "t-open", spaceId: "sp-1" },
+      ]
+    );
+
+    const res = await getTaskActivity("ws-1", "sp-1", "t1");
+
+    const logs = (res as { logs: { id: string; meta: unknown }[] }).logs;
+    expect(logs.map((l) => [l.id, l.meta])).toEqual([
+      ["a1", { kind: "relates_to", targetTaskId: "t-hidden" }],
+      [
+        "a2",
+        {
+          kind: "relates_to",
+          targetTaskId: "t-open",
+          target_title: "Open task",
+          target_number: 3,
+        },
+      ],
+      ["a3", { dependsOnTaskId: "t-hidden" }],
+    ]);
+    expect(JSON.stringify(res)).not.toContain("Secret plan");
+    expect(dbState.selectLog).toHaveLength(2);
+  });
+});

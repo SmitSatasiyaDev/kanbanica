@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { createList } from "@/app/actions/list";
+import type { CopyStatusSource } from "@/components/common/status-choice-field";
+import { StatusChoiceField } from "@/components/common/status-choice-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,21 +15,26 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { STATUS_CHOICE_DEFAULT, statusChoiceInput } from "@/lib/status-choice";
+import { cn } from "@/lib/utils";
 
 const COLOR_PALETTE = [
-  "#6B7280",
-  "#EF4444",
-  "#F97316",
-  "#EAB308",
-  "#22C55E",
-  "#14B8A6",
-  "#3B82F6",
-  "#8B5CF6",
-  "#EC4899",
-  "#F43F5E",
+  { hex: "#6B7280", name: "Gray" },
+  { hex: "#EF4444", name: "Red" },
+  { hex: "#F97316", name: "Orange" },
+  { hex: "#EAB308", name: "Yellow" },
+  { hex: "#22C55E", name: "Green" },
+  { hex: "#14B8A6", name: "Teal" },
+  { hex: "#3B82F6", name: "Blue" },
+  { hex: "#8B5CF6", name: "Violet" },
+  { hex: "#EC4899", name: "Pink" },
+  { hex: "#F43F5E", name: "Rose" },
 ];
+const DEFAULT_COLOR = COLOR_PALETTE[5].hex;
 
 interface CreateListModalProps {
+  /** Projects whose statuses can be copied, next to the two templates. */
+  copySources?: CopyStatusSource[];
   onOpenChange: (open: boolean) => void;
   open: boolean;
   spaceId: string;
@@ -35,6 +42,7 @@ interface CreateListModalProps {
 }
 
 export function CreateListModal({
+  copySources = [],
   open,
   onOpenChange,
   workspaceId,
@@ -42,13 +50,15 @@ export function CreateListModal({
 }: CreateListModalProps) {
   const router = useRouter();
   const [name, setName] = React.useState("");
-  const [color, setColor] = React.useState(COLOR_PALETTE[5]);
+  const [color, setColor] = React.useState(DEFAULT_COLOR);
+  const [statusChoice, setStatusChoice] = React.useState(STATUS_CHOICE_DEFAULT);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
 
   function reset() {
     setName("");
-    setColor(COLOR_PALETTE[5]);
+    setColor(DEFAULT_COLOR);
+    setStatusChoice(STATUS_CHOICE_DEFAULT);
     setError("");
   }
 
@@ -72,6 +82,10 @@ export function CreateListModal({
     const result = await createList(workspaceId, spaceId, {
       name: name.trim(),
       color,
+      ...statusChoiceInput(
+        statusChoice,
+        copySources.map((s) => s.id)
+      ),
     });
 
     setLoading(false);
@@ -91,7 +105,7 @@ export function CreateListModal({
           <DialogTitle>Create List</DialogTitle>
         </DialogHeader>
 
-        <form className="space-y-4 pt-2" onSubmit={handleSubmit}>
+        <form className="min-w-0 space-y-4 pt-2" onSubmit={handleSubmit}>
           <div className="space-y-1.5">
             <Label htmlFor="list-name">Name</Label>
             <Input
@@ -106,24 +120,32 @@ export function CreateListModal({
 
           <div className="space-y-1.5">
             <Label>Color</Label>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               {COLOR_PALETTE.map((c) => (
                 <button
-                  className="h-6 w-6 rounded-full ring-offset-2 transition-all focus:outline-none"
-                  key={c}
-                  onClick={() => setColor(c)}
-                  style={{
-                    backgroundColor: c,
-                    boxShadow:
-                      color === c
-                        ? `0 0 0 2px white, 0 0 0 4px ${c}`
-                        : undefined,
-                  }}
+                  aria-label={`Color: ${c.name}`}
+                  aria-pressed={color === c.hex}
+                  className={cn(
+                    "h-6 w-6 rounded-full border-2 transition-transform outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
+                    color === c.hex
+                      ? "scale-110 border-base-content"
+                      : "border-transparent"
+                  )}
+                  key={c.hex}
+                  onClick={() => setColor(c.hex)}
+                  style={{ backgroundColor: c.hex }}
                   type="button"
                 />
               ))}
             </div>
           </div>
+
+          <StatusChoiceField
+            copySources={copySources}
+            id="list-statuses"
+            onValueChange={setStatusChoice}
+            value={statusChoice}
+          />
 
           {error && <p className="text-sm text-error">{error}</p>}
 

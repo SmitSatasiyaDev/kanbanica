@@ -13,18 +13,26 @@ import type {
   StatusView,
 } from "@/lib/services/status-service";
 import {
-  DEFAULT_STATUSES,
   DUPLICATE_NAME_CODE,
   statusRowsFor,
   statusSeedsFromProject,
 } from "@/lib/services/status-service";
 import { allowedWorkspaces } from "@/lib/services/task-context";
 import { authorizeWithGate } from "@/lib/services/workspace-gate";
+import type { StatusTemplateId } from "@/lib/status-templates";
+import {
+  STATUS_TEMPLATE_IDS,
+  STATUS_TEMPLATES,
+  TEMPLATE_AND_COPY_ERROR,
+} from "@/lib/status-templates";
 
 export const PROJECT_ADMIN_ERROR = "Only Admin and Owner can create Spaces";
 // Creating a project is workspace-level, not project-scoped, so no project
 // grant can cover it.
 export const AGENT_PROJECT_ERROR = "Agents can't create projects.";
+// Only a caller that bypasses the TypeScript types (a crafted web request) can
+// send a template id that does not exist.
+export const INVALID_TEMPLATE_ERROR = "Unknown status template.";
 const PROJECT_NOT_FOUND = "Project not found";
 const WORKSPACE_NOT_FOUND = "Workspace not found";
 const FULL_ACCESS_ERROR = "You need Full Access to create lists in this space";
@@ -39,6 +47,9 @@ export type CreateProjectInput = {
   // A project in the same workspace: the new list gets that project's first
   // list's statuses instead of the defaults.
   copyStatusesFrom?: string | null;
+  // The statuses the first list starts with. Not together with
+  // copyStatusesFrom. Without either, the "default" template.
+  statusTemplate?: StatusTemplateId | null;
 };
 
 export type CreateListInput = {
@@ -46,6 +57,24 @@ export type CreateListInput = {
   color?: string | null;
   description?: string | null;
 };
+
+// The input errors of the two ways to choose a new list's statuses, found
+// before any query: both at once, or a template id that does not exist.
+function statusChoiceError(input: {
+  statusTemplate?: unknown;
+  copyStatusesFrom?: string | null;
+}): string | null {
+  // "" is not "no template": it is an id that does not exist.
+  if (input.statusTemplate === undefined || input.statusTemplate === null) {
+    return null;
+  }
+  if (input.copyStatusesFrom) {
+    return TEMPLATE_AND_COPY_ERROR;
+  }
+  return STATUS_TEMPLATE_IDS.some((id) => id === input.statusTemplate)
+    ? null
+    : INVALID_TEMPLATE_ERROR;
+}
 
 // The new rows as the caller sees them: the status fields without `listId`.
 function viewsOf(rows: ReturnType<typeof statusRowsFor>): StatusView[] {
@@ -98,6 +127,10 @@ export async function createProject(
   if (actor.agent) {
     return { error: AGENT_PROJECT_ERROR };
   }
+  const choiceError = statusChoiceError(input);
+  if (choiceError) {
+    return { error: choiceError };
+  }
   const { workspaceId } = input;
 
   const role = await workspaceRoleOf(actor, workspaceId);
@@ -119,7 +152,8 @@ export async function createProject(
   if (copied && !("ok" in copied)) {
     return copied;
   }
-  const seeds: readonly StatusSeed[] = copied?.seeds ?? DEFAULT_STATUSES;
+  const seeds: readonly StatusSeed[] =
+    copied?.seeds ?? STATUS_TEMPLATES[input.statusTemplate ?? "default"].seeds;
 
   const projectId = createId();
   const listId = createId();
@@ -207,7 +241,12 @@ export async function createProject(
 export async function createList(
   actor: Actor,
   projectId: string,
-  input: CreateListInput
+  input: CreateListInput & {
+    // The statuses the list starts with: a template, or another project's
+    // first list's statuses. Not both. Without either, the "default" template.
+    statusTemplate?: StatusTemplateId | null;
+    copyStatusesFrom?: string | null;
+  }
 ): Promise<
   | {
       ok: true;
@@ -221,6 +260,10 @@ export async function createList(
 > {
   if (actor.scope === "read") {
     return { error: READ_ONLY_ERROR };
+  }
+  const choiceError = statusChoiceError(input);
+  if (choiceError) {
+    return { error: choiceError };
   }
   const access = await authorizeWithGate(
     actor,
@@ -246,8 +289,23 @@ export async function createList(
   }
 
   const orderIndex = await nextListOrderIndex(ctx.spaceId);
+  // The copy source is read only when asked for, after the access check above:
+  // statusSeedsFromProject needs the caller already gated for this workspace.
+  const copied = input.copyStatusesFrom
+    ? await statusSeedsFromProject(
+        actor,
+        ctx.workspaceId,
+        input.copyStatusesFrom
+      )
+    : null;
+  if (copied && !("ok" in copied)) {
+    return copied;
+  }
   const listId = createId();
-  const statusRows = statusRowsFor(listId, DEFAULT_STATUSES);
+  const statusRows = statusRowsFor(
+    listId,
+    copied?.seeds ?? STATUS_TEMPLATES[input.statusTemplate ?? "default"].seeds
+  );
 
   await db.transaction(async (tx) => {
     await tx.insert(list).values({

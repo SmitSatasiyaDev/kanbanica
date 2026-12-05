@@ -12,13 +12,28 @@ import {
   type CustomFieldFilters,
   matchesCustomFieldFilters,
 } from "@/lib/custom-fields/filters";
+import type { LinkSummary } from "@/lib/services/task-link-service";
+
+export const LINK_FILTER_OPTIONS = [
+  "has_pr",
+  "has_links",
+  "duplicate",
+] as const;
+export type LinkFilterOption = (typeof LINK_FILTER_OPTIONS)[number];
+
+export function isLinkFilterOption(value: unknown): value is LinkFilterOption {
+  return (LINK_FILTER_OPTIONS as readonly unknown[]).includes(value);
+}
 
 export interface TaskFilterState {
   assigneeFilter: string[]; // user IDs, plus the literal "unassigned"
   customFieldFilters?: CustomFieldFilters; // keyed by custom field id
+  // A task matches when it meets any picked option; empty or missing = off.
+  linkFilter?: LinkFilterOption[];
   priorityFilter: string[]; // "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
   searchQuery: string;
   statusFilter: string[]; // status IDs
+  typeFilter?: string[]; // card types: "task" | "feature" | "bug" | ...
 }
 
 // The minimal task shape the filters read.
@@ -28,7 +43,28 @@ export type FilterableTask = {
   priority: string;
   assignees: { userId: string }[];
   customFieldValues?: Record<string, unknown>;
+  type?: string;
+  externalRef?: string | null;
+  linkSummary?: LinkSummary;
 };
+
+function matchesLinkFilter(
+  summary: LinkSummary | undefined,
+  options: readonly LinkFilterOption[]
+): boolean {
+  if (!summary) {
+    return false;
+  }
+  return options.some((option) => {
+    if (option === "has_pr") {
+      return summary.pullRequests > 0;
+    }
+    if (option === "has_links") {
+      return summary.linkedTasks > 0;
+    }
+    return summary.isDuplicate;
+  });
+}
 
 type SearchMember = {
   userId: string;
@@ -45,6 +81,7 @@ export function matchesTaskFilters(
   const query = f.searchQuery.trim().toLowerCase();
   if (query) {
     const titleMatch = t.title.toLowerCase().includes(query);
+    const refMatch = t.externalRef?.toLowerCase().includes(query) ?? false;
     const customFieldMatch = customFields.some((field) => {
       const text = describeCustomFieldValue(
         field,
@@ -53,11 +90,25 @@ export function matchesTaskFilters(
       );
       return text?.toLowerCase().includes(query);
     });
-    if (!titleMatch && !customFieldMatch) {
+    if (!(titleMatch || refMatch || customFieldMatch)) {
       return false;
     }
   }
   if (f.statusFilter.length > 0 && !f.statusFilter.includes(t.statusId ?? "")) {
+    return false;
+  }
+  if (
+    f.typeFilter &&
+    f.typeFilter.length > 0 &&
+    !f.typeFilter.includes(t.type ?? "task")
+  ) {
+    return false;
+  }
+  if (
+    f.linkFilter &&
+    f.linkFilter.length > 0 &&
+    !matchesLinkFilter(t.linkSummary, f.linkFilter)
+  ) {
     return false;
   }
   if (f.priorityFilter.length > 0 && !f.priorityFilter.includes(t.priority)) {

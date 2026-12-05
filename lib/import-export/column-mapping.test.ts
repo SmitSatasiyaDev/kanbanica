@@ -3,7 +3,9 @@ import {
   autoDetectMapping,
   buildMappableFields,
   customFieldTargetKey,
+  FIXED_MAPPABLE_FIELDS,
   IGNORE_TARGET,
+  IMPORT_FIELD_KEYS,
 } from "@/lib/import-export/column-mapping";
 
 describe("autoDetectMapping", () => {
@@ -61,6 +63,28 @@ describe("autoDetectMapping", () => {
       expect(mapping[header]).toBe("title");
     }
   );
+
+  it.each(["Type", "type", "Task Type", "issue_type", "CARD-TYPE"])(
+    "import maps a Type column case-insensitively (%s)",
+    (header) => {
+      expect(autoDetectMapping([header], [])[header]).toBe("type");
+    }
+  );
+
+  it("a Type header does not steal the Title mapping", () => {
+    const mapping = autoDetectMapping(["Task", "Task Type"], []);
+    expect(mapping.Task).toBe("title");
+    expect(mapping["Task Type"]).toBe("type");
+  });
+
+  it("offers Type as a mappable fixed field, not required", () => {
+    expect(IMPORT_FIELD_KEYS).toContain("type");
+    expect(FIXED_MAPPABLE_FIELDS).toContainEqual({
+      key: "type",
+      label: "Type",
+      required: false,
+    });
+  });
 
   it("does not auto-map ambiguous/person-related headers to Title", () => {
     const mapping = autoDetectMapping(

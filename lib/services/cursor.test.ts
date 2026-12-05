@@ -48,6 +48,56 @@ describe("cursors", () => {
     ).toBeNull();
   });
 
+  it("round-trips the tag and card-list cursors, each under its own kind", () => {
+    const tags = encodeCursor("tags", { n: "area:auth", i: "tag1" });
+    expect(readCursor("tags", tags)).toEqual({ n: "area:auth", i: "tag1" });
+
+    const updated = encodeCursor("tasks_updated", {
+      u: "2026-12-05 10:00:00.123456+00",
+      id: "t1",
+    });
+    expect(readCursor("tasks_updated", updated)).toEqual({
+      u: "2026-12-05 10:00:00.123456+00",
+      id: "t1",
+    });
+    const createdRaw = encodeCursor("tasks_created", {
+      c: "2026-12-05T10:00:00.123Z",
+      id: "t1",
+    });
+    expect(readCursor("tasks_created", createdRaw)).toEqual({
+      c: "2026-12-05T10:00:00.123Z",
+      id: "t1",
+    });
+    const position = encodeCursor("tasks_position", {
+      s: 1000,
+      o: 2_147_483_647,
+      id: "t1",
+    });
+    expect(readCursor("tasks_position", position)).toEqual({
+      s: 1000,
+      o: 2_147_483_647,
+      id: "t1",
+    });
+
+    // A cursor can't be replayed with another order.
+    expect(readCursor("tasks_created", updated)).toBeNull();
+    expect(readCursor("tasks_updated", createdRaw)).toBeNull();
+    expect(readCursor("tasks_position", updated)).toBeNull();
+    expect(readCursor("tags", updated)).toBeNull();
+  });
+
+  it("refuses a tag cursor with a name over 500 characters and a position cursor with a non-integer", () => {
+    expect(
+      readCursor("tags", encodeCursor("tags", { n: "x".repeat(501), i: "t" }))
+    ).toBeNull();
+    expect(
+      readCursor(
+        "tasks_position",
+        encodeCursor("tasks_position", { s: 1.5, o: 1, id: "t" })
+      )
+    ).toBeNull();
+  });
+
   it("refuses a cursor made for another list", () => {
     const raw = encodeCursor("lists", { o: 3, i: "l1" });
     expect(readCursor("projects", raw)).toBeNull();
@@ -98,6 +148,68 @@ describe("cursors", () => {
     expect(
       decodeCursor("comments", raw, z.object({ nothing: z.string() }))
     ).toBeNull();
+  });
+
+  // A forged cursor must be "Invalid cursor", not a timestamp the database
+  // refuses halfway through a query.
+  describe("instant cursors are real instants", () => {
+    const FORGED = [
+      "2026-13-45 99:99:99",
+      "2026-13-01 10:00:00+00",
+      "2026-02-30 10:00:00+00",
+      "2026-12-05 24:00:00+00",
+      "2026-12-05 10:60:00+00",
+      "2026-12-05 10:00:61+00",
+      "2026-12-05 10:00:00+99",
+      "2026-12-05 :::...:::",
+      "2026-12-05 10:00",
+      "0000-12-05 10:00:00+00",
+    ];
+    const REAL = [
+      "2026-12-05 10:00:00+00",
+      "2026-12-05 10:00:00.123456+00",
+      "2026-12-05T10:00:00.123Z",
+      "2026-12-05 10:00:00+05:30",
+      "2026-12-05 10:00:00-0800",
+      "2026-12-05 10:00:00",
+      "2028-02-29 23:59:59.999999+00",
+    ];
+    const kinds = [
+      ["search", (v: string) => ({ u: v, id: "t1" })],
+      ["notifications", (v: string) => ({ c: v, i: "n1" })],
+      ["comments", (v: string) => ({ c: v, i: "c1" })],
+      ["tasks_updated", (v: string) => ({ u: v, id: "t1" })],
+      ["tasks_created", (v: string) => ({ c: v, id: "t1" })],
+    ] as const;
+
+    it.each(
+      kinds.flatMap(([kind, shape]) =>
+        FORGED.map((value) => [kind, value, shape] as const)
+      )
+    )("%s refuses %j", (kind, value, shape) => {
+      expect(readCursor(kind, encodeCursor(kind, shape(value)))).toBeNull();
+    });
+
+    it.each(
+      kinds.flatMap(([kind, shape]) =>
+        REAL.map((value) => [kind, value, shape] as const)
+      )
+    )("%s accepts %j", (kind, value, shape) => {
+      expect(readCursor(kind, encodeCursor(kind, shape(value)))).not.toBeNull();
+    });
+
+    it("a leap day only exists in a leap year", () => {
+      const raw = (value: string) =>
+        encodeCursor("search", { u: value, id: "t1" });
+      expect(
+        readCursor("search", raw("2028-02-29 00:00:00+00"))
+      ).not.toBeNull();
+      expect(readCursor("search", raw("2027-02-29 00:00:00+00"))).toBeNull();
+      expect(readCursor("search", raw("2100-02-29 00:00:00+00"))).toBeNull();
+      expect(
+        readCursor("search", raw("2000-02-29 00:00:00+00"))
+      ).not.toBeNull();
+    });
   });
 
   it("pageOf cuts the extra row and reports more", () => {

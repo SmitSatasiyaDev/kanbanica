@@ -5,7 +5,9 @@ Kanbanica has an MCP server. MCP is the protocol tools like Claude Code and Curs
 - list the tasks assigned to you, across your workspaces
 - browse projects, lists and workspace members, and see the active sprint
 - read a task: description, status, subtasks, comments and images
-- create tasks and subtasks, and change a task's title, description, priority and dates
+- create tasks and subtasks, and change a task's title, description, type, priority and dates
+- list the tasks of a list, a project or a whole workspace with filters (status, role, type, assignee, tag, reference, last change)
+- give a task a type (bug, feature, ...), your own reference key, tags, links to other tasks, and links to pull requests, branches and commits
 - assign a task to you, change its status, or mark it done
 - post a comment, with up to 5 images (screenshots work well), and mention teammates
 - attach a file to a task
@@ -23,7 +25,7 @@ The **API tokens & MCP** page also keeps the setup steps for Claude Code and the
 1. Open the bottom-left user menu → **API tokens & MCP**. The menu item is hidden when an admin has turned API access off.
 2. Under **API tokens**, choose **Create token**.
 3. Pick:
-   - **Name**, so you can recognise it later (for example "Claude Code on laptop").
+   - **Name**, so you can recognize it later (for example "Claude Code on laptop").
    - **Scope**. **Read only** can look but not change anything. **Read & write** is needed to comment, change status or upload.
    - **Workspace**: all your workspaces, or just one.
    - **Expiry**: 30, 90 or 365 days, or never.
@@ -53,26 +55,33 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `list_lists` | The lists of a project | read |
 | `list_members` | Active members of a workspace (to find a user id) | read |
 | `list_my_tasks` | Tasks assigned to you | read |
-| `search_tasks` | Search a workspace by text | read |
+| `search_tasks` | Search a workspace by text (title, description, custom fields and reference) | read |
+| `list_tasks` | The tasks of one list, one project or a whole workspace, filtered and paged | read |
+| `list_tags` | A workspace's tags | read |
 | `get_current_sprint` | A project's active sprint and its tasks | read |
-| `get_task` | One task, by id or by number (`#42`), with comments and attachments. Comment authors are marked human or agent. | read |
+| `get_task` | One task, by id or by number (`#42`), with its type, reference, links, pull requests, comments and attachments. Comment authors are marked human or agent. | read |
 | `get_attachment` | Download one attachment or image | read |
-| `list_task_statuses` | Statuses available for a task | read |
-| `list_statuses` | The statuses of a list, with color and type | read |
+| `list_task_statuses` | Statuses available for a task, with their roles | read |
+| `list_statuses` | The statuses of a list, with color, type and role | read |
 | `list_notifications` | Your own notifications (unread by default) | read |
-| `create_task` | Create a task in a list. It is assigned to the agent session unless `assignSelf` is false | write |
-| `create_subtask` | Create a subtask under a task. Same default as `create_task` | write |
-| `update_task` | Change title, description, priority, start or due date | write |
+| `create_task` | Create a task in a list, with an optional type, reference and tags. It is assigned to the agent session unless `assignSelf` is false | write |
+| `create_subtask` | Create a subtask under a task, in a status you choose. Same default as `create_task` | write |
+| `update_task` | Change title, description, type, priority, start or due date, or the reference | write |
 | `set_task_status` | Move a task to a status | write |
 | `complete_task` | Move a task to its list's done status | write |
+| `set_task_tags` | Add and remove tags on a task by name | write |
+| `link_tasks` | Link two tasks: blocks, blocked by, relates to, or duplicate of | write |
+| `unlink_tasks` | Remove such a link | write |
+| `add_external_link` | Attach a pull request, branch, commit or other web link to a task | write |
+| `remove_external_link` | Remove one of those links | write |
 | `assign_task` | Assign or unassign (yourself by default) | write |
 | `add_comment` | Comment in Markdown, with up to 5 PNG/JPEG/GIF/WebP images | write |
 | `upload_attachment` | Attach a file (10 MB max) | write |
 | `mark_notifications_read` | Mark your own notifications as read | write |
-| `create_project` | Create a project with one list and the default statuses | write |
-| `create_list` | Create a list in a project | write |
-| `create_status` | Add a status to a list (at the end of its type group, or at a `position` you name) | write |
-| `update_status` | Rename a status, change its color, type or dashboard category, or move it to a `position` | write |
+| `create_project` | Create a project with one list, and the default statuses or the full workflow template | write |
+| `create_list` | Create a list in a project, with the default statuses, the full workflow template, or the statuses of another project | write |
+| `create_status` | Add a status to a list (at the end of its type group, or at a `position` you name), optionally with a role | write |
+| `update_status` | Rename a status, change its color, type, dashboard category or role, or move it to a `position` | write |
 | `reorder_statuses` | Put all of a list's statuses in a new order | write |
 | `delete_status` | Delete a status from a list | write |
 | `start_session` | Name this connection's agent session, and say what it is working on | write |
@@ -88,9 +97,75 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
 
-**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
+**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses (or new tags, with `set_task_tags` and `createMissing`), and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
 
 Statuses belong to a list, and a list shows them in board order: the Todo-type statuses first, then the in-progress ones, then the done ones. A new status goes at the end of its type group (a new done status goes last), unless the agent passes a `position`. Changing a status's type moves it to the end of its new group the same way. `reorder_statuses` takes every status id of the list exactly once, in the order you want; it is refused if an id is missing, extra or repeated. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+
+**Status roles and templates.** A status can have a role that says what it means, whatever its name. Not started: `backlog`, `todo`, `on_hold`. Under way: `in_progress`, `in_review`, `waiting_on_owner`, `blocked`. Finished: `done`, `cancelled`. A role fits one status type only, and changing a status's type clears a role that no longer fits (the result says `roleCleared: true`). The agent should pick a status by its role instead of matching names.
+
+`create_project` and `create_list` take `statusTemplate`: `default` (Todo, In Progress, Review, Done) or `full_workflow` (Plans, Todo, On Hold, In Progress, In Review, Waiting on You, Blocked, Done, Cancelled). `create_list` can also copy the statuses of another project's first list with `copyStatusesFrom`. A task created without a status lands in the list's Todo-role status. `complete_task` moves a task to the Done-role status, never to Cancelled.
+
+## Board tools
+
+These tools let an agent run a board: give cards a type and a reference key, tag and link them, read the board back, and finish them. A worked flow follows the descriptions.
+
+**Type.** Every task has a type: `task` (the default), `feature`, `bug`, `chore`, `spike` or `epic`. A subtask can't be an epic. `create_task`, `create_subtask` and `update_task` take it, and `list_tasks` can filter on it.
+
+**Reference (`externalRef`).** A reference is the agent's own key for a task, such as `plan.md#T3`. It is up to 200 characters, matched exactly, and unique within a list. Pass it when creating a task and a retry is safe: if the list already has a task with that reference, the call returns that task with `created: false` and changes nothing. To look a task up by reference, call `list_tasks` with `externalRef` (it also finds subtasks and finished tasks, but still leaves out archived tasks unless you pass `includeArchived: true`). `update_task` sets, changes or clears it.
+
+**Tags.** `list_tags` shows the workspace's tags. `create_task` and `create_subtask` accept names of tags that already exist. `set_task_tags` adds and removes tags by name, and case does not matter. With `createMissing: true` it also creates new tags, except for a named agent, which can't create tags.
+
+**Links.** `link_tasks` links two tasks in the same workspace with one of four types: `blocks`, `blocked_by`, `relates_to` or `duplicate_of`. It needs Edit on the task and View on the other one, and linking twice changes nothing. A task can duplicate one task only, and that task can't itself be a duplicate. `get_task` shows the links. Tasks in projects you can't open are left out and counted in `hiddenCount`, blockers included.
+
+`add_external_link` attaches a pull request, branch, commit or any other web address to a task. GitHub and GitLab addresses are recognized, and adding the same address again updates the link. `remove_external_link` takes the `linkId` from `get_task`, or the address.
+
+**Listing tasks.** `list_tasks` takes exactly one of `listId`, `projectId` or `workspaceId`. By default it returns open top-level tasks, newest change first. Filters cover status, status role, type, assignee (`"me"` works), agent, tag, reference and `updatedSince`. Order by `position` to read one list in board order. An empty array in a filter means no filter.
+
+### A worked flow
+
+Say you ask an agent to set up a project for a plan file and work through it. The agent might run these calls. Ids are shortened.
+
+1. **Create the project.** Creating a project needs the Owner or Admin role, and a named agent can't do it. The template gives the board nine statuses with roles, and the first list's id comes back in the result.
+
+   ```text
+   create_project { workspaceId: "ws1", name: "Payments", statusTemplate: "full_workflow" }
+   -> { id: "p1", list: { id: "l1" }, statuses: [{ name: "Plans", role: "backlog" }, { name: "Todo", role: "todo" }, ...] }
+   ```
+
+2. **Create a card with a reference.** The reference is the agent's own key. If the call times out, the agent sends the same call again and gets the same card back, with `created: false`, instead of a second card. The card lands in the Todo status without a `statusId`, because that status has the `todo` role.
+
+   ```text
+   create_task { listId: "l1", title: "Add refund endpoint", type: "feature", externalRef: "plan.md#T3" }
+   -> { id: "t1", number: 41, type: "feature", externalRef: "plan.md#T3", status: { name: "Todo" }, created: true }
+   create_task { ...the same call... }
+   -> { id: "t1", ..., created: false }
+   ```
+
+3. **Read the board.** `list_tasks` returns what is open in the list, in board order. A later session can find its card again by reference, or ask only for what is stuck.
+
+   ```text
+   list_tasks { listId: "l1", orderBy: "position" }
+   list_tasks { workspaceId: "ws1", externalRef: "plan.md#T3" }
+   list_tasks { projectId: "p1", statusRoles: ["blocked", "waiting_on_owner"] }
+   ```
+
+4. **Start the work and link it.** The agent picks the In Progress status by its role from `list_task_statuses`, then links the card to the card it waits for. When the pull request opens, it attaches the address. GitHub addresses are recognized, so the kind is a pull request and the label reads `acme/web#12`. When the pull request is merged, the same call updates the link.
+
+   ```text
+   set_task_status { taskId: "t1", statusId: "<the status with role in_progress>" }
+   link_tasks { taskId: "t1", targetTaskId: "t0", type: "blocked_by" }
+   add_external_link { taskId: "t1", url: "https://github.com/acme/web/pull/12", state: "open" }
+   add_external_link { taskId: "t1", url: "https://github.com/acme/web/pull/12", state: "merged" }
+   -> { created: false, link: { kind: "pull_request", label: "acme/web#12", state: "merged" } }
+   ```
+
+5. **Finish.** `complete_task` moves the card to the status with the `done` role. It never picks Cancelled, even when Cancelled comes first on the board. On a list whose statuses have no roles, it takes the first done-type status in board order.
+
+   ```text
+   complete_task { taskId: "t1" }
+   ```
+
+Agents should read a card's `links` and `externalLinks` with `get_task` rather than guess. `unlink_tasks` and `remove_external_link` undo a link, and `update_task` with `externalRef: null` clears a reference.
 
 ## Agent sessions
 

@@ -11,6 +11,7 @@ import {
   getSpacePermission,
   getWorkspaceMembership,
 } from "@/lib/permissions";
+import { loadStatusCopySources } from "@/lib/status-copy-sources";
 import { EmptySpace } from "./_components/empty-space";
 
 interface SpacePageProps {
@@ -75,9 +76,15 @@ export default async function SpacePage({ params }: SpacePageProps) {
     : (await getSpacePermission(session.user.id, workspaceId, spaceId)) ===
       "full_access";
 
+  // Only a user who can create a list needs the Copy from choices.
+  const copySources = canManage
+    ? await loadStatusCopySources(session.user.id, workspaceId)
+    : [];
+
   return (
     <EmptySpace
       canManage={canManage}
+      copySources={copySources}
       space={currentSpace}
       workspaceId={workspaceId}
     />

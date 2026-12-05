@@ -5,6 +5,7 @@ import {
   findExpiredTrashedTaskIds,
   purgeTasks,
   purgeTrashedTask,
+  restoreTasks,
   softDeleteTasks,
 } from "@/lib/trash";
 
@@ -117,6 +118,266 @@ describe("softDeleteTasks", () => {
       deletedBy: "admin1",
       deletedWithParentId: "p1",
     });
+  });
+});
+
+// ─── Restore ─────────────────────────────────────────────────────────────────
+
+const dialect = new PgDialect();
+const render = (q: unknown) =>
+  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+
+// A scripted transaction for restoreTasks: `execute` is the ref-clearing
+// statement (it answers `cleared`), `update` is the restore itself.
+// `transaction` is the savepoint: it runs the callback on the same scripted tx
+// and records how many savepoints were opened. `attempts` scripts each attempt
+// (the nth call of `execute`); an attempt with `failWith` makes the restore
+// update throw, as a unique violation on the ref index would.
+function restoreTx(script: {
+  attempts?: {
+    cleared?: { id: string; ref: string }[];
+    failWith?: unknown;
+  }[];
+  cleared?: { id: string; ref: string }[];
+  restored?: string[];
+  // What each batch of the restore update returns, in call order; falls back
+  // to `restored` for every call.
+  restoredBatches?: string[][];
+}) {
+  const calls: string[] = [];
+  const executed: unknown[] = [];
+  const wheres: unknown[] = [];
+  let returningCalls = 0;
+  let attempt = -1;
+  const tx = {
+    transaction: (fn: (sp: unknown) => unknown) => {
+      calls.push("savepoint");
+      return Promise.resolve().then(() => fn(tx));
+    },
+    execute: (query: unknown) => {
+      calls.push("execute");
+      executed.push(query);
+      attempt += 1;
+      const scripted = script.attempts?.[attempt];
+      return Promise.resolve(scripted?.cleared ?? script.cleared ?? []);
+    },
+    update: (table: unknown) => {
+      expect(table).toBe(task);
+      return {
+        set: () => ({
+          where: (cond: unknown) => {
+            calls.push("update");
+            wheres.push(cond);
+            const failWith = script.attempts?.[attempt]?.failWith;
+            return {
+              returning: () => {
+                const ids =
+                  script.restoredBatches?.[returningCalls] ??
+                  script.restored ??
+                  [];
+                returningCalls += 1;
+                return failWith === undefined
+                  ? Promise.resolve(ids.map((id) => ({ id })))
+                  : Promise.reject(failWith);
+              },
+              // biome-ignore lint/suspicious/noThenProperty: thenable for awaiting without returning()
+              then: (ok: (v: unknown) => unknown) =>
+                Promise.resolve(undefined).then(ok),
+            };
+          },
+        }),
+      };
+    },
+  };
+  return { tx, calls, executed, wheres };
+}
+
+describe("restoreTasks", () => {
+  it("restore clears a ref that a live task holds", async () => {
+    const { tx, calls, executed } = restoreTx({
+      cleared: [{ id: "t1", ref: "R-1" }],
+      restored: ["t1", "t2"],
+    });
+
+    const res = await restoreTasks(tx as never, ["t1", "t2"]);
+
+    expect(res).toEqual({
+      restored: ["t1", "t2"],
+      clearedRefs: [{ id: "t1", ref: "R-1" }],
+    });
+    // The ref is cleared first, while the rows are still in the Trash.
+    expect(calls).toEqual(["savepoint", "execute", "update", "update"]);
+    const q = render(executed[0]);
+    // A live task holding the same ref in the same list is a clash.
+    expect(q.sql).toContain("o.list_id = t.list_id");
+    expect(q.sql).toContain("o.external_ref = t.external_ref");
+    expect(q.sql).toContain("o.deleted_at IS NULL");
+    expect(q.sql).toContain("SET external_ref = NULL");
+    expect(q.sql).toContain("RETURNING clash.id, clash.ref");
+    // The ids are bound once, as one JSON text parameter that the statement
+    // unpacks (a postgres-js array would not bind as an array inside a raw
+    // `sql` template, and the list is used four times).
+    expect(q.params).toEqual([JSON.stringify(["t1", "t2"])]);
+    expect(q.sql).toContain("jsonb_array_elements_text($1::jsonb)");
+  });
+
+  it("a large selection still binds one parameter", async () => {
+    const ids = Array.from({ length: 20_000 }, (_, i) => `task-${i}`);
+    const { tx, executed } = restoreTx({ restored: [] });
+
+    await restoreTasks(tx as never, ids);
+
+    // Four uses of a 20,000-id list would be 80,000 parameters, over
+    // Postgres's limit of 65,535.
+    expect(render(executed[0]).params).toHaveLength(1);
+  });
+
+  it("a restore of any size runs its updates in batches of 5000 ids", async () => {
+    const ids = Array.from({ length: 12_000 }, (_, i) => `task-${i}`);
+    const { tx, calls, wheres } = restoreTx({
+      restoredBatches: [
+        ids.slice(0, 5000),
+        ids.slice(5000, 10_000),
+        ids.slice(10_000),
+      ],
+    });
+
+    const res = await restoreTasks(tx as never, ids);
+
+    expect(res.restored).toEqual(ids);
+    // Three batches restore the ids, three more bring back their subtasks.
+    expect(calls.filter((c) => c === "update")).toHaveLength(6);
+    expect(calls.filter((c) => c === "savepoint")).toHaveLength(1);
+    const rendered = wheres.map(render);
+    expect(rendered.map((q) => q.params.length)).toEqual([
+      5000, 5000, 2000, 5000, 5000, 2000,
+    ]);
+    // The first three select by task id, the last three by parent id.
+    for (const [i, q] of rendered.entries()) {
+      expect(q.sql).toContain(
+        i < 3 ? '"task"."id" in' : '"task"."deleted_with_parent_id" in'
+      );
+    }
+    // Every id is restored exactly once, in order.
+    expect(rendered.slice(0, 3).flatMap((q) => q.params)).toEqual(ids);
+  });
+
+  it("two restored tasks with one ref keep it on the smaller id", async () => {
+    const { tx, executed } = restoreTx({
+      cleared: [{ id: "t9", ref: "R-1" }],
+      restored: ["t1", "t9"],
+    });
+
+    const res = await restoreTasks(tx as never, ["t1", "t9"]);
+
+    expect(res.clearedRefs).toEqual([{ id: "t9", ref: "R-1" }]);
+    // A trashed task counts as a rival only when it is restored in this call
+    // and has the smaller id, so exactly one of the pair keeps the ref.
+    const q = render(executed[0]);
+    expect(q.sql).toContain("o.id < t.id");
+    expect(q.sql).toContain("o.id <> t.id");
+  });
+
+  it("restore without clashes clears nothing", async () => {
+    const { tx } = restoreTx({ cleared: [], restored: ["t1"] });
+
+    const res = await restoreTasks(tx as never, ["t1"]);
+
+    expect(res).toEqual({ restored: ["t1"], clearedRefs: [] });
+  });
+
+  it("restores subtasks that were trashed with their parent", async () => {
+    const { tx, calls } = restoreTx({ restored: ["p1"] });
+    await restoreTasks(tx as never, ["p1"]);
+    expect(calls.filter((c) => c === "update")).toHaveLength(2);
+  });
+
+  it("does nothing for an empty id list", async () => {
+    const { tx, calls } = restoreTx({});
+    expect(await restoreTasks(tx as never, [])).toEqual({
+      restored: [],
+      clearedRefs: [],
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("does not touch subtasks when nothing was restored", async () => {
+    const { tx, calls } = restoreTx({ restored: [] });
+    expect(await restoreTasks(tx as never, ["gone"])).toEqual({
+      restored: [],
+      clearedRefs: [],
+    });
+    expect(calls).toEqual(["savepoint", "execute", "update"]);
+  });
+
+  // A create can take a ref between the clearing step and the restore update.
+  const refRace = Object.assign(new Error("duplicate key"), {
+    code: "23505",
+    constraint: "task_list_external_ref_unique",
+  });
+
+  it("a ref taken between the clear and the restore is cleared on a second attempt", async () => {
+    const { tx, calls } = restoreTx({
+      attempts: [
+        { cleared: [], failWith: refRace },
+        { cleared: [{ id: "t1", ref: "R-1" }] },
+      ],
+      restored: ["t1"],
+    });
+
+    const res = await restoreTasks(tx as never, ["t1"]);
+
+    // The first attempt's savepoint is undone; the second one sees the new holder.
+    expect(calls).toEqual([
+      "savepoint",
+      "execute",
+      "update",
+      "savepoint",
+      "execute",
+      "update",
+      "update",
+    ]);
+    expect(res).toEqual({
+      restored: ["t1"],
+      clearedRefs: [{ id: "t1", ref: "R-1" }],
+    });
+  });
+
+  it("wraps the unique violation the way drizzle does (cause)", async () => {
+    const wrapped = Object.assign(new Error("Failed query"), {
+      cause: refRace,
+    });
+    const { tx } = restoreTx({
+      attempts: [{ failWith: wrapped }, {}],
+      restored: ["t1"],
+    });
+    await expect(restoreTasks(tx as never, ["t1"])).resolves.toEqual({
+      restored: ["t1"],
+      clearedRefs: [],
+    });
+  });
+
+  it("retries only once: a second ref conflict is thrown", async () => {
+    const { tx, calls } = restoreTx({
+      attempts: [{ failWith: refRace }, { failWith: refRace }],
+    });
+
+    await expect(restoreTasks(tx as never, ["t1"])).rejects.toBe(refRace);
+
+    expect(calls.filter((c) => c === "savepoint")).toHaveLength(2);
+  });
+
+  it("does not retry on any other error", async () => {
+    const other = Object.assign(new Error("deadlock"), { code: "40P01" });
+    const otherUnique = Object.assign(new Error("dup"), {
+      code: "23505",
+      constraint: "task_pkey",
+    });
+    for (const failWith of [other, otherUnique]) {
+      const { tx, calls } = restoreTx({ attempts: [{ failWith }] });
+      await expect(restoreTasks(tx as never, ["t1"])).rejects.toBe(failWith);
+      expect(calls.filter((c) => c === "savepoint")).toHaveLength(1);
+    }
   });
 });
 

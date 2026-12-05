@@ -37,6 +37,13 @@ import {
 } from "@/app/actions/list";
 import { Button } from "@/components/ui/button";
 import { ColorPicker } from "@/components/ui/color-picker";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -54,6 +61,18 @@ import {
   DASHBOARD_CATEGORY_OPTIONS,
   type DashboardCategory,
 } from "@/lib/dashboard-category";
+import {
+  NO_ROLE_VALUE,
+  roleClearsOnSave,
+  roleFromValue,
+  roleOptionsForType,
+  roleToSend,
+  roleValue,
+  shownRole,
+} from "@/lib/status-role-options";
+import { roleBadgeText } from "@/lib/status-settings-ui";
+import type { StatusRole } from "@/lib/status-templates";
+import { STATUS_ROLE_LABELS } from "@/lib/status-templates";
 import { cn } from "@/lib/utils";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -93,6 +112,8 @@ interface Status {
   id: string;
   name: string;
   orderIndex: number;
+  /** What the status means to agents and automations; null for none. */
+  role: StatusRole | null;
   type: StatusType;
 }
 
@@ -102,6 +123,163 @@ interface ListStatusesSettingsProps {
   onStatusesChange?: (statuses: Status[]) => void;
   spaceId: string;
   workspaceId: string;
+}
+
+// A select's list stays mounted while closed, so only `data-state="open"` counts.
+const OPEN_POPUP =
+  '[data-slot="select-content"][data-state="open"], [data-slot="popover-content"][data-state="open"]';
+
+// Escape closes the add and the edit form from any control inside it. A select
+// or the color picker that is open takes the key first: it closes on the same
+// keydown, so this listens on the window in the capture phase, which runs
+// before the popup closes, and leaves the key to the popup.
+function useCloseOnEscape(
+  formRef: React.RefObject<HTMLElement | null>,
+  close: () => void
+) {
+  const closeRef = React.useRef(close);
+  closeRef.current = close;
+  React.useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented) {
+        return;
+      }
+      if (!formRef.current?.contains(document.activeElement)) {
+        return;
+      }
+      if (document.querySelector(OPEN_POPUP)) {
+        return;
+      }
+      e.stopPropagation();
+      closeRef.current();
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [formRef]);
+}
+
+// ─── Role select ──────────────────────────────────────────────────────────────
+
+// "None", then the roles that fit `type`. The same control sits in the add and
+// the edit form.
+function RoleSelect({
+  type,
+  value,
+  disabled,
+  onChange,
+}: {
+  type: StatusType;
+  value: StatusRole | null;
+  disabled: boolean;
+  onChange: (role: StatusRole | null) => void;
+}) {
+  const labelId = React.useId();
+  const helpId = React.useId();
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <span
+          className="w-32 shrink-0 text-xs text-base-content/60"
+          id={labelId}
+        >
+          Role
+        </span>
+        <Select
+          disabled={disabled}
+          onValueChange={(v) => onChange(roleFromValue(v))}
+          value={roleValue(value)}
+        >
+          <SelectTrigger
+            aria-describedby={helpId}
+            aria-labelledby={labelId}
+            className="h-7 w-40 shrink-0 text-xs"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="p-1.5">
+            <SelectItem className="text-xs" value={NO_ROLE_VALUE}>
+              None
+            </SelectItem>
+            {roleOptionsForType(type).map((role) => (
+              <SelectItem className="text-xs" key={role} value={role}>
+                {STATUS_ROLE_LABELS[role]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <FieldHelp id={helpId}>
+        Tells agents what this status means, such as where new tasks land.
+      </FieldHelp>
+    </div>
+  );
+}
+
+// ─── Dashboard category select ────────────────────────────────────────────────
+
+// Which group of the workspace overview counts the status. The same control
+// sits in the add and the edit form.
+function DashboardCategorySelect({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: DashboardCategory;
+  disabled: boolean;
+  onChange: (category: DashboardCategory) => void;
+}) {
+  const labelId = React.useId();
+  const helpId = React.useId();
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <span
+          className="w-32 shrink-0 text-xs text-base-content/60"
+          id={labelId}
+        >
+          Dashboard category
+        </span>
+        <Select
+          disabled={disabled}
+          onValueChange={(v) => onChange(v as DashboardCategory)}
+          value={value}
+        >
+          <SelectTrigger
+            aria-describedby={helpId}
+            aria-labelledby={labelId}
+            className="h-7 w-40 text-xs shrink-0"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="p-1.5">
+            {DASHBOARD_CATEGORY_OPTIONS.map((opt) => (
+              <SelectItem className="text-xs" key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <FieldHelp id={helpId}>
+        Sets which overview group counts tasks in this status.
+      </FieldHelp>
+    </div>
+  );
+}
+
+function FieldHelp({
+  id,
+  children,
+}: {
+  id: string;
+  children: React.ReactNode;
+}) {
+  // Lines up with the select, past the 8rem label and the 0.5rem gap.
+  return (
+    <p className="text-xs text-base-content/60 sm:pl-34" id={id}>
+      {children}
+    </p>
+  );
 }
 
 // ─── Add Row ──────────────────────────────────────────────────────────────────
@@ -123,9 +301,12 @@ function AddRow({
   const [color, setColor] = React.useState(DEFAULT_COLORS[type]);
   const [dashboardCategory, setDashboardCategory] =
     React.useState<DashboardCategory>("OPEN");
+  const [role, setRole] = React.useState<StatusRole | null>(null);
   const [colorOpen, setColorOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
+  const formRef = React.useRef<HTMLDivElement>(null);
+  useCloseOnEscape(formRef, onDone);
 
   async function save() {
     if (!name.trim()) {
@@ -138,6 +319,7 @@ function AddRow({
       color,
       type,
       dashboardCategory,
+      role,
     });
     setLoading(false);
     if ("error" in res) {
@@ -148,12 +330,16 @@ function AddRow({
   }
 
   return (
-    <div className="rounded-md border border-dashed bg-base-200/20 px-3 py-2.5 space-y-2.5">
+    <div
+      className="rounded-md border border-dashed bg-base-200/20 px-3 py-2.5 space-y-2.5"
+      ref={formRef}
+    >
       <div className="flex items-center gap-2">
         <Popover onOpenChange={setColorOpen} open={colorOpen}>
           <PopoverTrigger asChild>
             <button
-              className="size-5 rounded-full shrink-0 ring-2 ring-offset-1 ring-transparent hover:ring-border transition-all"
+              aria-label="Status color"
+              className="size-5 rounded-full shrink-0 ring-2 ring-offset-1 ring-transparent hover:ring-border transition-all focus-visible:outline-none focus-visible:ring-base-content"
               style={{ backgroundColor: color }}
               type="button"
             />
@@ -180,35 +366,22 @@ function AddRow({
               e.preventDefault();
               save();
             }
-            if (e.key === "Escape") {
-              onDone();
-            }
           }}
           placeholder="Status name"
           value={name}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-        <span className="text-xs text-base-content/60 shrink-0">
-          Dashboard category
-        </span>
-        <Select
-          disabled={loading}
-          onValueChange={(v) => setDashboardCategory(v as DashboardCategory)}
-          value={dashboardCategory}
-        >
-          <SelectTrigger className="h-7 w-32 text-xs shrink-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent className="p-1.5">
-            {DASHBOARD_CATEGORY_OPTIONS.map((opt) => (
-              <SelectItem className="text-xs" key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      <DashboardCategorySelect
+        disabled={loading}
+        onChange={setDashboardCategory}
+        value={dashboardCategory}
+      />
+      <RoleSelect
+        disabled={loading}
+        onChange={setRole}
+        type={type}
+        value={role}
+      />
       {error && <p className="text-xs text-error">{error}</p>}
       <div className="flex gap-2">
         <Button
@@ -241,21 +414,36 @@ function EditRow({
   spaceId,
   listId,
   onDone,
+  onEscape,
 }: {
   status: Status;
   workspaceId: string;
   spaceId: string;
   listId: string;
   onDone: () => void;
+  // Escape closes the form like Cancel does, and the caller puts focus back on
+  // the row's Options button.
+  onEscape: () => void;
 }) {
   const [name, setName] = React.useState(status.name);
   const [color, setColor] = React.useState(status.color);
   const [type, setType] = React.useState<StatusType>(status.type);
   const [dashboardCategory, setDashboardCategory] =
     React.useState<DashboardCategory>(status.dashboardCategory);
+  // undefined until the user touches the Role select; see lib/status-role-options.
+  const [pickedRole, setPickedRole] = React.useState<
+    StatusRole | null | undefined
+  >(undefined);
   const [colorOpen, setColorOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
+  const formRef = React.useRef<HTMLDivElement>(null);
+  useCloseOnEscape(formRef, onEscape);
+
+  const role = shownRole(pickedRole, status.role, type);
+  // The save leaves the role out and the saved role does not fit the type
+  // being edited: the server clears it.
+  const roleWillClear = roleClearsOnSave(pickedRole, status.role, type);
 
   async function save() {
     if (!name.trim()) {
@@ -268,23 +456,36 @@ function EditRow({
       spaceId,
       listId,
       status.id,
-      { name: name.trim(), color, type, dashboardCategory }
+      {
+        name: name.trim(),
+        color,
+        type,
+        dashboardCategory,
+        ...roleToSend(pickedRole, type),
+      }
     );
     setLoading(false);
     if ("error" in res) {
       setError(res.error);
       return;
     }
+    if (res.roleCleared) {
+      toast.info("Role cleared: it didn't fit the new type.");
+    }
     onDone();
   }
 
   return (
-    <div className="rounded-md border bg-base-200/20 px-3 py-2.5 space-y-2.5">
+    <div
+      className="rounded-md border bg-base-200/20 px-3 py-2.5 space-y-2.5"
+      ref={formRef}
+    >
       <div className="flex items-center gap-2">
         <Popover onOpenChange={setColorOpen} open={colorOpen}>
           <PopoverTrigger asChild>
             <button
-              className="size-5 rounded-full shrink-0 ring-2 ring-offset-1 ring-transparent hover:ring-border transition-all"
+              aria-label="Status color"
+              className="size-5 rounded-full shrink-0 ring-2 ring-offset-1 ring-transparent hover:ring-border transition-all focus-visible:outline-none focus-visible:ring-base-content"
               style={{ backgroundColor: color }}
               type="button"
             />
@@ -311,9 +512,6 @@ function EditRow({
               e.preventDefault();
               save();
             }
-            if (e.key === "Escape") {
-              onDone();
-            }
           }}
           value={name}
         />
@@ -322,7 +520,10 @@ function EditRow({
           onValueChange={(v) => setType(v as StatusType)}
           value={type}
         >
-          <SelectTrigger className="h-7 w-32 text-xs shrink-0">
+          <SelectTrigger
+            aria-label="Status type"
+            className="h-7 w-32 text-xs shrink-0"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="p-1.5">
@@ -338,27 +539,22 @@ function EditRow({
           </SelectContent>
         </Select>
       </div>
-      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-        <span className="text-xs text-base-content/60 shrink-0">
-          Dashboard category
-        </span>
-        <Select
-          disabled={loading}
-          onValueChange={(v) => setDashboardCategory(v as DashboardCategory)}
-          value={dashboardCategory}
-        >
-          <SelectTrigger className="h-7 w-32 text-xs shrink-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent className="p-1.5">
-            {DASHBOARD_CATEGORY_OPTIONS.map((opt) => (
-              <SelectItem className="text-xs" key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      <DashboardCategorySelect
+        disabled={loading}
+        onChange={setDashboardCategory}
+        value={dashboardCategory}
+      />
+      <RoleSelect
+        disabled={loading}
+        onChange={setPickedRole}
+        type={type}
+        value={role}
+      />
+      {roleWillClear ? (
+        <p className="text-xs text-base-content/60">
+          The role is cleared on save: it doesn't fit this type.
+        </p>
+      ) : null}
       {error && <p className="text-xs text-error">{error}</p>}
       <div className="flex gap-2">
         <Button
@@ -395,6 +591,24 @@ export function ListStatusesSettings({
   const [statuses, setStatuses] = React.useState(initialStatuses);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [addingType, setAddingType] = React.useState<StatusType | null>(null);
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  // The status whose Options button gets focus once its edit form has closed
+  // on Escape. The row is a new element by then, so it is found by its id.
+  const focusOptionsOf = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    if (editingId !== null || focusOptionsOf.current === null) {
+      return;
+    }
+    const id = focusOptionsOf.current;
+    focusOptionsOf.current = null;
+    const button = Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>("[data-status-options]") ??
+        []
+    ).find((el) => el.dataset.statusOptions === id);
+    button?.focus();
+  }, [editingId]);
+
   async function refresh() {
     const res = await getListStatuses(workspaceId, spaceId, listId);
     if (!("error" in res)) {
@@ -488,7 +702,12 @@ export function ListStatusesSettings({
       onDragEnd={handleDragEnd}
       sensors={sensors}
     >
-      <div className="space-y-8 max-w-lg">
+      <div className="space-y-8 max-w-lg" ref={rootRef}>
+        <p className="text-sm text-base-content/60">
+          Agents and automations use the role to find the right status, for
+          example where new tasks land (Todo) and where finished work goes
+          (Done).
+        </p>
         {GROUPS.map(({ type, label, accent }) => {
           const group = statuses.filter((s) => s.type === type);
           const isAddingHere = addingType === type;
@@ -528,6 +747,11 @@ export function ListStatusesSettings({
                         key={status.id}
                         listId={listId}
                         onDone={() => {
+                          setEditingId(null);
+                          refresh();
+                        }}
+                        onEscape={() => {
+                          focusOptionsOf.current = status.id;
                           setEditingId(null);
                           refresh();
                         }}
@@ -607,6 +831,7 @@ function SortableStatusRow({
     isDragging,
   } = useSortable({ id: status.id });
   const style = { transform: CSS.Transform.toString(transform), transition };
+  const roleText = roleBadgeText(status.name, status.role);
 
   return (
     <div
@@ -630,51 +855,48 @@ function SortableStatusRow({
         className="size-3.5 shrink-0 rounded-full"
         style={{ backgroundColor: status.color }}
       />
-      <span className="flex-1 min-w-0 text-sm font-medium truncate">
+      <span
+        className="flex-1 min-w-0 text-sm font-medium truncate"
+        title={status.name}
+      >
         {status.name}
       </span>
-      <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
-        <Popover>
-          <PopoverTrigger asChild>
+      {roleText ? (
+        <span
+          className="max-w-[40%] shrink-0 truncate text-xs text-base-content/60"
+          title={roleText}
+        >
+          {roleText}
+        </span>
+      ) : null}
+      {/* Hidden until hover from `sm` up, and shown while the keyboard is on
+          a control inside it. */}
+      <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:has-[:focus-visible]:opacity-100 sm:has-[[aria-expanded=true]]:opacity-100">
+        {/* A menu, so the keyboard moves in on open (arrow keys, Home, End)
+            and back to this button on close. */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <button
-              className="flex size-9 items-center justify-center rounded hover:bg-base-200 text-base-content/60 hover:text-base-content transition-colors sm:size-6"
+              aria-label={`Options for status ${status.name}`}
+              className="flex size-9 items-center justify-center rounded hover:bg-base-200 text-base-content/60 hover:text-base-content transition-colors focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 sm:size-6"
+              data-status-options={status.id}
               type="button"
             >
               <DotsThreeIcon className="size-4" weight="bold" />
             </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-36 p-1">
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-base-200"
-              onClick={onEdit}
-              type="button"
-            >
-              <PencilSimpleIcon className="size-3.5" /> Edit
-            </button>
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-base-200 text-base-content/60"
-              onClick={onMoveUp}
-              type="button"
-            >
-              Move up
-            </button>
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-base-200 text-base-content/60"
-              onClick={onMoveDown}
-              type="button"
-            >
-              Move down
-            </button>
-            <div className="h-px bg-base-300 my-1" />
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-error hover:bg-error/10"
-              onClick={onDelete}
-              type="button"
-            >
-              <TrashIcon className="size-3.5" /> Delete
-            </button>
-          </PopoverContent>
-        </Popover>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-40">
+            <DropdownMenuItem onClick={onEdit}>
+              <PencilSimpleIcon /> Edit
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onMoveUp}>Move up</DropdownMenuItem>
+            <DropdownMenuItem onClick={onMoveDown}>Move down</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onDelete} variant="destructive">
+              <TrashIcon /> Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );

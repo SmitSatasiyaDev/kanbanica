@@ -98,6 +98,7 @@ beforeEach(() => {
       data: {
         title: `Task ${rowIndex}`,
         description: "",
+        type: "task",
         priority: "NONE",
         statusId: null,
         assigneeIds: [],
@@ -123,6 +124,42 @@ describe("bulkImportTasks — workspace task limit", () => {
     expect(h.requireTaskCapacity).toHaveBeenCalledWith(tx, "ws-1", 3);
     const inserted = h.txInsert.mock.calls[0][0] as { seqNumber: number }[];
     expect(inserted.map((r) => r.seqNumber)).toEqual([101, 102, 103]);
+  });
+
+  it("writes each row's type and leaves the ref empty", async () => {
+    h.validateImportRow.mockImplementation(
+      async (_r, _m, _c, rowIndex: number) => ({
+        rowIndex,
+        status: "valid",
+        errors: [],
+        warnings: [],
+        data: {
+          title: `Task ${rowIndex}`,
+          description: "",
+          type: rowIndex === 2 ? "bug" : "task",
+          priority: "NONE",
+          statusId: null,
+          assigneeIds: [],
+          tagNames: [],
+          customFieldValues: {},
+          dueDateStart: null,
+          dueDateEnd: null,
+          parentRef: null,
+        },
+      })
+    );
+
+    await bulkImportTasks("u1", target, { Title: "title" }, rows(2));
+
+    const inserted = h.txInsert.mock.calls[0][0] as {
+      type: string;
+      externalRef?: string | null;
+    }[];
+    expect(inserted.map((r) => r.type)).toEqual(["task", "bug"]);
+    // CSV import ignores refs: no row carries one.
+    for (const r of inserted) {
+      expect(r.externalRef ?? null).toBeNull();
+    }
   });
 
   it("exactly fills remaining capacity → allowed", async () => {

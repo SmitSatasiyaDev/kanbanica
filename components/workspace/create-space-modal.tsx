@@ -5,6 +5,8 @@ import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { createSpace } from "@/app/actions/space";
 import { EmojiPickerPopover } from "@/components/common/emoji-picker-popover";
+import type { CopyStatusSource } from "@/components/common/status-choice-field";
+import { StatusChoiceField } from "@/components/common/status-choice-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,14 +16,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { STATUS_CHOICE_DEFAULT, statusChoiceInput } from "@/lib/status-choice";
+import { swatchLabel } from "@/lib/swatch-names";
 import { cn } from "@/lib/utils";
 
 const COLORS = [
@@ -37,29 +34,12 @@ const COLORS = [
   "#0EA5E9",
 ];
 
-export interface CopyStatusSource {
-  firstListName: string;
-  id: string;
-  logoEmoji: string | null;
-  name: string;
-}
-
 interface CreateSpaceModalProps {
-  /** Projects whose statuses can be copied. Empty or omitted hides the Statuses field. */
+  /** Projects whose statuses can be copied, next to the two templates. */
   copySources?: CopyStatusSource[];
   onOpenChange: (open: boolean) => void;
   open: boolean;
   workspaceId: string;
-}
-
-const DEFAULT_STATUSES_VALUE = "default";
-const DEFAULT_STATUSES_LABEL = "Default (Todo, In Progress, Review, Done)";
-const STATUSES_HINT_ID = "space-statuses-hint";
-// Let the label span inside a SelectItem shrink so its text can truncate.
-const STATUS_ITEM_CLASS = "[&>span:last-child]:min-w-0";
-
-function sourceLabel(source: CopyStatusSource) {
-  return `${source.logoEmoji ? `${source.logoEmoji} ` : ""}${source.name}`;
 }
 
 export function CreateSpaceModal({
@@ -74,23 +54,17 @@ export function CreateSpaceModal({
   const [color, setColor] = useState(COLORS[5]);
   const [logoEmoji, setLogoEmoji] = useState<string | null>(null);
   const [isPrivate, setIsPrivate] = useState(false);
-  const [copyFrom, setCopyFrom] = useState(DEFAULT_STATUSES_VALUE);
-  const copySource = copySources.find((s) => s.id === copyFrom);
-  // A source that vanished from copySources while the dialog is open falls
-  // back to the default, so the trigger is never blank and a stale id is
-  // never submitted.
-  const statusesValue = copySource ? copyFrom : DEFAULT_STATUSES_VALUE;
-  const statusesLabel = copySource
-    ? sourceLabel(copySource)
-    : DEFAULT_STATUSES_LABEL;
+  const [statusChoice, setStatusChoice] = useState(STATUS_CHOICE_DEFAULT);
+  const sourceIds = copySources.map((s) => s.id);
 
   // Drop the Statuses choice whenever the dialog closes (Cancel, Escape,
-  // outside click or success), and clear a source that no longer exists.
+  // outside click or success). A source that vanishes while it is open shows
+  // and submits as the default (see normalizeStatusChoice).
   useEffect(() => {
-    if (!open || (copyFrom !== DEFAULT_STATUSES_VALUE && !copySource)) {
-      setCopyFrom(DEFAULT_STATUSES_VALUE);
+    if (!open) {
+      setStatusChoice(STATUS_CHOICE_DEFAULT);
     }
-  }, [open, copyFrom, copySource]);
+  }, [open]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -103,7 +77,7 @@ export function CreateSpaceModal({
         color,
         logoEmoji,
         isPrivate,
-        copyStatusesFrom: copySource ? copySource.id : null,
+        ...statusChoiceInput(statusChoice, sourceIds),
       });
       if ("error" in result) {
         toast.error(result.error);
@@ -151,8 +125,10 @@ export function CreateSpaceModal({
             <div className="flex flex-wrap gap-2">
               {COLORS.map((c) => (
                 <button
+                  aria-label={swatchLabel(c)}
+                  aria-pressed={color === c}
                   className={cn(
-                    "h-7 w-7 rounded-full border-2 transition-transform hover:scale-110",
+                    "h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
                     color === c
                       ? "scale-110 border-base-content"
                       : "border-transparent"
@@ -192,58 +168,12 @@ export function CreateSpaceModal({
             </div>
           </div>
 
-          {copySources.length > 0 && (
-            <div className="min-w-0 space-y-1.5">
-              <Label htmlFor="space-statuses">Statuses</Label>
-              <Select onValueChange={setCopyFrom} value={statusesValue}>
-                <SelectTrigger
-                  aria-describedby={copySource ? STATUSES_HINT_ID : undefined}
-                  className="w-full min-w-0"
-                  id="space-statuses"
-                  title={statusesLabel}
-                >
-                  <SelectValue className="min-w-0" />
-                </SelectTrigger>
-                <SelectContent className="p-1.5">
-                  <SelectItem
-                    className={STATUS_ITEM_CLASS}
-                    title={DEFAULT_STATUSES_LABEL}
-                    value={DEFAULT_STATUSES_VALUE}
-                  >
-                    <span
-                      className="min-w-0 truncate"
-                      title={DEFAULT_STATUSES_LABEL}
-                    >
-                      {DEFAULT_STATUSES_LABEL}
-                    </span>
-                  </SelectItem>
-                  {copySources.map((source) => {
-                    const label = sourceLabel(source);
-                    return (
-                      <SelectItem
-                        className={STATUS_ITEM_CLASS}
-                        key={source.id}
-                        title={label}
-                        value={source.id}
-                      >
-                        <span className="min-w-0 truncate" title={label}>
-                          {label}
-                        </span>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectContent>
-              </Select>
-              {copySource && (
-                <p
-                  className="break-words text-base-content/60 text-xs"
-                  id={STATUSES_HINT_ID}
-                >
-                  {`Copies statuses from "${copySource.firstListName}" in ${copySource.name}.`}
-                </p>
-              )}
-            </div>
-          )}
+          <StatusChoiceField
+            copySources={copySources}
+            id="space-statuses"
+            onValueChange={setStatusChoice}
+            value={statusChoice}
+          />
 
           <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
             <Button

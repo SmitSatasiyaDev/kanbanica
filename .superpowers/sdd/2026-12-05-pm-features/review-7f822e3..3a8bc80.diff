@@ -1,0 +1,2640 @@
+# Review package: 7f822e3..3a8bc80
+
+## Commits
+3a8bc80 feat(tasks): links and pull requests on task views
+
+## Files changed
+ .../list/[listId]/_components/board-view.tsx       |  63 +-
+ .../list/[listId]/_components/list-container.tsx   |   2 +
+ .../list/[listId]/_components/list-view.tsx        |  62 +-
+ .../[workspaceId]/[spaceId]/list/[listId]/page.tsx |  15 +
+ .../task/[taskId]/_components/task-detail-page.tsx |  42 +
+ components/task/task-detail-panel.tsx              |  14 +
+ components/task/task-link-indicators.tsx           | 165 ++++
+ components/task/task-links.tsx                     | 907 +++++++++++++++++++++
+ components/task/task-list-row.tsx                  |   8 +
+ lib/filters/task-filter.test.ts                    |  74 ++
+ lib/filters/task-filter.ts                         |  40 +
+ 11 files changed, 1390 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
+index 6b9d992..236006d 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
+@@ -86,20 +86,25 @@ import {
+   ImportWizardDialog,
+ } from "@/components/import-export/import-wizard";
+ import { useRealtimePause } from "@/components/realtime/realtime-provider";
+ import { CreateTaskModal } from "@/components/task/create-task-modal";
+ import { ExternalRefChip } from "@/components/task/external-ref-chip";
+ import { KeyboardShortcutsDialog } from "@/components/task/keyboard-shortcuts-dialog";
+ import {
+   TaskDependencyBadge,
+   type TaskDependencyIndicator,
+ } from "@/components/task/task-dependency-badge";
++import {
++  TASK_LINK_FILTER_LABELS,
++  TASK_LINK_FILTER_OPTIONS,
++  TaskLinkIndicators,
++} from "@/components/task/task-link-indicators";
+ import {
+   TASK_TYPE_FILTER_OPTIONS,
+   TaskTypeBadge,
+ } from "@/components/task/task-type-badge";
+ import { TrackedTimeBadge } from "@/components/task/tracked-time-badge";
+ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+ import { Button } from "@/components/ui/button";
+ import { Calendar } from "@/components/ui/calendar";
+ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+ import {
+@@ -152,22 +157,27 @@ import {
+ import {
+   DASHBOARD_CATEGORY_OPTIONS,
+   type DashboardCategory,
+ } from "@/lib/dashboard-category";
+ import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
+ import {
+   flashDuplicatedTask,
+   useIsDuplicateHighlighted,
+ } from "@/lib/duplicate-highlight";
+ import { PRIORITY_OPTIONS } from "@/lib/filters/options";
+-import { filterTasks } from "@/lib/filters/task-filter";
++import {
++  filterTasks,
++  isLinkFilterOption,
++  type LinkFilterOption,
++} from "@/lib/filters/task-filter";
+ import { formatDueDate } from "@/lib/priority-config";
++import type { LinkSummary } from "@/lib/services/task-link-service";
+ import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
+ import type { StatusRole } from "@/lib/status-templates";
+ import { doneStatusOf, reopenStatusOf } from "@/lib/status-ui-picks";
+ import { setTaskNavContext } from "@/lib/task-nav-context";
+ import { isTaskType, TASK_TYPE_LABELS } from "@/lib/task-types";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ import { QuickCreateTask } from "./quick-create-task";
+ 
+ type BoardMember = {
+@@ -208,20 +218,21 @@ interface Status {
+ 
+ interface Task {
+   agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   externalRef?: string | null;
+   id: string;
++  linkSummary?: LinkSummary;
+   orderIndex: number;
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+   seqNumber: number;
+   statusId: string | null;
+   subtaskCount: number;
+   tags: { id: string; name: string; color: string }[];
+   title: string;
+   trackedSeconds?: number;
+   type?: string;
+ }
+@@ -934,20 +945,21 @@ function CardContent({
+           <div className="flex flex-wrap items-center gap-1.5">
+             <span className="font-mono text-2xs text-base-content/60">
+               #{task.seqNumber}
+             </span>
+             {task.dependencyInfo && (
+               <TaskDependencyBadge
+                 incomplete={task.dependencyInfo.incomplete}
+                 total={task.dependencyInfo.total}
+               />
+             )}
++            <TaskLinkIndicators summary={task.linkSummary} />
+             <TrackedTimeBadge seconds={task.trackedSeconds} />
+             {task.externalRef && <ExternalRefChip value={task.externalRef} />}
+           </div>
+           {/* Assignee / Due Date / Priority — persistent quick-edit controls,
+               not just quick-SET. Each stays clickable whether the value is
+               set or not, so a card never needs to be opened just to change
+               one of these. Both onClick and onPointerDown must stop
+               propagation on every trigger — this row is nested inside the
+               drag/click wrapper above (unlike the hover quick-actions
+               overlay, which is a sibling and needs neither). Read-only
+@@ -1753,20 +1765,21 @@ function Column({
+ // Remember Sort / Filters per list across reloads (per-browser), same pattern
+ // as list-view's ListViewPrefs. Not URL/backend — a full named-views system is
+ // out of scope.
+ type BoardViewPrefs = {
+   sortBy: "name" | "priority" | null;
+   sortOrder: "asc" | "desc";
+   statusFilter: string[];
+   priorityFilter: string[];
+   assigneeFilter: string[];
+   typeFilter: string[];
++  linkFilter: string[];
+   customFieldFilters: CustomFieldFilters;
+ };
+ 
+ function boardViewPrefsKey(listId: string) {
+   return `kanbanica:board-view:${listId}`;
+ }
+ 
+ function loadBoardViewPrefs(listId: string): Partial<BoardViewPrefs> | null {
+   if (typeof window === "undefined") {
+     return null;
+@@ -1886,20 +1899,21 @@ export function BoardView({
+   // desktop keeps every filter inline, so this only matters under `md:`.
+   const [mobileFiltersOpen, setMobileFiltersOpen] = React.useState(false);
+   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
+   const [importOpen, setImportOpen] = React.useState(false);
+ 
+   // Local filter state (mirrors list-view pattern)
+   const [statusFilter, setStatusFilter] = React.useState<string[]>([]);
+   const [priorityFilter, setPriorityFilter] = React.useState<string[]>([]);
+   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
+   const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
++  const [linkFilter, setLinkFilter] = React.useState<LinkFilterOption[]>([]);
+   const [customFieldFilters, setCustomFieldFilters] =
+     React.useState<CustomFieldFilters>({});
+ 
+   // Apply persisted view prefs after mount (avoids SSR/client hydration mismatch).
+   // `prefsHydrated` gates the persist effect so we never overwrite saved prefs
+   // with the defaults before they're loaded.
+   const [prefsHydrated, setPrefsHydrated] = React.useState(false);
+   React.useEffect(() => {
+     const p = loadBoardViewPrefs(list.id);
+     if (p) {
+@@ -1914,20 +1928,23 @@ export function BoardView({
+       }
+       if (p.priorityFilter) {
+         setPriorityFilter(p.priorityFilter);
+       }
+       if (p.assigneeFilter) {
+         setAssigneeFilter(p.assigneeFilter);
+       }
+       if (p.typeFilter) {
+         setTypeFilter(p.typeFilter.filter(isTaskType));
+       }
++      if (p.linkFilter) {
++        setLinkFilter(p.linkFilter.filter(isLinkFilterOption));
++      }
+       if (p.customFieldFilters) {
+         setCustomFieldFilters(p.customFieldFilters);
+       }
+     }
+     setPrefsHydrated(true);
+   }, [list.id]);
+ 
+   // Persist view prefs whenever they change (only after hydration).
+   React.useEffect(() => {
+     if (!prefsHydrated) {
+@@ -1936,35 +1953,37 @@ export function BoardView({
+     try {
+       window.localStorage.setItem(
+         boardViewPrefsKey(list.id),
+         JSON.stringify({
+           sortBy,
+           sortOrder,
+           statusFilter,
+           priorityFilter,
+           assigneeFilter,
+           typeFilter,
++          linkFilter,
+           customFieldFilters,
+         })
+       );
+     } catch {
+       // ignore quota / disabled storage
+     }
+   }, [
+     prefsHydrated,
+     list.id,
+     sortBy,
+     sortOrder,
+     statusFilter,
+     priorityFilter,
+     assigneeFilter,
+     typeFilter,
++    linkFilter,
+     customFieldFilters,
+   ]);
+ 
+   // ── Filters (built-in + custom fields) ────────────────────────────────────
+   // Option lists shared between the standalone toolbar buttons above and the
+   // Filters builder below, so there's exactly one place that builds them.
+   const statusOptions = React.useMemo(
+     () => statuses.map((s) => ({ value: s.id, label: s.name, color: s.color })),
+     [statuses]
+   );
+@@ -2015,40 +2034,48 @@ export function BoardView({
+     );
+   }
+ 
+   // Count shown on the mobile "Filters" button/chip row — search has its own
+   // always-visible input on mobile, so it's deliberately excluded here.
+   const mobileFilterCount =
+     statusFilter.length +
+     priorityFilter.length +
+     assigneeFilter.length +
+     typeFilter.length +
++    linkFilter.length +
+     Object.keys(customFieldFilters).length;
+ 
++  // The facet hands back plain strings; keep only the options we know.
++  function changeLinkFilter(next: string[]) {
++    setLinkFilter(next.filter(isLinkFilterOption));
++  }
++
+   function resetMobileFilters() {
+     setStatusFilter([]);
+     setPriorityFilter([]);
+     setAssigneeFilter([]);
+     setTypeFilter([]);
++    setLinkFilter([]);
+     setCustomFieldFilters({});
+   }
+ 
+   // ── Filtered + sorted tasks (for display) ────────────────────────────────
+   const processedTasks = React.useMemo(() => {
+     let result = filterTasks(
+       localTasks,
+       {
+         searchQuery,
+         statusFilter,
+         priorityFilter,
+         assigneeFilter,
+         typeFilter,
++        linkFilter,
+         customFieldFilters,
+       },
+       customFields,
+       members
+     );
+ 
+     if (sortBy === "name") {
+       result = [...result].sort((a, b) =>
+         sortOrder === "asc"
+           ? a.title.localeCompare(b.title)
+@@ -2062,20 +2089,21 @@ export function BoardView({
+     }
+ 
+     return result;
+   }, [
+     localTasks,
+     searchQuery,
+     statusFilter,
+     priorityFilter,
+     assigneeFilter,
+     typeFilter,
++    linkFilter,
+     customFieldFilters,
+     customFields,
+     members,
+     sortBy,
+     sortOrder,
+   ]);
+ 
+   // tasksByStatus uses processed tasks for display; DnD handlers still use localTasks
+   const tasksByStatus = React.useMemo(() => {
+     const map: Record<string, Task[]> = Object.fromEntries(
+@@ -2280,20 +2308,26 @@ export function BoardView({
+               onChange={setPriorityFilter}
+               options={PRIORITY_OPTIONS}
+               selected={priorityFilter}
+             />
+             <FacetFilter
+               label="Type"
+               onChange={setTypeFilter}
+               options={TASK_TYPE_FILTER_OPTIONS}
+               selected={typeFilter}
+             />
++            <FacetFilter
++              label="Links"
++              onChange={changeLinkFilter}
++              options={TASK_LINK_FILTER_OPTIONS}
++              selected={linkFilter}
++            />
+             {members.length > 0 && (
+               <FacetFilter
+                 label="Assignee"
+                 onChange={setAssigneeFilter}
+                 options={assigneeOptions}
+                 searchable
+                 selected={assigneeFilter}
+               />
+             )}
+           </div>
+@@ -2314,20 +2348,27 @@ export function BoardView({
+                 selected: priorityFilter,
+                 onChange: setPriorityFilter,
+               },
+               {
+                 key: "type",
+                 label: "Type",
+                 options: TASK_TYPE_FILTER_OPTIONS,
+                 selected: typeFilter,
+                 onChange: setTypeFilter,
+               },
++              {
++                key: "links",
++                label: "Links",
++                options: TASK_LINK_FILTER_OPTIONS,
++                selected: linkFilter,
++                onChange: changeLinkFilter,
++              },
+               ...(members.length > 0
+                 ? [
+                     {
+                       key: "assignee",
+                       label: "Assignee",
+                       options: assigneeOptions,
+                       selected: assigneeFilter,
+                       onChange: setAssigneeFilter,
+                       searchable: true,
+                     },
+@@ -2628,20 +2669,31 @@ export function BoardView({
+                   <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                     Type
+                   </p>
+                   <FacetOptionList
+                     onChange={setTypeFilter}
+                     options={TASK_TYPE_FILTER_OPTIONS}
+                     selected={typeFilter}
+                   />
+                 </div>
+ 
++                <div>
++                  <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
++                    Links
++                  </p>
++                  <FacetOptionList
++                    onChange={changeLinkFilter}
++                    options={TASK_LINK_FILTER_OPTIONS}
++                    selected={linkFilter}
++                  />
++                </div>
++
+                 {members.length > 0 && (
+                   <div>
+                     <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                       Assignee
+                     </p>
+                     <FacetOptionList
+                       onChange={setAssigneeFilter}
+                       options={assigneeOptions}
+                       searchable
+                       searchPlaceholder="Search people…"
+@@ -2841,20 +2893,29 @@ export function BoardView({
+             ))}
+             {typeFilter.map((ty) => (
+               <FilterChip
+                 key={ty}
+                 label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
+                 onRemove={() =>
+                   setTypeFilter(typeFilter.filter((v) => v !== ty))
+                 }
+               />
+             ))}
++            {linkFilter.map((option) => (
++              <FilterChip
++                key={option}
++                label={TASK_LINK_FILTER_LABELS[option]}
++                onRemove={() =>
++                  setLinkFilter(linkFilter.filter((v) => v !== option))
++                }
++              />
++            ))}
+             {assigneeFilter.map((aId) => {
+               const m = assigneeOptions.find((o) => o.value === aId);
+               return (
+                 <FilterChip
+                   key={aId}
+                   label={m?.label ?? aId}
+                   onRemove={() =>
+                     setAssigneeFilter(assigneeFilter.filter((id) => id !== aId))
+                   }
+                 />
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx
+index 5efe5e6..21e7f01 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-container.tsx
+@@ -20,20 +20,21 @@ import { DeleteListDialog } from "@/components/list/delete-list-dialog";
+ import { DuplicateListDialog } from "@/components/list/duplicate-list-dialog";
+ import { CreateTaskModal } from "@/components/task/create-task-modal";
+ import type { TaskDependencyIndicator } from "@/components/task/task-dependency-badge";
+ import {
+   Popover,
+   PopoverContent,
+   PopoverTrigger,
+ } from "@/components/ui/popover";
+ import { PRODUCT_NAME } from "@/config/platform";
+ import type { AgentChipData } from "@/lib/agent-chips";
++import type { LinkSummary } from "@/lib/services/task-link-service";
+ import type { StatusRole } from "@/lib/status-templates";
+ import { useSetTopbar } from "@/lib/topbar-context";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ import { BoardSkeleton } from "./board-skeleton";
+ import { BoardView } from "./board-view";
+ import { CalendarView } from "./calendar-view";
+ import { ListView } from "./list-view";
+ 
+ type View = "list" | "board" | "calendar";
+@@ -71,20 +72,21 @@ interface Status {
+ interface Task {
+   agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   externalRef?: string | null;
+   id: string;
+   isPinnedToList: boolean;
++  linkSummary?: LinkSummary;
+   orderIndex: number;
+   pinnedToListOrder: number | null;
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+   seqNumber: number;
+   statusId: string | null;
+   subtaskCount: number;
+   tags: { id: string; name: string; color: string }[];
+   title: string;
+   trackedSeconds?: number;
+   type?: string;
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+index bb0ade7..b5f9807 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+@@ -106,20 +106,24 @@ import {
+ import { useRealtimePause } from "@/components/realtime/realtime-provider";
+ import { CreateTaskModal } from "@/components/task/create-task-modal";
+ import { KeyboardShortcutsDialog } from "@/components/task/keyboard-shortcuts-dialog";
+ import {
+   EMPTY_QUICK_META,
+   QuickTaskMeta,
+   type QuickTaskMetaValue,
+   quickMetaCreateFields,
+ } from "@/components/task/quick-task-meta";
+ import type { TaskDependencyIndicator } from "@/components/task/task-dependency-badge";
++import {
++  TASK_LINK_FILTER_LABELS,
++  TASK_LINK_FILTER_OPTIONS,
++} from "@/components/task/task-link-indicators";
+ import {
+   TaskListRow,
+   type TaskListRowProps,
+ } from "@/components/task/task-list-row";
+ import {
+   TASK_TYPE_ACCENT,
+   TASK_TYPE_FILTER_OPTIONS,
+   TaskTypeBadge,
+ } from "@/components/task/task-type-badge";
+ import { Button } from "@/components/ui/button";
+@@ -172,21 +176,26 @@ import {
+ } from "@/lib/custom-fields/column-display";
+ import {
+   type CustomFieldFilters,
+   isCustomFieldFilterActive,
+ } from "@/lib/custom-fields/filters";
+ import {
+   DASHBOARD_CATEGORY_OPTIONS,
+   type DashboardCategory,
+ } from "@/lib/dashboard-category";
+ import { PRIORITY_OPTIONS } from "@/lib/filters/options";
+-import { filterTasks } from "@/lib/filters/task-filter";
++import {
++  filterTasks,
++  isLinkFilterOption,
++  type LinkFilterOption,
++} from "@/lib/filters/task-filter";
++import type { LinkSummary } from "@/lib/services/task-link-service";
+ import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
+ import type { StatusRole } from "@/lib/status-templates";
+ import { landingStatusOf } from "@/lib/status-ui-picks";
+ import { setTaskNavContext } from "@/lib/task-nav-context";
+ import {
+   isTaskType,
+   TASK_TYPE_LABELS,
+   TASK_TYPES,
+   type TaskType,
+ } from "@/lib/task-types";
+@@ -224,20 +233,21 @@ type WorkspaceMemberOption = {
+ interface Task {
+   agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   externalRef?: string | null;
+   id: string;
+   isPinnedToList: boolean;
++  linkSummary?: LinkSummary;
+   orderIndex: number;
+   pinnedToListOrder: number | null;
+   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+   seqNumber: number;
+   statusId: string | null;
+   tags: { id: string; name: string; color: string }[];
+   title: string;
+   trackedSeconds?: number;
+   type?: string;
+ }
+@@ -1869,20 +1879,21 @@ function BulkActionBar({
+ type GroupByKey = "status" | "priority" | "assignee" | "type";
+ 
+ type ListViewPrefs = {
+   sortBy: "name" | "due" | "priority" | null;
+   sortOrder: "asc" | "desc";
+   groupBy: GroupByKey;
+   priorityFilter: string[];
+   assigneeFilter: string[];
+   statusFilter: string[];
+   typeFilter: string[];
++  linkFilter: string[];
+   customFieldFilters: CustomFieldFilters;
+   collapsedGroupIds: string[];
+ };
+ 
+ function listViewPrefsKey(listId: string) {
+   return `kanbanica:list-view:${listId}`;
+ }
+ 
+ function loadListViewPrefs(listId: string): Partial<ListViewPrefs> | null {
+   if (typeof window === "undefined") {
+@@ -1988,20 +1999,21 @@ export function ListView({
+   // ImportMenuRow's own internal state instead (see the mobile toolbar block).
+   const [importOpen, setImportOpen] = React.useState(false);
+   // Mobile-only "Filters" bottom sheet (see the mobile toolbar block below) —
+   // desktop keeps every filter inline, so this only matters under `md:`.
+   const [mobileFiltersOpen, setMobileFiltersOpen] = React.useState(false);
+ 
+   const [priorityFilter, setPriorityFilter] = React.useState<string[]>([]);
+   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
+   const [statusFilter, setStatusFilter] = React.useState<string[]>([]);
+   const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
++  const [linkFilter, setLinkFilter] = React.useState<LinkFilterOption[]>([]);
+   const [customFieldFilters, setCustomFieldFilters] =
+     React.useState<CustomFieldFilters>({});
+   // Persisted alongside the other view prefs so collapsing a status group
+   // survives navigating into a task and back (the group's own local state
+   // would otherwise reset on remount).
+   const [collapsedGroupIds, setCollapsedGroupIds] = React.useState<Set<string>>(
+     new Set()
+   );
+ 
+   // Apply persisted view prefs after mount (avoids SSR/client hydration mismatch).
+@@ -2025,20 +2037,23 @@ export function ListView({
+       }
+       if (p.assigneeFilter) {
+         setAssigneeFilter(p.assigneeFilter);
+       }
+       if (p.statusFilter) {
+         setStatusFilter(p.statusFilter);
+       }
+       if (p.typeFilter) {
+         setTypeFilter(p.typeFilter.filter(isTaskType));
+       }
++      if (p.linkFilter) {
++        setLinkFilter(p.linkFilter.filter(isLinkFilterOption));
++      }
+       if (p.customFieldFilters) {
+         setCustomFieldFilters(p.customFieldFilters);
+       }
+       if (p.collapsedGroupIds) {
+         setCollapsedGroupIds(new Set(p.collapsedGroupIds));
+       }
+     }
+     setPrefsHydrated(true);
+   }, [listId]);
+ 
+@@ -2051,37 +2066,39 @@ export function ListView({
+       window.localStorage.setItem(
+         listViewPrefsKey(listId),
+         JSON.stringify({
+           sortBy,
+           sortOrder,
+           groupBy,
+           priorityFilter,
+           assigneeFilter,
+           statusFilter,
+           typeFilter,
++          linkFilter,
+           customFieldFilters,
+           collapsedGroupIds: [...collapsedGroupIds],
+         })
+       );
+     } catch {
+       // ignore quota / disabled storage
+     }
+   }, [
+     prefsHydrated,
+     listId,
+     sortBy,
+     sortOrder,
+     groupBy,
+     priorityFilter,
+     assigneeFilter,
+     statusFilter,
+     typeFilter,
++    linkFilter,
+     customFieldFilters,
+     collapsedGroupIds,
+   ]);
+ 
+   function setGroupCollapsed(groupId: string, next: boolean) {
+     setCollapsedGroupIds((prev) => {
+       const nextSet = new Set(prev);
+       if (next) {
+         nextSet.add(groupId);
+       } else {
+@@ -2171,20 +2188,21 @@ export function ListView({
+   // ─── Local Filtering & Sorting ─────────────────────────────────────────────
+   const processedTasks = React.useMemo(() => {
+     const list = filterTasks(
+       localTasks,
+       {
+         searchQuery,
+         statusFilter,
+         priorityFilter,
+         assigneeFilter,
+         typeFilter,
++        linkFilter,
+         customFieldFilters,
+       },
+       customFields,
+       members
+     );
+ 
+     // Sort
+     if (sortBy) {
+       list.sort((a, b) => {
+         let cmp = 0;
+@@ -2216,55 +2234,64 @@ export function ListView({
+     }
+ 
+     return list;
+   }, [
+     localTasks,
+     searchQuery,
+     priorityFilter,
+     assigneeFilter,
+     statusFilter,
+     typeFilter,
++    linkFilter,
+     customFieldFilters,
+     customFields,
+     members,
+     sortBy,
+     sortOrder,
+   ]);
+ 
+   // Whether any filter narrows down the task set. When true, status/priority/
+   // assignee groups that end up with zero matching tasks are hidden from
+   // rendering (below) instead of showing as empty headers — otherwise a
+   // filter like "Status: Done" still renders every other (now-empty) status
+   // group above it, so the matching tasks appear buried at the bottom.
+   const hasActiveFilter =
+     statusFilter.length > 0 ||
+     priorityFilter.length > 0 ||
+     assigneeFilter.length > 0 ||
+     typeFilter.length > 0 ||
++    linkFilter.length > 0 ||
+     searchQuery.trim().length > 0 ||
+     Object.keys(customFieldFilters).length > 0;
+ 
+   // Count shown on the mobile "Filters" button/chip row — search has its own
+   // always-visible input on mobile, so it's deliberately excluded here (same
+   // as `hasActiveFilter` above tracks one more thing: search).
+   const mobileFilterCount =
+     statusFilter.length +
+     priorityFilter.length +
+     assigneeFilter.length +
+     typeFilter.length +
++    linkFilter.length +
+     Object.keys(customFieldFilters).length;
+ 
++  // The facet hands back plain strings; keep only the options we know.
++  function changeLinkFilter(next: string[]) {
++    setLinkFilter(next.filter(isLinkFilterOption));
++  }
++
+   function resetMobileFilters() {
+     setStatusFilter([]);
+     setPriorityFilter([]);
+     setAssigneeFilter([]);
+     setTypeFilter([]);
++    setLinkFilter([]);
+     setCustomFieldFilters({});
+   }
+ 
+   // ─── Group By logic ────────────────────────────────────────────────────────
+   const groupedGroups = React.useMemo(() => {
+     if (groupBy === "status") {
+       return statuses.map((s) => ({
+         id: s.id,
+         name: s.name,
+         color: s.color,
+@@ -2867,20 +2894,26 @@ export function ListView({
+                       onChange={setPriorityFilter}
+                       options={PRIORITY_OPTIONS}
+                       selected={priorityFilter}
+                     />
+                     <FacetFilter
+                       label="Type"
+                       onChange={setTypeFilter}
+                       options={TASK_TYPE_FILTER_OPTIONS}
+                       selected={typeFilter}
+                     />
++                    <FacetFilter
++                      label="Links"
++                      onChange={changeLinkFilter}
++                      options={TASK_LINK_FILTER_OPTIONS}
++                      selected={linkFilter}
++                    />
+                     {members.length > 0 && (
+                       <FacetFilter
+                         label="Assignee"
+                         onChange={setAssigneeFilter}
+                         options={assigneeOptions}
+                         searchable
+                         selected={assigneeFilter}
+                       />
+                     )}
+                   </div>
+@@ -2901,20 +2934,27 @@ export function ListView({
+                         selected: priorityFilter,
+                         onChange: setPriorityFilter,
+                       },
+                       {
+                         key: "type",
+                         label: "Type",
+                         options: TASK_TYPE_FILTER_OPTIONS,
+                         selected: typeFilter,
+                         onChange: setTypeFilter,
+                       },
++                      {
++                        key: "links",
++                        label: "Links",
++                        options: TASK_LINK_FILTER_OPTIONS,
++                        selected: linkFilter,
++                        onChange: changeLinkFilter,
++                      },
+                       ...(members.length > 0
+                         ? [
+                             {
+                               key: "assignee",
+                               label: "Assignee",
+                               options: assigneeOptions,
+                               selected: assigneeFilter,
+                               onChange: setAssigneeFilter,
+                               searchable: true,
+                             },
+@@ -3355,20 +3395,31 @@ export function ListView({
+                         <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                           Type
+                         </p>
+                         <FacetOptionList
+                           onChange={setTypeFilter}
+                           options={TASK_TYPE_FILTER_OPTIONS}
+                           selected={typeFilter}
+                         />
+                       </div>
+ 
++                      <div>
++                        <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
++                          Links
++                        </p>
++                        <FacetOptionList
++                          onChange={changeLinkFilter}
++                          options={TASK_LINK_FILTER_OPTIONS}
++                          selected={linkFilter}
++                        />
++                      </div>
++
+                       {members.length > 0 && (
+                         <div>
+                           <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                             Assignee
+                           </p>
+                           <FacetOptionList
+                             onChange={setAssigneeFilter}
+                             options={assigneeOptions}
+                             searchable
+                             searchPlaceholder="Search people…"
+@@ -3609,20 +3660,29 @@ export function ListView({
+                   ))}
+                   {typeFilter.map((ty) => (
+                     <FilterChip
+                       key={ty}
+                       label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
+                       onRemove={() =>
+                         setTypeFilter(typeFilter.filter((v) => v !== ty))
+                       }
+                     />
+                   ))}
++                  {linkFilter.map((option) => (
++                    <FilterChip
++                      key={option}
++                      label={TASK_LINK_FILTER_LABELS[option]}
++                      onRemove={() =>
++                        setLinkFilter(linkFilter.filter((v) => v !== option))
++                      }
++                    />
++                  ))}
+                   {assigneeFilter.map((aId) => {
+                     const m = assigneeOptions.find((o) => o.value === aId);
+                     return (
+                       <FilterChip
+                         key={aId}
+                         label={m?.label ?? aId}
+                         onRemove={() =>
+                           setAssigneeFilter(
+                             assigneeFilter.filter((id) => id !== aId)
+                           )
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
+index b17bf90..bc702bc 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
+@@ -25,25 +25,27 @@ import {
+   timeEntry,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
+ import { toAgentChips } from "@/lib/agent-chips";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { listPageTitle } from "@/lib/page-metadata";
+ import {
+   canAccessSpace,
++  getAccessibleSpaceIds,
+   getSpacePermission,
+   getWorkspaceMembership,
+   hasPermissionLevel,
+ } from "@/lib/permissions";
+ import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
++import { loadLinkSummaries } from "@/lib/services/task-link-service";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { ListContainer } from "./_components/list-container";
+ 
+ interface ListPageProps {
+   params: Promise<{ workspaceId: string; spaceId: string; listId: string }>;
+ }
+ 
+ export async function generateMetadata({
+   params,
+ }: ListPageProps): Promise<Metadata> {
+@@ -264,20 +266,32 @@ export default async function ListPage({ params }: ListPageProps) {
+             )
+           )
+           .groupBy(task.parentTaskId)
+       : Promise.resolve([]),
+ 
+     getCustomFieldsForTasks(workspaceId, spaceId, listId, taskIds),
+   ]);
+ 
+   // After every select above, so the existing queries keep their order.
+   const agentsByTaskId = await loadAgentAssigneesByTask(taskIds);
++  // Link indicators count only tasks in projects this viewer can open. The
++  // accessible list leaves archived projects out, so the project being shown
++  // (already checked above) is passed too.
++  const accessibleSpaceIds = await getAccessibleSpaceIds(
++    session.user.id,
++    workspaceId
++  );
++  const linkSummaries = await loadLinkSummaries(
++    taskIds,
++    accessibleSpaceIds,
++    spaceId
++  );
+ 
+   const customFields =
+     customFieldsRes && !("error" in customFieldsRes)
+       ? customFieldsRes.fields
+       : [];
+   const customFieldValuesByTask =
+     customFieldsRes && !("error" in customFieldsRes)
+       ? customFieldsRes.valuesByTask
+       : {};
+ 
+@@ -342,20 +356,21 @@ export default async function ListPage({ params }: ListPageProps) {
+ 
+   const tasksWithTags = tasks.map((t) => ({
+     ...t,
+     tags: tagsByTaskId.get(t.id) ?? [],
+     assignees: assigneesByTaskId.get(t.id) ?? [],
+     agentAssignees: toAgentChips(agentsByTaskId.get(t.id)),
+     dependencyInfo: depInfoByTaskId.get(t.id),
+     trackedSeconds: trackedByTaskId.get(t.id),
+     customFieldValues: customFieldValuesByTask[t.id] ?? {},
+     subtaskCount: subtaskCountByTaskId.get(t.id) ?? 0,
++    linkSummary: linkSummaries.get(t.id),
+   }));
+ 
+   const pinnedListTasks = tasksWithTags
+     .filter((t) => t.isPinnedToList)
+     .sort((a, b) => (a.pinnedToListOrder ?? 0) - (b.pinnedToListOrder ?? 0));
+ 
+   const normalTasks = tasksWithTags.filter((t) => !t.isPinnedToList);
+ 
+   const members = memberRows
+     .filter((m) => m.userId)
+diff --git a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+index 39e1acc..67e0cbf 100644
+--- a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
++++ b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+@@ -14,20 +14,21 @@ import {
+   DotsThreeIcon,
+   EyeIcon,
+   EyeSlashIcon,
+   FileIcon,
+   FilePdfIcon,
+   FlagIcon,
+   GearIcon,
+   GitBranchIcon,
+   type Icon,
+   LinkIcon,
++  LinkSimpleIcon,
+   ListChecksIcon,
+   PaperclipIcon,
+   PlusIcon,
+   PushPinIcon,
+   TagIcon,
+   TimerIcon,
+   TrashIcon,
+   TreeStructureIcon,
+   UserIcon,
+   UserPlusIcon,
+@@ -84,20 +85,25 @@ import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import { SubtaskRow } from "@/components/task/subtask-row";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
+ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+ import { TaskExternalRef } from "@/components/task/task-external-ref";
++import {
++  countTaskLinks,
++  hasLinksToShow,
++  TaskLinks,
++} from "@/components/task/task-links";
+ import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+ import {
+   TaskTypeBadge,
+   TaskTypeIcon,
+ } from "@/components/task/task-type-badge";
+ import { TaskTypeSelect } from "@/components/task/task-type-select";
+ import {
+   Accordion,
+   AccordionContent,
+   AccordionItem,
+@@ -779,20 +785,23 @@ export function TaskDetailPage({
+       return;
+     }
+     initedSectionsTaskRef.current = taskId;
+     const open: string[] = [];
+     if (!data.task.parentTaskId && (data.subtasks?.length ?? 0) > 0) {
+       open.push("subtasks");
+     }
+     if (data.blockedBy.length + data.blocks.length > 0) {
+       open.push("dependencies");
+     }
++    if (countTaskLinks(data.links, data.externalLinks) > 0) {
++      open.push("links");
++    }
+     if (data.checklists.length > 0) {
+       open.push("checklist");
+     }
+     if (data.timeEntries.length > 0) {
+       open.push("timeTracking");
+     }
+     setOpenSections(open);
+   }, [data, taskId]);
+   // Clicking outside the sections collapses any *empty* open section (tidies up
+   // add-forms opened but not used). Sections that have data stay open — the user
+@@ -805,20 +814,23 @@ export function TaskDetailPage({
+     const hasData = (section: string): boolean => {
+       if (!data || "error" in data) {
+         return false;
+       }
+       if (section === "subtasks") {
+         return (data.subtasks?.length ?? 0) > 0;
+       }
+       if (section === "dependencies") {
+         return data.blockedBy.length + data.blocks.length > 0;
+       }
++      if (section === "links") {
++        return countTaskLinks(data.links, data.externalLinks) > 0;
++      }
+       if (section === "checklist") {
+         return data.checklists.length > 0;
+       }
+       if (section === "timeTracking") {
+         return data.timeEntries.length > 0;
+       }
+       return false;
+     };
+     // No empty sections open → nothing an outside click would collapse.
+     if (openSections.every(hasData)) {
+@@ -1022,20 +1034,22 @@ export function TaskDetailPage({
+   }
+ 
+   const {
+     task: t,
+     assignees,
+     watchers,
+     tags,
+     checklists,
+     blockedBy,
+     blocks,
++    links,
++    externalLinks,
+     timeEntries,
+     canEdit,
+     statuses,
+     subtasks,
+     parentTask,
+     currentUserId,
+     agentAssignees,
+   } = data;
+   const backUrl = t.parentTaskId
+     ? `/${workspaceId}/task/${t.parentTaskId}`
+@@ -2722,20 +2736,48 @@ export function TaskDetailPage({
+                       hideHeader
+                       listId={listId}
+                       onChanged={load}
+                       spaceId={spaceId}
+                       taskId={taskId}
+                       workspaceId={workspaceId}
+                     />
+                   </AccordionContent>
+                 </AccordionItem>
+ 
++                {/* Links — related and duplicate tasks, pull requests and
++                  URLs. Hidden when there is nothing to list and the viewer
++                  can't add one. */}
++                {hasLinksToShow(links, externalLinks, canEditNow) && (
++                  <AccordionItem value="links">
++                    <AccordionTrigger className="hover:no-underline">
++                      <SectionHeader
++                        count={countTaskLinks(links, externalLinks)}
++                        description="Related tasks, duplicates, pull requests and URLs."
++                        icon={LinkSimpleIcon}
++                        title="Links"
++                      />
++                    </AccordionTrigger>
++                    <AccordionContent>
++                      <TaskLinks
++                        canEdit={canEditNow}
++                        externalLinks={externalLinks}
++                        hideHeader
++                        links={links}
++                        onChanged={load}
++                        spaceId={spaceId}
++                        taskId={taskId}
++                        workspaceId={workspaceId}
++                      />
++                    </AccordionContent>
++                  </AccordionItem>
++                )}
++
+                 {/* Checklist */}
+                 <AccordionItem value="checklist">
+                   <AccordionTrigger className="hover:no-underline">
+                     <SectionHeader
+                       count={totalItems}
+                       description="Break this task into small actionable steps."
+                       icon={ListChecksIcon}
+                       title="Checklist"
+                     />
+                   </AccordionTrigger>
+diff --git a/components/task/task-detail-panel.tsx b/components/task/task-detail-panel.tsx
+index 5b5ba5f..fcf2bcc 100644
+--- a/components/task/task-detail-panel.tsx
++++ b/components/task/task-detail-panel.tsx
+@@ -62,20 +62,21 @@ import { AttachmentPreviewProvider } from "@/components/task/attachment-preview-
+ import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
+ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+ import { TaskExternalRef } from "@/components/task/task-external-ref";
++import { TaskLinks } from "@/components/task/task-links";
+ import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+ import { TaskTypeBadge } from "@/components/task/task-type-badge";
+ import { TaskTypeSelect } from "@/components/task/task-type-select";
+ import {
+   AlertDialog,
+   AlertDialogAction,
+   AlertDialogCancel,
+   AlertDialogContent,
+   AlertDialogDescription,
+   AlertDialogFooter,
+@@ -430,20 +431,22 @@ export function TaskDetailPanel({
+   }
+ 
+   const {
+     task: t,
+     assignees,
+     watchers,
+     tags,
+     checklists,
+     blockedBy,
+     blocks,
++    links,
++    externalLinks,
+     timeEntries,
+     canEdit,
+     statuses,
+     currentUserId,
+     reporterAgent,
+     agentAssignees,
+   } = data;
+   const isWatching = watchers.some((w) => w.userId === currentUserId);
+   const priority =
+     PRIORITY_CONFIG[t.priority as Priority] ?? PRIORITY_CONFIG.NONE;
+@@ -1304,20 +1307,31 @@ export function TaskDetailPanel({
+             blockedBy={blockedBy}
+             blocks={blocks}
+             canEdit={canEdit}
+             listId={listId}
+             onChanged={load}
+             spaceId={spaceId}
+             taskId={taskId}
+             workspaceId={workspaceId}
+           />
+ 
++          {/* Related and duplicate tasks, pull requests and URLs */}
++          <TaskLinks
++            canEdit={canEdit}
++            externalLinks={externalLinks}
++            links={links}
++            onChanged={load}
++            spaceId={spaceId}
++            taskId={taskId}
++            workspaceId={workspaceId}
++          />
++
+           {/* Comments + Activity feed */}
+           <TaskActivityFeed
+             currentUserId={currentUserId}
+             isAdmin={isAdmin}
+             listId={listId}
+             ref={feedRef}
+             spaceId={spaceId}
+             taskId={taskId}
+             workspaceId={workspaceId}
+           />
+diff --git a/components/task/task-link-indicators.tsx b/components/task/task-link-indicators.tsx
+new file mode 100644
+index 0000000..f8c3359
+--- /dev/null
++++ b/components/task/task-link-indicators.tsx
+@@ -0,0 +1,165 @@
++"use client";
++
++import {
++  CopyIcon,
++  GitPullRequestIcon,
++  LinkSimpleIcon,
++} from "@phosphor-icons/react";
++import { Badge } from "@/components/ui/badge";
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipTrigger,
++} from "@/components/ui/tooltip";
++import type { LinkFilterOption } from "@/lib/filters/task-filter";
++import type { LinkSummary } from "@/lib/services/task-link-service";
++import type { PrState } from "@/lib/task-links";
++import { cn } from "@/lib/utils";
++
++export const PR_STATE_LABELS: Record<PrState, string> = {
++  open: "Open",
++  draft: "Draft",
++  merged: "Merged",
++  closed: "Closed",
++};
++
++// Text color per pull request state, from the theme tokens so it follows light
++// and dark. A draft stays neutral, like a card with no state.
++export const PR_STATE_TEXT: Record<PrState, string> = {
++  open: "text-success",
++  draft: "text-base-content/60",
++  merged: "text-primary",
++  closed: "text-error",
++};
++
++export const TASK_LINK_FILTER_LABELS: Record<LinkFilterOption, string> = {
++  has_pr: "Has pull request",
++  has_links: "Has linked tasks",
++  duplicate: "Duplicate",
++};
++
++// Options for the "Links" facet on List and Board.
++export const TASK_LINK_FILTER_OPTIONS = (
++  [
++    {
++      value: "has_pr",
++      icon: <GitPullRequestIcon className="size-3.5 text-base-content/60" />,
++    },
++    {
++      value: "has_links",
++      icon: <LinkSimpleIcon className="size-3.5 text-base-content/60" />,
++    },
++    {
++      value: "duplicate",
++      icon: <CopyIcon className="size-3.5 text-base-content/60" />,
++    },
++  ] as const
++).map((option) => ({
++  ...option,
++  label: TASK_LINK_FILTER_LABELS[option.value],
++}));
++
++function plural(count: number, one: string, many: string) {
++  return `${count} ${count === 1 ? one : many}`;
++}
++
++function pullRequestLabel(count: number, state: PrState | null) {
++  const base = plural(count, "pull request", "pull requests");
++  if (!state) {
++    return base;
++  }
++  const stateLabel = PR_STATE_LABELS[state].toLowerCase();
++  return count === 1
++    ? `${base}, ${stateLabel}`
++    : `${base}, best is ${stateLabel}`;
++}
++
++function duplicateLabel(number: number | null) {
++  return number === null
++    ? "Duplicate of a task in a project you can't open"
++    : `Duplicate of #${number}`;
++}
++
++/**
++ * What a List row or Board card shows about its links: a pull request count
++ * colored by the best state, a linked task count, and a "Duplicate" mark.
++ * Renders nothing when the card has none of them.
++ */
++export function TaskLinkIndicators({
++  summary,
++  className,
++}: {
++  summary: LinkSummary | null | undefined;
++  className?: string;
++}) {
++  if (
++    !summary ||
++    (summary.pullRequests === 0 &&
++      summary.linkedTasks === 0 &&
++      !summary.isDuplicate)
++  ) {
++    return null;
++  }
++
++  return (
++    <span className={cn("inline-flex items-center gap-1.5", className)}>
++      {summary.pullRequests > 0 && (
++        <Tooltip>
++          <TooltipTrigger asChild>
++            <span
++              aria-label={pullRequestLabel(
++                summary.pullRequests,
++                summary.prState
++              )}
++              className={cn(
++                "inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums",
++                summary.prState
++                  ? PR_STATE_TEXT[summary.prState]
++                  : "text-base-content/60"
++              )}
++              role="img"
++            >
++              <GitPullRequestIcon aria-hidden="true" className="size-3" />
++              {summary.pullRequests}
++            </span>
++          </TooltipTrigger>
++          <TooltipContent>
++            {pullRequestLabel(summary.pullRequests, summary.prState)}
++          </TooltipContent>
++        </Tooltip>
++      )}
++      {summary.linkedTasks > 0 && (
++        <Tooltip>
++          <TooltipTrigger asChild>
++            <span
++              aria-label={`Linked to ${plural(summary.linkedTasks, "task", "tasks")}`}
++              className="inline-flex items-center gap-0.5 text-2xs font-medium tabular-nums text-base-content/60"
++              role="img"
++            >
++              <LinkSimpleIcon aria-hidden="true" className="size-3" />
++              {summary.linkedTasks}
++            </span>
++          </TooltipTrigger>
++          <TooltipContent>
++            Linked to {plural(summary.linkedTasks, "task", "tasks")}
++          </TooltipContent>
++        </Tooltip>
++      )}
++      {summary.isDuplicate && (
++        <Tooltip>
++          <TooltipTrigger asChild>
++            <Badge
++              className="rounded-md border-base-300 px-1.5 py-0.5 text-2xs font-medium text-base-content/60"
++              variant="outline"
++            >
++              Duplicate
++            </Badge>
++          </TooltipTrigger>
++          <TooltipContent>
++            {duplicateLabel(summary.duplicateOfNumber)}
++          </TooltipContent>
++        </Tooltip>
++      )}
++    </span>
++  );
++}
+diff --git a/components/task/task-links.tsx b/components/task/task-links.tsx
+new file mode 100644
+index 0000000..ace9d8a
+--- /dev/null
++++ b/components/task/task-links.tsx
+@@ -0,0 +1,907 @@
++"use client";
++
++import type { Icon as PhosphorIcon } from "@phosphor-icons/react";
++import {
++  GitBranchIcon,
++  GitCommitIcon,
++  GitPullRequestIcon,
++  LinkIcon,
++  LinkSimpleIcon,
++  PlusIcon,
++  XIcon,
++} from "@phosphor-icons/react";
++import Link from "next/link";
++import * as React from "react";
++import { toast } from "sonner";
++import { searchTasksForDependency } from "@/app/actions/task-dependency";
++import {
++  addExternalLinkAction,
++  addTaskLinkAction,
++  removeExternalLinkAction,
++  removeTaskLinkAction,
++  updateExternalLinkAction,
++} from "@/app/actions/task-link";
++import {
++  PR_STATE_LABELS,
++  PR_STATE_TEXT,
++} from "@/components/task/task-link-indicators";
++import { Badge } from "@/components/ui/badge";
++import { Button } from "@/components/ui/button";
++import {
++  Combobox,
++  ComboboxEmpty,
++  ComboboxGroup,
++  ComboboxInput,
++  ComboboxOption,
++  ComboboxOptions,
++} from "@/components/ui/combobox";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import {
++  Popover,
++  PopoverContent,
++  PopoverTrigger,
++} from "@/components/ui/popover";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/select";
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipTrigger,
++} from "@/components/ui/tooltip";
++import type {
++  ExternalLinkView,
++  TaskLinkRef,
++  TaskLinksView,
++} from "@/lib/services/task-link-service";
++import type { ExternalLinkKind, PrState, TaskLinkKind } from "@/lib/task-links";
++import { PR_STATES, parseExternalUrl } from "@/lib/task-links";
++import { toastWithUndo } from "@/lib/undo-toast";
++import { cn } from "@/lib/utils";
++
++// Keyboard focus on the plain buttons and links in this section: a ring that
++// only shows for the keyboard, with enough contrast on dark and light.
++const FOCUS_RING =
++  "outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
++
++const FALLBACK_STATUS_COLOR = "#6B7280";
++
++const EXTERNAL_KIND_LABELS: Record<ExternalLinkKind, string> = {
++  pull_request: "Pull request",
++  branch: "Branch",
++  commit: "Commit",
++  url: "Link",
++};
++
++const EXTERNAL_KIND_ICONS: Record<ExternalLinkKind, PhosphorIcon> = {
++  pull_request: GitPullRequestIcon,
++  branch: GitBranchIcon,
++  commit: GitCommitIcon,
++  url: LinkIcon,
++};
++
++// The pill for a pull request's state. `badge-*` colors the outline and text
++// from the theme, so it follows light and dark.
++const PR_STATE_PILL: Record<PrState, string> = {
++  open: "badge-success",
++  draft: "border-base-300 text-base-content/60",
++  merged: "badge-primary",
++  closed: "badge-error",
++};
++
++const URL_KIND_OPTIONS: {
++  value: "detect" | ExternalLinkKind;
++  label: string;
++}[] = [
++  { value: "detect", label: "Detect" },
++  { value: "pull_request", label: "Pull request" },
++  { value: "branch", label: "Branch" },
++  { value: "commit", label: "Commit" },
++  { value: "url", label: "Link" },
++];
++
++function isPrState(value: string): value is PrState {
++  return (PR_STATES as readonly string[]).includes(value);
++}
++
++/** How many links the section lists (hidden ones are counted apart). */
++export function countTaskLinks(
++  links: TaskLinksView,
++  externalLinks: ExternalLinkView[]
++): number {
++  return (
++    links.relatesTo.length +
++    (links.duplicateOf ? 1 : 0) +
++    links.duplicates.length +
++    externalLinks.length
++  );
++}
++
++/**
++ * The section shows when there is something to list, or when the viewer can
++ * add a link. A view-only viewer with nothing to see gets no section.
++ */
++export function hasLinksToShow(
++  links: TaskLinksView,
++  externalLinks: ExternalLinkView[],
++  canEdit: boolean
++): boolean {
++  return (
++    canEdit || links.hiddenCount > 0 || countTaskLinks(links, externalLinks) > 0
++  );
++}
++
++function useDebouncedValue<T>(value: T, delayMs: number): T {
++  const [debounced, setDebounced] = React.useState(value);
++  React.useEffect(() => {
++    const timer = window.setTimeout(() => setDebounced(value), delayMs);
++    return () => window.clearTimeout(timer);
++  }, [value, delayMs]);
++  return debounced;
++}
++
++type TaskGroup = "related" | "duplicateOf" | "duplicates";
++
++export function TaskLinks({
++  workspaceId,
++  spaceId,
++  taskId,
++  links,
++  externalLinks,
++  canEdit,
++  onChanged,
++  hideHeader = false,
++}: {
++  workspaceId: string;
++  spaceId: string;
++  taskId: string;
++  links: TaskLinksView;
++  externalLinks: ExternalLinkView[];
++  canEdit: boolean;
++  onChanged: () => void;
++  /** Hide the built-in "Links" heading (when a parent section supplies it). */
++  hideHeader?: boolean;
++}) {
++  // A state picked in a row shows at once. It is kept with the state it
++  // replaced, so it stops applying as soon as a reload brings a different one.
++  const [pendingStates, setPendingStates] = React.useState<
++    Record<string, { from: PrState | null; to: PrState }>
++  >({});
++
++  if (!hasLinksToShow(links, externalLinks, canEdit)) {
++    return null;
++  }
++
++  const hasItems = countTaskLinks(links, externalLinks) > 0;
++
++  // A "Duplicates" row is owned by the other task (it is the duplicate), so
++  // that row is removed and re-added from the other task's side.
++  function endsOf(group: TaskGroup, row: TaskLinkRef) {
++    if (group === "duplicates") {
++      return {
++        source: row.taskId,
++        target: taskId,
++        kind: "duplicate_of" as TaskLinkKind,
++      };
++    }
++    return {
++      source: taskId,
++      target: row.taskId,
++      kind: (group === "related"
++        ? "relates_to"
++        : "duplicate_of") as TaskLinkKind,
++    };
++  }
++
++  async function removeTaskRow(group: TaskGroup, row: TaskLinkRef) {
++    const { source, target, kind } = endsOf(group, row);
++    const res = await removeTaskLinkAction(source, target, kind);
++    if ("error" in res) {
++      toast.error(res.error);
++      return;
++    }
++    onChanged();
++    toastWithUndo("Link removed", async () => {
++      const back = await addTaskLinkAction(source, target, kind);
++      if ("error" in back) {
++        toast.error(back.error);
++        return;
++      }
++      onChanged();
++    });
++  }
++
++  async function removeExternalRow(link: ExternalLinkView) {
++    const res = await removeExternalLinkAction(taskId, link.id);
++    if ("error" in res) {
++      toast.error(res.error);
++      return;
++    }
++    onChanged();
++    toastWithUndo("Link removed", async () => {
++      const back = await addExternalLinkAction(taskId, {
++        url: link.url,
++        kind: link.kind,
++        title: link.title ?? undefined,
++        state:
++          link.kind === "pull_request" ? (link.state ?? undefined) : undefined,
++      });
++      if ("error" in back) {
++        toast.error(back.error);
++        return;
++      }
++      onChanged();
++    });
++  }
++
++  function shownState(link: ExternalLinkView): PrState | null {
++    const pending = pendingStates[link.id];
++    return pending && pending.from === link.state ? pending.to : link.state;
++  }
++
++  async function changeState(link: ExternalLinkView, state: PrState) {
++    setPendingStates((prev) => ({
++      ...prev,
++      [link.id]: { from: link.state, to: state },
++    }));
++    const res = await updateExternalLinkAction(link.id, { state });
++    if ("error" in res) {
++      setPendingStates((prev) => {
++        const { [link.id]: _dropped, ...rest } = prev;
++        return rest;
++      });
++      toast.error(res.error);
++      return;
++    }
++    onChanged();
++  }
++
++  return (
++    <div>
++      {!hideHeader && (
++        <div className="mb-2 flex items-center gap-2">
++          <LinkSimpleIcon className="size-4 text-base-content/60" />
++          <h3 className="text-sm font-semibold">Links</h3>
++        </div>
++      )}
++
++      {hasItems ? (
++        <div className="space-y-4">
++          {links.relatesTo.length > 0 && (
++            <TaskGroupList
++              canEdit={canEdit}
++              onRemove={(row) => removeTaskRow("related", row)}
++              rows={links.relatesTo}
++              title="Related"
++              workspaceId={workspaceId}
++            />
++          )}
++          {links.duplicateOf && (
++            <TaskGroupList
++              canEdit={canEdit}
++              onRemove={(row) => removeTaskRow("duplicateOf", row)}
++              rows={[links.duplicateOf]}
++              title="Duplicate of"
++              workspaceId={workspaceId}
++            />
++          )}
++          {links.duplicates.length > 0 && (
++            <TaskGroupList
++              canEdit={canEdit}
++              onRemove={(row) => removeTaskRow("duplicates", row)}
++              rows={links.duplicates}
++              title="Duplicates"
++              workspaceId={workspaceId}
++            />
++          )}
++          {externalLinks.length > 0 && (
++            <div>
++              <GroupTitle>Pull requests and links</GroupTitle>
++              <ul className="space-y-1">
++                {externalLinks.map((link) => (
++                  <ExternalLinkRow
++                    canEdit={canEdit}
++                    key={link.id}
++                    link={link}
++                    onChangeState={(state) => changeState(link, state)}
++                    onRemove={() => removeExternalRow(link)}
++                    state={shownState(link)}
++                  />
++                ))}
++              </ul>
++            </div>
++          )}
++        </div>
++      ) : (
++        canEdit &&
++        links.hiddenCount === 0 && (
++          <p className="text-xs text-base-content/60">No links yet.</p>
++        )
++      )}
++
++      {links.hiddenCount > 0 && (
++        <p
++          className={cn("text-xs text-base-content/60", hasItems && "mt-2")}
++        >{`+${links.hiddenCount} in projects you can't open`}</p>
++      )}
++
++      {canEdit && (
++        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
++          <AddTaskLinkPopover
++            canMarkDuplicate={links.duplicateOf === null}
++            existingTaskIds={[
++              ...links.relatesTo.map((r) => r.taskId),
++              ...links.duplicates.map((r) => r.taskId),
++              ...(links.duplicateOf ? [links.duplicateOf.taskId] : []),
++            ]}
++            onChanged={onChanged}
++            spaceId={spaceId}
++            taskId={taskId}
++            workspaceId={workspaceId}
++          />
++          <AddUrlPopover onChanged={onChanged} taskId={taskId} />
++        </div>
++      )}
++    </div>
++  );
++}
++
++function GroupTitle({ children }: { children: React.ReactNode }) {
++  return (
++    <p className="mb-1.5 text-xs font-medium text-base-content/60">
++      {children}
++    </p>
++  );
++}
++
++const ADD_TRIGGER_CLASS = cn(
++  "-ml-1.5 flex items-center gap-1.5 rounded-md px-1.5 py-1.5 text-xs text-base-content/60 transition-colors hover:text-base-content",
++  FOCUS_RING
++);
++
++function TaskGroupList({
++  title,
++  rows,
++  canEdit,
++  workspaceId,
++  onRemove,
++}: {
++  title: string;
++  rows: TaskLinkRef[];
++  canEdit: boolean;
++  workspaceId: string;
++  onRemove: (row: TaskLinkRef) => void;
++}) {
++  return (
++    <div>
++      <GroupTitle>{title}</GroupTitle>
++      <ul className="space-y-1">
++        {rows.map((row) => (
++          <li
++            className="flex items-center gap-2 rounded-md border px-2.5 py-1.5"
++            key={row.taskId}
++          >
++            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
++              <Link
++                className={cn(
++                  "flex min-w-0 flex-1 basis-40 items-baseline gap-2 rounded-sm hover:underline",
++                  FOCUS_RING
++                )}
++                href={`/${workspaceId}/task/${row.taskId}`}
++              >
++                <span className="shrink-0 font-mono text-xs text-base-content/60">
++                  #{row.seqNumber}
++                </span>
++                <span className="truncate text-sm">{row.title}</span>
++              </Link>
++              <span className="flex min-w-0 shrink-0 items-center gap-2">
++                <StatusPill status={row.status} />
++                <span className="max-w-40 truncate text-2xs text-base-content/60">
++                  {row.projectName}
++                </span>
++              </span>
++            </div>
++            {canEdit && <RemoveButton onClick={() => onRemove(row)} />}
++          </li>
++        ))}
++      </ul>
++    </div>
++  );
++}
++
++function StatusPill({ status }: { status: TaskLinkRef["status"] }) {
++  if (!status) {
++    return null;
++  }
++  return (
++    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-base-300 px-2 py-0.5 text-2xs text-base-content/80">
++      <span
++        aria-hidden="true"
++        className="size-1.5 rounded-full"
++        style={{ backgroundColor: status.color || FALLBACK_STATUS_COLOR }}
++      />
++      {status.name}
++    </span>
++  );
++}
++
++function RemoveButton({ onClick }: { onClick: () => void }) {
++  return (
++    <Tooltip>
++      <TooltipTrigger asChild>
++        <Button
++          aria-label="Remove link"
++          className="shrink-0 text-base-content/60 hover:text-error focus-visible:border-transparent focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
++          onClick={onClick}
++          size="icon-xs"
++          variant="ghost"
++        >
++          <XIcon />
++        </Button>
++      </TooltipTrigger>
++      <TooltipContent>Remove link</TooltipContent>
++    </Tooltip>
++  );
++}
++
++function ExternalLinkRow({
++  link,
++  canEdit,
++  state,
++  onChangeState,
++  onRemove,
++}: {
++  link: ExternalLinkView;
++  canEdit: boolean;
++  state: PrState | null;
++  onChangeState: (state: PrState) => void;
++  onRemove: () => void;
++}) {
++  const KindIcon = EXTERNAL_KIND_ICONS[link.kind];
++  const isPullRequest = link.kind === "pull_request";
++  const kindLabel = EXTERNAL_KIND_LABELS[link.kind];
++  return (
++    <li className="flex items-center gap-2 rounded-md border px-2.5 py-1.5">
++      <Tooltip>
++        <TooltipTrigger asChild>
++          <span
++            aria-label={kindLabel}
++            className="inline-flex shrink-0 items-center"
++            role="img"
++          >
++            <KindIcon
++              aria-hidden="true"
++              className={cn(
++                "size-4",
++                isPullRequest && state
++                  ? PR_STATE_TEXT[state]
++                  : "text-base-content/60"
++              )}
++            />
++          </span>
++        </TooltipTrigger>
++        <TooltipContent>{kindLabel}</TooltipContent>
++      </Tooltip>
++      <div className="flex min-w-0 flex-1 flex-col">
++        <a
++          className={cn(
++            "min-w-0 truncate rounded-sm text-sm hover:underline",
++            FOCUS_RING
++          )}
++          href={link.url}
++          rel="noopener noreferrer"
++          target="_blank"
++        >
++          {link.title ?? link.label}
++          <span className="sr-only"> (opens in a new tab)</span>
++        </a>
++        {link.title && (
++          <span className="truncate font-mono text-2xs text-base-content/60">
++            {link.label}
++          </span>
++        )}
++      </div>
++      {isPullRequest &&
++        state &&
++        (canEdit ? (
++          <PrStateSelect onChange={onChangeState} value={state} />
++        ) : (
++          <Badge
++            className={cn(
++              "rounded-full px-2 py-0.5 text-2xs font-medium",
++              PR_STATE_PILL[state]
++            )}
++            variant="outline"
++          >
++            {PR_STATE_LABELS[state]}
++          </Badge>
++        ))}
++      {isPullRequest && !state && canEdit && (
++        <PrStateSelect onChange={onChangeState} value={undefined} />
++      )}
++      {canEdit && <RemoveButton onClick={onRemove} />}
++    </li>
++  );
++}
++
++function PrStateSelect({
++  value,
++  onChange,
++  id,
++  triggerClassName,
++}: {
++  value: PrState | undefined;
++  onChange: (state: PrState) => void;
++  id?: string;
++  triggerClassName?: string;
++}) {
++  return (
++    <Select
++      onValueChange={(next) => {
++        if (isPrState(next)) {
++          onChange(next);
++        }
++      }}
++      value={value}
++    >
++      {/* The trigger's own `data-[size=default]:h-10` beats a plain `h-*`, so
++          the height is set on the same variant. */}
++      <SelectTrigger
++        aria-label={id ? undefined : "Pull request state"}
++        className={cn(
++          "w-auto shrink-0 gap-1.5 px-2 py-0 text-2xs data-[size=default]:h-6",
++          triggerClassName
++        )}
++        id={id}
++      >
++        <SelectValue placeholder="State" />
++      </SelectTrigger>
++      <SelectContent align="end" position="popper" sideOffset={4}>
++        {PR_STATES.map((s) => (
++          <SelectItem key={s} value={s}>
++            <span className={PR_STATE_TEXT[s]}>{PR_STATE_LABELS[s]}</span>
++          </SelectItem>
++        ))}
++      </SelectContent>
++    </Select>
++  );
++}
++
++type SearchResult = {
++  id: string;
++  title: string;
++  seqNumber: number;
++};
++
++function AddTaskLinkPopover({
++  workspaceId,
++  spaceId,
++  taskId,
++  existingTaskIds,
++  canMarkDuplicate,
++  onChanged,
++}: {
++  workspaceId: string;
++  spaceId: string;
++  taskId: string;
++  existingTaskIds: string[];
++  canMarkDuplicate: boolean;
++  onChanged: () => void;
++}) {
++  const [open, setOpen] = React.useState(false);
++  return (
++    <Popover onOpenChange={setOpen} open={open}>
++      <PopoverTrigger asChild>
++        <button className={ADD_TRIGGER_CLASS} type="button">
++          <PlusIcon className="size-3.5" />
++          Add link
++        </button>
++      </PopoverTrigger>
++      <PopoverContent
++        align="start"
++        className="w-80 max-w-[calc(100vw-1rem)] space-y-3 p-3"
++        onOpenAutoFocus={(event) => event.preventDefault()}
++      >
++        <AddTaskLinkForm
++          canMarkDuplicate={canMarkDuplicate}
++          existingTaskIds={existingTaskIds}
++          onChanged={onChanged}
++          onDone={() => setOpen(false)}
++          spaceId={spaceId}
++          taskId={taskId}
++          workspaceId={workspaceId}
++        />
++      </PopoverContent>
++    </Popover>
++  );
++}
++
++function AddTaskLinkForm({
++  workspaceId,
++  spaceId,
++  taskId,
++  existingTaskIds,
++  canMarkDuplicate,
++  onChanged,
++  onDone,
++}: {
++  workspaceId: string;
++  spaceId: string;
++  taskId: string;
++  existingTaskIds: string[];
++  canMarkDuplicate: boolean;
++  onChanged: () => void;
++  onDone: () => void;
++}) {
++  const [kind, setKind] = React.useState<TaskLinkKind>("relates_to");
++  const [query, setQuery] = React.useState("");
++  const [results, setResults] = React.useState<SearchResult[]>([]);
++  const [submitting, setSubmitting] = React.useState(false);
++  const debouncedQuery = useDebouncedValue(query, 200);
++  const kindId = React.useId();
++
++  // Tasks already linked are never offered again.
++  const excluded = React.useMemo(
++    () => new Set([taskId, ...existingTaskIds]),
++    [taskId, existingTaskIds]
++  );
++
++  React.useEffect(() => {
++    let active = true;
++    searchTasksForDependency(workspaceId, spaceId, debouncedQuery, taskId).then(
++      (res) => {
++        if (active && "tasks" in res) {
++          setResults((res.tasks ?? []).filter((t) => !excluded.has(t.id)));
++        }
++      }
++    );
++    return () => {
++      active = false;
++    };
++  }, [debouncedQuery, workspaceId, spaceId, taskId, excluded]);
++
++  async function pick(result: SearchResult) {
++    if (submitting) {
++      return;
++    }
++    setSubmitting(true);
++    const res = await addTaskLinkAction(taskId, result.id, kind);
++    setSubmitting(false);
++    if ("error" in res) {
++      toast.error(res.error);
++      return;
++    }
++    onDone();
++    onChanged();
++  }
++
++  return (
++    <>
++      <div className="space-y-1.5">
++        <Label
++          className="text-xs font-medium normal-case tracking-normal text-base-content/60"
++          htmlFor={kindId}
++        >
++          Link type
++        </Label>
++        <Select
++          onValueChange={(next) => setKind(next as TaskLinkKind)}
++          value={kind}
++        >
++          <SelectTrigger className="w-full" id={kindId}>
++            <SelectValue />
++          </SelectTrigger>
++          <SelectContent align="start" position="popper" sideOffset={4}>
++            <SelectItem value="relates_to">Relates to</SelectItem>
++            <SelectItem disabled={!canMarkDuplicate} value="duplicate_of">
++              Duplicate of
++            </SelectItem>
++          </SelectContent>
++        </Select>
++      </div>
++      <Combobox<SearchResult | null>
++        immediate
++        onChange={(result) => {
++          if (result) {
++            pick(result);
++          }
++        }}
++        value={null}
++      >
++        <ComboboxInput
++          aria-label="Search tasks"
++          autoFocus
++          onChange={(e) => setQuery(e.target.value)}
++          placeholder="Search tasks (#42 or title)…"
++          value={query}
++        />
++        <ComboboxOptions className="max-h-56" static>
++          {results.length === 0 && (
++            <ComboboxEmpty>
++              {query.trim().length >= 2
++                ? "No matching tasks."
++                : "No recent tasks."}
++            </ComboboxEmpty>
++          )}
++          {results.length > 0 && (
++            <ComboboxGroup
++              heading={
++                query.trim().length < 2 ? "Recent tasks" : "Search results"
++              }
++            >
++              {results.map((r) => (
++                <ComboboxOption key={r.id} value={r}>
++                  <span className="shrink-0 font-mono text-xs text-base-content/60">
++                    #{r.seqNumber}
++                  </span>
++                  <span className="truncate">{r.title}</span>
++                </ComboboxOption>
++              ))}
++            </ComboboxGroup>
++          )}
++        </ComboboxOptions>
++      </Combobox>
++    </>
++  );
++}
++
++function AddUrlPopover({
++  taskId,
++  onChanged,
++}: {
++  taskId: string;
++  onChanged: () => void;
++}) {
++  const [open, setOpen] = React.useState(false);
++  return (
++    <Popover onOpenChange={setOpen} open={open}>
++      <PopoverTrigger asChild>
++        <button className={ADD_TRIGGER_CLASS} type="button">
++          <PlusIcon className="size-3.5" />
++          Add URL
++        </button>
++      </PopoverTrigger>
++      <PopoverContent
++        align="start"
++        className="w-80 max-w-[calc(100vw-1rem)] p-3"
++        onOpenAutoFocus={(event) => event.preventDefault()}
++      >
++        <AddUrlForm
++          onChanged={onChanged}
++          onDone={() => setOpen(false)}
++          taskId={taskId}
++        />
++      </PopoverContent>
++    </Popover>
++  );
++}
++
++function AddUrlForm({
++  taskId,
++  onChanged,
++  onDone,
++}: {
++  taskId: string;
++  onChanged: () => void;
++  onDone: () => void;
++}) {
++  const [url, setUrl] = React.useState("");
++  const [title, setTitle] = React.useState("");
++  const [kind, setKind] = React.useState<"detect" | ExternalLinkKind>("detect");
++  const [state, setState] = React.useState<PrState>("open");
++  const [submitting, setSubmitting] = React.useState(false);
++  const urlId = React.useId();
++  const titleId = React.useId();
++  const kindId = React.useId();
++  const stateId = React.useId();
++
++  const trimmedUrl = url.trim();
++  // The state only applies to a pull request, whether it was picked or found
++  // from the address.
++  const effectiveKind: ExternalLinkKind | null =
++    kind === "detect" ? (parseExternalUrl(trimmedUrl)?.kind ?? null) : kind;
++  const isPullRequest = effectiveKind === "pull_request";
++
++  async function submit(event: React.FormEvent) {
++    event.preventDefault();
++    if (submitting || trimmedUrl.length === 0) {
++      return;
++    }
++    setSubmitting(true);
++    const res = await addExternalLinkAction(taskId, {
++      url: trimmedUrl,
++      kind: kind === "detect" ? undefined : kind,
++      title: title.trim() || undefined,
++      state: isPullRequest ? state : undefined,
++    });
++    setSubmitting(false);
++    if ("error" in res) {
++      toast.error(res.error);
++      return;
++    }
++    onDone();
++    onChanged();
++  }
++
++  const fieldLabel =
++    "text-xs font-medium normal-case tracking-normal text-base-content/60";
++
++  return (
++    <form className="space-y-3" onSubmit={submit}>
++      <div className="space-y-1.5">
++        <Label className={fieldLabel} htmlFor={urlId}>
++          URL
++        </Label>
++        <Input
++          autoCapitalize="off"
++          autoComplete="off"
++          autoFocus
++          id={urlId}
++          inputMode="url"
++          onChange={(e) => setUrl(e.target.value)}
++          placeholder="https://github.com/owner/repo/pull/12"
++          spellCheck={false}
++          value={url}
++        />
++      </div>
++      <div className="space-y-1.5">
++        <Label className={fieldLabel} htmlFor={titleId}>
++          Title (optional)
++        </Label>
++        <Input
++          id={titleId}
++          maxLength={200}
++          onChange={(e) => setTitle(e.target.value)}
++          value={title}
++        />
++      </div>
++      <div className="space-y-1.5">
++        <Label className={fieldLabel} htmlFor={kindId}>
++          Type
++        </Label>
++        <Select
++          onValueChange={(next) => setKind(next as "detect" | ExternalLinkKind)}
++          value={kind}
++        >
++          <SelectTrigger className="w-full" id={kindId}>
++            <SelectValue />
++          </SelectTrigger>
++          <SelectContent align="start" position="popper" sideOffset={4}>
++            {URL_KIND_OPTIONS.map((option) => (
++              <SelectItem key={option.value} value={option.value}>
++                {option.label}
++              </SelectItem>
++            ))}
++          </SelectContent>
++        </Select>
++      </div>
++      {isPullRequest && (
++        <div className="space-y-1.5">
++          <Label className={fieldLabel} htmlFor={stateId}>
++            State
++          </Label>
++          <PrStateSelect
++            id={stateId}
++            onChange={setState}
++            triggerClassName="w-full data-[size=default]:h-10 text-sm"
++            value={state}
++          />
++        </div>
++      )}
++      <div className="flex justify-end">
++        <Button
++          disabled={submitting || trimmedUrl.length === 0}
++          size="sm"
++          type="submit"
++        >
++          Add URL
++        </Button>
++      </div>
++    </form>
++  );
++}
+diff --git a/components/task/task-list-row.tsx b/components/task/task-list-row.tsx
+index eb53732..6cb6f17 100644
+--- a/components/task/task-list-row.tsx
++++ b/components/task/task-list-row.tsx
+@@ -48,20 +48,21 @@ import { SpaceIcon } from "@/components/common/space-icon";
+ import { useToday } from "@/components/common/timezone-provider";
+ import {
+   CustomFieldEditor,
+   type CustomFieldMember,
+ } from "@/components/task/custom-field-editors";
+ import { ExternalRefChip } from "@/components/task/external-ref-chip";
+ import {
+   TaskDependencyBadge,
+   type TaskDependencyIndicator,
+ } from "@/components/task/task-dependency-badge";
++import { TaskLinkIndicators } from "@/components/task/task-link-indicators";
+ import { TaskTypeBadge } from "@/components/task/task-type-badge";
+ import { TrackedTimeBadge } from "@/components/task/tracked-time-badge";
+ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+ import { Button } from "@/components/ui/button";
+ import { Calendar } from "@/components/ui/calendar";
+ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+ import { Input } from "@/components/ui/input";
+ import {
+   Popover,
+   PopoverContent,
+@@ -85,35 +86,37 @@ import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
+ import {
+   flashDuplicatedTask,
+   useIsDuplicateHighlighted,
+ } from "@/lib/duplicate-highlight";
+ import {
+   avatarSrc,
+   formatDueDate,
+   PRIORITY_CONFIG,
+   userInitials,
+ } from "@/lib/priority-config";
++import type { LinkSummary } from "@/lib/services/task-link-service";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ export interface TaskListRowData {
+   agentAssignees?: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   customFieldValues?: Record<string, unknown>;
+   dependencyInfo?: TaskDependencyIndicator;
+   dueDateEnd?: string | null;
+   dueDateStart: string | null;
+   externalRef?: string | null;
+   id: string;
+   isPinnedToList?: boolean;
++  linkSummary?: LinkSummary;
+   listId?: string | null;
+   priority: string | null;
+   seqNumber: number;
+   statusId: string | null;
+   tags: { id: string; name: string; color: string }[];
+   title: string;
+   trackedSeconds?: number;
+   type?: string;
+ }
+ 
+@@ -1539,20 +1542,24 @@ export function TaskListRow({
+               {tag.name}
+             </span>
+           ))}
+           {task.dependencyInfo && (
+             <TaskDependencyBadge
+               className="shrink-0"
+               incomplete={task.dependencyInfo.incomplete}
+               total={task.dependencyInfo.total}
+             />
+           )}
++          <TaskLinkIndicators
++            className="shrink-0"
++            summary={task.linkSummary}
++          />
+           <TrackedTimeBadge
+             className="shrink-0"
+             seconds={task.trackedSeconds}
+           />
+           {/* Only when the name cell is wide enough (28rem) that the chip
+               doesn't crowd the title; the ref stays on the task page. */}
+           {task.externalRef && (
+             <ExternalRefChip
+               className="hidden @md:inline-block"
+               value={task.externalRef}
+@@ -1610,20 +1617,21 @@ export function TaskListRow({
+               {selected && <CheckIcon className="size-2.5" weight="bold" />}
+             </div>
+           </button>
+           <div className="flex-1 min-w-0">
+             <div className="flex items-center gap-1.5 mb-1 flex-wrap">
+               <span className="text-2xs text-gray-400 font-mono font-bold">
+                 #{task.seqNumber}
+               </span>
+               <TaskTypeBadge type={task.type} />
+               {task.externalRef && <ExternalRefChip value={task.externalRef} />}
++              <TaskLinkIndicators summary={task.linkSummary} />
+               {localPriority !== "NONE" && (
+                 <span
+                   className={cn(
+                     "inline-flex items-center gap-1 text-2xs font-bold px-1.5 py-0.5 rounded border border-current/10 bg-current/5",
+                     PRIORITY_CONFIG[
+                       localPriority as keyof typeof PRIORITY_CONFIG
+                     ]?.color ?? "text-gray-400"
+                   )}
+                 >
+                   <span>
+diff --git a/lib/filters/task-filter.test.ts b/lib/filters/task-filter.test.ts
+index 8a45207..219e315 100644
+--- a/lib/filters/task-filter.test.ts
++++ b/lib/filters/task-filter.test.ts
+@@ -1,12 +1,13 @@
+ import { describe, expect, it } from "vitest";
+ import type { CustomFieldRow } from "@/app/actions/custom-field";
++import type { LinkSummary } from "@/lib/services/task-link-service";
+ import { filterTasks } from "./task-filter";
+ 
+ function makeField(overrides: Partial<CustomFieldRow>): CustomFieldRow {
+   return {
+     id: "field_1",
+     workspaceId: "ws_1",
+     spaceId: null,
+     listId: null,
+     name: "Field",
+     slug: "field",
+@@ -26,29 +27,42 @@ function makeField(overrides: Partial<CustomFieldRow>): CustomFieldRow {
+ }
+ 
+ function makeTask(overrides: {
+   title?: string;
+   statusId?: string | null;
+   priority?: string;
+   assignees?: { userId: string }[];
+   customFieldValues?: Record<string, unknown>;
+   type?: string;
+   externalRef?: string | null;
++  linkSummary?: LinkSummary;
+ }) {
+   return {
+     title: overrides.title ?? "Untitled",
+     statusId: overrides.statusId ?? null,
+     priority: overrides.priority ?? "NONE",
+     assignees: overrides.assignees ?? [],
+     customFieldValues: overrides.customFieldValues,
+     type: overrides.type,
+     externalRef: overrides.externalRef,
++    linkSummary: overrides.linkSummary,
++  };
++}
++
++function makeSummary(overrides: Partial<LinkSummary>): LinkSummary {
++  return {
++    pullRequests: 0,
++    prState: null,
++    linkedTasks: 0,
++    isDuplicate: false,
++    duplicateOfNumber: null,
++    ...overrides,
+   };
+ }
+ 
+ describe("filterTasks — custom field search", () => {
+   const severityField = makeField({
+     id: "severity",
+     name: "Severity",
+     type: "SINGLE_SELECT",
+     config: {
+       options: [
+@@ -186,20 +200,80 @@ describe("filterTasks — card type and external ref", () => {
+     const tasks = [
+       makeTask({ title: "A", type: "bug" }),
+       makeTask({ title: "B" }),
+     ];
+ 
+     expect(filterTasks(tasks, base)).toHaveLength(2);
+     expect(filterTasks(tasks, { ...base, typeFilter: [] })).toHaveLength(2);
+   });
+ });
+ 
++describe("filterTasks — link filter", () => {
++  const base = {
++    searchQuery: "",
++    statusFilter: [],
++    priorityFilter: [],
++    assigneeFilter: [],
++  };
++  const tasks = [
++    makeTask({
++      title: "Has PR",
++      linkSummary: makeSummary({ pullRequests: 2, prState: "open" }),
++    }),
++    makeTask({
++      title: "Has related",
++      linkSummary: makeSummary({ linkedTasks: 1 }),
++    }),
++    makeTask({
++      title: "Is duplicate",
++      linkSummary: makeSummary({
++        isDuplicate: true,
++        duplicateOfNumber: 4,
++        linkedTasks: 1,
++      }),
++    }),
++    makeTask({
++      title: "Hidden original",
++      linkSummary: makeSummary({ isDuplicate: true }),
++    }),
++    makeTask({ title: "Plain" }),
++  ];
++  const titles = (linkFilter: ("has_pr" | "has_links" | "duplicate")[]) =>
++    filterTasks(tasks, { ...base, linkFilter }).map((t) => t.title);
++
++  it("linkFilter has_pr, has_links and duplicate match the summary", () => {
++    expect(titles(["has_pr"])).toEqual(["Has PR"]);
++    expect(titles(["has_links"])).toEqual(["Has related", "Is duplicate"]);
++    expect(titles(["duplicate"])).toEqual(["Is duplicate", "Hidden original"]);
++    // Several picked options match when the task meets any of them.
++    expect(titles(["has_pr", "duplicate"])).toEqual([
++      "Has PR",
++      "Is duplicate",
++      "Hidden original",
++    ]);
++  });
++
++  it("a task without a summary never matches a linkFilter", () => {
++    expect(titles(["has_pr", "has_links", "duplicate"])).not.toContain("Plain");
++    const onlyPlain = filterTasks([makeTask({ title: "Plain" })], {
++      ...base,
++      linkFilter: ["has_links"],
++    });
++    expect(onlyPlain).toEqual([]);
++  });
++
++  it("no linkFilter changes nothing", () => {
++    expect(filterTasks(tasks, base)).toHaveLength(5);
++    expect(filterTasks(tasks, { ...base, linkFilter: [] })).toHaveLength(5);
++  });
++});
++
+ describe("filterTasks — custom field filters", () => {
+   it("applies a custom field filter as an additional AND condition", () => {
+     const tasks = [
+       makeTask({
+         title: "A",
+         priority: "HIGH",
+         customFieldValues: { severity: "opt_critical" },
+       }),
+       makeTask({
+         title: "B",
+diff --git a/lib/filters/task-filter.ts b/lib/filters/task-filter.ts
+index 8685bec..7553098 100644
+--- a/lib/filters/task-filter.ts
++++ b/lib/filters/task-filter.ts
+@@ -5,41 +5,74 @@
+ // Custom field filters/search extend this same predicate rather than adding a
+ // second filtering system — see lib/custom-fields/filters.ts for the per-type
+ // operator semantics this delegates to.
+ 
+ import type { CustomFieldRow } from "@/app/actions/custom-field";
+ import { describeCustomFieldValue } from "@/lib/custom-fields/column-display";
+ import {
+   type CustomFieldFilters,
+   matchesCustomFieldFilters,
+ } from "@/lib/custom-fields/filters";
++import type { LinkSummary } from "@/lib/services/task-link-service";
++
++export const LINK_FILTER_OPTIONS = [
++  "has_pr",
++  "has_links",
++  "duplicate",
++] as const;
++export type LinkFilterOption = (typeof LINK_FILTER_OPTIONS)[number];
++
++export function isLinkFilterOption(value: unknown): value is LinkFilterOption {
++  return (LINK_FILTER_OPTIONS as readonly unknown[]).includes(value);
++}
+ 
+ export interface TaskFilterState {
+   assigneeFilter: string[]; // user IDs, plus the literal "unassigned"
+   customFieldFilters?: CustomFieldFilters; // keyed by custom field id
++  // A task matches when it meets any picked option; empty or missing = off.
++  linkFilter?: LinkFilterOption[];
+   priorityFilter: string[]; // "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
+   searchQuery: string;
+   statusFilter: string[]; // status IDs
+   typeFilter?: string[]; // card types: "task" | "feature" | "bug" | ...
+ }
+ 
+ // The minimal task shape the filters read.
+ export type FilterableTask = {
+   title: string;
+   statusId: string | null;
+   priority: string;
+   assignees: { userId: string }[];
+   customFieldValues?: Record<string, unknown>;
+   type?: string;
+   externalRef?: string | null;
++  linkSummary?: LinkSummary;
+ };
+ 
++function matchesLinkFilter(
++  summary: LinkSummary | undefined,
++  options: readonly LinkFilterOption[]
++): boolean {
++  if (!summary) {
++    return false;
++  }
++  return options.some((option) => {
++    if (option === "has_pr") {
++      return summary.pullRequests > 0;
++    }
++    if (option === "has_links") {
++      return summary.linkedTasks > 0;
++    }
++    return summary.isDuplicate;
++  });
++}
++
+ type SearchMember = {
+   userId: string;
+   name: string | null;
+   email: string | null;
+ };
+ 
+ export function matchesTaskFilters(
+   t: FilterableTask,
+   f: TaskFilterState,
+   customFields: CustomFieldRow[] = [],
+@@ -64,20 +97,27 @@ export function matchesTaskFilters(
+   if (f.statusFilter.length > 0 && !f.statusFilter.includes(t.statusId ?? "")) {
+     return false;
+   }
+   if (
+     f.typeFilter &&
+     f.typeFilter.length > 0 &&
+     !f.typeFilter.includes(t.type ?? "task")
+   ) {
+     return false;
+   }
++  if (
++    f.linkFilter &&
++    f.linkFilter.length > 0 &&
++    !matchesLinkFilter(t.linkSummary, f.linkFilter)
++  ) {
++    return false;
++  }
+   if (f.priorityFilter.length > 0 && !f.priorityFilter.includes(t.priority)) {
+     return false;
+   }
+   if (f.assigneeFilter.length > 0) {
+     const hasUnassigned = f.assigneeFilter.includes("unassigned");
+     const userIds = f.assigneeFilter.filter((a) => a !== "unassigned");
+     const assigneeIds = t.assignees.map((a) => a.userId);
+     const matchUnassigned = hasUnassigned && assigneeIds.length === 0;
+     const matchUser =
+       userIds.length > 0 && assigneeIds.some((id) => userIds.includes(id));

@@ -57,6 +57,8 @@ export async function buildValidationContext(
           id: listStatus.id,
           name: listStatus.name,
           type: listStatus.type,
+          role: listStatus.role,
+          orderIndex: listStatus.orderIndex,
         })
         .from(listStatus)
         .where(eq(listStatus.listId, listId))
@@ -120,6 +122,8 @@ export async function buildValidationContext(
       id: s.id,
       name: s.name,
       type: s.type,
+      role: s.role,
+      orderIndex: s.orderIndex,
     })),
     membersByEmail,
     tagNamesLower: new Set(tags.map((t) => t.name.toLowerCase())),
@@ -287,6 +291,7 @@ export async function bulkImportTasks(
       parentTaskId,
       statusId: data.statusId,
       title: data.title,
+      type: data.type,
       description: data.description
         ? (plainTextToTiptapDoc(data.description) as Record<string, unknown>)
         : null,

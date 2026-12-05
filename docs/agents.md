@@ -199,7 +199,7 @@ Agents appear on tasks through `task_agent_assignee`, separate from the people-o
 
 Agents assign themselves. People only see the assignment and remove it.
 
-- `create_task` and `create_subtask` assign the new task to the calling agent identity by default. The `assignSelf` argument (default `true`) turns it off. The assignment is made in the same transaction as the task insert. Web actions and personal-token calls without a session assign nothing.
+- `create_task` and `create_subtask` assign the new task to the calling agent identity by default. The `assignSelf` argument (default `true`) turns it off. The assignment is made in the same transaction as the task insert. Web actions and personal-token calls without a session assign nothing. A create that returns an existing task because its `externalRef` is already in the list (`created: false`) assigns nothing, so a retry never adds the agent to a task it didn't make.
 - `start_work` assigns the task and marks it working.
 - `assign_agent` assigns the calling agent identity to a task, or removes it with `unassign: true`. It needs Edit on the project and changes nothing when the row already exists or is already gone.
 - A person with Edit on the project can remove an agent from a task (`removeAgentAssigneeAction`, `app/actions/agent-assignee.ts`). The web has no agent picker, because thousands of disposable identities can't be listed. People can't add agents.
@@ -245,9 +245,9 @@ Agent assignees show in:
 - List rows.
 - Board cards.
 - The Sprint view (list rows and board cards).
-- MCP `get_task`.
+- MCP `get_task` and `list_tasks`.
 
-They do not show in the Backlog, the closed sprint view, Calendar, the search palette, My Tasks, CSV export or filters. Each surface that shows them adds one `loadAgentAssigneesByTask` call plus the chips component.
+They do not show in the Backlog, the closed sprint view, Calendar, the search palette, My Tasks, CSV export or the web filters. Each surface that shows them adds one `loadAgentAssigneesByTask` call plus the chips component.
 
 An assigned task with agents of several owners is grouped under the owner of its first agent whose session has not ended, or under the first agent's owner when all have ended.
 
@@ -255,6 +255,7 @@ An assigned task with agents of several owners is grouped under the owner of its
 
 - Create projects, when the token is a named agent's. `create_project` returns "Agents can't create projects." A session on a personal token is not refused, because the refusal checks `actor.agent`.
 - Read or mark notifications, on a named agent's token. `list_notifications` and `mark_notifications_read` return "Agents have no inbox." The owner's inbox belongs to the owner. The same exception applies to sessions on personal tokens.
+- Create tags, on a named agent's token (including a session that runs on it). `set_task_tags` with `createMissing: true` returns "Agents can't create tags. Use list_tags to find existing ones." when at least one name in `add` doesn't exist yet. Names that all exist are attached as usual, and without `createMissing` an unknown name reads "One or more tags don't exist. Use list_tags, or pass createMissing: true." Tags are workspace-wide and an agent's grants are per project. A session on a personal token acts as the person and may create tags.
 - Be mentioned. An agent id is not a user id, and agents aren't in `list_members`.
 - Be assigned by a person. Agents assign themselves (see above).
 - Manage agents or tokens. No MCP tool does that.
@@ -267,6 +268,18 @@ Four more points:
 - `assign_task` without a `userId` assigns the owner, because the owner is the person the agent acts for. The tool description says so: "userId defaults to the token's own user; for an agent token that is the person it acts for."
 - A list in a project the owner can't reach, or the agent holds no grant on, answers "List not found" from `create_task`, the same as a missing list. A project the agent can see but only at View answers "You need Edit permission on this project to create tasks."
 - `list_my_tasks` returns the tasks assigned to the owner, limited to the projects the agent holds grants on.
+
+## Card model tools and agents
+
+Release 0.12.0 added seven MCP tools and new parameters for tasks, links, tags and statuses (`docs/mcp.md` §15, `docs/task-model.md`). What they mean for agents:
+
+- Access is unchanged. Every tool checks the owner's live level capped by the agent's grants, through the `actor*` wrappers. `list_tasks` with a `listId` in a project outside the grants answers "List not found", and with a `workspaceId` it returns only tasks in granted projects.
+- `list_tasks` can find an agent's own work. `agentAssigneeId: "me"` means the calling agent identity (the session first, then the named agent). Without an agent identity it returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token." Any other value is an agent id. Each item lists `agentAssignees` as `[{ id, name, working }]`. `list_agent_tasks` items carry `type`.
+- `create_task` and `create_subtask` with an `externalRef` make retries safe. When the ref is already in the list, the call returns the existing task with `created: false` and assigns nothing.
+- A named agent can't create tags (see "What agents can't do"). The other new tools are open to agents within their grants: `set_task_tags` (existing tags), `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` need Edit, like `assign_agent`. `list_tasks` and `list_tags` are read tools.
+- The five write tools count against `mcp:write`. `set_task_tags` with `createMissing: true` also counts against `mcp:create`, because it can create tags for the whole workspace. The two read tools count against neither. They go through `define()`, so a read-scope token is refused, and a connection whose session could not be attached is refused on the write tools. `list_tasks` with `agentAssigneeId: "me"` fails closed the same way ("Could not attach this connection's agent session. Try again."), because it would otherwise answer for the named agent behind the token instead of the session. Every other `list_tasks` call runs.
+- Agent-written rows are stamped. `link_added`, `link_removed`, `external_link_added`, `external_link_updated`, `external_link_removed`, `type_changed`, `external_ref_changed`, `tag_added` and `tag_removed` carry the agent id through `withActorSource`. `task_link.created_by_agent_id` and `task_external_link.created_by_agent_id` hold it too, as plain text with no foreign key. None of these events notify anyone.
+- Naming `taskId` in any of the new calls keeps the agent's working-now claim alive, like every other call.
 
 ## Notifications
 
@@ -282,7 +295,7 @@ Four more points:
 Stamped with the agent id (the session id when the call has a session):
 
 - Comments and replies (`comment.agent_id`).
-- Every activity row the agent writes: task created, subtask created, title, priority and description edits, status changes, assignments, attachments, comments, and the four agent events (`agent_assignee_added`, `agent_assignee_removed`, `agent_work_started`, `agent_work_stopped`). Date edits are not stamped.
+- Every activity row the agent writes: task created, subtask created, title, priority and description edits, status changes, assignments, attachments, comments, type, ref, tag and link changes, and the four agent events (`agent_assignee_added`, `agent_assignee_removed`, `agent_work_started`, `agent_work_stopped`). Date edits are not stamped.
 - Notifications (`notification.actor_agent_id`).
 - Tasks the agent creates (`task.reporter_agent_id`). Duplicating a task keeps the reporter on its subtasks, and duplicating a list keeps it on every copied task. The new parent task of a duplicate has no agent, because a person made it.
 
@@ -423,6 +436,8 @@ Migration `0045_agents_view_and_sessions` (0.11.0) is additive except for two ba
 | `activity_log` | `agent_id` | text, nullable | No FK. |
 | `notification` | `actor_agent_id` | text, nullable | No FK. |
 | `task` | `reporter_agent_id` | text, nullable | No FK. |
+| `task_link` | `created_by_agent_id` | text, nullable | No FK. Added by migration `0046_pm_card_model` (0.12.0). |
+| `task_external_link` | `created_by_agent_id` | text, nullable | No FK. Added by migration `0046_pm_card_model` (0.12.0). |
 
 The four author columns have no FK because deleting an agent must not delete what it wrote. Without a FK, those rows keep their agent id and show "Deleted agent". The owner's user id is a plain text column for the same kind of reason: rows written for a deleted user stay in place. `parent_agent_id` and `token_id` follow the same rule, so a session keeps its history when the named agent or the token is deleted.
 
@@ -448,6 +463,7 @@ The four author columns have no FK because deleting an agent must not delete wha
 | Session sweep | `lib/agent-session-sweep.test.ts`, `lib/worker/handlers/agent-session-sweep.test.ts`, `lib/worker/job-types.test.ts` |
 | Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts`, `components/common/agent-assignee-chips.test.ts` |
 | Authorship and MCP output | `lib/services/comment-service.test.ts`, `lib/services/task-service.test.ts`, `lib/mcp/server.test.ts`, `app/actions/task-activity-agent.test.ts`, `app/actions/space-activity-agent.test.ts`, `app/actions/workspace-overview-agent.test.ts` |
+| Card model tools (grants, tags, `list_tasks` agent filter) | `lib/services/task-list-service.test.ts`, `lib/services/tag-service.test.ts`, `lib/services/task-link-service.test.ts`, `lib/mcp/server.test.ts` |
 | Notifications | `lib/notifications/create-notification.test.ts`, `app/api/me/notifications/route.test.ts` |
 | Avatar and workspace delete | `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts`, `app/api/admin/workspaces/[id]/route.test.ts` |
 | Activity feeds | `app/actions/activity-agent-joins.test.ts`, `app/actions/task-activity-agent.test.ts` |

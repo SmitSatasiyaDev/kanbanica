@@ -3,13 +3,14 @@
 import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { list, space, task, user } from "@/db/schema";
-import { writeActivityLog } from "@/lib/activity-log";
+import { writeActivityLog, writeActivityLogBulk } from "@/lib/activity-log";
 import { audit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { isExternalRefConflict } from "@/lib/external-ref";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
-import { purgeTasks, restoreTasks } from "@/lib/trash";
+import { type ClearedRef, purgeTasks, restoreTasks } from "@/lib/trash";
 import { trashDaysRemaining } from "@/lib/trash-retention";
 
 // Trash is an Owner/Admin-only surface (sidebar menu → Trash).
@@ -161,17 +162,39 @@ export async function restoreDeletedTasks(
     return { error: "Restore the parent task first" };
   }
 
-  const restoredIds = await db.transaction((tx) =>
-    restoreTasks(
-      tx,
-      restorable.map((r) => r.id)
-    )
-  );
+  let restoredIds: string[];
+  let clearedRefs: ClearedRef[];
+  try {
+    ({ restored: restoredIds, clearedRefs } = await db.transaction((tx) =>
+      restoreTasks(
+        tx,
+        restorable.map((r) => r.id)
+      )
+    ));
+  } catch (error) {
+    // restoreTasks retries once; a second ref conflict means another task took
+    // a ref again in the meantime. Nothing was restored, so trying again works.
+    if (isExternalRefConflict(error)) {
+      return { error: "Some tasks changed while restoring. Try again." };
+    }
+    throw error;
+  }
   await Promise.all(
     restoredIds.map((id) =>
       writeActivityLog(id, auth_.session.user.id, "task_restored")
     )
   );
+  // A restored task that lost its external ref to a live task says so.
+  if (clearedRefs.length > 0) {
+    await writeActivityLogBulk(
+      clearedRefs.map((c) => ({
+        taskId: c.id,
+        userId: auth_.session.user.id,
+        eventType: "external_ref_cleared_on_restore" as const,
+        meta: { ref: c.ref },
+      }))
+    );
+  }
   await refreshWorkspace(workspaceId);
   return { ok: true, restored: restoredIds.length };
 }

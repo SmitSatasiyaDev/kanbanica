@@ -7,6 +7,8 @@ const {
   restoreMock,
   selectMock,
   transactionMock,
+  activityMock,
+  activityBulkMock,
 } = vi.hoisted(() => ({
   getSessionMock: vi.fn(),
   membershipMock: vi.fn(),
@@ -14,6 +16,8 @@ const {
   restoreMock: vi.fn(),
   selectMock: vi.fn(),
   transactionMock: vi.fn(),
+  activityMock: vi.fn(),
+  activityBulkMock: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
@@ -32,7 +36,10 @@ vi.mock("@/lib/trash", () => ({
 }));
 vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
-vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
+vi.mock("@/lib/activity-log", () => ({
+  writeActivityLog: activityMock,
+  writeActivityLogBulk: activityBulkMock,
+}));
 
 import {
   emptyTrash,
@@ -104,6 +111,86 @@ describe("Trash permissions (Owner/Admin only)", () => {
       error: "Nothing to delete",
     });
     expect(purgeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("restoreDeletedTasks", () => {
+  beforeEach(() => {
+    membershipMock.mockResolvedValue({ role: "ADMIN" });
+    selectMock.mockReturnValue({
+      from: () => ({
+        where: () =>
+          Promise.resolve([
+            { id: "t1", parentTaskId: null },
+            { id: "t2", parentTaskId: null },
+          ]),
+      }),
+    });
+    transactionMock.mockImplementation(async (cb: (tx: unknown) => unknown) =>
+      cb({ tx: true })
+    );
+  });
+
+  it("counts and logs the restored tasks, which restoreTasks now returns as .restored", async () => {
+    restoreMock.mockResolvedValue({
+      restored: ["t1", "t2", "t3"],
+      clearedRefs: [],
+    });
+
+    expect(await restoreDeletedTasks("w1", ["t1", "t2"])).toEqual({
+      ok: true,
+      restored: 3,
+    });
+    expect(restoreMock).toHaveBeenCalledWith({ tx: true }, ["t1", "t2"]);
+    expect(activityMock.mock.calls.map((c) => [c[0], c[1], c[2]])).toEqual([
+      ["t1", "u1", "task_restored"],
+      ["t2", "u1", "task_restored"],
+      ["t3", "u1", "task_restored"],
+    ]);
+    expect(activityBulkMock).not.toHaveBeenCalled();
+  });
+
+  it("a second ref conflict after the retry returns a plain error and logs nothing", async () => {
+    restoreMock.mockRejectedValue(
+      Object.assign(new Error("Failed query"), {
+        cause: {
+          code: "23505",
+          constraint: "task_list_external_ref_unique",
+        },
+      })
+    );
+
+    expect(await restoreDeletedTasks("w1", ["t1", "t2"])).toEqual({
+      error: "Some tasks changed while restoring. Try again.",
+    });
+    expect(activityMock).not.toHaveBeenCalled();
+    expect(activityBulkMock).not.toHaveBeenCalled();
+  });
+
+  it("any other restore failure is still thrown", async () => {
+    restoreMock.mockRejectedValue(new Error("connection lost"));
+
+    await expect(restoreDeletedTasks("w1", ["t1", "t2"])).rejects.toThrow(
+      "connection lost"
+    );
+  });
+
+  it("logs one external_ref_cleared_on_restore per cleared ref, with the restoring user", async () => {
+    restoreMock.mockResolvedValue({
+      restored: ["t1", "t2"],
+      clearedRefs: [{ id: "t2", ref: "R-1" }],
+    });
+
+    await restoreDeletedTasks("w1", ["t1", "t2"]);
+
+    expect(activityBulkMock).toHaveBeenCalledWith([
+      {
+        taskId: "t2",
+        userId: "u1",
+        eventType: "external_ref_cleared_on_restore",
+        meta: { ref: "R-1" },
+      },
+    ]);
   });
 });
 

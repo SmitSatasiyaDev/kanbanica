@@ -22,38 +22,8 @@ import {
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getWorkspaceMembership } from "@/lib/permissions";
+import { DEFAULT_STATUSES } from "@/lib/status-templates";
 import { parseThemeCookie, THEME_COOKIE } from "@/lib/theme";
-
-const DEFAULT_STATUSES = [
-  {
-    name: "Todo",
-    color: "#9CA3AF",
-    type: "OPEN" as const,
-    dashboardCategory: "OPEN" as const,
-    orderIndex: 0,
-  },
-  {
-    name: "In Progress",
-    color: "#3B82F6",
-    type: "ACTIVE" as const,
-    dashboardCategory: "WORKING" as const,
-    orderIndex: 1,
-  },
-  {
-    name: "Review",
-    color: "#8B5CF6",
-    type: "ACTIVE" as const,
-    dashboardCategory: "REVIEW" as const,
-    orderIndex: 2,
-  },
-  {
-    name: "Done",
-    color: "#22C55E",
-    type: "CLOSED" as const,
-    dashboardCategory: "COMPLETED" as const,
-    orderIndex: 3,
-  },
-];
 
 async function getSessionUser() {
   const session = await auth.api.getSession({ headers: await headers() });

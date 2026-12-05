@@ -1,5 +1,5 @@
 import { createId } from "@paralleldrive/cuid2";
-import { eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { tag } from "@/db/schema";
 import { db } from "@/lib/db";
 
@@ -38,17 +38,26 @@ export async function findOrCreateTagsByNames(
     return result;
   }
 
+  // Oldest first. Names are unique per workspace only by exact case, so "Bug"
+  // and "bug" can both exist: the exact-case tag wins, else the oldest.
   const existing = await db
     .select({ id: tag.id, name: tag.name })
     .from(tag)
-    .where(eq(tag.workspaceId, workspaceId));
-  const existingByLower = new Map(
-    existing.map((t) => [t.name.toLowerCase(), t.id])
-  );
+    .where(eq(tag.workspaceId, workspaceId))
+    .orderBy(asc(tag.createdAt), asc(tag.id));
+  const existingExact = new Map(existing.map((t) => [t.name, t.id]));
+  const existingByLower = new Map<string, string>();
+  for (const t of existing) {
+    const key = t.name.toLowerCase();
+    if (!existingByLower.has(key)) {
+      existingByLower.set(key, t.id);
+    }
+  }
 
   const toCreate: { id: string; name: string }[] = [];
   for (const name of uniqueNames) {
-    const found = existingByLower.get(name.toLowerCase());
+    const found =
+      existingExact.get(name) ?? existingByLower.get(name.toLowerCase());
     if (found) {
       result.set(name.toLowerCase(), found);
     } else if (
@@ -59,16 +68,35 @@ export async function findOrCreateTagsByNames(
   }
 
   if (toCreate.length > 0) {
-    await db.insert(tag).values(
-      toCreate.map((t) => ({
-        id: t.id,
-        workspaceId,
-        name: t.name,
-        color: randomTagColor(),
-      }))
-    );
+    // A parallel request may create the same name first. DO NOTHING keeps this
+    // insert from failing on the unique name, and the re-select takes the ids
+    // that really are in the table (ours, or the winner's).
+    await db
+      .insert(tag)
+      .values(
+        toCreate.map((t) => ({
+          id: t.id,
+          workspaceId,
+          name: t.name,
+          color: randomTagColor(),
+        }))
+      )
+      .onConflictDoNothing();
+    const stored = await db
+      .select({ id: tag.id, name: tag.name })
+      .from(tag)
+      .where(
+        and(
+          eq(tag.workspaceId, workspaceId),
+          inArray(
+            tag.name,
+            toCreate.map((t) => t.name)
+          )
+        )
+      );
+    const storedByName = new Map(stored.map((t) => [t.name, t.id]));
     for (const t of toCreate) {
-      result.set(t.name.toLowerCase(), t.id);
+      result.set(t.name.toLowerCase(), storedByName.get(t.name) ?? t.id);
     }
   }
 

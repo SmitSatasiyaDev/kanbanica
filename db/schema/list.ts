@@ -1,4 +1,6 @@
-import { pgEnum, pgTable, text, timestamp, integer, boolean, index } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgEnum, pgTable, text, timestamp, integer, boolean, index, check } from "drizzle-orm/pg-core";
+import type { StatusRole } from "@/lib/status-templates";
 import { space } from "./space";
 
 export const statusTypeEnum = pgEnum("status_type", ["OPEN", "ACTIVE", "CLOSED"]);
@@ -48,8 +50,22 @@ export const listStatus = pgTable(
       .notNull()
       .default("OPEN"),
     orderIndex: integer("order_index").notNull().default(0),
+    // What the status means, apart from its name (see lib/status-templates.ts).
+    // Null = none. Text plus CHECK, not a pgEnum: a role can be added in a
+    // later migration. A role must fit the status type.
+    role: text("role").$type<StatusRole>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("list_status_list_id_idx").on(t.listId)],
+  (t) => [
+    index("list_status_list_id_idx").on(t.listId),
+    check(
+      "list_status_role_check",
+      sql`${t.role} is null or ${t.role} in ('backlog','todo','on_hold','in_progress','in_review','waiting_on_owner','blocked','done','cancelled')`,
+    ),
+    check(
+      "list_status_role_type_check",
+      sql`${t.role} is null or (${t.role} in ('backlog','todo','on_hold') and ${t.type} = 'OPEN') or (${t.role} in ('in_progress','in_review','waiting_on_owner','blocked') and ${t.type} = 'ACTIVE') or (${t.role} in ('done','cancelled') and ${t.type} = 'CLOSED')`,
+    ),
+  ],
 );

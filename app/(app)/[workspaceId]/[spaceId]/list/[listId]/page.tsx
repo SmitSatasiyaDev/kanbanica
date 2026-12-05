@@ -32,11 +32,13 @@ import { db } from "@/lib/db";
 import { listPageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
+  getAccessibleSpaceIds,
   getSpacePermission,
   getWorkspaceMembership,
   hasPermissionLevel,
 } from "@/lib/permissions";
 import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+import { loadLinkSummaries } from "@/lib/services/task-link-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { ListContainer } from "./_components/list-container";
 
@@ -133,6 +135,8 @@ export default async function ListPage({ params }: ListPageProps) {
         dueDateEnd: task.dueDateEnd,
         isPinnedToList: task.isPinnedToList,
         pinnedToListOrder: task.pinnedToListOrder,
+        type: task.type,
+        externalRef: task.externalRef,
       })
       .from(task)
       .where(
@@ -171,6 +175,7 @@ export default async function ListPage({ params }: ListPageProps) {
     trackedRows,
     subtaskCountRows,
     customFieldsRes,
+    accessibleSpaceIds,
   ] = await Promise.all([
     taskIds.length > 0
       ? db
@@ -265,10 +270,21 @@ export default async function ListPage({ params }: ListPageProps) {
       : Promise.resolve([]),
 
     getCustomFieldsForTasks(workspaceId, spaceId, listId, taskIds),
+
+    // The projects this viewer can open, for the link indicators below. It
+    // doesn't depend on the tasks, so it loads with them.
+    getAccessibleSpaceIds(session.user.id, workspaceId),
   ]);
 
-  // After every select above, so the existing queries keep their order.
-  const agentsByTaskId = await loadAgentAssigneesByTask(taskIds);
+  // After every select above, so the existing queries keep their order. The
+  // two don't depend on each other.
+  // Link indicators count only tasks in projects this viewer can open. The
+  // accessible list leaves archived projects out, so the project being shown
+  // (already checked above) is passed too.
+  const [agentsByTaskId, linkSummaries] = await Promise.all([
+    loadAgentAssigneesByTask(taskIds),
+    loadLinkSummaries(taskIds, accessibleSpaceIds, spaceId),
+  ]);
 
   const customFields =
     customFieldsRes && !("error" in customFieldsRes)
@@ -347,6 +363,7 @@ export default async function ListPage({ params }: ListPageProps) {
     trackedSeconds: trackedByTaskId.get(t.id),
     customFieldValues: customFieldValuesByTask[t.id] ?? {},
     subtaskCount: subtaskCountByTaskId.get(t.id) ?? 0,
+    linkSummary: linkSummaries.get(t.id),
   }));
 
   const pinnedListTasks = tasksWithTags

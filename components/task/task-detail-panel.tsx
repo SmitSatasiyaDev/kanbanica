@@ -68,7 +68,12 @@ import {
 import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+import { TaskDuplicateLine } from "@/components/task/task-duplicate-line";
+import { TaskExternalRef } from "@/components/task/task-external-ref";
+import { TaskLinks } from "@/components/task/task-links";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+import { TaskTypeBadge } from "@/components/task/task-type-badge";
+import { TaskTypeSelect } from "@/components/task/task-type-select";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -115,6 +120,7 @@ import { reporterDisplay } from "@/lib/author";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
+import type { TaskType } from "@/lib/task-types";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 
@@ -269,6 +275,9 @@ export function TaskDetailPanel({
   > | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [titleEditing, setTitleEditing] = React.useState(false);
+  // The type just picked, shown until the refetch returns so the Type select
+  // doesn't snap back to the old value in between.
+  const [pendingType, setPendingType] = React.useState<TaskType | null>(null);
   const [titleDraft, setTitleDraft] = React.useState("");
   const [descDraft, setDescDraft] = React.useState("");
   const [members, setMembers] = React.useState<
@@ -433,6 +442,8 @@ export function TaskDetailPanel({
     checklists,
     blockedBy,
     blocks,
+    links,
+    externalLinks,
     timeEntries,
     canEdit,
     statuses,
@@ -488,6 +499,43 @@ export function TaskDetailPanel({
   async function handlePriorityChange(p: Priority) {
     await updateTask(workspaceId, spaceId, listId, taskId, { priority: p });
     load();
+  }
+
+  async function handleTypeChange(next: TaskType) {
+    setPendingType(next);
+    try {
+      const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+        type: next,
+      });
+      if ("error" in res) {
+        toast.error(res.error);
+      }
+      await load();
+    } catch {
+      toast.error("Couldn't change the type. Try again.");
+    } finally {
+      setPendingType(null);
+    }
+  }
+
+  async function handleExternalRefSave(
+    next: string | null
+  ): Promise<{ error?: string }> {
+    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+      externalRef: next,
+    });
+    if ("error" in res) {
+      return { error: res.error };
+    }
+    // Wait for the refetch so the old ref doesn't flash after the editor
+    // closes. The ref is saved by now, so a refetch that fails still counts
+    // as success: the next refresh brings the value in.
+    try {
+      await load();
+    } catch {
+      // Saved. Nothing to report.
+    }
+    return {};
   }
 
   async function handleDueDateChange(
@@ -703,6 +751,7 @@ export function TaskDetailPanel({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 text-xs text-base-content/60 mb-1">
             <ClipboardTextIcon className="size-3.5" />
+            <TaskTypeBadge type={t.type} withLabel />
             <span className="font-mono">#{t.seqNumber}</span>
             <button
               className="flex items-center gap-1 hover:text-base-content"
@@ -754,6 +803,17 @@ export function TaskDetailPanel({
               </button>
             </h2>
           )}
+          <TaskDuplicateLine
+            className="mt-1"
+            links={links}
+            workspaceId={workspaceId}
+          />
+          <TaskExternalRef
+            canEdit={canEdit}
+            className="mt-1"
+            onSave={handleExternalRefSave}
+            value={t.externalRef}
+          />
         </div>
         {/* Header actions */}
         <div className="flex items-center gap-1 shrink-0">
@@ -928,6 +988,13 @@ export function TaskDetailPanel({
                 </SelectGroup>
               </SelectContent>
             </Select>
+
+            <TaskTypeSelect
+              disabled={!canEdit}
+              epicDisabled={!!t.parentTaskId}
+              onChange={(next) => void handleTypeChange(next)}
+              value={pendingType ?? t.type}
+            />
           </div>
 
           {/* Mobile-only compact Assignee + Due date (< sm) — the sidebar's
@@ -1264,6 +1331,17 @@ export function TaskDetailPanel({
             blocks={blocks}
             canEdit={canEdit}
             listId={listId}
+            onChanged={load}
+            spaceId={spaceId}
+            taskId={taskId}
+            workspaceId={workspaceId}
+          />
+
+          {/* Related and duplicate tasks, pull requests and URLs */}
+          <TaskLinks
+            canEdit={canEdit}
+            externalLinks={externalLinks}
+            links={links}
             onChanged={load}
             spaceId={spaceId}
             taskId={taskId}

@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, ne, notInArray, or } from "drizzle-orm";
 import { headers } from "next/headers";
 import { list, task, taskDependency } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
@@ -25,6 +25,7 @@ import {
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
+import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
 import { notDeleted } from "@/lib/task-visibility";
 
 // `taskId` lets an open task detail view skip refetching for other tasks. The
@@ -34,34 +35,6 @@ function revalidateTask(ctx: TaskContext) {
   void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
     taskId: ctx.taskId,
   });
-}
-
-// DFS cycle detection: returns true if adding taskId -> dependsOnTaskId would create a cycle
-async function wouldCreateCycle(
-  taskId: string,
-  dependsOnTaskId: string
-): Promise<boolean> {
-  const visited = new Set<string>();
-  const queue = [dependsOnTaskId];
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (current === taskId) {
-      return true;
-    }
-    if (visited.has(current)) {
-      continue;
-    }
-    visited.add(current);
-
-    const deps = await db
-      .select({ dependsOnTaskId: taskDependency.dependsOnTaskId })
-      .from(taskDependency)
-      .where(eq(taskDependency.taskId, current));
-
-    queue.push(...deps.map((d) => d.dependsOnTaskId));
-  }
-  return false;
 }
 
 export async function addDependency(
@@ -142,9 +115,14 @@ export async function addDependency(
   });
 
   // `depends_on_task_title` is what describeEvent() renders; keep the id too.
+  // The title goes in only for a target in the same project: everyone who can
+  // open this task reads its feed, and the target's project may be closed to
+  // some of them.
   await writeActivityLog(ctx.taskId, session.user.id, "dependency_added", {
     dependsOnTaskId,
-    depends_on_task_title: target.title,
+    ...(target.spaceId === ctx.spaceId
+      ? { depends_on_task_title: target.title }
+      : {}),
   });
   revalidateTask(ctx);
   return { dependencyId: depId };
@@ -181,9 +159,11 @@ export async function removeDependency(
     .select({
       dependsOnTaskId: taskDependency.dependsOnTaskId,
       title: task.title,
+      spaceId: effectiveTaskSpaceId,
     })
     .from(taskDependency)
     .leftJoin(task, eq(task.id, taskDependency.dependsOnTaskId))
+    .leftJoin(list, eq(list.id, task.listId))
     .where(eq(taskDependency.id, ctx.dependencyId))
     .limit(1);
 
@@ -191,20 +171,29 @@ export async function removeDependency(
     .delete(taskDependency)
     .where(eq(taskDependency.id, ctx.dependencyId));
 
+  // The blocker's title goes in only when it is in this task's project.
   await writeActivityLog(ctx.taskId, session.user.id, "dependency_removed", {
     dependsOnTaskId: dep?.dependsOnTaskId,
-    depends_on_task_title: dep?.title ?? undefined,
+    ...(dep?.title && dep.spaceId === ctx.spaceId
+      ? { depends_on_task_title: dep.title }
+      : {}),
   });
   revalidateTask(ctx);
   return { ok: true };
 }
 
-// Search tasks for dependency picker
+// The most ids the picker may ask to leave out. A task has far fewer links.
+const MAX_EXCLUDED_IDS = 200;
+
+// Search tasks for dependency picker. `alsoExcludeTaskIds` are the tasks the
+// picker already shows as linked: they are left out in SQL, before the limit,
+// so a full page of linked tasks can't hide the ones that are still free.
 export async function searchTasksForDependency(
   workspaceId: string,
   spaceId: string,
   query: string,
-  excludeTaskId: string
+  excludeTaskId: string,
+  alsoExcludeTaskIds: string[] = []
 ) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
@@ -236,6 +225,16 @@ export async function searchTasksForDependency(
     workspaceId
   );
 
+  const leftOut = [
+    ...new Set(
+      alsoExcludeTaskIds
+        .filter((id) => typeof id === "string" && id.length > 0)
+        .slice(0, MAX_EXCLUDED_IDS)
+    ),
+  ];
+  const notLeftOut =
+    leftOut.length > 0 ? notInArray(task.id, leftOut) : undefined;
+
   // Empty query → offer the most recently updated tasks as a quick-pick list,
   // so a dependency can be added without typing.
   if (query.trim().length < 2) {
@@ -248,7 +247,8 @@ export async function searchTasksForDependency(
           eq(task.workspaceId, workspaceId),
           eq(task.isArchived, false),
           inArray(effectiveTaskSpaceId, accessibleSpaceIds),
-          notDeleted()
+          notDeleted(),
+          notLeftOut
         )
       )
       .orderBy(desc(task.updatedAt))
@@ -256,6 +256,10 @@ export async function searchTasksForDependency(
     return { tasks: recent.filter((t) => t.id !== excludeTaskId).slice(0, 8) };
   }
 
+  // The match runs in SQL, so a task is found however many newer ones there
+  // are. `#12` and `12` also match the task number.
+  const text = query.trim();
+  const seqMatch = text.match(/^#?(\d{1,9})$/);
   const results = await db
     .select(select)
     .from(task)
@@ -265,18 +269,22 @@ export async function searchTasksForDependency(
         eq(task.workspaceId, workspaceId),
         eq(task.isArchived, false),
         inArray(effectiveTaskSpaceId, accessibleSpaceIds),
-        notDeleted()
+        notDeleted(),
+        ne(task.id, excludeTaskId),
+        notLeftOut,
+        or(
+          ilike(task.title, `%${escapeLike(text)}%`),
+          seqMatch ? eq(task.seqNumber, Number(seqMatch[1])) : undefined
+        )
       )
     )
     .orderBy(desc(task.updatedAt))
-    .limit(50);
+    .limit(10);
 
-  const filtered = results.filter(
-    (t) =>
-      t.id !== excludeTaskId &&
-      (t.title.toLowerCase().includes(query.toLowerCase()) ||
-        String(t.seqNumber).includes(query.replace("#", "")))
-  );
+  return { tasks: results };
+}
 
-  return { tasks: filtered.slice(0, 10) };
+// A user's text as a literal inside an ILIKE pattern.
+function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }

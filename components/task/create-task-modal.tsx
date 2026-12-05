@@ -25,6 +25,7 @@ import { UserAvatar } from "@/components/common/user-avatar";
 import { ManageStatusesDialog } from "@/components/list/manage-statuses-dialog";
 import { MemberSearchInput } from "@/components/task/member-search-input";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+import { TaskTypeSelect } from "@/components/task/task-type-select";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import {
@@ -49,6 +50,9 @@ import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { filterMembersByQuery } from "@/lib/member-search";
 import { tiptapHasContent } from "@/lib/notes";
+import type { StatusRole } from "@/lib/status-templates";
+import { landingStatusOf } from "@/lib/status-ui-picks";
+import type { TaskType } from "@/lib/task-types";
 import { cn } from "@/lib/utils";
 
 type Priority = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
@@ -56,7 +60,10 @@ type Priority = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
 interface Status {
   color: string;
   id: string;
+  listId?: string | null;
   name: string;
+  orderIndex?: number;
+  role?: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 
@@ -113,14 +120,17 @@ export function CreateTaskModal({
     deferred: true,
     acceptAllFiles: true,
   });
+  // A new task lands where the list says new work starts (the Todo role),
+  // not on whichever status happens to come first.
   const [statusId, setStatusId] = React.useState(
-    defaultStatusId ?? initialStatuses[0]?.id ?? ""
+    defaultStatusId ?? landingStatusOf(initialStatuses, listId)?.id ?? ""
   );
 
   React.useEffect(() => {
     setLocalStatuses(initialStatuses);
   }, [initialStatuses]);
   const [priority, setPriority] = React.useState<Priority>("NONE");
+  const [taskType, setTaskType] = React.useState<TaskType>("task");
   const [dueDate, setDueDate] = React.useState<Date | null>(null);
   const [assigneeIds, setAssigneeIds] = React.useState<string[]>([]);
   const [tagIds, setTagIds] = React.useState<string[]>([]);
@@ -143,11 +153,14 @@ export function CreateTaskModal({
 
   React.useEffect(() => {
     if (open) {
-      setStatusId(defaultStatusId ?? localStatuses[0]?.id ?? "");
+      setStatusId(
+        defaultStatusId ?? landingStatusOf(localStatuses, listId)?.id ?? ""
+      );
       setTitle("");
       setDescriptionJson("");
       descImages.reset();
       setPriority("NONE");
+      setTaskType("task");
       setDueDate(defaultDueDate ?? null);
       setAssigneeIds([]);
       setTagIds([]);
@@ -190,9 +203,11 @@ export function CreateTaskModal({
     setStatusId((prev) =>
       prev && localStatuses.some((s) => s.id === prev)
         ? prev
-        : (defaultStatusId ?? localStatuses[0].id)
+        : (defaultStatusId ??
+          landingStatusOf(localStatuses, listId)?.id ??
+          localStatuses[0].id)
     );
-  }, [open, localStatuses, defaultStatusId]);
+  }, [open, localStatuses, defaultStatusId, listId]);
 
   async function handleSubmit() {
     if (!title.trim()) {
@@ -222,6 +237,7 @@ export function CreateTaskModal({
       title: title.trim(),
       statusId,
       priority,
+      type: taskType,
       description: hasImages ? undefined : doc,
       dueDateEnd: dueDate ? dateToDay(dueDate) : null,
       assigneeIds,
@@ -643,6 +659,13 @@ export function CreateTaskModal({
                 </PopoverContent>
               </Popover>
 
+              {/* Type */}
+              <TaskTypeSelect
+                className="border px-2.5 data-[size=default]:h-7"
+                onChange={setTaskType}
+                value={taskType}
+              />
+
               {/* Tags */}
               <Popover onOpenChange={setTagPopoverOpen} open={tagPopoverOpen}>
                 <PopoverTrigger asChild>
@@ -741,7 +764,9 @@ export function CreateTaskModal({
         onSaved={(updated) => {
           setLocalStatuses(updated);
           if (!updated.find((s) => s.id === statusId)) {
-            setStatusId(updated[0]?.id ?? "");
+            setStatusId(
+              landingStatusOf(updated, listId)?.id ?? updated[0]?.id ?? ""
+            );
           }
         }}
         open={manageStatusesOpen}
