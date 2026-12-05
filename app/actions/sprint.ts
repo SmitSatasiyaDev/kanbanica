@@ -25,7 +25,8 @@ import {
   user,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
-import { type AgentChipData, toAgentChips } from "@/lib/agent-chips";
+import type { AgentChipData } from "@/lib/agent-chips";
+import { toAgentChips } from "@/lib/agent-chips";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { addDays, isValidDateStr, weekdayOf } from "@/lib/due-date";
@@ -949,8 +950,8 @@ export async function getActiveSprintView(
         statusType: string | null;
         tags: { id: string; name: string; color: string }[];
         assignees: { userId: string; name: string; image: string | null }[];
-        // Agents on the task (empty when none). Absent on an empty sprint.
-        agentAssignees?: AgentChipData[];
+        // Agents on the task, empty when none.
+        agentAssignees: AgentChipData[];
       }[];
       statuses: {
         id: string;

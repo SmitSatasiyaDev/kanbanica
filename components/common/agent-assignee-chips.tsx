@@ -7,8 +7,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useMinuteTick } from "@/hooks/use-minute-tick";
 import type { AgentChipData } from "@/lib/agent-chips";
-import { userInitials } from "@/lib/priority-config";
+import { agentInitials, isAgentLive } from "@/lib/agent-chips";
 import { cn } from "@/lib/utils";
 
 const SIZES = {
@@ -24,22 +25,18 @@ const SIZES = {
   },
 } as const;
 
-function stateOf(agent: AgentChipData): "working" | "ended" | null {
-  if (agent.ended) {
-    return "ended";
-  }
-  return agent.working?.live ? "working" : null;
-}
-
 // An agent's initials with a robot mark in the corner, so it never reads as a
-// person. `live` adds the green dot for work in progress.
+// person. Live work is shown three ways: a green ring around the avatar, a
+// green dot, and (in the tooltip and the detail block) the word "working".
 export function AgentAvatar({
   name,
+  initials,
   ended = false,
   live = false,
   size = "sm",
 }: {
   name: string;
+  initials?: string;
   ended?: boolean;
   live?: boolean;
   size?: keyof typeof SIZES;
@@ -50,14 +47,14 @@ export function AgentAvatar({
       <Avatar
         className={cn(
           s.avatar,
-          "border-2 border-base-100",
+          live ? "ring-2 ring-success" : "border-2 border-base-100",
           ended && "opacity-50"
         )}
       >
         <AvatarFallback
           className={cn(s.text, "bg-base-300 font-semibold text-base-content")}
         >
-          {userInitials(name)}
+          {initials ?? name.slice(0, 2).toUpperCase()}
         </AvatarFallback>
       </Avatar>
       <span
@@ -80,19 +77,23 @@ export function AgentAvatar({
 }
 
 // Agents on a task, shown after the people avatars. Active agents come first;
-// ended ones are dimmed. A green dot marks live work, a robot mark tells an
-// agent from a person. The names live in a tooltip and in an accessible label.
+// ended ones are dimmed. The names live in a tooltip that opens on hover and on
+// keyboard focus, and in an accessible label. `moreCount` adds people the cell
+// had no room for, so one "+N" covers everything left out.
 export function AgentAssigneeChips({
   agents,
   max = 2,
+  moreCount = 0,
   size = "sm",
   className,
 }: {
   agents: AgentChipData[];
   max?: number;
+  moreCount?: number;
   size?: keyof typeof SIZES;
   className?: string;
 }) {
+  const nowMs = useMinuteTick();
   if (agents.length === 0) {
     return null;
   }
@@ -101,9 +102,16 @@ export function AgentAssigneeChips({
     ...agents.filter((a) => !a.ended),
     ...agents.filter((a) => a.ended),
   ];
+  const initials = agentInitials(ordered.map((a) => a.name));
   const shown = ordered.slice(0, max);
-  const hidden = ordered.length - shown.length;
+  const hidden = ordered.length - shown.length + moreCount;
   const s = SIZES[size];
+  const stateOf = (a: AgentChipData): "working" | "ended" | null => {
+    if (a.ended) {
+      return "ended";
+    }
+    return isAgentLive(a, nowMs) ? "working" : null;
+  };
 
   const label = `Agents: ${ordered
     .map((a) => {
@@ -115,14 +123,18 @@ export function AgentAssigneeChips({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span
+        <button
           aria-label={label}
-          className={cn("flex shrink-0 items-center gap-1", className)}
-          role="img"
+          className={cn(
+            "flex shrink-0 cursor-default items-center -space-x-1.5 rounded-full outline-none transition-[box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
+            className
+          )}
+          type="button"
         >
-          {shown.map((a) => (
+          {shown.map((a, i) => (
             <AgentAvatar
               ended={a.ended}
+              initials={initials[i]}
               key={a.agentId}
               live={stateOf(a) === "working"}
               name={a.name}
@@ -140,7 +152,7 @@ export function AgentAssigneeChips({
               +{hidden}
             </span>
           ) : null}
-        </span>
+        </button>
       </TooltipTrigger>
       <TooltipContent className="px-2 py-1 text-2xs" side="top">
         <div className="space-y-0.5">

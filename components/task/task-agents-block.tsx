@@ -18,6 +18,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useMinuteTick } from "@/hooks/use-minute-tick";
+import { agentInitials, isAgentLive } from "@/lib/agent-chips";
 import { agentByline, DELETED_USER_LABEL } from "@/lib/author";
 import { cn } from "@/lib/utils";
 
@@ -30,14 +32,14 @@ export type TaskAgentRow = {
   name: string;
   ownerName: string | null;
   via: string | null;
+  // `live` is not read: whether a claim still counts as live depends on the
+  // clock, so it is worked out here from `lastSeenAt`.
   working: {
-    live: boolean;
+    lastSeenAt: Date | string;
     note: string | null;
     since: Date | string;
   } | null;
 };
-
-const TICK_MS = 60_000;
 
 // The Agents block of a task: who is on it, what each is doing, and a way for
 // a person with Edit to take an agent off. Live work comes only from the claim
@@ -53,19 +55,11 @@ export function TaskAgentsBlock({
   taskId: string;
   onChanged: () => void;
 }) {
-  const [now, setNow] = React.useState(() => new Date());
+  // One shared minute tick: the duration counts up, and a claim that lapses
+  // while the panel stays open stops showing as "Working now".
+  const nowMs = useMinuteTick();
   const [removing, setRemoving] = React.useState<string | null>(null);
-  const anyLive = agents.some((a) => a.working?.live);
-
-  // The duration counts up while the panel stays open.
-  React.useEffect(() => {
-    if (!anyLive) {
-      return;
-    }
-    setNow(new Date());
-    const id = setInterval(() => setNow(new Date()), TICK_MS);
-    return () => clearInterval(id);
-  }, [anyLive]);
+  const initials = agentInitials(agents.map((a) => a.name));
 
   const remove = React.useCallback(
     async (agentId: string) => {
@@ -83,12 +77,13 @@ export function TaskAgentsBlock({
 
   return (
     <ul className="space-y-3">
-      {agents.map((agent) => (
+      {agents.map((agent, i) => (
         <AgentItem
           agent={agent}
           canEdit={canEdit}
+          initials={initials[i]}
           key={agent.agentId}
-          now={now}
+          nowMs={nowMs}
           onRemove={remove}
           removing={removing === agent.agentId}
         />
@@ -100,13 +95,15 @@ export function TaskAgentsBlock({
 function AgentItem({
   agent,
   canEdit,
-  now,
+  initials,
+  nowMs,
   removing,
   onRemove,
 }: {
   agent: TaskAgentRow;
   canEdit: boolean;
-  now: Date;
+  initials: string;
+  nowMs: number;
   removing: boolean;
   onRemove: (agentId: string) => void;
 }) {
@@ -119,12 +116,18 @@ function AgentItem({
     via: agent.via,
     onBehalfOf: agent.ownerName ?? DELETED_USER_LABEL,
   });
-  const live = !agent.ended && agent.working?.live ? agent.working : null;
+  const now = new Date(nowMs);
+  const live = isAgentLive(agent, nowMs) ? agent.working : null;
   const sinceIso = live ? new Date(live.since).toISOString() : null;
 
   return (
     <li className="flex items-start gap-2">
-      <AgentAvatar ended={agent.ended} live={Boolean(live)} name={agent.name} />
+      <AgentAvatar
+        ended={agent.ended}
+        initials={initials}
+        live={Boolean(live)}
+        name={agent.name}
+      />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span
