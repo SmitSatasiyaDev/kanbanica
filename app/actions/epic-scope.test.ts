@@ -162,6 +162,23 @@ describe("duplicateTask and epics", () => {
     expect(copiedRows()[0]).toMatchObject({ epicId: null });
   });
 
+  it("an archived epic is not joined by the copy", async () => {
+    authz.spaces = { "space-B": "ws-1", "space-E": "ws-1" };
+    authz.resolveTaskContext.mockResolvedValue(
+      taskCtx({ taskId: "e1", workspaceId: "ws-1", spaceId: "space-E" })
+    );
+    dbState.selectQueue = [
+      [original],
+      [{ ...epicRow, isArchived: true }],
+      [],
+      [],
+    ];
+
+    await duplicateTask("ws-1", "space-B", "list-B", "t1");
+
+    expect(copiedRows()[0]).toMatchObject({ epicId: null });
+  });
+
   it("a trashed epic is not copied either", async () => {
     authz.spaces = { "space-B": "ws-1", "space-E": "ws-1" };
     authz.resolveTaskContext.mockResolvedValue(null);

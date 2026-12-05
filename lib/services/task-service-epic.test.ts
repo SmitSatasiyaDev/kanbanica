@@ -217,11 +217,34 @@ describe("updateTask and epics", () => {
   });
 
   it("a card that already has an epic can't become one", async () => {
-    h.selectQueue.push(existing({ epicId: "e1" }));
+    // The pointer is read once: it names a live epic.
+    h.selectQueue.push(existing({ epicId: "e1" }), [{ type: "epic" }]);
     const res = await updateTask(actor(), "t1", { type: "epic" });
     expect(res).toEqual({ error: EPIC_IN_EPIC_ERROR });
     expect(h.updateSets).toHaveLength(0);
     expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a pointer to a trashed task is cleared when the card becomes an epic", async () => {
+    // The pointer's target is gone from the live rows.
+    h.selectQueue.push(existing({ epicId: "e1" }), []);
+    const res = await updateTask(actor(), "t1", { type: "epic" });
+    expect(res).toEqual({ ok: true });
+    expect(h.updateSets).toHaveLength(1);
+    expect(h.updateSets[0]).toMatchObject({ type: "epic", epicId: null });
+  });
+
+  it("a pointer to a task that is no longer an epic is cleared too", async () => {
+    h.selectQueue.push(existing({ epicId: "e1" }), [{ type: "task" }]);
+    const res = await updateTask(actor(), "t1", { type: "epic" });
+    expect(res).toEqual({ ok: true });
+    expect(h.updateSets[0]).toMatchObject({ type: "epic", epicId: null });
+  });
+
+  it("a card with no pointer makes no pointer lookup", async () => {
+    h.selectQueue.push(existing());
+    await updateTask(actor(), "t1", { type: "epic" });
+    expect(db.select).toHaveBeenCalledTimes(1);
   });
 
   it("a card can leave its epic and become one in the same update", async () => {

@@ -496,6 +496,39 @@ describe("saveCardTemplate", () => {
     ).toEqual({ error: "The template body is not valid." });
   });
 
+  it("a crafted call with the wrong shapes gets an error, not an exception", async () => {
+    const call = (over: Record<string, unknown>) =>
+      saveCardTemplate(web, { ...baseSave, ...over } as never);
+    expect(await call({ name: 7 })).toEqual({
+      error: "Template names are 1 to 80 characters.",
+    });
+    expect(await call({ name: null })).toEqual({
+      error: "Template names are 1 to 80 characters.",
+    });
+    const sectionsError = {
+      error: "Required sections are 1 to 200 characters each, at most 20.",
+    };
+    expect(await call({ requiredSections: "Steps" })).toEqual(sectionsError);
+    expect(await call({ requiredSections: [7] })).toEqual(sectionsError);
+    expect(await call({ requiredSections: undefined })).toEqual(sectionsError);
+    expect(await call({ requiredFields: "priority" })).toEqual({
+      error: "Unknown required field.",
+    });
+    expect(await call({ requiredFields: [{}] })).toEqual({
+      error: "Unknown required field.",
+    });
+    const badBodies = await Promise.all(
+      ["text", 5, [], true].map((bad) =>
+        call({ body: bad, requiredSections: [] })
+      )
+    );
+    for (const res of badBodies) {
+      expect(res).toEqual({ error: "The template body is not valid." });
+    }
+    expect(await call({ type: 7 })).toEqual({ error: "Unknown task type." });
+    expect(h.insertValues).toHaveLength(0);
+  });
+
   it("checks the name, the sections list, the type and the field keys", async () => {
     expect(await saveCardTemplate(web, { ...baseSave, name: "  " })).toEqual({
       error: "Template names are 1 to 80 characters.",
@@ -620,6 +653,14 @@ describe("deleteCardTemplate", () => {
     expect(h.refreshWorkspace).toHaveBeenLastCalledWith("ws-1", [
       "/ws-1/settings/card-templates",
     ]);
+  });
+
+  it("a workspace the actor can't use reads as a missing template", async () => {
+    h.selectQueue.push([{ id: "tpl-2", workspaceId: "ws-1", spaceId: null }]);
+    expect(
+      await deleteCardTemplate({ ...web, workspaceId: "ws-other" }, "tpl-2")
+    ).toEqual({ error: "Template not found" });
+    expect(h.deletes).toHaveLength(0);
   });
 
   it("a missing template, or one the actor may not change, deletes nothing", async () => {

@@ -56,8 +56,9 @@ import {
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
 import type { CustomFieldInput } from "@/lib/services/custom-field-service";
-import { loadTaskEpic } from "@/lib/services/epic-service";
+import { loadTaskEpic, redactEpicActivity } from "@/lib/services/epic-service";
 import {
   authorizeList,
   isDenied,
@@ -469,9 +470,13 @@ export async function duplicateTask(
   // The copy lives in the same list as the original.
   const targetListId = original.listId;
 
-  // The copy joins the original's epic only when the copier can open it.
+  // The copy joins the original's epic only when the copier can open it and
+  // it is not archived (the original stays a member either way).
   const copyEpicId =
-    original.epicId && (await loadTaskEpic(webActor(session), original.epicId))
+    original.epicId &&
+    (await loadTaskEpic(webActor(session), original.epicId, {
+      joinableOnly: true,
+    }))
       ? original.epicId
       : null;
 
@@ -997,8 +1002,13 @@ export async function getTaskActivity(
     .orderBy(desc(activityLog.createdAt))
     .limit(50);
 
+  // Epic titles in the log are only for viewers who can open that epic.
+  const visibleLogs = await redactEpicActivity(logs, () =>
+    actorAccessibleSpaceIds(webActor(session), workspaceId)
+  );
+
   return {
-    logs: logs.map(
+    logs: visibleLogs.map(
       ({ agentParentId, agentParentName, ...l }): TaskActivityEntry => {
         const a = normalizeAgentFields(l);
         return {

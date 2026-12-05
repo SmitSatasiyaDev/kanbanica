@@ -105,6 +105,7 @@ import {
   loadEpicSummaries,
   loadTaskEpic,
   noEpicSql,
+  redactEpicActivity,
   searchEpics,
   writeEpicChange,
 } from "@/lib/services/epic-service";
@@ -633,5 +634,102 @@ describe("changing an epic", () => {
     });
     expect(h.updates).toHaveLength(0);
     expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("applyEpicChange refuses a read-only actor before any query", async () => {
+    const res = await applyEpicChange(
+      { ...web, source: "mcp", scope: "read" },
+      memberCtx,
+      "e2"
+    );
+    expect(res).toEqual({ error: "This token is read-only." });
+    expect(h.calls).toHaveLength(0);
+    expect(h.updates).toHaveLength(0);
+  });
+});
+
+describe("joinable epics", () => {
+  it("loadEpicSummaries can leave archived epics out", async () => {
+    h.queue = [[], []];
+    await loadEpicSummaries(["e1"], ["sp-B"]);
+    await loadEpicSummaries(["e1"], ["sp-B"], { joinableOnly: true });
+    expect(whereOf(0).sql).not.toContain("is_archived");
+    expect(whereOf(1).sql).toContain('"task"."is_archived" = $');
+    expect(whereOf(1).params).toContain(false);
+  });
+
+  it("loadTaskEpic with joinableOnly reads an archived epic as none", async () => {
+    h.queue = [[ctxRow("e1")], [epicRow("e1", { isArchived: true })]];
+    expect(await loadTaskEpic(web, "e1")).toMatchObject({ id: "e1" });
+    h.queue = [[ctxRow("e1")], [epicRow("e1", { isArchived: true })]];
+    expect(await loadTaskEpic(web, "e1", { joinableOnly: true })).toBeNull();
+  });
+});
+
+describe("redactEpicActivity", () => {
+  const changed = (value: Record<string, unknown>, id = "a1") => ({
+    id,
+    eventType: "epic_changed",
+    meta: value,
+  });
+  const meta = {
+    from: "e1",
+    to: "e2",
+    from_title: "Secret old",
+    from_number: 3,
+    to_title: "Payments",
+    to_number: 13,
+  };
+
+  it("makes no query when no row is an epic change", async () => {
+    const accessible = vi.fn(async () => ["sp-B"]);
+    const rows = [
+      { id: "a1", eventType: "status_changed", meta: { to: "s1" } },
+      { id: "a2", eventType: "task_created", meta: null },
+    ];
+    expect(await redactEpicActivity(rows, accessible)).toEqual(rows);
+    expect(accessible).not.toHaveBeenCalled();
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("removes title and number for epics the viewer cannot see, in one query", async () => {
+    h.queue = [[{ id: "e2", seqNumber: 13, title: "Payments" }]];
+    const first = changed(meta);
+    const second = changed(
+      { from: null, to: "e1", to_title: "Secret old", to_number: 3 },
+      "a2"
+    );
+    const out = await redactEpicActivity([first, second], async () => ["sp-B"]);
+
+    expect(h.calls).toHaveLength(1);
+    expect(render(calls()[0].where).params).toEqual(
+      expect.arrayContaining(["e1", "e2", "sp-B"])
+    );
+    // e1 is hidden: its title and number are gone; e2 stays.
+    expect(out[0].meta).toEqual({
+      from: "e1",
+      to: "e2",
+      to_title: "Payments",
+      to_number: 13,
+    });
+    expect(out[1].meta).toEqual({ from: null, to: "e1" });
+    // The rows that came in are not changed.
+    expect(first.meta).toEqual(meta);
+  });
+
+  it("an epic that moved to a private project loses its title everywhere", async () => {
+    h.queue = [[]];
+    const [row] = await redactEpicActivity([changed(meta)], ["sp-old"]);
+    expect(row.meta).toEqual({ from: "e1", to: "e2" });
+    // The lookup is the live-epic reader, limited to the viewer's projects.
+    expect(render(calls()[0].where).sql).toContain(
+      'coalesce("list"."space_id", "task"."space_id") in ($'
+    );
+  });
+
+  it("no accessible project hides every title without a query", async () => {
+    const [row] = await redactEpicActivity([changed(meta)], []);
+    expect(row.meta).toEqual({ from: "e1", to: "e2" });
+    expect(h.calls).toHaveLength(0);
   });
 });

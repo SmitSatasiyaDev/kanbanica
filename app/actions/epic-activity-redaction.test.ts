@@ -1,0 +1,159 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { authz, dbState, taskCtx } from "@/test/authz-mock";
+
+// An epic_changed row stores the epic's number and title in its meta. Every
+// reader that returns activity meta drops them for an epic the viewer cannot
+// open (a private project, or an epic that moved to one), so the feed reads
+// "added this to an epic" instead of leaking the title.
+
+const h = vi.hoisted(() => ({ getSession: vi.fn() }));
+
+vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
+vi.mock("next/cache", () => ({
+  unstable_cache: (fn: () => unknown) => fn,
+}));
+vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+vi.mock("@/lib/user-timezone", () => ({
+  getUserTimezone: vi.fn(async () => "UTC"),
+}));
+vi.mock("@/lib/permissions", async () =>
+  (await import("@/test/authz-mock")).permissionsMock()
+);
+vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+vi.mock("@/lib/services/task-context", async (importOriginal) =>
+  (await import("@/test/authz-mock")).taskContextMock(importOriginal)
+);
+
+import { getSpaceActivity } from "@/app/actions/space-activity";
+import { getTaskActivity } from "@/app/actions/task";
+import { getWorkspaceOverview } from "@/app/actions/workspace-overview";
+
+const meta = {
+  from: "e1",
+  to: "e2",
+  from_title: "Secret old",
+  from_number: 3,
+  to_title: "Payments",
+  to_number: 13,
+};
+const user = {
+  name: "Olivia",
+  email: "olivia@example.com",
+  image: null,
+  agentId: null,
+  agentName: null,
+  agentImage: null,
+  agentParentId: null,
+  agentParentName: null,
+};
+const actor = {
+  actorName: "Olivia",
+  actorEmail: "olivia@example.com",
+  actorImage: null,
+  actorAgentId: null,
+  actorAgentName: null,
+  actorAgentImage: null,
+  actorAgentParentId: null,
+  actorAgentParentName: null,
+};
+const base = {
+  id: "a1",
+  eventType: "epic_changed",
+  meta,
+  createdAt: new Date("2026-12-01T00:00:00Z"),
+};
+
+// e2 is visible to the viewer; e1 sits in a project they cannot open.
+const visibleEpic = { id: "e2", seqNumber: 13, title: "Payments" };
+
+// Each reader runs its own selects, then the epic lookup for the page.
+const readers: {
+  name: string;
+  run: (epics: unknown[]) => Promise<Record<string, unknown>[]>;
+}[] = [
+  {
+    name: "getTaskActivity",
+    run: async (epics) => {
+      authz.resolveTaskContext.mockResolvedValue(
+        taskCtx({ taskId: "t1", workspaceId: "ws-1", spaceId: "sp-1" })
+      );
+      dbState.selectQueue = [
+        [{ ...base, userId: "u1", ...user, taskId: "t1" }],
+        epics,
+      ];
+      const res = await getTaskActivity("ws-1", "sp-1", "t1");
+      return (res as unknown as { logs: Record<string, unknown>[] }).logs;
+    },
+  },
+  {
+    name: "getSpaceActivity",
+    run: async (epics) => {
+      dbState.selectQueue = [
+        [
+          {
+            ...base,
+            taskId: "t1",
+            taskTitle: "Fix",
+            taskSeq: 7,
+            listId: "l1",
+            listName: "Backlog",
+            ...actor,
+          },
+        ],
+        epics,
+      ];
+      const res = await getSpaceActivity("ws-1", "sp-1");
+      return (res as unknown as { entries: Record<string, unknown>[] }).entries;
+    },
+  },
+  {
+    name: "getWorkspaceOverview",
+    run: async (epics) => {
+      dbState.selectQueue = [
+        // tasks, spaces, sprints, lists, status changes, members
+        ...Array.from({ length: 6 }, () => []),
+        [
+          {
+            ...base,
+            taskId: "t1",
+            taskSeq: 7,
+            taskTitle: "Fix",
+            spaceId: "sp-1",
+            spaceName: "Web",
+            ...actor,
+          },
+        ],
+        epics,
+      ];
+      const res = await getWorkspaceOverview("ws-1");
+      return (
+        res as unknown as { recentActivity: Record<string, unknown>[] }
+      ).recentActivity;
+    },
+  },
+];
+
+beforeEach(() => {
+  authz.reset();
+  dbState.reset();
+  h.getSession.mockReset().mockResolvedValue({ user: { id: "u1" } });
+  authz.memberships = { "ws-1": "OWNER" };
+  authz.spaces = { "sp-1": "ws-1" };
+});
+
+describe.each(readers)("$name hides epic titles", ({ run }) => {
+  it("keeps the title of an epic the viewer can open and drops the rest", async () => {
+    const [row] = await run([visibleEpic]);
+    expect(row.meta).toEqual({
+      from: "e1",
+      to: "e2",
+      to_title: "Payments",
+      to_number: 13,
+    });
+  });
+
+  it("an epic that moved to a private project loses its title", async () => {
+    const [row] = await run([]);
+    expect(row.meta).toEqual({ from: "e1", to: "e2" });
+  });
+});

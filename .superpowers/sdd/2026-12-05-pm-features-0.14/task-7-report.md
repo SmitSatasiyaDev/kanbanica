@@ -134,3 +134,29 @@ Audit (PF-24, only on success, never the secret): `github.binding.connected`, `g
 - `lib/services/git-binding-service.ts`: GitHub repository bindings per workspace (Owner/Admin web actors only, encrypted per-binding webhook secret shown once, 24-hour rotation grace, 20 per workspace under the workspace row lock), card key prefix, and the receiver's delivery log (`loadBindingForWebhook`, `claimDelivery`, `releaseDelivery`, `touchBindingDelivery`). Web actions in `app/actions/git-integration.ts` (audit `github.binding.*`).
 - `lib/integration-settings.ts` `isGithubWebhooksEnabled()`: `integration_settings.github_webhooks_enabled` (nullable) -> `GITHUB_WEBHOOKS_ENABLED` -> off.
 - Cleanup duty: any new write that returns a binding secret must stay web-only and call `audit()` in the action layer; never log or return a ciphertext.
+
+## Fix round 1
+
+Merged `e32ba98` (fast-forward, 0.14.0 tip). The signatures below REPLACE the ones in "Exact exports" above.
+
+### Interface change (Task 8 must use it)
+```ts
+export function claimDelivery(bindingId: string, deliveryId: string, bodySha256: string, claimedAt: Date): Promise<boolean>;
+export function releaseDelivery(bindingId: string, deliveryId: string, claimedAt: Date): Promise<void>;
+```
+- Task 8 flow: `const claimedAt = new Date(); if (!(await claimDelivery(id, deliveryId, sha, claimedAt))) { duplicate }`, then on a throw `releaseDelivery(id, deliveryId, claimedAt)`.
+- `claimedAt` becomes the claim's `received_at` (the lease). The stale-lease cutoff is `claimedAt - 2 min`.
+- `releaseDelivery` now also requires `received_at = claimedAt` (plus the existing binding, delivery id and `completed_at is null`). A takeover rewrites `received_at`, so a slow request that fails late cannot free the claim of the request that took over. Both arguments are required, so a caller cannot forget it.
+
+### Changes
+1. `lib/services/git-binding-service.pg.test.ts`: opt-in real-Postgres test, gated on `GIT_BINDING_PG_TEST=1` and `Boolean(process.env.DATABASE_URL)` (the same shape as `custom-field-service.pg.test.ts`). Four tests: 25 parallel connects give 20 bindings and 5 parallel connects of one repository give one; claims (10 parallel claims of one delivery give one winner, a repeat is false, the same body under a fresh delivery id is false, the same delivery id on another binding is true, a claim 90 s old is not taken over, a claim past the 2-minute lease is taken over by exactly one of 5 parallel claims, a completed delivery is a duplicate even when backdated and is not released); `releaseDelivery` with a stale holder after a takeover frees nothing, and the new holder's own release frees the claim; two parallel regenerates keep both handed-out secrets, plus the prefix, a DELETING workspace and the cascade on remove. It writes only under the `gbpg-` workspace ids and deletes only those.
+2. `releaseDelivery` lease match, with a unit test (the SQL renders `received_at = $` with the caller's time) and the pg test above. Mutation check: with the `received_at` condition removed the pg test "releaseDelivery frees only the lease the caller holds" fails.
+3. `normalizeRepoFullName` refuses an owner that contains a dot, so `github.com/acme` and `www.github.com/acme` are refused (the existing invalid-repo error) while `acme/web.js` still passes. Test added.
+4. `touchBindingDelivery` is pinned by a test to write only `last_delivery_at` (`set` equals `{ lastDeliveryAt }`): no `updated_at`, no `refreshWorkspace`.
+
+### Note for Task 13 (CLAUDE.md line)
+`git_repository_link.last_delivery_at` is telemetry: `touchBindingDelivery` writes it without `updated_at` and without `refreshWorkspace`, like `api_token.last_used_at`, so an ignored or repeated webhook does not broadcast to the workspace. (The HMAC webhook route as a named exception to "API routes check session first" is the other PF-32 item.)
+
+### Verification
+- Real Postgres 16 (throwaway network, all migrations applied, containers and network removed, remote copy cleaned): `git-binding-service.pg.test.ts` 4 passed. After the last format-only edits I did not re-run it; typecheck and the unit suite cover those lines.
+- Merged tip: `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 227 files passed (3 skipped), 4206 tests passed (6 skipped). Biome format clean on the touched files.
