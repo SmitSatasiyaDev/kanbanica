@@ -43,6 +43,7 @@ import {
   updateTaskStatus,
 } from "@/app/actions/task";
 import { addAssignee, removeAssignee } from "@/app/actions/task-assignee";
+import { AgentAssigneeChips } from "@/components/common/agent-assignee-chips";
 import { SpaceIcon } from "@/components/common/space-icon";
 import { useToday } from "@/components/common/timezone-provider";
 import {
@@ -71,6 +72,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
+import type { AgentChipData } from "@/lib/agent-chips";
 import { taskUrl } from "@/lib/app-url";
 import {
   CUSTOM_FIELD_COLUMN_WIDTH_CLASS,
@@ -93,6 +95,7 @@ import { cn } from "@/lib/utils";
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface TaskListRowData {
+  agentAssignees?: AgentChipData[];
   assignees: { userId: string; name: string; image: string | null }[];
   customFieldValues?: Record<string, unknown>;
   dependencyInfo?: TaskDependencyIndicator;
@@ -782,6 +785,9 @@ export function TaskListRow({
           )}
         </div>
       )}
+      {task.agentAssignees && task.agentAssignees.length > 0 ? (
+        <AgentAssigneeChips agents={task.agentAssignees} />
+      ) : null}
     </div>
   );
 
@@ -1795,6 +1801,9 @@ export function TaskListRow({
               </div>
             )}
           </button>
+          {task.agentAssignees && task.agentAssignees.length > 0 ? (
+            <AgentAssigneeChips agents={task.agentAssignees} max={1} />
+          ) : null}
         </div>
       </div>
     </>

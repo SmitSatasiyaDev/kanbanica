@@ -26,6 +26,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { PRODUCT_NAME } from "@/config/platform";
+import type { AgentChipData } from "@/lib/agent-chips";
 import { useSetTopbar } from "@/lib/topbar-context";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
@@ -66,6 +67,7 @@ interface Status {
 }
 
 interface Task {
+  agentAssignees?: AgentChipData[];
   assignees: { userId: string; name: string; image: string | null }[];
   customFieldValues?: Record<string, unknown>;
   dependencyInfo?: TaskDependencyIndicator;

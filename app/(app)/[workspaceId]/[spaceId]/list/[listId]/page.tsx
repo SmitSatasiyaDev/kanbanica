@@ -26,6 +26,7 @@ import {
   user,
   workspaceMember,
 } from "@/db/schema";
+import { toAgentChips } from "@/lib/agent-chips";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { listPageTitle } from "@/lib/page-metadata";
@@ -35,6 +36,7 @@ import {
   getWorkspaceMembership,
   hasPermissionLevel,
 } from "@/lib/permissions";
+import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { ListContainer } from "./_components/list-container";
 
@@ -265,6 +267,9 @@ export default async function ListPage({ params }: ListPageProps) {
     getCustomFieldsForTasks(workspaceId, spaceId, listId, taskIds),
   ]);
 
+  // After every select above, so the existing queries keep their order.
+  const agentsByTaskId = await loadAgentAssigneesByTask(taskIds);
+
   const customFields =
     customFieldsRes && !("error" in customFieldsRes)
       ? customFieldsRes.fields
@@ -337,6 +342,7 @@ export default async function ListPage({ params }: ListPageProps) {
     ...t,
     tags: tagsByTaskId.get(t.id) ?? [],
     assignees: assigneesByTaskId.get(t.id) ?? [],
+    agentAssignees: toAgentChips(agentsByTaskId.get(t.id)),
     dependencyInfo: depInfoByTaskId.get(t.id),
     trackedSeconds: trackedByTaskId.get(t.id),
     customFieldValues: customFieldValuesByTask[t.id] ?? {},

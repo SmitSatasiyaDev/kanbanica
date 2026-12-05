@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AuthorFilter } from "./author";
 import {
+  agentByline,
   authorDisplay,
   authorTypeOf,
   matchesAuthorFilter,
   normalizeAgentFields,
+  withVia,
 } from "./author";
 
 const noAgent = { agentId: null, agentName: null, agentImage: null };
@@ -165,6 +167,50 @@ describe("normalizeAgentFields", () => {
     expect(
       normalizeAgentFields({ agentId: "ag1", agentName: null, agentImage: "k" })
     ).toEqual({ agentId: "ag1", agentName: "Deleted agent", agentImage: null });
+  });
+});
+
+describe("agentByline", () => {
+  it("reads 'via <agent> · for <owner>' for a session under a named agent", () => {
+    expect(agentByline({ via: "Release bot", onBehalfOf: "Dana" })).toBe(
+      "via Release bot · for Dana"
+    );
+  });
+
+  it("reads 'for <owner>' without a parent agent", () => {
+    expect(agentByline({ via: null, onBehalfOf: "Dana" })).toBe("for Dana");
+  });
+
+  it("is null for a person", () => {
+    expect(agentByline({ via: null, onBehalfOf: null })).toBeNull();
+  });
+});
+
+describe("withVia", () => {
+  const agentAuthor = authorDisplay({
+    agentId: "s1",
+    agentName: "Session 1",
+    agentImage: null,
+    userName: "Dana",
+    userImage: null,
+  });
+  const human = authorDisplay({
+    ...noAgent,
+    userName: "Dana",
+    userImage: null,
+  });
+
+  it("sets via on an agent author", () => {
+    expect(withVia(agentAuthor, "Release bot").via).toBe("Release bot");
+  });
+
+  it("keeps an agent author without a via as is", () => {
+    expect(withVia(agentAuthor, null)).toBe(agentAuthor);
+    expect(withVia(agentAuthor, undefined)).toBe(agentAuthor);
+  });
+
+  it("never gives a person a via", () => {
+    expect(withVia(human, "Release bot")).toBe(human);
   });
 });
 
