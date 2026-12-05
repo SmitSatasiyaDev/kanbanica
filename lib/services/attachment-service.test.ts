@@ -215,6 +215,34 @@ describe("uploadAttachment", () => {
     });
   });
 
+  it("agent upload notifies with actorAgentId", async () => {
+    h.selectQueue.push([{ userId: "u1" }, { userId: "u2" }]);
+    const agent = actor({
+      agent: {
+        id: "ag1",
+        name: "Release Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { "sp-1": "edit" },
+      },
+    });
+    const res = await uploadAttachment(agent, "t1", input());
+
+    expect(res).toMatchObject({ ok: true });
+    expect(h.createNotifications).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: "u1",
+        actorAgentId: "ag1",
+        recipientIds: ["u2"],
+        title: 'Release Bot (agent) attached a file to "Task"',
+      })
+    );
+    expect(h.writeActivityLog.mock.calls[0][3]).toMatchObject({
+      source: "mcp",
+      agentId: "ag1",
+    });
+  });
+
   it("inline files make no activity, notification or refresh", async () => {
     const res = await uploadAttachment(
       actor({ source: "web", tokenId: undefined }),

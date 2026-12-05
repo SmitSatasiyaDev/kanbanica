@@ -26,6 +26,10 @@ import {
 } from "./types";
 
 export interface CreateNotificationParams {
+  // The agent that acted, when the action came from an agent token. `actorId`
+  // is then the agent's owner, so the owner is dropped from the recipients like
+  // any other actor.
+  actorAgentId?: string;
   actorId: string | null;
   body?: string;
   entityId: string;
@@ -52,6 +56,7 @@ async function _create(params: CreateNotificationParams) {
   const {
     workspaceId,
     actorId,
+    actorAgentId,
     recipientIds,
     triggerType,
     entityType,
@@ -152,6 +157,7 @@ async function _create(params: CreateNotificationParams) {
         workspaceId,
         recipientId,
         actorId,
+        actorAgentId: actorAgentId ?? null,
         triggerType,
         entityType,
         entityId,

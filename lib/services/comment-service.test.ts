@@ -284,6 +284,66 @@ describe("createComment", () => {
     ).toEqual({ error: "Parent comment not found" });
     expect(h.inserts).toHaveLength(0);
   });
+
+  describe("as an agent", () => {
+    const agentActor = () =>
+      actor({
+        userId: "owner1",
+        name: "Dana",
+        email: "dana@x.io",
+        agent: {
+          id: "ag1",
+          name: "Release Bot",
+          image: null,
+          workspaceId: "ws-1",
+          grants: { "sp-1": "edit" },
+        },
+      });
+
+    it("an agent comment stores agentId with the owner as author", async () => {
+      h.selectQueue.push([]);
+      const res = await createComment(agentActor(), "t1", { body });
+      expect(res).toMatchObject({ ok: true });
+      expect(h.inserts[0]).toEqual(
+        expect.objectContaining({ authorId: "owner1", agentId: "ag1" })
+      );
+    });
+
+    it("agent comment notifications carry actorAgentId and the (agent) title", async () => {
+      h.selectQueue.push([{ userId: "w1" }]);
+      await createComment(agentActor(), "t1", { body });
+      const call = h.createNotifications.mock.calls[0][0];
+      expect(call.actorAgentId).toBe("ag1");
+      expect(call.actorId).toBe("owner1");
+      expect(call.title.startsWith("Release Bot (agent)")).toBe(true);
+    });
+
+    it("comment_added activity meta carries agentId for agents", async () => {
+      h.selectQueue.push([]);
+      const res = await createComment(agentActor(), "t1", { body });
+      expect(h.writeActivityLog).toHaveBeenCalledWith(
+        "t1",
+        "owner1",
+        "comment_added",
+        {
+          comment_id: (res as { commentId: string }).commentId,
+          source: "mcp",
+          agentId: "ag1",
+        }
+      );
+    });
+
+    it("a human comment stores a null agentId and no actorAgentId", async () => {
+      h.selectQueue.push([{ userId: "w1" }]);
+      await createComment(actor(), "t1", { body });
+      expect(
+        (h.inserts[0] as { agentId?: string | null }).agentId ?? null
+      ).toBeNull();
+      expect(h.createNotifications.mock.calls[0][0].actorAgentId).toBe(
+        undefined
+      );
+    });
+  });
 });
 
 describe("listComments", () => {
@@ -329,5 +389,62 @@ describe("listComments", () => {
     const a = actor();
     expect(await listComments(a, "t1")).toEqual({ error: "Unauthorized" });
     expect(h.resolveTaskContext).toHaveBeenCalledWith("t1", a);
+  });
+
+  it("maps a missing agent to Deleted agent", async () => {
+    h.selectQueue.push(
+      [{ ...row("c1"), agentId: "ag9", agentName: null, agentImage: "x.webp" }],
+      [],
+      []
+    );
+    const res = await listComments(actor(), "t1");
+    expect(res).toMatchObject({
+      ok: true,
+      comments: [
+        {
+          id: "c1",
+          agentId: "ag9",
+          agentName: "Deleted agent",
+          agentImage: null,
+        },
+      ],
+    });
+  });
+
+  it("keeps the agent name and image of a live agent", async () => {
+    h.selectQueue.push(
+      [
+        {
+          ...row("c1"),
+          agentId: "ag1",
+          agentName: "Release Bot",
+          agentImage: "avatars/agents/ag1/a.webp",
+        },
+      ],
+      [],
+      []
+    );
+    const res = await listComments(actor(), "t1");
+    expect(res).toMatchObject({
+      comments: [
+        {
+          agentId: "ag1",
+          agentName: "Release Bot",
+          agentImage: "avatars/agents/ag1/a.webp",
+        },
+      ],
+    });
+  });
+
+  it("web comments have null agent fields", async () => {
+    h.selectQueue.push(
+      [{ ...row("c1"), agentId: null, agentName: null, agentImage: null }],
+      [],
+      []
+    );
+    const res = await listComments(actor(), "t1");
+    expect(res).toMatchObject({
+      comments: [{ agentId: null, agentName: null, agentImage: null }],
+    });
   });
 });

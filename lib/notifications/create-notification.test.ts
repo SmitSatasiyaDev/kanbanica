@@ -136,6 +136,43 @@ describe("createNotifications", () => {
     expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
   });
 
+  it("stores actor_agent_id when given", async () => {
+    queueSelectResults([], []);
+    createNotifications(baseParams({ actorId: "owner1", actorAgentId: "ag1" }));
+    await flush();
+    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+      actorId: string;
+      actorAgentId: string | null;
+    }>;
+    expect(rows[0]).toMatchObject({ actorId: "owner1", actorAgentId: "ag1" });
+  });
+
+  it("stores null actor_agent_id for human actors", async () => {
+    queueSelectResults([], []);
+    createNotifications(baseParams({ actorId: "u9" }));
+    await flush();
+    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+      actorAgentId: string | null;
+    }>;
+    expect(rows[0].actorAgentId).toBeNull();
+  });
+
+  it("still drops the owner from recipients for agent actions", async () => {
+    queueSelectResults([], []);
+    createNotifications(
+      baseParams({
+        actorId: "owner1",
+        actorAgentId: "ag1",
+        recipientIds: ["owner1", "u2"],
+      })
+    );
+    await flush();
+    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+      recipientId: string;
+    }>;
+    expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
+  });
+
   it("returns without any DB calls when every recipient is the actor", async () => {
     createNotifications(
       baseParams({ actorId: "u1", recipientIds: ["u1", "u1"] })

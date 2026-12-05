@@ -117,9 +117,10 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { db } from "@/lib/db";
-import { hasPermissionLevel } from "@/lib/permissions";
+import { getSpacePermission, hasPermissionLevel } from "@/lib/permissions";
 import { encodeCursor } from "@/lib/services/cursor";
 import {
+  assignTask,
   createSubtask,
   createTask,
   listDescriptionAttachments,
@@ -665,6 +666,144 @@ describe("agent access cap", () => {
     // No status row is queued, so it stops at the status lookup.
     expect(res).toEqual({ error: "Status not found" });
     expect(h.requireEditAccess).toHaveBeenCalledWith("u1", "ws-1", "sp-1");
+  });
+});
+
+describe("agent authorship", () => {
+  const agentActor = () =>
+    actor({
+      agent: {
+        id: "ag-1",
+        name: "Release Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { "sp-1": "full_access" },
+      },
+    });
+
+  // The cap needs the real level ladder and a readable owner level.
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions"
+      );
+    vi.mocked(hasPermissionLevel).mockImplementation(actual.hasPermissionLevel);
+    vi.mocked(getSpacePermission).mockResolvedValue("full_access");
+  });
+  afterEach(() => {
+    vi.mocked(hasPermissionLevel).mockReset();
+    vi.mocked(getSpacePermission).mockReset();
+  });
+
+  it("createTask by an agent stores reporterAgentId and stamps task_created", async () => {
+    const res = await createTask(agentActor(), base);
+    expect(res).toHaveProperty("taskId");
+    expect(h.txInserts[0].values).toMatchObject({
+      reporterId: "u1",
+      reporterAgentId: "ag-1",
+    });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      expect.any(String),
+      "u1",
+      "task_created",
+      { title: "New task", source: "mcp", agentId: "ag-1" }
+    );
+    const created = h.createNotifications.mock.calls
+      .map(([c]) => c)
+      .find((c) => c.triggerType === "task_created");
+    expect(created.actorAgentId).toBe("ag-1");
+    expect(created.title).toBe('Release Bot (agent) created "New task"');
+  });
+
+  it("createTask by a person leaves reporterAgentId empty", async () => {
+    await createTask(actor(), base);
+    const values = h.txInserts[0].values as { reporterAgentId?: string };
+    expect(values.reporterAgentId ?? null).toBeNull();
+    for (const [c] of h.createNotifications.mock.calls) {
+      expect(c.actorAgentId).toBeUndefined();
+    }
+  });
+
+  it("createSubtask by an agent stores reporterAgentId and stamps subtask_created", async () => {
+    h.selectQueue.push([
+      {
+        id: "p1",
+        listId: null,
+        spaceId: "sp-1",
+        workspaceId: "ws-1",
+        parentTaskId: null,
+      },
+    ]);
+    await createSubtask(agentActor(), { parentTaskId: "p1", title: "Sub" });
+    expect(h.txInserts[0].values).toMatchObject({ reporterAgentId: "ag-1" });
+    expect(h.writeActivityLog.mock.calls[0][3]).toMatchObject({
+      agentId: "ag-1",
+    });
+  });
+
+  it("assignTask by an agent notifies with actorAgentId", async () => {
+    h.selectQueue.push([{ name: "Eli", email: "e@x.io" }]);
+    const res = await assignTask(agentActor(), "t1", {
+      userId: "u2",
+      returnAssignees: false,
+    });
+    expect(res).toMatchObject({ ok: true });
+    const sent = h.createNotifications.mock.calls[0][0];
+    expect(sent.actorId).toBe("u1");
+    expect(sent.actorAgentId).toBe("ag-1");
+    expect(sent.title).toBe('Release Bot (agent) assigned you to "Task"');
+    expect(h.writeActivityLog.mock.calls[0][3]).toMatchObject({
+      agentId: "ag-1",
+    });
+  });
+
+  it("updateTask by an agent stamps every activity row and notification", async () => {
+    h.selectQueue.push(
+      [{ title: "Old", priority: "NONE", description: null, dueDateEnd: null }],
+      [{ userId: "u2" }]
+    );
+    await updateTask(agentActor(), "t1", {
+      title: "New",
+      priority: "HIGH",
+      dueDateEnd: "2026-11-05",
+    });
+    const metas = h.writeActivityLog.mock.calls.map((c) => c[3]);
+    expect(metas).toHaveLength(2);
+    for (const meta of metas) {
+      expect(meta).toMatchObject({ source: "mcp", agentId: "ag-1" });
+    }
+    const sent = h.createNotifications.mock.calls[0][0];
+    expect(sent.triggerType).toBe("task_due_date_changed");
+    expect(sent.actorAgentId).toBe("ag-1");
+  });
+
+  it("setTaskStatus by an agent stamps status_changed", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      [{ userId: "w1" }]
+    );
+    const updateChain: Record<string, unknown> = {};
+    for (const m of ["set", "where"]) {
+      updateChain[m] = () => updateChain;
+    }
+    updateChain.returning = () => Promise.resolve([{ id: "t1" }]);
+    vi.mocked(db.update).mockReturnValueOnce(updateChain as never);
+
+    const res = await setTaskStatus(agentActor(), "t1", "s2", {
+      sameListOnly: true,
+    });
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "status_changed",
+      expect.objectContaining({ source: "mcp", agentId: "ag-1" })
+    );
+    const sent = h.createNotifications.mock.calls[0][0];
+    expect(sent.actorAgentId).toBe("ag-1");
+    expect(sent.title).toBe('Release Bot (agent) completed "Task"');
   });
 });
 
