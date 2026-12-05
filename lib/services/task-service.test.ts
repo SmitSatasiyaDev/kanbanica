@@ -289,6 +289,30 @@ describe("setTaskStatus", () => {
     await setTaskStatus(webUser(), "t1", "s-new", { sameListOnly: false });
     expect(h.writeActivityLog.mock.calls[0][3]).not.toHaveProperty("source");
   });
+
+  // 0.14.0 added a system status writer beside this function and left this one
+  // alone. This pins the order the web path runs in: the new status, the
+  // unconditional update, the old status name, the activity row, the watchers,
+  // then the notification.
+  it("setTaskStatus web select and write order is unchanged after the extraction", async () => {
+    h.selectQueue.push([status], [{ name: "Open" }], [{ userId: "w1" }]);
+    await setTaskStatus(webUser(), "t1", "s-new", { sameListOnly: false });
+
+    const selects = vi.mocked(db.select).mock.invocationCallOrder;
+    const update = vi.mocked(db.update).mock.invocationCallOrder;
+    const log = h.writeActivityLog.mock.invocationCallOrder;
+    const notify = h.createNotifications.mock.invocationCallOrder;
+    expect(selects).toHaveLength(3);
+    expect(update).toHaveLength(1);
+    expect(log).toHaveLength(1);
+    expect(notify).toHaveLength(1);
+    expect(selects[0]).toBeLessThan(update[0]);
+    expect(update[0]).toBeLessThan(selects[1]);
+    expect(selects[1]).toBeLessThan(log[0]);
+    expect(log[0]).toBeLessThan(selects[2]);
+    expect(selects[2]).toBeLessThan(notify[0]);
+    expect(h.updateSets[0]).toMatchObject({ statusId: "s-new" });
+  });
 });
 
 describe("completeTask", () => {

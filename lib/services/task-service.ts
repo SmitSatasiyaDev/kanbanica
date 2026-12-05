@@ -113,10 +113,11 @@ import {
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
+import type { SystemWriter } from "@/lib/services/system-writer";
 import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { doneStatusId, landingStatusId } from "@/lib/status-landing";
-import type { StatusRole } from "@/lib/status-templates";
+import type { StatusRole, StatusType } from "@/lib/status-templates";
 import { storage } from "@/lib/storage";
 import {
   DEFAULT_TASK_TYPE,
@@ -1327,6 +1328,130 @@ export async function setTaskStatus(
     status: { id: newStatus.id, name: newStatus.name, type: newStatus.type },
     changed: statusChanged,
   };
+}
+
+// What a system write may move a task out of, judged on the task's current
+// status while its row is locked.
+export type SystemStatusRule = (current: {
+  type: StatusType;
+  role: StatusRole | null;
+}) => boolean;
+
+// Moves a task's status for a system writer (the GitHub webhook): no Actor, no
+// permission check. Authorization is the binding that called, so every query is
+// scoped by `workspaceId` and a wrong id changes nothing.
+//
+// The decision is made under the row lock. A person may move the card between
+// the caller's read and this write, and two webhook events for one card arrive
+// together, so the transaction locks the task row, re-evaluates `allowFrom` on
+// the current status and writes only if it still holds. The activity row and the
+// notifications come after the commit. The caller refreshes the workspace.
+//
+// This is the system twin of the tail of `setTaskStatus`. It is a separate
+// function on purpose: `setTaskStatus` carries the waiting_on_owner block and
+// the agent claim hook, which a system writer has no use for.
+export async function applySystemStatusChange(input: {
+  taskId: string;
+  workspaceId: string;
+  statusId: string;
+  writer: SystemWriter;
+  extraMeta: Record<string, unknown>;
+  allowFrom: SystemStatusRule;
+}): Promise<{ changed: boolean }> {
+  const { taskId, workspaceId, statusId, writer } = input;
+  const moved = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({
+        statusId: task.statusId,
+        listId: task.listId,
+        isArchived: task.isArchived,
+        title: task.title,
+      })
+      .from(task)
+      .where(
+        and(
+          eq(task.id, taskId),
+          eq(task.workspaceId, workspaceId),
+          notDeleted()
+        )
+      )
+      .for("update");
+    if (
+      !row ||
+      row.isArchived ||
+      !row.listId ||
+      !row.statusId ||
+      row.statusId === statusId
+    ) {
+      return null;
+    }
+
+    // Both statuses must belong to the task's own list.
+    const statuses = await tx
+      .select({
+        id: listStatus.id,
+        name: listStatus.name,
+        type: listStatus.type,
+        role: listStatus.role,
+      })
+      .from(listStatus)
+      .where(
+        and(
+          eq(listStatus.listId, row.listId),
+          inArray(listStatus.id, [row.statusId, statusId])
+        )
+      );
+    const from = statuses.find((s) => s.id === row.statusId);
+    const to = statuses.find((s) => s.id === statusId);
+    if (!(from && to && input.allowFrom({ type: from.type, role: from.role }))) {
+      return null;
+    }
+
+    await tx
+      .update(task)
+      .set({ statusId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(task.id, taskId),
+          eq(task.workspaceId, workspaceId),
+          notDeleted()
+        )
+      );
+    return { title: row.title, from, to };
+  });
+  if (!moved) {
+    return { changed: false };
+  }
+
+  await writeActivityLog(taskId, writer.userId, "status_changed", {
+    from: moved.from.id,
+    to: moved.to.id,
+    from_status_name: moved.from.name,
+    to_status_name: moved.to.name,
+    ...writer.meta,
+    ...input.extraMeta,
+  });
+
+  const watchers = await db
+    .select({ userId: taskWatcher.userId })
+    .from(taskWatcher)
+    .where(eq(taskWatcher.taskId, taskId));
+  if (watchers.length > 0) {
+    const closed = moved.to.type === "CLOSED";
+    createNotifications({
+      workspaceId,
+      actorId: writer.userId,
+      recipientIds: watchers.map((w) => w.userId),
+      triggerType: closed ? "task_completed" : "task_status_changed",
+      entityType: "TASK",
+      entityId: taskId,
+      title: closed
+        ? `${writer.displayName} completed "${moved.title}"`
+        : `${writer.displayName} changed status of "${moved.title}" to "${moved.to.name}"`,
+      muteCheckEntityIds: [taskId],
+    });
+  }
+  return { changed: true };
 }
 
 // The name in a waiting_on_you title. Web actors and actors with an agent

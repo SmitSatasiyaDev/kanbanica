@@ -192,7 +192,9 @@ import {
   removeExternalLink,
   unlinkTasks,
   updateExternalLink,
+  upsertExternalLinkRow,
 } from "@/lib/services/task-link-service";
+import { githubWriter } from "@/lib/services/system-writer";
 
 const dialect = new PgDialect();
 const render = (q: unknown) =>
@@ -1314,6 +1316,223 @@ describe("addExternalLink", () => {
       await addExternalLink(actor(), "t1", { url: "https://example.com/a" })
     ).toEqual({ error: "Task not found" });
     expect(h.inserts).toHaveLength(0);
+  });
+});
+
+// The system path: the GitHub webhook links a pull request or a branch to a
+// card. No Actor and no permission check; the binding authorized it, so every
+// query is scoped by the workspace the caller names.
+describe("upsertExternalLinkRow", () => {
+  const stored = (over: Record<string, unknown> = {}) => ({
+    id: "e1",
+    kind: "pull_request",
+    url: "https://github.com/o/r/pull/12",
+    title: null,
+    state: null,
+    provider: "github",
+    externalId: "o/r#12",
+    createdAt: new Date("2026-12-01T10:00:00Z"),
+    ...over,
+  });
+  const input = (over: Record<string, unknown> = {}) => ({
+    taskId: "t1",
+    workspaceId: "ws-1",
+    kind: "pull_request" as const,
+    url: "https://github.com/o/r/pull/12",
+    externalId: "o/r#12",
+    title: "Fix it" as string | null,
+    state: "open" as "open" | "draft" | "merged" | "closed" | null,
+    provider: "github" as const,
+    ...over,
+  });
+  const writer = () => githubWriter("d-1");
+
+  it("adds a link and logs external_link_added as system:github with the delivery", async () => {
+    h.selectQueue.push([], [{ n: 3 }]);
+    h.insertQueue.push([{ id: "e-new", createdAt: new Date() }]);
+
+    const res = await upsertExternalLinkRow(input(), writer());
+
+    expect(res).toEqual({ created: true, changed: true, skipped: false });
+    expect(h.inserts[0].table).toBe(taskExternalLink);
+    expect(h.inserts[0].values).toMatchObject({
+      workspaceId: "ws-1",
+      taskId: "t1",
+      kind: "pull_request",
+      url: "https://github.com/o/r/pull/12",
+      title: "Fix it",
+      state: "open",
+      provider: "github",
+      externalId: "o/r#12",
+      createdBy: "system:github",
+      createdByAgentId: null,
+    });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "system:github",
+      "external_link_added",
+      {
+        kind: "pull_request",
+        url: "https://github.com/o/r/pull/12",
+        label: "o/r#12",
+        source: "github",
+        delivery: "d-1",
+      }
+    );
+  });
+
+  it("does not refresh: the effects module refreshes once per changed task", async () => {
+    h.selectQueue.push([], [{ n: 0 }]);
+    h.insertQueue.push([{ id: "e-new", createdAt: new Date() }]);
+    await upsertExternalLinkRow(input(), writer());
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("takes the task's lock before it looks up and counts, like every add to a task", async () => {
+    h.selectQueue.push([], [{ n: 0 }]);
+    h.insertQueue.push([{ id: "e-new", createdAt: new Date() }]);
+    await upsertExternalLinkRow(input(), writer());
+    expect(h.order.slice(0, 4)).toEqual(["begin", "lock", "select", "select"]);
+  });
+
+  it("scopes the lookups and the update by the workspace", async () => {
+    h.selectQueue.push([stored()]);
+    h.updateQueue.push([]);
+    await upsertExternalLinkRow(input({ state: "merged" }), writer());
+
+    const lookup = render(h.selectWheres[0]);
+    expect(lookup.sql).toContain('"task_external_link"."workspace_id" =');
+    expect(lookup.params).toEqual(expect.arrayContaining(["t1", "ws-1"]));
+    const update = render(h.updateWheres[0]);
+    expect(update.sql).toContain('"task_external_link"."workspace_id" =');
+    expect(update.params).toEqual(expect.arrayContaining(["e1", "ws-1"]));
+  });
+
+  it("a link a person added (same external_id) is updated, not duplicated", async () => {
+    // The person typed the URL in another case; the provider key is the same.
+    h.selectQueue.push([
+      stored({ url: "https://github.com/O/R/pull/12", title: "mine" }),
+    ]);
+    h.updateQueue.push([]);
+
+    const res = await upsertExternalLinkRow(
+      input({ state: "merged", title: "Fix it" }),
+      writer()
+    );
+
+    expect(res).toEqual({ created: false, changed: true, skipped: false });
+    expect(h.inserts).toHaveLength(0);
+    expect(h.updates[0].set).toMatchObject({
+      state: "merged",
+      title: "Fix it",
+    });
+    expect(h.updates[0].set).not.toHaveProperty("url");
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "system:github",
+      "external_link_updated",
+      expect.objectContaining({ source: "github", delivery: "d-1" })
+    );
+    // The lookup matches on the url or the provider key.
+    const lookup = render(h.selectWheres[0]);
+    expect(lookup.params).toEqual(
+      expect.arrayContaining(["https://github.com/o/r/pull/12", "o/r#12"])
+    );
+  });
+
+  it("the same link with nothing different writes and logs nothing", async () => {
+    h.selectQueue.push([stored({ state: "open", title: "Fix it" })]);
+    const res = await upsertExternalLinkRow(input(), writer());
+    expect(res).toEqual({ created: false, changed: false, skipped: false });
+    expect(h.updates).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("the 51st link is skipped without error", async () => {
+    h.selectQueue.push([], [{ n: 50 }]);
+    const res = await upsertExternalLinkRow(input(), writer());
+    expect(res).toEqual({ created: false, changed: false, skipped: true });
+    expect(h.inserts).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a parallel writer that added the same link first leaves one link and logs nothing", async () => {
+    h.selectQueue.push([], [{ n: 0 }], [stored()]);
+    h.insertQueue.push([]);
+    const res = await upsertExternalLinkRow(input(), writer());
+    expect(res).toEqual({ created: false, changed: false, skipped: false });
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a merged or closed state is kept against a late open or draft", async () => {
+    h.selectQueue.push([stored({ state: "merged", title: "Old" })]);
+    h.updateQueue.push([]);
+
+    const res = await upsertExternalLinkRow(
+      input({ state: "open", title: "New", keepTerminalState: true }),
+      writer()
+    );
+
+    expect(res.changed).toBe(true);
+    expect(h.updates[0].set).toMatchObject({ title: "New" });
+    expect(h.updates[0].set).not.toHaveProperty("state");
+  });
+
+  it("a late open that changes nothing else writes nothing", async () => {
+    h.selectQueue.push([stored({ state: "closed", title: "Fix it" })]);
+    const res = await upsertExternalLinkRow(
+      input({ state: "draft", keepTerminalState: true }),
+      writer()
+    );
+    expect(res.changed).toBe(false);
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it("a reopen is allowed to take a closed link back to open", async () => {
+    h.selectQueue.push([stored({ state: "closed", title: "Fix it" })]);
+    h.updateQueue.push([]);
+    const res = await upsertExternalLinkRow(
+      input({ state: "open", keepTerminalState: false }),
+      writer()
+    );
+    expect(res.changed).toBe(true);
+    expect(h.updates[0].set).toMatchObject({ state: "open" });
+  });
+
+  it("merged and closed still move forward when keepTerminalState is on", async () => {
+    h.selectQueue.push([stored({ state: "open", title: "Fix it" })]);
+    h.updateQueue.push([]);
+    await upsertExternalLinkRow(
+      input({ state: "merged", keepTerminalState: true }),
+      writer()
+    );
+    expect(h.updates[0].set).toMatchObject({ state: "merged" });
+  });
+
+  it("a branch link carries no state", async () => {
+    h.selectQueue.push([], [{ n: 0 }]);
+    h.insertQueue.push([{ id: "e-new", createdAt: new Date() }]);
+    await upsertExternalLinkRow(
+      input({
+        kind: "branch",
+        url: "https://github.com/o/r/tree/kan-3-login",
+        externalId: "o/r:kan-3-login",
+        title: null,
+        state: null,
+      }),
+      writer()
+    );
+    expect(h.inserts[0].values).toMatchObject({
+      kind: "branch",
+      state: null,
+      externalId: "o/r:kan-3-login",
+    });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "system:github",
+      "external_link_added",
+      expect.objectContaining({ kind: "branch", label: "o/r:kan-3-login" })
+    );
   });
 });
 
