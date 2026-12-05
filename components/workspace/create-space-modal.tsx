@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { createSpace } from "@/app/actions/space";
 import { EmojiPickerPopover } from "@/components/common/emoji-picker-popover";
@@ -53,6 +53,14 @@ interface CreateSpaceModalProps {
 }
 
 const DEFAULT_STATUSES_VALUE = "default";
+const DEFAULT_STATUSES_LABEL = "Default (Todo, In Progress, Review, Done)";
+const STATUSES_HINT_ID = "space-statuses-hint";
+// Let the label span inside a SelectItem shrink so its text can truncate.
+const STATUS_ITEM_CLASS = "[&>span:last-child]:min-w-0";
+
+function sourceLabel(source: CopyStatusSource) {
+  return `${source.logoEmoji ? `${source.logoEmoji} ` : ""}${source.name}`;
+}
 
 export function CreateSpaceModal({
   copySources = [],
@@ -68,6 +76,21 @@ export function CreateSpaceModal({
   const [isPrivate, setIsPrivate] = useState(false);
   const [copyFrom, setCopyFrom] = useState(DEFAULT_STATUSES_VALUE);
   const copySource = copySources.find((s) => s.id === copyFrom);
+  // A source that vanished from copySources while the dialog is open falls
+  // back to the default, so the trigger is never blank and a stale id is
+  // never submitted.
+  const statusesValue = copySource ? copyFrom : DEFAULT_STATUSES_VALUE;
+  const statusesLabel = copySource
+    ? sourceLabel(copySource)
+    : DEFAULT_STATUSES_LABEL;
+
+  // Drop the Statuses choice whenever the dialog closes (Cancel, Escape,
+  // outside click or success), and clear a source that no longer exists.
+  useEffect(() => {
+    if (!open || (copyFrom !== DEFAULT_STATUSES_VALUE && !copySource)) {
+      setCopyFrom(DEFAULT_STATUSES_VALUE);
+    }
+  }, [open, copyFrom, copySource]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -80,7 +103,7 @@ export function CreateSpaceModal({
         color,
         logoEmoji,
         isPrivate,
-        copyStatusesFrom: copyFrom === DEFAULT_STATUSES_VALUE ? null : copyFrom,
+        copyStatusesFrom: copySource ? copySource.id : null,
       });
       if ("error" in result) {
         toast.error(result.error);
@@ -91,7 +114,6 @@ export function CreateSpaceModal({
       setColor(COLORS[5]);
       setLogoEmoji(null);
       setIsPrivate(false);
-      setCopyFrom(DEFAULT_STATUSES_VALUE);
       onOpenChange(false);
       router.push(`/${workspaceId}/${result.spaceId}/list/${result.listId}`);
     });
@@ -104,7 +126,7 @@ export function CreateSpaceModal({
           <DialogTitle>Create a Project</DialogTitle>
         </DialogHeader>
 
-        <form className="space-y-5 pt-2" onSubmit={handleSubmit}>
+        <form className="min-w-0 space-y-5 pt-2" onSubmit={handleSubmit}>
           <div className="space-y-1.5">
             <Label htmlFor="space-name">Name</Label>
             <div className="flex items-center gap-2">
@@ -171,27 +193,53 @@ export function CreateSpaceModal({
           </div>
 
           {copySources.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label htmlFor="space-statuses">Statuses</Label>
-              <Select onValueChange={setCopyFrom} value={copyFrom}>
-                <SelectTrigger className="w-full" id="space-statuses">
-                  <SelectValue />
+              <Select onValueChange={setCopyFrom} value={statusesValue}>
+                <SelectTrigger
+                  aria-describedby={copySource ? STATUSES_HINT_ID : undefined}
+                  className="w-full min-w-0"
+                  id="space-statuses"
+                  title={statusesLabel}
+                >
+                  <SelectValue className="min-w-0" />
                 </SelectTrigger>
                 <SelectContent className="p-1.5">
-                  <SelectItem value={DEFAULT_STATUSES_VALUE}>
-                    Default (Todo, In Progress, Review, Done)
+                  <SelectItem
+                    className={STATUS_ITEM_CLASS}
+                    title={DEFAULT_STATUSES_LABEL}
+                    value={DEFAULT_STATUSES_VALUE}
+                  >
+                    <span
+                      className="min-w-0 truncate"
+                      title={DEFAULT_STATUSES_LABEL}
+                    >
+                      {DEFAULT_STATUSES_LABEL}
+                    </span>
                   </SelectItem>
-                  {copySources.map((source) => (
-                    <SelectItem key={source.id} value={source.id}>
-                      {`${source.logoEmoji ? `${source.logoEmoji} ` : ""}${source.name}`}
-                    </SelectItem>
-                  ))}
+                  {copySources.map((source) => {
+                    const label = sourceLabel(source);
+                    return (
+                      <SelectItem
+                        className={STATUS_ITEM_CLASS}
+                        key={source.id}
+                        title={label}
+                        value={source.id}
+                      >
+                        <span className="min-w-0 truncate" title={label}>
+                          {label}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
               {copySource && (
-                <p className="text-base-content/60 text-xs">
-                  Copies the statuses of the {copySource.firstListName} list in{" "}
-                  {copySource.name}.
+                <p
+                  className="break-words text-base-content/60 text-xs"
+                  id={STATUSES_HINT_ID}
+                >
+                  {`Copies statuses from "${copySource.firstListName}" in ${copySource.name}.`}
                 </p>
               )}
             </div>
