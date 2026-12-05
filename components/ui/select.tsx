@@ -309,8 +309,14 @@ function SelectItem({
   children,
   value,
   disabled,
+  description,
   ...props
-}: React.HTMLAttributes<HTMLDivElement> & { value: string; disabled?: boolean }) {
+}: React.HTMLAttributes<HTMLDivElement> & {
+  value: string
+  disabled?: boolean
+  // A muted second line in the list. The trigger shows `children` only.
+  description?: React.ReactNode
+}) {
   const { value: selectedValue, onValueChange, setOpen, registerLabel } =
     useSelectContext("SelectItem")
   const checked = selectedValue === value
@@ -341,7 +347,14 @@ function SelectItem({
       <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
         {checked && <CheckIcon className="pointer-events-none" />}
       </span>
-      <span>{children}</span>
+      {description ? (
+        <span className="flex-col items-start! gap-0.5!">
+          <span>{children}</span>
+          <span className="text-xs text-base-content/60">{description}</span>
+        </span>
+      ) : (
+        <span>{children}</span>
+      )}
     </div>
   )
 }

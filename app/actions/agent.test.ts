@@ -178,6 +178,24 @@ describe("input validation", () => {
     expect(h.membership).not.toHaveBeenCalled();
   });
 
+  it.each(["comment", "tasks"] as const)(
+    "createWorkspaceAgent and updateWorkspaceAgent accept the %s scope",
+    async (scope) => {
+      expect(await createWorkspaceAgent({ ...createInput, scope })).not.toEqual(
+        { error: MESSAGES.invalid }
+      );
+      expect(h.lib.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ scope })
+      );
+      expect(await updateWorkspaceAgent({ ...updateInput, scope })).toEqual({
+        ok: true,
+      });
+      expect(h.lib.updateAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ scope })
+      );
+    }
+  );
+
   it("updateWorkspaceAgent rejects an input without an agent id", async () => {
     expect(await updateWorkspaceAgent({ workspaceId: "ws-1" })).toEqual({
       error: MESSAGES.invalid,

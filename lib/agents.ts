@@ -22,7 +22,7 @@ import {
   AGENT_GRANT_LEVELS,
   MAX_AGENTS_PER_WORKSPACE,
 } from "@/lib/agent-constants";
-import type { TokenExpiryDays, TokenScope } from "@/lib/api-token";
+import type { TokenExpiryDays } from "@/lib/api-token";
 import {
   generateToken,
   hashToken,
@@ -31,6 +31,7 @@ import {
 } from "@/lib/api-token";
 import { db } from "@/lib/db";
 import type { SpaceLevel } from "@/lib/permissions";
+import { parseTokenScope, type TokenScope } from "@/lib/token-scopes";
 
 // Workspace agents: named identities that act through their own API token on
 // behalf of an owner (see docs/mcp.md). Only workspace Owners and Admins manage
@@ -91,9 +92,6 @@ export interface AgentSummary {
 
 type AgentRow = typeof agent.$inferSelect;
 
-const toScope = (value: string): TokenScope =>
-  value === "write" ? "write" : "read";
-
 // A named agent always has a workspace; only sessions can be without one.
 function namedAgentWorkspaceId(row: AgentRow): string {
   if (!row.workspaceId) {
@@ -147,7 +145,7 @@ async function loadAgentInfo(
   const row = await loadAgent(workspaceId, agentId);
   return {
     name: row.name,
-    scope: toScope(row.scope),
+    scope: parseTokenScope(row.scope),
     grantCount: await countGrants(agentId),
   };
 }
@@ -310,7 +308,7 @@ export async function listAgents(workspaceId: string): Promise<AgentSummary[]> {
       id: a.id,
       name: a.name,
       image: a.image,
-      scope: toScope(a.scope),
+      scope: parseTokenScope(a.scope),
       ownerUserId: a.ownerUserId,
       ownerName: a.ownerName,
       grants: grantRowsFound
@@ -478,7 +476,7 @@ export async function updateAgent(i: {
   return {
     previousName: current.name,
     name: name ?? current.name,
-    scope: i.scope ?? toScope(current.scope),
+    scope: i.scope ?? parseTokenScope(current.scope),
     grantCount,
   };
 }
@@ -541,7 +539,7 @@ export async function issueAgentToken(i: {
       token,
       tokenPrefix: row.tokenPrefix,
       name: locked.name,
-      scope: toScope(locked.scope),
+      scope: parseTokenScope(locked.scope),
       grantCount: grants?.n ?? 0,
     };
   });
@@ -580,7 +578,7 @@ export async function revokeAgentToken(
       .where(and(eq(apiToken.agentId, agentId), isNull(apiToken.revokedAt)));
     return {
       name: locked.name,
-      scope: toScope(locked.scope),
+      scope: parseTokenScope(locked.scope),
       grantCount: grants?.n ?? 0,
     };
   });

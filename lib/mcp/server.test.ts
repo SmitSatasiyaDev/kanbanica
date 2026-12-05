@@ -240,6 +240,9 @@ import {
   PR_STATE_KIND_ERROR,
 } from "@/lib/task-links";
 import { EPIC_SUBTASK_ERROR, INVALID_TYPE_ERROR } from "@/lib/task-types";
+import { SCOPE_ERROR, TOKEN_SCOPES, type TokenScope } from "@/lib/token-scopes";
+
+const READ_ONLY_TEXT = "This token is read-only.";
 
 const writeActor: Actor = {
   userId: "u1",
@@ -498,43 +501,44 @@ describe("tool list", () => {
   });
 });
 
-describe("read-only tokens", () => {
-  const writes: [string, Record<string, unknown>][] = [
-    ["set_task_status", { taskId: "t1", statusId: "st1" }],
-    ["complete_task", { taskId: "t1" }],
-    ["assign_task", { taskId: "t1" }],
-    ["assign_agent", { taskId: "t1" }],
-    ["add_comment", { taskId: "t1", text: "hello" }],
-    [
-      "upload_attachment",
-      { taskId: "t1", fileName: "a.txt", dataBase64: "YQ==" },
-    ],
-    ["create_task", { listId: "l1", title: "T" }],
-    ["create_subtask", { parentTaskId: "t1", title: "T" }],
-    ["update_task", { taskId: "t1", title: "New" }],
-    ["mark_notifications_read", { all: true }],
-    ["create_project", { workspaceId: "w1", name: "P" }],
-    ["create_list", { projectId: "s1", name: "L" }],
-    [
-      "create_status",
-      { listId: "l1", name: "QA", color: "#112233", type: "OPEN" },
-    ],
-    ["update_status", { statusId: "st1", name: "X" }],
-    ["reorder_statuses", { listId: "l1", statusIds: ["st1"] }],
-    ["delete_status", { statusId: "st1" }],
-    ["start_session", { name: "Fix login" }],
-    ["end_session", {}],
-    ["start_work", { taskId: "t1" }],
-    ["stop_work", { taskId: "t1" }],
-    ["set_task_tags", { taskId: "t1", add: ["bug"] }],
-    ["link_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
-    ["unlink_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
-    ["add_external_link", { taskId: "t1", url: "https://example.com/x" }],
-    ["remove_external_link", { taskId: "t1", url: "https://example.com/x" }],
-    ["update_comment", { commentId: "c1", text: "new text" }],
-    ["edit_task_description", { taskId: "t1", append: "more" }],
-  ];
+// One valid call per write tool, shared by the read-only and scope tests.
+const writes: [string, Record<string, unknown>][] = [
+  ["set_task_status", { taskId: "t1", statusId: "st1" }],
+  ["complete_task", { taskId: "t1" }],
+  ["assign_task", { taskId: "t1" }],
+  ["assign_agent", { taskId: "t1" }],
+  ["add_comment", { taskId: "t1", text: "hello" }],
+  [
+    "upload_attachment",
+    { taskId: "t1", fileName: "a.txt", dataBase64: "YQ==" },
+  ],
+  ["create_task", { listId: "l1", title: "T" }],
+  ["create_subtask", { parentTaskId: "t1", title: "T" }],
+  ["update_task", { taskId: "t1", title: "New" }],
+  ["mark_notifications_read", { all: true }],
+  ["create_project", { workspaceId: "w1", name: "P" }],
+  ["create_list", { projectId: "s1", name: "L" }],
+  [
+    "create_status",
+    { listId: "l1", name: "QA", color: "#112233", type: "OPEN" },
+  ],
+  ["update_status", { statusId: "st1", name: "X" }],
+  ["reorder_statuses", { listId: "l1", statusIds: ["st1"] }],
+  ["delete_status", { statusId: "st1" }],
+  ["start_session", { name: "Fix login" }],
+  ["end_session", {}],
+  ["start_work", { taskId: "t1" }],
+  ["stop_work", { taskId: "t1" }],
+  ["set_task_tags", { taskId: "t1", add: ["bug"] }],
+  ["link_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+  ["unlink_tasks", { taskId: "t1", targetTaskId: "t2", type: "relates_to" }],
+  ["add_external_link", { taskId: "t1", url: "https://example.com/x" }],
+  ["remove_external_link", { taskId: "t1", url: "https://example.com/x" }],
+  ["update_comment", { commentId: "c1", text: "new text" }],
+  ["edit_task_description", { taskId: "t1", append: "more" }],
+];
 
+describe("read-only tokens", () => {
   it("every new write tool is refused for read-only tokens", () => {
     const refused = new Set(writes.map(([name]) => name));
     for (const name of [
@@ -601,6 +605,186 @@ describe("read-only tokens", () => {
     const res = await call(readActor, "list_workspaces", {});
     expect(res.isError).toBe(false);
     expect(JSON.parse(res.text)).toEqual([{ id: "w1", name: "Acme" }]);
+  });
+});
+
+// The tier each tool needs (Ruling 17). Task 9 adds its six tools here.
+const TOOL_SCOPES: Record<string, TokenScope> = {
+  list_workspaces: "read",
+  list_my_tasks: "read",
+  list_agent_tasks: "read",
+  search_tasks: "read",
+  get_task: "read",
+  get_attachment: "read",
+  list_task_statuses: "read",
+  list_statuses: "read",
+  list_projects: "read",
+  list_lists: "read",
+  list_members: "read",
+  list_notifications: "read",
+  get_current_sprint: "read",
+  list_tasks: "read",
+  list_tags: "read",
+  whoami: "read",
+  add_comment: "comment",
+  update_comment: "comment",
+  start_session: "comment",
+  end_session: "comment",
+  mark_notifications_read: "comment",
+  set_task_status: "tasks",
+  complete_task: "tasks",
+  assign_task: "tasks",
+  assign_agent: "tasks",
+  start_work: "tasks",
+  stop_work: "tasks",
+  upload_attachment: "tasks",
+  create_task: "tasks",
+  create_subtask: "tasks",
+  update_task: "tasks",
+  edit_task_description: "tasks",
+  set_task_tags: "tasks",
+  link_tasks: "tasks",
+  unlink_tasks: "tasks",
+  add_external_link: "tasks",
+  remove_external_link: "tasks",
+  create_project: "write",
+  create_list: "write",
+  create_status: "write",
+  update_status: "write",
+  reorder_statuses: "write",
+  delete_status: "write",
+};
+
+describe("token scope ladder", () => {
+  const scopeOf = (name: string): TokenScope => {
+    const scope = TOOL_SCOPES[name];
+    if (!scope) {
+      throw new Error(`no scope for ${name}`);
+    }
+    return scope;
+  };
+  const below = (scope: TokenScope): TokenScope =>
+    TOKEN_SCOPES[TOKEN_SCOPES.indexOf(scope) - 1] as TokenScope;
+  const actorWith = (scope: TokenScope): Actor => ({ ...writeActor, scope });
+
+  it("the scope map matches Ruling 17", async () => {
+    const client = await connect(writeActor);
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      Object.keys(TOOL_SCOPES).sort()
+    );
+    expect(Object.keys(TOOL_SCOPES)).toHaveLength(43);
+    const byTier = (tier: TokenScope) =>
+      Object.entries(TOOL_SCOPES)
+        .filter(([, scope]) => scope === tier)
+        .map(([name]) => name)
+        .sort();
+    expect(byTier("comment")).toEqual(
+      [
+        "add_comment",
+        "update_comment",
+        "start_session",
+        "end_session",
+        "mark_notifications_read",
+      ].sort()
+    );
+    expect(byTier("write")).toEqual(
+      [
+        "create_project",
+        "create_list",
+        "create_status",
+        "update_status",
+        "reorder_statuses",
+        "delete_status",
+      ].sort()
+    );
+  });
+
+  it("every tool declares minScope, and readOnly tools exactly are read", async () => {
+    const client = await connect(writeActor);
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      const need = TOOL_SCOPES[tool.name];
+      expect(need, `${tool.name} has no minScope`).toBeDefined();
+      expect(tool.annotations?.readOnlyHint === true, tool.name).toBe(
+        need === "read"
+      );
+    }
+  });
+
+  it.each(writes)(
+    "%s is refused one tier below its minScope and runs at it",
+    async (name, args) => {
+      const need = scopeOf(name);
+      const refused = await call(actorWith(below(need)), name, args);
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toBe(
+        need === "comment" ? READ_ONLY_TEXT : SCOPE_ERROR
+      );
+      expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+      expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+
+      const allowed = await call(actorWith(need), name, args);
+      expect([READ_ONLY_TEXT, SCOPE_ERROR]).not.toContain(allowed.text);
+    }
+  );
+
+  it("a comment token is refused tasks tools before any rate limit", async () => {
+    const res = await call(actorWith("comment"), "set_task_status", {
+      taskId: "t1",
+      statusId: "st1",
+    });
+    expect(res).toMatchObject({ isError: true, text: SCOPE_ERROR });
+    expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+    expect(mocks.setTaskStatus).not.toHaveBeenCalled();
+    expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+  });
+
+  it("the scope refusal comes before the session-attach check", async () => {
+    const res = await call(
+      actorWith("comment"),
+      "create_task",
+      { listId: "l1", title: "T" },
+      { sessionAttachFailed: true }
+    );
+    expect(res.text).toBe(SCOPE_ERROR);
+  });
+
+  it("a read token still gets This token is read-only.", async () => {
+    for (const [name, args] of [
+      ["add_comment", { taskId: "t1", text: "hi" }],
+      ["create_task", { listId: "l1", title: "T" }],
+      ["create_project", { workspaceId: "w1", name: "P" }],
+    ] as const) {
+      const res = await call(actorWith("read"), name, args);
+      expect(res).toMatchObject({
+        isError: true,
+        text: "This token is read-only.",
+      });
+    }
+  });
+
+  it("a tasks token is refused create_project with the scope message", async () => {
+    const res = await call(actorWith("tasks"), "create_project", {
+      workspaceId: "w1",
+      name: "P",
+    });
+    expect(res).toMatchObject({ isError: true, text: SCOPE_ERROR });
+    expect(mocks.createProject).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+  });
+
+  it("a write token runs every tool tier", async () => {
+    for (const [name, args] of writes) {
+      const res = await call(writeActor, name, args);
+      expect([READ_ONLY_TEXT, SCOPE_ERROR], name).not.toContain(res.text);
+    }
+  });
+
+  it("a comment token can still read", async () => {
+    mocks.listWorkspaces.mockResolvedValue({ ok: true, workspaces: [] });
+    const res = await call(actorWith("comment"), "list_workspaces", {});
+    expect(res.isError).toBe(false);
   });
 });
 
@@ -5862,6 +6046,19 @@ describe("whoami", () => {
     });
   });
 
+  it("whoami reports a tasks token's scope", async () => {
+    const res = await call({ ...writeActor, scope: "tasks" }, "whoami", {});
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.text)).toMatchObject({ scope: "tasks" });
+    const comment = await call(
+      { ...writeActor, scope: "comment" },
+      "whoami",
+      {}
+    );
+    expect(JSON.parse(comment.text)).toMatchObject({ scope: "comment" });
+    expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+  });
+
   it("whoami works with a read-only token and counts nothing", async () => {
     const res = await call(readActor, "whoami", {});
     expect(res.isError).toBe(false);
@@ -6453,7 +6650,7 @@ describe("0.13.0 tool descriptions", () => {
   it("whoami, update_comment and edit_task_description read as specified", async () => {
     const description = await descriptions();
     expect(description("whoami")).toBe(
-      "Who this connection acts as. user is the person the token belongs to or acts for (your owner when you are an agent); agent is the named agent of an agent token; session is this connection's agent session, the name your comments and changes show under. In get_task each comment author has isMe (written by this same identity), isOwner (written by user, the person) and sameOwner (another agent or session acting for the same person). scope is read or write; workspaceId is the token's workspace restriction, or null."
+      "Who this connection acts as. user is the person the token belongs to or acts for (your owner when you are an agent); agent is the named agent of an agent token; session is this connection's agent session, the name your comments and changes show under. In get_task each comment author has isMe (written by this same identity), isOwner (written by user, the person) and sameOwner (another agent or session acting for the same person). scope is read, comment, tasks or write; workspaceId is the token's workspace restriction, or null."
     );
     expect(description("update_comment")).toBe(
       "Edit a comment's text. Allowed only for your own comments: those with author.isMe true in get_task. text is Markdown as in add_comment and replaces the text; images already on the comment stay. People newly mentioned with <@userId> are notified. Safe to repeat."

@@ -40,6 +40,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  parseTokenScope,
+  TOKEN_SCOPE_HELP,
+  TOKEN_SCOPE_LABELS,
+  TOKEN_SCOPES,
+  type TokenScope,
+} from "@/lib/token-scopes";
 import { formatDateTime } from "@/lib/utils";
 import { TokenRevealDialog } from "./token-reveal-dialog";
 
@@ -59,6 +66,9 @@ export interface TokenWorkspaceOption {
   name: string;
 }
 
+// New tokens start at "Read and edit tasks": enough for an agent to work on
+// cards, without creating projects or touching statuses.
+const DEFAULT_TOKEN_SCOPE: TokenScope = "tasks";
 const ALL_WORKSPACES = "all";
 const NEVER = "never";
 const EXPIRY_OPTIONS = [
@@ -81,7 +91,7 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
-  const [scope, setScope] = useState<"read" | "write">("read");
+  const [scope, setScope] = useState<TokenScope>(DEFAULT_TOKEN_SCOPE);
   const [workspaceId, setWorkspaceId] = useState(ALL_WORKSPACES);
   const [expiry, setExpiry] = useState("90");
   const [creating, setCreating] = useState(false);
@@ -93,7 +103,7 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
 
   function resetCreateForm() {
     setName("");
-    setScope("read");
+    setScope(DEFAULT_TOKEN_SCOPE);
     setWorkspaceId(ALL_WORKSPACES);
     setExpiry("90");
   }
@@ -203,7 +213,7 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
                         kbn_{token.tokenPrefix}…
                       </TableCell>
                       <TableCell>
-                        {token.scope === "write" ? "Read & write" : "Read only"}
+                        {TOKEN_SCOPE_LABELS[parseTokenScope(token.scope)]}
                       </TableCell>
                       <TableCell>
                         {token.workspaceId
@@ -277,17 +287,22 @@ export function ApiTokensCard({ appUrl, eligibleWorkspaces, tokens }: Props) {
             <div className="space-y-2">
               <Label>Access</Label>
               <Select
-                onValueChange={(value) =>
-                  setScope(value === "write" ? "write" : "read")
-                }
+                onValueChange={(value) => setScope(parseTokenScope(value))}
                 value={scope}
               >
                 <SelectTrigger aria-label="Token scope" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="p-1.5">
-                  <SelectItem value="read">Read only</SelectItem>
-                  <SelectItem value="write">Read & write</SelectItem>
+                  {TOKEN_SCOPES.map((option) => (
+                    <SelectItem
+                      description={TOKEN_SCOPE_HELP[option]}
+                      key={option}
+                      value={option}
+                    >
+                      {TOKEN_SCOPE_LABELS[option]}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>

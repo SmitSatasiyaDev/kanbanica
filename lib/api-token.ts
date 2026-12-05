@@ -11,6 +11,11 @@ import {
 import { db } from "@/lib/db";
 import type { SpaceLevel } from "@/lib/permissions";
 import type { Actor, ActorAgent } from "@/lib/services/actor";
+import {
+  parseTokenScope,
+  TOKEN_SCOPES,
+  type TokenScope,
+} from "@/lib/token-scopes";
 
 // Personal API tokens for the MCP endpoint. The plain token is returned once at
 // creation and never stored; only its SHA-256 hash is. Token auth is separate
@@ -20,8 +25,7 @@ import type { Actor, ActorAgent } from "@/lib/services/actor";
 
 export const TOKEN_PREFIX = "kbn_";
 export const MAX_ACTIVE_TOKENS_PER_USER = 20;
-export const TOKEN_SCOPES = ["read", "write"] as const;
-export type TokenScope = (typeof TOKEN_SCOPES)[number];
+export { TOKEN_SCOPES, type TokenScope };
 export const TOKEN_EXPIRY_DAYS = [30, 90, 365] as const;
 export type TokenExpiryDays = (typeof TOKEN_EXPIRY_DAYS)[number] | null;
 
@@ -265,8 +269,7 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
     tokenId: row.id,
     tokenName: row.tokenName,
     // An agent's scope and workspace are read live from its own row.
-    scope:
-      (actorAgent ? row.agentScope : row.scope) === "write" ? "write" : "read",
+    scope: parseTokenScope(actorAgent ? row.agentScope : row.scope),
     workspaceId: actorAgent ? actorAgent.workspaceId : row.workspaceId,
     ...(actorAgent && { agent: actorAgent }),
   };
