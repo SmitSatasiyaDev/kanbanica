@@ -121,6 +121,22 @@ describe.skipIf(!enabled)("searchableActivityMeta on a real Postgres", () => {
         target_title: "Secret link",
         target_number: 3,
       }),
+      // A task marked as a duplicate of one in the private project, and one in
+      // the public project.
+      log("arp-a-dup-hid", "marked_duplicate", {
+        duplicateOfTaskId: "arp-e-hid",
+        target_title: "Secret original",
+        target_number: 3,
+      }),
+      log("arp-a-dup-vis", "marked_duplicate", {
+        duplicateOfTaskId: "arp-e-vis",
+        target_title: "Public original",
+        target_number: 2,
+      }),
+      // An event type that only starts with the same words is searched whole.
+      log("arp-a-dup-other", "marked_duplicate_note", {
+        target_title: "Secret original",
+      }),
       // Any other event is searched whole.
       log("arp-a-other", "status_changed", {
         to_status_name: "Hidden payroll",
@@ -152,9 +168,19 @@ describe.skipIf(!enabled)("searchableActivityMeta on a real Postgres", () => {
     expect(await hits("Trashed plan", open)).toEqual([]);
     // No project open: every epic title is out; ids and other keys still match.
     expect(await hits("Visible roadmap", [])).toEqual([]);
-    expect(await hits("arp-e-vis", [])).toEqual(["arp-a-epic"]);
+    expect(await hits("arp-e-vis", [])).toEqual([
+      "arp-a-dup-vis",
+      "arp-a-epic",
+    ]);
     // The link rule from 0.12 still holds.
     expect(await hits("Secret link", open)).toEqual([]);
     expect(await hits("arp-e-hid", open)).toContain("arp-a-link");
+    // A marked_duplicate row follows the same rule: the original's title is not
+    // searchable, its id and the other keys still are. Another event type with
+    // the same start is not touched.
+    expect(await hits("Secret original", open)).toEqual(["arp-a-dup-other"]);
+    expect(await hits("Public original", open)).toEqual([]);
+    expect(await hits("arp-e-hid", open)).toContain("arp-a-dup-hid");
+    expect(await hits("arp-e-vis", open)).toContain("arp-a-dup-vis");
   });
 });

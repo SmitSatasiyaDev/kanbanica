@@ -5,15 +5,24 @@ import { epicIsVisibleSql } from "@/lib/services/epic-service";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import { notDeleted } from "@/lib/task-visibility";
 
-// Activity rows for links and dependencies carry the other task's title (and,
-// for links, its number) in their meta. Since 0.12.0 the write side leaves
-// them out when the other task is in a different project, but rows written
-// before that still hold them, and the other project may be one the viewer
-// can't open. Every reader of activity rows runs them through this first.
+// Activity rows for links, dependencies and duplicates carry the other task's
+// title (and, for links and duplicates, its number) in their meta. Since 0.12.0
+// the write side leaves them out when the other task is in a different project
+// (marked_duplicate since 0.14.0), but rows written before that still hold
+// them, and the other project may be one the viewer can't open. Every reader
+// of activity rows runs them through this first.
 
 // The meta keys that name the other task, per event family, and the key that
-// holds its id.
-const FAMILIES = [
+// holds its id. `prefix` matches every event type that starts with it, unless
+// `exact` is set: then it is the whole event type.
+type Family = {
+  prefix: string;
+  exact?: true;
+  idKey: string;
+  nameKeys: readonly string[];
+};
+
+const FAMILIES: readonly Family[] = [
   {
     prefix: "link_",
     idKey: "targetTaskId",
@@ -24,12 +33,19 @@ const FAMILIES = [
     idKey: "dependsOnTaskId",
     nameKeys: ["depends_on_task_title"],
   },
-] as const;
+  {
+    prefix: "marked_duplicate",
+    exact: true,
+    idKey: "duplicateOfTaskId",
+    nameKeys: ["target_title", "target_number"],
+  },
+];
 
 /**
  * The meta text a free-text search over activity rows should match: the whole
  * meta, except that
- * - link and dependency events leave out the names of the other task, and
+ * - link, dependency and `marked_duplicate` events leave out the names of the
+ *   other task, and
  * - an `epic_changed` event leaves out the title and number of each epic the
  *   viewer can't open now (`accessibleSpaceIds` are their projects; see
  *   `redactEpicActivity`, which strips the same keys from what they get back).
@@ -42,19 +58,23 @@ export function searchableActivityMeta(
   eventType: AnyColumn,
   accessibleSpaceIds: readonly string[]
 ): SQL {
-  const prefixes = FAMILIES.map((f) => f.prefix.replace(/_$/, "")).join("|");
-  const keys = FAMILIES.flatMap((f) => f.nameKeys)
+  const families = FAMILIES.map((f) =>
+    f.exact ? `${f.prefix}$` : f.prefix
+  ).join("|");
+  const keys = [...new Set(FAMILIES.flatMap((f) => f.nameKeys))]
     .map((k) => `'${k}'`)
     .join(",");
   // For one side of an epic change: keep its title and number only while that
   // side's epic is one the viewer can open.
   const epicSide = (side: "from" | "to") =>
     sql`(case when ${epicIsVisibleSql(accessibleSpaceIds, sql`${meta}::jsonb->>${sql.raw(`'${side}'`)}`)} then array[]::text[] else ${sql.raw(`array['${side}_title','${side}_number']`)} end)`;
-  return sql`case when ${eventType} ~ ${sql.raw(`'^(${prefixes})_'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text when ${eventType} = 'epic_changed' then (${meta}::jsonb - ${epicSide("from")} - ${epicSide("to")})::text else ${meta}::text end`;
+  return sql`case when ${eventType} ~ ${sql.raw(`'^(${families})'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text when ${eventType} = 'epic_changed' then (${meta}::jsonb - ${epicSide("from")} - ${epicSide("to")})::text else ${meta}::text end`;
 }
 
 function familyOf(eventType: string) {
-  return FAMILIES.find((f) => eventType.startsWith(f.prefix));
+  return FAMILIES.find((f) =>
+    f.exact ? eventType === f.prefix : eventType.startsWith(f.prefix)
+  );
 }
 
 function asMeta(meta: unknown): Record<string, unknown> | null {

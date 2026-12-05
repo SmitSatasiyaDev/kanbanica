@@ -134,11 +134,22 @@ export async function markDuplicate(
       commentId = "error" in posted ? null : posted.commentId;
     }
 
-    const [original] = await db
-      .select({ title: task.title, seqNumber: task.seqNumber })
-      .from(task)
-      .where(and(eq(task.id, input.duplicateOfTaskId), notDeleted()))
-      .limit(1);
+    // The feed is readable by everyone who can open this task, and the
+    // original's project may be closed to some of them, so the original is
+    // named only when it is in this task's project (the rule `linkTasks` uses
+    // for link events).
+    const originalCtx = await resolveTaskContext(
+      input.duplicateOfTaskId,
+      actor
+    );
+    const [original] =
+      originalCtx && originalCtx.spaceId === ctx.spaceId
+        ? await db
+            .select({ title: task.title, seqNumber: task.seqNumber })
+            .from(task)
+            .where(and(eq(task.id, input.duplicateOfTaskId), notDeleted()))
+            .limit(1)
+        : [];
     await writeActivityLog(
       input.taskId,
       actor.userId,

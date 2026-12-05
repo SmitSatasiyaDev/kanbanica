@@ -256,6 +256,8 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
 
 `link_added`, `link_removed`, `dependency_added` and `dependency_removed` write `target_title` and `target_number` only when the target task is in the same project as the task. Otherwise both keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop both keys when the viewer can't open the target's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match these two keys. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
 
+`marked_duplicate` follows the same rule: it writes the original's `target_title` and `target_number` only when the original is in the same project as the duplicate. `redactHiddenActivityTargets` strips both keys on read when the viewer can't open the original's project, and the project activity search doesn't match them.
+
 Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
 
 ## Description edits (0.13.0)
