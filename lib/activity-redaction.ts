@@ -46,12 +46,14 @@ const FAMILIES: readonly Family[] = [
  * meta, except that
  * - link, dependency and `marked_duplicate` events leave out the names of the
  *   other task, and
- * - an `epic_changed` event leaves out the title and number of each epic the
- *   viewer can't open now (`accessibleSpaceIds` are their projects; see
- *   `redactEpicActivity`, which strips the same keys from what they get back).
+ * - an `epic_changed` event leaves out the id, title and number of each epic
+ *   the viewer can't open now (`accessibleSpaceIds` are their projects; see
+ *   `redactEpicActivity`, which strips the same keys from what they get back
+ *   and puts "hidden" in place of the id).
  * Without this a viewer could find a row by typing the title of a task or epic
- * in a project they can't open, even though the title is stripped from what
- * they get back. `meta` is a json column, hence the jsonb cast.
+ * (or the id of an epic) in a project they can't open, even though it is
+ * stripped from what they get back. `meta` is a json column, hence the jsonb
+ * cast.
  */
 export function searchableActivityMeta(
   meta: AnyColumn,
@@ -64,10 +66,10 @@ export function searchableActivityMeta(
   const keys = [...new Set(FAMILIES.flatMap((f) => f.nameKeys))]
     .map((k) => `'${k}'`)
     .join(",");
-  // For one side of an epic change: keep its title and number only while that
-  // side's epic is one the viewer can open.
+  // For one side of an epic change: keep its id, title and number only while
+  // that side's epic is one the viewer can open.
   const epicSide = (side: "from" | "to") =>
-    sql`(case when ${epicIsVisibleSql(accessibleSpaceIds, sql`${meta}::jsonb->>${sql.raw(`'${side}'`)}`)} then array[]::text[] else ${sql.raw(`array['${side}_title','${side}_number']`)} end)`;
+    sql`(case when ${epicIsVisibleSql(accessibleSpaceIds, sql`${meta}::jsonb->>${sql.raw(`'${side}'`)}`)} then array[]::text[] else ${sql.raw(`array['${side}','${side}_title','${side}_number']`)} end)`;
   return sql`case when ${eventType} ~ ${sql.raw(`'^(${families})'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text when ${eventType} = 'epic_changed' then (${meta}::jsonb - ${epicSide("from")} - ${epicSide("to")})::text else ${meta}::text end`;
 }
 

@@ -59,13 +59,13 @@ describe("getSpaceActivity search", () => {
     const where = renderedWhere();
     // The viewer's own projects bound the "can open" test.
     expect(where.params).toContain("sp-1");
-    // Each side's stored title and number stay in the searched text only when
-    // that side's epic is live, an epic and in one of those projects...
+    // Each side's stored id, title and number stay in the searched text only
+    // when that side's epic is live, an epic and in one of those projects...
     expect(where.sql).toContain(
       `when "activity_log"."event_type" = 'epic_changed' then`
     );
-    expect(where.sql).toContain(`array['from_title','from_number']`);
-    expect(where.sql).toContain(`array['to_title','to_number']`);
+    expect(where.sql).toContain(`array['from','from_title','from_number']`);
+    expect(where.sql).toContain(`array['to','to_title','to_number']`);
     expect(where.sql).toContain(`"meta"::jsonb->>'from'`);
     expect(where.sql).toContain(`"meta"::jsonb->>'to'`);
     expect(where.sql).toContain(`"epic_row"."type" = 'epic'`);

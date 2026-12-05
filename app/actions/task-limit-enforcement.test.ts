@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
 vi.mock("@/lib/permissions", () => ({
+  canAccessSpace: vi.fn(async () => true),
   requireEditAccess: h.requireEditAccess,
   requireViewAccess: vi.fn(),
   requireFullAccess: vi.fn(),
@@ -167,6 +168,37 @@ describe("createSubtask", () => {
       priority: "HIGH",
       dueDateEnd: "2026-12-31",
     });
+  });
+
+  it("passes the create form's description and assignees to the subtask", async () => {
+    // The parent, then the workspace members that the assignee check looks up.
+    h.selectQueue.push(...parent(), [
+      { userId: "u2", name: "Sam", email: "sam@x.io" },
+    ]);
+    const description = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Steps" }] },
+      ],
+    };
+
+    const res = await createSubtask("ws-1", "sp-1", "p1", "Sub", {
+      description,
+      assigneeIds: ["u2"],
+    });
+
+    expect(res).toHaveProperty("taskId");
+    const inserts = h.txInsert.mock.calls.map(([values]) => values);
+    // The task row carries the description...
+    expect(inserts[0]).toMatchObject({ parentTaskId: "p1", description });
+    // ...and the assignee and watcher rows name the same task and user.
+    const taskId = (inserts[0] as { id: string }).id;
+    expect(inserts).toContainEqual([{ taskId, userId: "u2" }]);
+    expect(
+      inserts.filter(
+        (v) => Array.isArray(v) && v[0]?.taskId === taskId && v[0]?.userId
+      )
+    ).toHaveLength(2);
   });
 
   it("workspace mismatch: parent from another workspace is rejected before any gate", async () => {
