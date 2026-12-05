@@ -132,6 +132,40 @@ export function reporterDisplay(
   );
 }
 
+// How a comment relates to whoever is looking at it. At most one is true.
+//  - isMe: the viewer's own identity wrote it.
+//  - isOwner: the viewer is an agent and its owner wrote it as a person.
+//  - sameOwner: another agent identity of the viewer's owner wrote it (for a
+//    viewer without an agent identity, any of their own agents' comments).
+// A viewer with an agent identity (an MCP session or named agent) is a new
+// identity after `start_session` or a reconnect: its earlier comments read
+// `sameOwner`.
+export type CommentMarkers = {
+  isMe: boolean;
+  isOwner: boolean;
+  sameOwner: boolean;
+};
+
+export function commentMarkers(
+  comment: { authorId: string; agentId: string | null },
+  viewer: { userId: string; agentId: string | null }
+): CommentMarkers {
+  const ownerWrote = comment.authorId === viewer.userId;
+  if (viewer.agentId) {
+    const isMe = comment.agentId === viewer.agentId;
+    return {
+      isMe,
+      isOwner: comment.agentId === null && ownerWrote,
+      sameOwner: comment.agentId !== null && ownerWrote && !isMe,
+    };
+  }
+  return {
+    isMe: comment.agentId === null && ownerWrote,
+    isOwner: false,
+    sameOwner: comment.agentId !== null && ownerWrote,
+  };
+}
+
 export type AuthorFilter = "all" | AuthorType;
 
 export function matchesAuthorFilter(

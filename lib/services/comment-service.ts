@@ -1,5 +1,14 @@
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  notInArray,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   agent,
@@ -10,9 +19,13 @@ import {
   user,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
-import { normalizeAgentFields } from "@/lib/author";
+import { commentMarkers, normalizeAgentFields } from "@/lib/author";
 import { db } from "@/lib/db";
-import { extractInlineAttachmentIds, extractMentionIds } from "@/lib/notes";
+import {
+  extractInlineAttachmentIds,
+  extractMentionIds,
+  toTiptapDoc,
+} from "@/lib/notes";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
@@ -26,6 +39,7 @@ import {
 import { actorCanAccessSpace } from "@/lib/services/actor-access";
 import { deleteStoredFiles } from "@/lib/services/attachment-service";
 import {
+  resolveCommentContext,
   resolveTaskContext,
   type TaskContext,
   taskRevalidatePaths,
@@ -629,4 +643,200 @@ async function createCommentInner(
   revalidateTask(ctx);
 
   return { ok: true, commentId: id };
+}
+
+// ─── editComment ──────────────────────────────────────────────────────────────
+
+export const COMMENT_NOT_FOUND_ERROR = "Comment not found";
+export const COMMENT_EDIT_OWN_ERROR = "You can only edit your own comments";
+
+// Key order is not stable across a jsonb round trip, so compare with sorted
+// keys. Undefined values are skipped, as JSON drops them.
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .filter((k) => obj[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
+      .join(",")}}`;
+  }
+  return value === undefined ? "null" : JSON.stringify(value);
+}
+
+// Appends the old body's top-level image and file nodes after the new content,
+// so a text edit never drops what `add_comment` attached. A node the new body
+// already holds (same attachment id) is not added twice.
+function withKeptImages(oldBody: unknown, newBody: unknown): unknown {
+  const next = newBody as { type?: unknown; content?: unknown } | null;
+  const old = toTiptapDoc(oldBody) as { content?: unknown } | null;
+  if (
+    !next ||
+    typeof next !== "object" ||
+    next.type !== "doc" ||
+    !Array.isArray(next.content) ||
+    !old ||
+    typeof old !== "object" ||
+    !Array.isArray(old.content)
+  ) {
+    return newBody;
+  }
+  const present = new Set(extractInlineAttachmentIds(newBody));
+  const kept = old.content.filter((node) => {
+    const n = node as {
+      type?: string;
+      attrs?: { attachmentId?: unknown };
+    } | null;
+    const type = n?.type;
+    const attachmentId = n?.attrs?.attachmentId;
+    return (
+      (type === "noteImage" || type === "noteFile") &&
+      !(typeof attachmentId === "string" && present.has(attachmentId))
+    );
+  });
+  if (kept.length === 0) {
+    return newBody;
+  }
+  return { ...next, content: [...next.content, ...kept] };
+}
+
+export type EditCommentResult =
+  | { ok: true; changed: boolean; taskId: string; workspaceId: string }
+  | CommentServiceError;
+
+// Replaces a comment's body. A web actor may edit comments written by their own
+// agents (author id match); an MCP actor only the ones its own identity wrote
+// (`commentMarkers(...).isMe`). A deleted or missing comment is "not found" for
+// everyone. Only newly added @mentions are notified. `keepImages` carries the
+// old body's image and file nodes over (MCP text edits).
+export async function editComment(
+  actor: Actor,
+  commentId: string,
+  body: unknown,
+  opts: { keepImages?: boolean } = {}
+): Promise<EditCommentResult> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
+
+  // The location comes from the comment's own task, never from the caller.
+  const existing = await resolveCommentContext(commentId, actor);
+  if (!existing || existing.isDeleted) {
+    return { error: COMMENT_NOT_FOUND_ERROR };
+  }
+
+  const err = await requireSpaceAccess(
+    actor,
+    existing.workspaceId,
+    existing.spaceId
+  );
+  if (err) {
+    return err;
+  }
+
+  const mine =
+    actor.source === "web"
+      ? existing.authorId === actor.userId
+      : commentMarkers(
+          { authorId: existing.authorId, agentId: existing.agentId },
+          { userId: actor.userId, agentId: actorAgentId(actor) ?? null }
+        ).isMe;
+  if (!mine) {
+    return { error: COMMENT_EDIT_OWN_ERROR };
+  }
+
+  const nextBody = opts.keepImages ? withKeptImages(existing.body, body) : body;
+  const { taskId, workspaceId } = existing;
+
+  if (canonicalJson(nextBody) === canonicalJson(existing.body)) {
+    return { ok: true, changed: false, taskId, workspaceId };
+  }
+
+  await db
+    .update(comment)
+    .set({ body: nextBody, editedAt: new Date(), updatedAt: new Date() })
+    .where(eq(comment.id, commentId));
+
+  // Reconcile inline images. Link any newly-added ones (uploaded during the
+  // edit, still unlinked) to this comment.
+  const newImageIds = extractInlineAttachmentIds(nextBody);
+  if (newImageIds.length > 0) {
+    await db
+      .update(taskAttachment)
+      .set({ commentId })
+      .where(
+        and(
+          eq(taskAttachment.taskId, taskId),
+          eq(taskAttachment.isInline, true),
+          isNull(taskAttachment.commentId),
+          inArray(taskAttachment.id, newImageIds)
+        )
+      );
+  }
+
+  // Delete inline images that were removed from the body (their storage object
+  // + row). Scoped to THIS comment's inline images only: never touches other
+  // images or file attachments.
+  const orphanRows = await db
+    .select({ id: taskAttachment.id, fileUrl: taskAttachment.fileUrl })
+    .from(taskAttachment)
+    .where(
+      and(
+        eq(taskAttachment.commentId, commentId),
+        eq(taskAttachment.isInline, true),
+        ...(newImageIds.length > 0
+          ? [notInArray(taskAttachment.id, newImageIds)]
+          : [])
+      )
+    );
+  if (orphanRows.length > 0) {
+    await Promise.all(
+      orphanRows.map(async (a) => {
+        try {
+          await storage.delete(a.fileUrl);
+        } catch {
+          // Best-effort: a missing storage file must not block the edit.
+        }
+      })
+    );
+    await db.delete(taskAttachment).where(
+      inArray(
+        taskAttachment.id,
+        orphanRows.map((a) => a.id)
+      )
+    );
+  }
+
+  // Notify only mentions the old body did not have.
+  const before = new Set(extractMentionIds(existing.body));
+  const addedMentions = extractMentionIds(nextBody).filter(
+    (id) => !before.has(id)
+  );
+  if (addedMentions.length > 0) {
+    const actorName = actorDisplayName(actor);
+    const commentText = tiptapToPlainText(nextBody).trim();
+    createNotifications({
+      workspaceId,
+      actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
+      recipientIds: addedMentions,
+      triggerType: "mention_comment",
+      entityType: "TASK",
+      entityId: taskId,
+      title: `${actorName} mentioned you in "${existing.title}"`,
+      body: commentText ? commentText.slice(0, 160) : undefined,
+      muteCheckEntityIds: [taskId],
+      pushTitle: existing.title,
+      pushBody: commentText
+        ? `${actorName}: ${commentText.slice(0, 120)}${commentText.length > 120 ? "…" : ""}`
+        : actorName,
+      pushUrl: `/${workspaceId}/task/${taskId}`,
+    });
+  }
+
+  revalidateTask(existing);
+  return { ok: true, changed: true, taskId, workspaceId };
 }

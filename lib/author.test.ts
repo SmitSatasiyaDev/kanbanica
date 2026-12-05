@@ -4,6 +4,7 @@ import {
   agentByline,
   authorDisplay,
   authorTypeOf,
+  commentMarkers,
   matchesAuthorFilter,
   normalizeAgentFields,
   reporterDisplay,
@@ -297,5 +298,50 @@ describe("authorTypeOf / matchesAuthorFilter", () => {
     ["agent", "ag1", true],
   ])("filter %s with agentId %s is %s", (filter, id, expected) => {
     expect(matchesAuthorFilter(id, filter)).toBe(expected);
+  });
+});
+
+describe("commentMarkers", () => {
+  const session = { userId: "owner", agentId: "sess-1" };
+
+  it("an agent's own comment is isMe only", () => {
+    expect(
+      commentMarkers({ authorId: "owner", agentId: "sess-1" }, session)
+    ).toEqual({ isMe: true, isOwner: false, sameOwner: false });
+  });
+
+  it("the owner's human comment is isOwner for an agent viewer", () => {
+    expect(
+      commentMarkers({ authorId: "owner", agentId: null }, session)
+    ).toEqual({ isMe: false, isOwner: true, sameOwner: false });
+  });
+
+  it("a sibling session's comment is sameOwner", () => {
+    expect(
+      commentMarkers({ authorId: "owner", agentId: "sess-2" }, session)
+    ).toEqual({ isMe: false, isOwner: false, sameOwner: true });
+  });
+
+  it("another person's comment has all three false", () => {
+    const none = { isMe: false, isOwner: false, sameOwner: false };
+    expect(
+      commentMarkers({ authorId: "other", agentId: null }, session)
+    ).toEqual(none);
+    expect(
+      commentMarkers({ authorId: "other", agentId: "sess-9" }, session)
+    ).toEqual(none);
+  });
+
+  it("a viewer without agent identity: own human comment isMe, own agent comments sameOwner", () => {
+    const viewer = { userId: "owner", agentId: null };
+    expect(
+      commentMarkers({ authorId: "owner", agentId: null }, viewer)
+    ).toEqual({ isMe: true, isOwner: false, sameOwner: false });
+    expect(
+      commentMarkers({ authorId: "owner", agentId: "sess-1" }, viewer)
+    ).toEqual({ isMe: false, isOwner: false, sameOwner: true });
+    expect(
+      commentMarkers({ authorId: "other", agentId: null }, viewer)
+    ).toEqual({ isMe: false, isOwner: false, sameOwner: false });
   });
 });
