@@ -219,6 +219,69 @@ describe("setCustomFieldValue field lookup", () => {
     expect(render(h.selectCalls[1].where).params).toContain("severity");
   });
 
+  it("the slug select is scoped to the workspace, the project and the list", async () => {
+    h.selectQueue.push([], [field()]);
+    h.insertReturning.push([{ id: "v1" }]);
+
+    await setCustomFieldValue(mcp(), "t1", "severity", "high", {
+      coerce: true,
+    });
+
+    const slugWhere = render(h.selectCalls[1].where);
+    expect(slugWhere.params).toEqual(["ws-1", "severity", "sp-1", "l1"]);
+    expect(slugWhere.sql).toContain('"custom_field_definition"."slug" = $2');
+    expect(slugWhere.sql).toContain(
+      '("custom_field_definition"."space_id" is null or "custom_field_definition"."space_id" = $3)'
+    );
+    expect(slugWhere.sql).toContain(
+      '("custom_field_definition"."list_id" is null or "custom_field_definition"."list_id" = $4)'
+    );
+  });
+
+  it("the slug select of a card with no list only reaches fields without a list", async () => {
+    authz.resolveTaskContext.mockResolvedValue(ctx({ listId: null }));
+    h.selectQueue.push([], [field()]);
+    h.insertReturning.push([{ id: "v1" }]);
+
+    await setCustomFieldValue(mcp(), "t1", "severity", "high", {
+      coerce: true,
+    });
+
+    const slugWhere = render(h.selectCalls[1].where);
+    expect(slugWhere.params).toEqual(["ws-1", "severity", "sp-1"]);
+    expect(slugWhere.sql).toContain(
+      '"custom_field_definition"."list_id" is null'
+    );
+    expect(slugWhere.sql).not.toContain(
+      '"custom_field_definition"."list_id" ='
+    );
+  });
+
+  it("a list-scoped field of another list does not apply by id", async () => {
+    h.selectQueue.push([field({ listId: "l-other", spaceId: null })], []);
+
+    expect(
+      await setCustomFieldValue(mcp(), "t1", "f1", "high", { coerce: true })
+    ).toEqual({ error: "Field not found" });
+    expect(h.upserts).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a list-scoped field of another list does not apply to the web path either", async () => {
+    h.selectQueue.push([field({ listId: "l-other", spaceId: null })]);
+
+    expect(
+      await setCustomFieldValue(
+        webActor({ user: { id: "u1", name: "Una", email: "" } }),
+        "t1",
+        "f1",
+        "o1",
+        { coerce: false }
+      )
+    ).toEqual({ error: "Field not found" });
+    expect(h.upserts).toHaveLength(0);
+  });
+
   it("a slug used by two applicable fields is refused", async () => {
     h.selectQueue.push(
       [],
