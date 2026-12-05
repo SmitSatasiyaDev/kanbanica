@@ -239,7 +239,7 @@ Agent assignees show in:
 - Task detail (panel and full page).
 - List rows.
 - Board cards.
-- The Sprint list view.
+- The Sprint view (list rows and board cards).
 - MCP `get_task`.
 
 They do not show in the Backlog, the closed sprint view, Calendar, the search palette, My Tasks, CSV export or filters. Each surface that shows them adds one `loadAgentAssigneesByTask` call plus the chips component.

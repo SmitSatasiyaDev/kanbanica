@@ -73,6 +73,7 @@ import {
 } from "@/components/ui/tooltip";
 import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
 import type { AgentChipData } from "@/lib/agent-chips";
+import { splitBubbles } from "@/lib/agent-chips";
 import { taskUrl } from "@/lib/app-url";
 import {
   CUSTOM_FIELD_COLUMN_WIDTH_CLASS,
@@ -617,6 +618,22 @@ export function TaskListRow({
 
   // ── Shared column sections ─────────────────────────────────────────────────
 
+  // People and agents share one budget in the fixed-width assignee cell, with
+  // a single "+N" for whatever does not fit.
+  const agentChips = task.agentAssignees ?? [];
+  const bubbles = splitBubbles(task.assignees.length, agentChips.length, {
+    maxTotal: 4,
+    maxAgents: 2,
+    maxPeopleAlone: 3,
+  });
+
+  // The same budget for the narrow card layout, which is tighter.
+  const cardBubbles = splitBubbles(task.assignees.length, agentChips.length, {
+    maxTotal: 3,
+    maxAgents: 1,
+    maxPeopleAlone: 3,
+  });
+
   const assigneeCell = (
     // biome-ignore lint/a11y/noStaticElementInteractions: cell only swallows clicks so they don't bubble to the row; keyboard access via tabIndex+onKeyDown below, ARIA role would be invalid with nested interactive children
     // biome-ignore lint/a11y/noNoninteractiveElementInteractions: cell only swallows clicks so they don't bubble to the row; keyboard access via tabIndex+onKeyDown below, ARIA role would be invalid with nested interactive children
@@ -650,7 +667,7 @@ export function TaskListRow({
               {task.assignees.length > 0 ? (
                 <TooltipProvider>
                   <div className="flex -space-x-1.5">
-                    {task.assignees.slice(0, 3).map((a) => (
+                    {task.assignees.slice(0, bubbles.people).map((a) => (
                       <Tooltip key={a.userId}>
                         <TooltipTrigger asChild>
                           <Avatar className="size-6 shrink-0 border border-base-100 shadow-sm">
@@ -673,7 +690,7 @@ export function TaskListRow({
                         </TooltipContent>
                       </Tooltip>
                     ))}
-                    {task.assignees.length > 3 && (
+                    {agentChips.length === 0 && task.assignees.length > 3 && (
                       <div className="flex size-6 items-center justify-center rounded-full border border-base-100 bg-base-200 text-2xs text-base-content/60 font-bold shadow-sm">
                         +{task.assignees.length - 3}
                       </div>
@@ -761,7 +778,7 @@ export function TaskListRow({
         <div className="flex items-center gap-2 px-2">
           {task.assignees.length > 0 ? (
             <div className="flex -space-x-1.5">
-              {task.assignees.slice(0, 3).map((a) => (
+              {task.assignees.slice(0, bubbles.people).map((a) => (
                 <Avatar
                   className="size-6 shrink-0 border border-base-100 shadow-sm"
                   key={a.userId}
@@ -774,7 +791,7 @@ export function TaskListRow({
                   </AvatarFallback>
                 </Avatar>
               ))}
-              {task.assignees.length > 3 && (
+              {agentChips.length === 0 && task.assignees.length > 3 && (
                 <div className="flex size-6 items-center justify-center rounded-full border border-base-100 bg-base-200 text-2xs text-base-content/60 font-bold shadow-sm">
                   +{task.assignees.length - 3}
                 </div>
@@ -785,8 +802,12 @@ export function TaskListRow({
           )}
         </div>
       )}
-      {task.agentAssignees && task.agentAssignees.length > 0 ? (
-        <AgentAssigneeChips agents={task.agentAssignees} />
+      {agentChips.length > 0 ? (
+        <AgentAssigneeChips
+          agents={agentChips}
+          max={bubbles.agents}
+          moreCount={task.assignees.length - bubbles.people}
+        />
       ) : null}
     </div>
   );
@@ -1782,7 +1803,7 @@ export function TaskListRow({
           >
             {task.assignees.length > 0 && (
               <div className="flex -space-x-1.5">
-                {task.assignees.slice(0, 3).map((a) => (
+                {task.assignees.slice(0, cardBubbles.people).map((a) => (
                   <Avatar
                     className="size-5.5 border border-base-100"
                     key={a.userId}
@@ -1793,7 +1814,7 @@ export function TaskListRow({
                     </AvatarFallback>
                   </Avatar>
                 ))}
-                {task.assignees.length > 3 && (
+                {agentChips.length === 0 && task.assignees.length > 3 && (
                   <div className="flex size-5.5 items-center justify-center rounded-full border border-base-100 bg-base-200 text-[8px] font-bold text-base-content/60">
                     +{task.assignees.length - 3}
                   </div>
@@ -1801,8 +1822,12 @@ export function TaskListRow({
               </div>
             )}
           </button>
-          {task.agentAssignees && task.agentAssignees.length > 0 ? (
-            <AgentAssigneeChips agents={task.agentAssignees} max={1} />
+          {agentChips.length > 0 ? (
+            <AgentAssigneeChips
+              agents={agentChips}
+              max={cardBubbles.agents}
+              moreCount={task.assignees.length - cardBubbles.people}
+            />
           ) : null}
         </div>
       </div>

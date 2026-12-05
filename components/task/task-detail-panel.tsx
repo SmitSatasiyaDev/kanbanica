@@ -1289,9 +1289,9 @@ export function TaskDetailPanel({
             already sits near the top of the main column on mobile; see
             above). Unchanged at `sm`+. The Agents block sits between them
             and (below `sm`) sits in that compact block instead. */}
-          <div className="space-y-5">
+          <div className="hidden sm:block space-y-5">
             {/* Assignees */}
-            <div className="hidden sm:block">
+            <div>
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-xs font-medium text-base-content/60">
                   Assignees
@@ -1348,8 +1348,8 @@ export function TaskDetailPanel({
             {/* Agents: shown only when an agent is on the task */}
             {agentAssignees.length > 0 ? (
               <>
-                <Separator className="hidden sm:block" />
-                <div className="hidden sm:block">
+                <Separator />
+                <div>
                   <span className="mb-1.5 block text-xs font-medium text-base-content/60">
                     Agents
                   </span>
@@ -1363,10 +1363,10 @@ export function TaskDetailPanel({
               </>
             ) : null}
 
-            <Separator className="hidden sm:block" />
+            <Separator />
 
             {/* Due date */}
-            <div className="hidden sm:block">
+            <div>
               <Label className="text-xs font-medium text-base-content/60 block mb-1.5">
                 Due date
               </Label>

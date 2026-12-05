@@ -116,7 +116,7 @@ interface Status {
 }
 
 interface SprintTask {
-  agentAssignees?: AgentChipData[];
+  agentAssignees: AgentChipData[];
   assignees: { userId: string; name: string; image: string | null }[];
   dueDateEnd: string | null;
   dueDateStart: string | null;
@@ -1311,7 +1311,7 @@ function SprintBoardCardContent({
                 )}
               </div>
             )}
-            {task.agentAssignees && task.agentAssignees.length > 0 ? (
+            {task.agentAssignees.length > 0 ? (
               <AgentAssigneeChips
                 agents={task.agentAssignees}
                 className={task.assignees.length > 0 ? "ml-1.5" : "ml-auto"}
