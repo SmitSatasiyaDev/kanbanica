@@ -1,0 +1,303 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/permissions", async () =>
+  (await import("@/test/authz-mock")).permissionsMock()
+);
+vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+
+import { list, listStatus, space, spaceMember } from "@/db/schema";
+import { db } from "@/lib/db";
+import { refreshWorkspace } from "@/lib/realtime/refresh";
+import type { Actor } from "@/lib/services/actor";
+import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
+import {
+  createList,
+  createProject,
+  nextListOrderIndex,
+  PROJECT_ADMIN_ERROR,
+} from "@/lib/services/project-create-service";
+import { DEFAULT_STATUSES } from "@/lib/services/status-service";
+import { authz, dbState, spaceRow } from "@/test/authz-mock";
+
+const web = webActor({
+  user: { id: "u1", name: "Dana", email: "d@x.io" },
+});
+const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
+const mcpRead: Actor = { ...mcp, scope: "read" };
+
+const projectInput = {
+  workspaceId: "ws-1",
+  name: "Roadmap",
+  color: "#3B82F6",
+  isPrivate: false,
+};
+const ownSpace = () => spaceRow({ workspaceId: "ws-1", spaceId: "space-A" });
+
+beforeEach(() => {
+  authz.reset();
+  dbState.reset();
+  vi.mocked(refreshWorkspace).mockReset();
+  authz.memberships = { "ws-1": "MEMBER" };
+  authz.perms = { "ws-1/space-A": "full_access" };
+  authz.spaces = { "space-A": "ws-1" };
+});
+
+describe("createProject", () => {
+  it("refuses a read token", async () => {
+    const res = await createProject(mcpRead, projectInput);
+
+    expect(res).toEqual({ error: READ_ONLY_ERROR });
+    expect(dbState.writes).toEqual([]);
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("refuses a MEMBER", async () => {
+    authz.memberships = { "ws-1": "MEMBER" };
+
+    const res = await createProject(web, projectInput);
+
+    expect(res).toEqual({ error: PROJECT_ADMIN_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("MCP: token restricted to another workspace", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+
+    const res = await createProject(
+      { ...mcp, workspaceId: "ws-9" },
+      projectInput
+    );
+
+    expect(res).toEqual({ error: "Workspace not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("MCP: GUEST gets Workspace not found", async () => {
+    dbState.selectQueue.push([{ workspaceId: "ws-1", role: "GUEST" }]);
+
+    const res = await createProject(mcp, projectInput);
+
+    expect(res).toEqual({ error: "Workspace not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("MCP: a non-member gets Workspace not found", async () => {
+    const res = await createProject(mcp, projectInput);
+
+    expect(res).toEqual({ error: "Workspace not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("rejects a blank name", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+
+    const res = await createProject(web, { ...projectInput, name: "  " });
+
+    expect(res).toEqual({ error: "Space name is required" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("duplicate project name", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+    dbState.selectQueue.push([{ id: "sp-x" }]);
+
+    const res = await createProject(web, projectInput);
+
+    expect(res).toEqual({
+      error: 'A space named "Roadmap" already exists in this workspace',
+      code: "DUPLICATE_NAME",
+    });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("OWNER creates project, member row, list and default statuses in one transaction", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+    dbState.selectQueue.push([], [{ value: 3 }]);
+
+    const res = await createProject(web, {
+      ...projectInput,
+      name: " Roadmap ",
+      logoEmoji: "🚀",
+    });
+
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
+      ["insert", space],
+      ["insert", spaceMember],
+      ["insert", list],
+      ["insert", listStatus],
+    ]);
+    const [spaceW, memberW, listW, statusW] = dbState.writes;
+    expect(spaceW.args[1]).toMatchObject({
+      workspaceId: "ws-1",
+      name: "Roadmap",
+      color: "#3B82F6",
+      logoEmoji: "🚀",
+      isPrivate: false,
+      createdBy: "u1",
+      orderIndex: 3,
+    });
+    expect(memberW.args[1]).toMatchObject({
+      userId: "u1",
+      permission: "FULL_ACCESS",
+    });
+    expect(listW.args[1]).toMatchObject({
+      name: "List",
+      orderIndex: 0,
+      createdBy: "u1",
+    });
+    const statusRows = statusW.args[1] as Record<string, unknown>[];
+    expect(statusRows).toHaveLength(4);
+    expect(
+      statusRows.map(
+        ({ name, color, type, dashboardCategory, orderIndex }) => ({
+          name,
+          color,
+          type,
+          dashboardCategory,
+          orderIndex,
+        })
+      )
+    ).toEqual(DEFAULT_STATUSES);
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+    expect(res).toMatchObject({
+      ok: true,
+      workspaceId: "ws-1",
+      listName: "List",
+    });
+    if ("ok" in res) {
+      expect(res.projectId).toBe((spaceW.args[1] as { id: string }).id);
+      expect(res.listId).toBe((listW.args[1] as { id: string }).id);
+      expect(res.statuses).toHaveLength(4);
+      expect(res.statuses[0]).not.toHaveProperty("listId");
+    }
+  });
+
+  it("MCP ADMIN creates a project", async () => {
+    dbState.selectQueue.push(
+      [{ workspaceId: "ws-1", role: "ADMIN" }],
+      [],
+      [{ value: 0 }]
+    );
+
+    const res = await createProject(mcp, projectInput);
+
+    expect(res).toMatchObject({ ok: true, workspaceId: "ws-1" });
+    expect(dbState.writes).toHaveLength(4);
+  });
+});
+
+describe("createList", () => {
+  it("refuses a read token", async () => {
+    const res = await createList(mcpRead, "space-A", { name: "Backlog" });
+
+    expect(res).toEqual({ error: READ_ONLY_ERROR });
+    expect(dbState.writes).toEqual([]);
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("needs Full Access", async () => {
+    authz.perms = { "ws-1/space-A": "edit" };
+    dbState.selectQueue.push([ownSpace()]);
+
+    const res = await createList(web, "space-A", { name: "Backlog" });
+
+    expect(res).toEqual({
+      error: "You need Full Access to create lists in this space",
+    });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("hides a project in another workspace", async () => {
+    dbState.selectQueue.push([spaceRow()]);
+
+    const res = await createList(web, "space-V", { name: "Backlog" });
+
+    expect(res).toEqual({ error: "Project not found" });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("GUEST over MCP gets not found despite full access", async () => {
+    authz.memberships = { "ws-1": "GUEST" };
+    dbState.selectQueue.push([ownSpace()]);
+
+    const res = await createList(mcp, "space-A", { name: "Backlog" });
+
+    expect(res).toEqual({ error: "Project not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("MCP: a token restricted to another workspace gets not found, not forbidden", async () => {
+    authz.perms = { "ws-1/space-A": "view" };
+    dbState.selectQueue.push([ownSpace()]);
+
+    const res = await createList({ ...mcp, workspaceId: "ws-9" }, "space-A", {
+      name: "Backlog",
+    });
+
+    expect(res).toEqual({ error: "Project not found" });
+  });
+
+  it("rejects a blank name", async () => {
+    dbState.selectQueue.push([ownSpace()]);
+
+    const res = await createList(web, "space-A", { name: "   " });
+
+    expect(res).toEqual({ error: "List name is required" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("creates the list with default statuses", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const res = await createList(web, "space-A", {
+      name: " Backlog ",
+      color: "#10B981",
+    });
+
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
+      ["insert", list],
+      ["insert", listStatus],
+    ]);
+    const [listW, statusW] = dbState.writes;
+    expect(listW.args[1]).toMatchObject({
+      spaceId: "space-A",
+      name: "Backlog",
+      color: "#10B981",
+      description: null,
+      orderIndex: 3000,
+      createdBy: "u1",
+    });
+    expect(statusW.args[1] as unknown[]).toHaveLength(4);
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+    const listId = (listW.args[1] as { id: string }).id;
+    expect(res).toMatchObject({
+      ok: true,
+      workspaceId: "ws-1",
+      projectId: "space-A",
+      listId,
+      name: "Backlog",
+    });
+    if ("ok" in res) {
+      expect(res.statuses).toHaveLength(4);
+    }
+  });
+});
+
+describe("nextListOrderIndex", () => {
+  it("is the highest active order index plus 1000", async () => {
+    dbState.selectQueue.push([{ maxIdx: 4000 }]);
+
+    expect(await nextListOrderIndex("space-A")).toBe(5000);
+  });
+
+  it("starts at 1000 for a project with no active list", async () => {
+    dbState.selectQueue.push([{ maxIdx: null }]);
+
+    expect(await nextListOrderIndex("space-A")).toBe(1000);
+  });
+});

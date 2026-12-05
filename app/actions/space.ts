@@ -1,14 +1,16 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, count, eq, ne } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { headers } from "next/headers";
-import { list, listStatus, space, spaceMember, task } from "@/db/schema";
+import { space, spaceMember, task } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import { getWorkspaceMembership, spaceInWorkspace } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { webActor } from "@/lib/services/actor";
+import { createProject } from "@/lib/services/project-create-service";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { deleteStorageForTasks } from "@/lib/trash";
 
@@ -44,37 +46,6 @@ async function requireWorkspaceAdmin(userId: string, workspaceId: string) {
   return m;
 }
 
-const DEFAULT_STATUSES = [
-  {
-    name: "Todo",
-    color: "#6B7280",
-    type: "OPEN" as const,
-    dashboardCategory: "OPEN" as const,
-    orderIndex: 0,
-  },
-  {
-    name: "In Progress",
-    color: "#3B82F6",
-    type: "ACTIVE" as const,
-    dashboardCategory: "WORKING" as const,
-    orderIndex: 1,
-  },
-  {
-    name: "Review",
-    color: "#F59E0B",
-    type: "ACTIVE" as const,
-    dashboardCategory: "REVIEW" as const,
-    orderIndex: 2,
-  },
-  {
-    name: "Done",
-    color: "#10B981",
-    type: "CLOSED" as const,
-    dashboardCategory: "COMPLETED" as const,
-    orderIndex: 3,
-  },
-];
-
 export async function createSpace(
   workspaceId: string,
   data: {
@@ -89,69 +60,11 @@ export async function createSpace(
     return { error: "Unauthorized" };
   }
 
-  const admin = await requireWorkspaceAdmin(session.user.id, workspaceId);
-  if (!admin) {
-    return { error: "Only Admin and Owner can create Spaces" };
+  const res = await createProject(webActor(session), { workspaceId, ...data });
+  if (!("ok" in res)) {
+    return { error: res.error };
   }
-
-  const name = data.name.trim();
-  if (!name) {
-    return { error: "Space name is required" };
-  }
-
-  const existing = await db
-    .select({ id: space.id })
-    .from(space)
-    .where(and(eq(space.workspaceId, workspaceId), eq(space.name, name)))
-    .limit(1);
-  if (existing.length > 0) {
-    return {
-      error: `A space named "${name}" already exists in this workspace`,
-    };
-  }
-
-  const [{ value: spaceCount }] = await db
-    .select({ value: count() })
-    .from(space)
-    .where(eq(space.workspaceId, workspaceId));
-
-  const spaceId = createId();
-  const listId = createId();
-
-  await db.transaction(async (tx) => {
-    await tx.insert(space).values({
-      id: spaceId,
-      workspaceId,
-      name,
-      color: data.color,
-      logoEmoji: data.logoEmoji ?? null,
-      isPrivate: data.isPrivate,
-      createdBy: session.user.id,
-      orderIndex: spaceCount,
-    });
-
-    await tx.insert(spaceMember).values({
-      id: createId(),
-      spaceId,
-      userId: session.user.id,
-      permission: "FULL_ACCESS",
-    });
-
-    await tx.insert(list).values({
-      id: listId,
-      spaceId,
-      name: "List",
-      createdBy: session.user.id,
-      orderIndex: 0,
-    });
-
-    await tx
-      .insert(listStatus)
-      .values(DEFAULT_STATUSES.map((s) => ({ id: createId(), listId, ...s })));
-  });
-
-  void refreshWorkspace(workspaceId);
-  return { spaceId, listId };
+  return { spaceId: res.projectId, listId: res.listId };
 }
 
 // ── Update / Archive / Delete ──────────────────────────────────────────────

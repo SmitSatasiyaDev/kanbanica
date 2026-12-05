@@ -74,6 +74,7 @@ import {
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
+import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { storage } from "@/lib/storage";
 import { notDeleted } from "@/lib/task-visibility";
@@ -144,23 +145,6 @@ function clampLimit(
     return fallback;
   }
   return Math.min(Math.max(Math.floor(value), 1), max);
-}
-
-// Whether the actor may use this workspace at all. Web actors fall back to the
-// existing space-based checks; MCP actors need an ACTIVE non-guest membership
-// and must be inside their token's workspace restriction.
-async function actorCanUseWorkspace(
-  actor: Actor,
-  workspaceId: string
-): Promise<boolean> {
-  if (actor.workspaceId && actor.workspaceId !== workspaceId) {
-    return false;
-  }
-  if (actor.source === "mcp") {
-    const membership = await getWorkspaceMembership(actor.userId, workspaceId);
-    return !!membership && membership.role !== "GUEST";
-  }
-  return true;
 }
 
 // ─── listWorkspaces ───────────────────────────────────────────────────────────

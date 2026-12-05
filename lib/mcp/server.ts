@@ -35,12 +35,26 @@ import {
   markNotificationsRead,
 } from "@/lib/services/notification-service";
 import {
+  createList,
+  createProject,
+} from "@/lib/services/project-create-service";
+import {
   getCurrentSprint,
   getListLocation,
   listLists,
   listMembers,
   listProjects,
 } from "@/lib/services/project-service";
+import {
+  createStatus,
+  DUPLICATE_NAME_CODE,
+  deleteStatus,
+  LAST_CLOSED_STATUS_ERROR,
+  listStatuses,
+  STATUS_IN_USE_CODE,
+  STATUS_USED_BY_HIDDEN_TASKS_ERROR,
+  updateStatus,
+} from "@/lib/services/status-service";
 import { resolveTaskContext } from "@/lib/services/task-context";
 import {
   assignTask,
@@ -156,7 +170,35 @@ const SAFE_ERRORS = new Map<string, string>([
   ],
   ["Provide ids, or all: true.", "Provide ids, or all: true."],
   ["Pass at most 200 ids at a time.", "Pass at most 200 ids at a time."],
+  [
+    "Only Admin and Owner can create Spaces",
+    "Only workspace Owners and Admins can create projects.",
+  ],
+  ["Space name is required", "The name is required."],
+  ["List name is required", "The name is required."],
+  ["Status name is required", "The name is required."],
+  [
+    "You need Full Access to create lists in this space",
+    "You need Full Access on this project to create lists.",
+  ],
+  [
+    "You need Full Access to manage statuses",
+    "You need Full Access on this project to manage statuses.",
+  ],
+  ["List not found", "List not found"],
+  [
+    "Color must be a hex value like #3B82F6",
+    "Color must be a hex value like #3B82F6",
+  ],
+  [LAST_CLOSED_STATUS_ERROR, LAST_CLOSED_STATUS_ERROR],
+  [STATUS_USED_BY_HIDDEN_TASKS_ERROR, STATUS_USED_BY_HIDDEN_TASKS_ERROR],
 ]);
+
+// update_status and delete_status take a statusId, so the shared "Status not
+// found" entry (which talks about a task's list) does not fit them.
+const STATUS_ID_NOT_FOUND = "Status not found";
+const STATUS_ID_NOT_FOUND_MESSAGE =
+  "Status not found. Use list_statuses to see valid ids.";
 
 // Shown when the database that holds the rate limits cannot be reached.
 const RATE_UNAVAILABLE =
@@ -181,7 +223,20 @@ function jsonResult(data: unknown): CallToolResult {
 function serviceError(result: {
   error: string;
   code?: string;
+  taskCount?: number;
 }): CallToolResult {
+  if (result.code === DUPLICATE_NAME_CODE) {
+    return errorResult("That name is already used here. Pick another name.");
+  }
+  // taskCount is a number from our own count, so it is safe to show.
+  if (
+    result.code === STATUS_IN_USE_CODE &&
+    typeof result.taskCount === "number"
+  ) {
+    return errorResult(
+      `${result.taskCount} task(s) still use this status. Move them to another status with set_task_status first.`
+    );
+  }
   // The workspace task limit has its own fixed message (it names the limit).
   if (
     result.code === TASK_LIMIT_CODE &&
@@ -197,6 +252,52 @@ function serviceError(result: {
 function taskUrl(workspaceId: string, taskId: string): string {
   return `${env.APP_URL.replace(/\/+$/, "")}/${workspaceId}/task/${taskId}`;
 }
+
+function listUrl(
+  workspaceId: string,
+  projectId: string,
+  listId: string
+): string {
+  return `${env.APP_URL.replace(/\/+$/u, "")}/${workspaceId}/${projectId}/list/${listId}`;
+}
+
+// What create_status and update_status return.
+function statusView(
+  status: {
+    id: string;
+    name: string;
+    type: string;
+    color: string;
+    dashboardCategory: string;
+  },
+  listId: string
+) {
+  return {
+    id: status.id,
+    name: status.name,
+    type: status.type,
+    color: status.color,
+    dashboardCategory: status.dashboardCategory,
+    listId,
+  };
+}
+
+// Default dashboardCategory per status type. Tool level only: the service
+// default stays "OPEN" for parity with the web action.
+const DASHBOARD_CATEGORY_BY_TYPE = {
+  OPEN: "OPEN",
+  ACTIVE: "WORKING",
+  CLOSED: "COMPLETED",
+} as const;
+
+const STATUS_TYPES = ["OPEN", "ACTIVE", "CLOSED"] as const;
+const DASHBOARD_CATEGORIES = [
+  "OPEN",
+  "WORKING",
+  "REVIEW",
+  "COMPLETED",
+] as const;
+const DEFAULT_PROJECT_COLOR = "#3B82F6";
 
 // `#123` as shown in the app, next to the plain number get_task accepts.
 function numberFields(seqNumber: number) {
@@ -293,8 +394,11 @@ type ToolDef<S extends z.ZodRawShape> = {
   shape?: S;
   readOnly: boolean;
   idempotent?: boolean;
-  // Creates a task: also counts against the stricter create limit.
+  // Creates a task, project, list or status: also counts against the stricter
+  // create limit.
   creates?: boolean;
+  // Deletes data for good: the write annotations say destructiveHint true.
+  destructive?: boolean;
   run: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>;
 };
 
@@ -414,7 +518,7 @@ export function createMcpServer(actor: Actor): McpServer {
           ? { readOnlyHint: true, openWorldHint: false }
           : {
               readOnlyHint: false,
-              destructiveHint: false,
+              destructiveHint: def.destructive === true,
               ...(def.idempotent ? { idempotentHint: true } : {}),
               openWorldHint: false,
             },
@@ -707,6 +811,28 @@ export function createMcpServer(actor: Actor): McpServer {
       }
       return jsonResult(
         res.statuses.map((s) => ({ id: s.id, name: s.name, type: s.type }))
+      );
+    },
+  });
+
+  define("list_statuses", {
+    description:
+      "List the statuses of a list, in board order, as [{ id, name, type, color, dashboardCategory }]. type is OPEN, ACTIVE or CLOSED. Statuses belong to a list, not to a project. Use it before create_task (statusId), set_task_status, update_status or delete_status. Get listId from list_lists.",
+    readOnly: true,
+    shape: { listId: z.string() },
+    run: async (args) => {
+      const res = await listStatuses(actor, args.listId);
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult(
+        res.statuses.map((s) => ({
+          id: s.id,
+          name: s.name,
+          type: s.type,
+          color: s.color,
+          dashboardCategory: s.dashboardCategory,
+        }))
       );
     },
   });
@@ -1174,7 +1300,7 @@ export function createMcpServer(actor: Actor): McpServer {
 
   define("create_task", {
     description:
-      "Create a task in a list (get listId from list_lists). title is required; description is Markdown. Optional: priority, startDate and dueDate (YYYY-MM-DD), statusId (one of that list's statuses, ids from list_task_statuses on any task in the list; default is the list's first open status) and assigneeIds (userIds from list_members, max 20; they are notified). In the description, - [ ] / - [x] make checklist items, and <@userId> mentions a teammate. Needs Edit permission on the project, and the workspace may refuse when its task limit is reached. Creating notifies project members, so only create what the user asked for.",
+      "Create a task in a list (get listId from list_lists). title is required; description is Markdown. Optional: priority, startDate and dueDate (YYYY-MM-DD), statusId (one of that list's statuses, ids from list_statuses; default is the list's first open status) and assigneeIds (userIds from list_members, max 20; they are notified). In the description, - [ ] / - [x] make checklist items, and <@userId> mentions a teammate. Needs Edit permission on the project, and the workspace may refuse when its task limit is reached. Creating notifies project members, so only create what the user asked for.",
     readOnly: false,
     creates: true,
     shape: {
@@ -1358,6 +1484,167 @@ export function createMcpServer(actor: Actor): McpServer {
         return jsonResult({ updated: true });
       }
       return jsonResult(cardView(card.card));
+    },
+  });
+
+  define("create_project", {
+    description:
+      "Create a project (also called a space) in a workspace. It starts with one list named List with the statuses Todo, In Progress, Review and Done. Needs the Owner or Admin role in the workspace. Returns the new project, its list and statuses, and a url. Project names must be unique in the workspace. Only create what the user asked for.",
+    readOnly: false,
+    creates: true,
+    shape: {
+      workspaceId: z.string(),
+      name: z.string().trim().min(1).max(100),
+      color: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/u)
+        .optional()
+        .describe("A hex value like #3B82F6. Default #3B82F6."),
+      isPrivate: z
+        .boolean()
+        .optional()
+        .describe("Only invited people see a private project. Default false."),
+    },
+    run: async (args) => {
+      const isPrivate = args.isPrivate ?? false;
+      const res = await createProject(actor, {
+        workspaceId: args.workspaceId,
+        name: args.name,
+        color: args.color ?? DEFAULT_PROJECT_COLOR,
+        isPrivate,
+      });
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult({
+        id: res.projectId,
+        name: args.name,
+        workspaceId: res.workspaceId,
+        isPrivate,
+        list: { id: res.listId, name: res.listName },
+        statuses: res.statuses.map((s) => ({
+          id: s.id,
+          name: s.name,
+          type: s.type,
+        })),
+        url: listUrl(res.workspaceId, res.projectId, res.listId),
+      });
+    },
+  });
+
+  define("create_list", {
+    description:
+      "Create a list in a project (get projectId from list_projects). It starts with the statuses Todo, In Progress, Review and Done. Needs Full Access on the project. Returns the list, its statuses and a url.",
+    readOnly: false,
+    creates: true,
+    shape: {
+      projectId: z.string(),
+      name: z.string().trim().min(1).max(100),
+    },
+    run: async (args) => {
+      const res = await createList(actor, args.projectId, {
+        name: args.name,
+      });
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult({
+        id: res.listId,
+        name: res.name,
+        projectId: res.projectId,
+        statuses: res.statuses.map((s) => ({
+          id: s.id,
+          name: s.name,
+          type: s.type,
+        })),
+        url: listUrl(res.workspaceId, res.projectId, res.listId),
+      });
+    },
+  });
+
+  define("create_status", {
+    description:
+      "Add a status to a list. color is a hex value like #3B82F6. type decides the board behavior: OPEN, ACTIVE or CLOSED (CLOSED counts as done). dashboardCategory (OPEN, WORKING, REVIEW, COMPLETED) only affects workspace analytics; it defaults from type. Names must be unique in the list. Needs Full Access on the project.",
+    readOnly: false,
+    creates: true,
+    shape: {
+      listId: z.string(),
+      name: z.string().trim().min(1).max(100),
+      color: z.string().max(20),
+      type: z.enum(STATUS_TYPES),
+      dashboardCategory: z.enum(DASHBOARD_CATEGORIES).optional(),
+    },
+    run: async (args) => {
+      const res = await createStatus(actor, args.listId, {
+        name: args.name,
+        color: args.color,
+        type: args.type,
+        dashboardCategory:
+          args.dashboardCategory ?? DASHBOARD_CATEGORY_BY_TYPE[args.type],
+      });
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult(statusView(res.status, res.listId));
+    },
+  });
+
+  define("update_status", {
+    description:
+      "Rename a status or change its color, type or dashboardCategory. Pass only the fields to change. A list must keep at least one CLOSED status. Needs Full Access on the project.",
+    readOnly: false,
+    idempotent: true,
+    shape: {
+      statusId: z.string(),
+      name: z.string().trim().min(1).max(100).optional(),
+      color: z.string().max(20).optional(),
+      type: z.enum(STATUS_TYPES).optional(),
+      dashboardCategory: z.enum(DASHBOARD_CATEGORIES).optional(),
+    },
+    run: async (args) => {
+      if (
+        args.name === undefined &&
+        args.color === undefined &&
+        args.type === undefined &&
+        args.dashboardCategory === undefined
+      ) {
+        return errorResult(
+          "Pass at least one of name, color, type or dashboardCategory."
+        );
+      }
+      const res = await updateStatus(actor, args.statusId, {
+        name: args.name,
+        color: args.color,
+        type: args.type,
+        dashboardCategory: args.dashboardCategory,
+      });
+      if ("error" in res) {
+        return res.error === STATUS_ID_NOT_FOUND
+          ? errorResult(STATUS_ID_NOT_FOUND_MESSAGE)
+          : serviceError(res);
+      }
+      return jsonResult(statusView(res.status, res.listId));
+    },
+  });
+
+  define("delete_status", {
+    description:
+      "Permanently delete a status from its list. This cannot be undone. It is refused while any task uses the status (move those tasks with set_task_status first; archived and trashed tasks count too), and a list must keep at least one CLOSED status. Needs Full Access on the project. Confirm with the user before deleting.",
+    readOnly: false,
+    destructive: true,
+    shape: { statusId: z.string() },
+    run: async (args) => {
+      const res = await deleteStatus(actor, args.statusId);
+      if ("error" in res) {
+        return res.error === STATUS_ID_NOT_FOUND
+          ? errorResult(STATUS_ID_NOT_FOUND_MESSAGE)
+          : serviceError(res);
+      }
+      return jsonResult({
+        deleted: true,
+        id: res.statusId,
+        listId: res.listId,
+      });
     },
   });
 

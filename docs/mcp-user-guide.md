@@ -55,6 +55,7 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `get_task` | One task, by id or by number (`#42`), with comments and attachments | read |
 | `get_attachment` | Download one attachment or image | read |
 | `list_task_statuses` | Statuses available for a task | read |
+| `list_statuses` | The statuses of a list, with color and type | read |
 | `list_notifications` | Your own notifications (unread by default) | read |
 | `create_task` | Create a task in a list | write |
 | `create_subtask` | Create a subtask under a task | write |
@@ -65,6 +66,11 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `add_comment` | Comment in Markdown, with up to 5 PNG/JPEG/GIF/WebP images | write |
 | `upload_attachment` | Attach a file (10 MB max) | write |
 | `mark_notifications_read` | Mark your own notifications as read | write |
+| `create_project` | Create a project with one list and the default statuses | write |
+| `create_list` | Create a list in a project | write |
+| `create_status` | Add a status to a list | write |
+| `update_status` | Rename a status or change its color, type or dashboard category | write |
+| `delete_status` | Delete a status from a list | write |
 
 **Paging.** Every tool that returns a list gives `{ items, nextCursor }`. When `nextCursor` is not null, the agent calls the tool again with `cursor` set to it to get the next page. `get_task` pages older comments the same way with `commentsCursor`.
 
@@ -72,9 +78,9 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
 
-**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
+**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
 
-There are no delete, archive or bulk tools.
+Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
 
 ## Safety
 
