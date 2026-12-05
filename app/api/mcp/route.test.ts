@@ -301,7 +301,7 @@ describe("/api/mcp checks", () => {
 });
 
 describe("/api/mcp protocol", () => {
-  it("answers initialize and then lists the forty tools", async () => {
+  it("answers initialize and then lists the forty-nine tools", async () => {
     const init = await post(INITIALIZE);
     expect(init.status).toBe(200);
     expect(init.headers.get("Content-Type")).toContain("application/json");
@@ -331,7 +331,7 @@ describe("/api/mcp protocol", () => {
     const listBody = (await list.json()) as {
       result: { tools: { name: string }[] };
     };
-    expect(listBody.result.tools).toHaveLength(43);
+    expect(listBody.result.tools).toHaveLength(49);
     expect(listBody.result.tools.map((t) => t.name)).toContain("add_comment");
     expect(listBody.result.tools.map((t) => t.name)).toContain("list_tasks");
   });
@@ -419,7 +419,7 @@ describe("/api/mcp connection sessions", () => {
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { result: { tools: unknown[] } };
-    expect(body.result.tools).toHaveLength(43);
+    expect(body.result.tools).toHaveLength(49);
     // Listing tools never creates a session.
     expect(mocks.withConnectionSession).not.toHaveBeenCalled();
     // An id the transport knows nothing about is passed through, not refused.

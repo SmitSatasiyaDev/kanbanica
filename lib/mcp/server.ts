@@ -14,9 +14,9 @@ import {
 } from "@/lib/agent-sessions";
 import { authorDisplay, commentMarkers } from "@/lib/author";
 import {
-  type TemplateMissing,
   TEMPLATE_REQUIREMENTS_CODE,
   TEMPLATE_REQUIREMENTS_ERROR,
+  type TemplateMissing,
 } from "@/lib/card-templates";
 import { FIELD_VALUE_MESSAGE_PATTERN } from "@/lib/custom-fields/mcp-values";
 import {
@@ -97,7 +97,10 @@ import {
   setCustomFieldValue,
   type TaskCustomFieldView,
 } from "@/lib/services/custom-field-service";
-import { CANCELLED_STATUS_MISSING_ERROR, markDuplicate } from "@/lib/services/duplicate-service";
+import {
+  CANCELLED_STATUS_MISSING_ERROR,
+  markDuplicate,
+} from "@/lib/services/duplicate-service";
 import {
   EPIC_ARCHIVED_ERROR,
   EPIC_HAS_TASKS_ERROR,
@@ -306,8 +309,7 @@ const TOO_MANY_FIELDS_ERROR = "Pass at most 50 custom fields.";
 const MAX_CUSTOM_FIELDS = 50;
 const LIST_OR_TASK_ERROR = "Give exactly one of listId or taskId.";
 // Clearing a required field (the service's own text names the field).
-const FIELD_REQUIRED_MESSAGE =
-  "This field is required and can't be cleared.";
+const FIELD_REQUIRED_MESSAGE = "This field is required and can't be cleared.";
 // Admin-written names are capped so one cannot fill the model's context.
 const MAX_NAME_LENGTH = 200;
 
@@ -866,7 +868,9 @@ const customFieldsField = z
 // The field map as the service takes it, or the refusal text.
 function customFieldInputs(
   fields: Record<string, unknown> | undefined
-): { inputs: { field: string; value: unknown }[] | undefined } | { error: string } {
+):
+  | { inputs: { field: string; value: unknown }[] | undefined }
+  | { error: string } {
   if (!fields) {
     return { inputs: undefined };
   }
@@ -1961,9 +1965,9 @@ export function createMcpServer(
       }
       const res = await listApplicableFields(
         actor,
-        args.listId !== undefined
-          ? { listId: args.listId }
-          : { taskId: args.taskId as string }
+        args.listId === undefined
+          ? { taskId: args.taskId as string }
+          : { listId: args.listId }
       );
       if ("error" in res) {
         return serviceError(res);
@@ -1997,7 +2001,7 @@ export function createMcpServer(
           )
         ),
       ];
-      const fields =
+      const fields: Awaited<ReturnType<typeof fieldRefsById>> =
         fieldIds.length > 0 ? await fieldRefsById(fieldIds) : new Map();
       return jsonResult({
         notice: TEMPLATES_NOTICE,
@@ -3196,20 +3200,19 @@ export function createMcpServer(
     run: async (args) => {
       // Converted first, so a comment that can't be read changes nothing.
       let comment: { type: "doc"; content: TiptapNode[] } | undefined;
-      const hasComment = args.comment !== undefined && args.comment.trim() !== "";
+      const hasComment =
+        args.comment !== undefined && args.comment.trim() !== "";
       if (hasComment) {
-        const converted = await convertText(
-          args.comment as string,
-          "comment",
-          {
-            mentions: (ids) =>
-              resolveTaskMentionTargets(actor, args.taskId, ids),
-          }
-        );
+        const converted = await convertText(args.comment as string, "comment", {
+          mentions: (ids) => resolveTaskMentionTargets(actor, args.taskId, ids),
+        });
         if ("error" in converted) {
           return errorResult(converted.error);
         }
-        const body = { type: "doc" as const, content: converted.doc.content ?? [] };
+        const body = {
+          type: "doc" as const,
+          content: converted.doc.content ?? [],
+        };
         const valid = validateTiptapDoc(body);
         if (!valid.ok) {
           return errorResult(

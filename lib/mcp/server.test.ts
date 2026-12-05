@@ -211,6 +211,8 @@ vi.mock("@/lib/services/attachment-service", () => ({
   },
 }));
 
+import { TEMPLATE_REQUIREMENTS_ERROR } from "@/lib/card-templates";
+import { coerceMcpValue } from "@/lib/custom-fields/mcp-values";
 import {
   DESCRIPTION_TOO_LONG_ERROR,
   DESCRIPTION_UNREADABLE_ERROR,
@@ -221,8 +223,6 @@ import {
   EXTERNAL_REF_NEEDS_LIST_ERROR,
   EXTERNAL_REF_TAKEN_ERROR,
 } from "@/lib/external-ref";
-import { TEMPLATE_REQUIREMENTS_ERROR } from "@/lib/card-templates";
-import { coerceMcpValue } from "@/lib/custom-fields/mcp-values";
 import { createMcpServer, safeErrorMessage } from "@/lib/mcp/server";
 import {
   TEMPLATE_BODY_ERROR,
@@ -233,6 +233,11 @@ import {
   TEMPLATE_SECTION_HEADING_ERROR,
   TEMPLATE_SECTIONS_ERROR,
 } from "@/lib/services/card-template-service";
+import {
+  COMMENT_EDIT_OWN_ERROR,
+  COMMENT_NOT_FOUND_ERROR,
+} from "@/lib/services/comment-service";
+import { INVALID_CURSOR_ERROR } from "@/lib/services/cursor";
 import {
   DUPLICATE_FIELD_ERROR,
   SLUG_AMBIGUOUS_ERROR,
@@ -246,11 +251,6 @@ import {
   EPIC_NOT_FOUND_ERROR,
   EPIC_SUBTASK_MEMBER_ERROR,
 } from "@/lib/services/epic-service";
-import {
-  COMMENT_EDIT_OWN_ERROR,
-  COMMENT_NOT_FOUND_ERROR,
-} from "@/lib/services/comment-service";
-import { INVALID_CURSOR_ERROR } from "@/lib/services/cursor";
 import { INVALID_TEMPLATE_ERROR } from "@/lib/services/project-create-service";
 import {
   INVALID_STATUS_VALUE_ERROR,
@@ -826,11 +826,7 @@ describe("token scope ladder", () => {
       "%s is refused one tier below its minScope and runs at it",
       async (name, args) => {
         const need = scopeOf(name);
-        const refused = await call(
-          { ...base, scope: below(need) },
-          name,
-          args
-        );
+        const refused = await call({ ...base, scope: below(need) }, name, args);
         expect(refused.isError).toBe(true);
         expect(refused.text).toBe(
           need === "comment" ? READ_ONLY_TEXT : SCOPE_ERROR
@@ -6976,9 +6972,7 @@ describe("0.14.0 tools: scopes, annotations and rate limits", () => {
     mocks.archiveTask.mockResolvedValue({ ok: true, changed: true });
     await call(writeActor, "archive_task", { taskId: "t1" });
     const [checks] = mocks.consumeRateLimits.mock.calls[0];
-    expect(checks.map((c: { key: string }) => c.key)).toEqual([
-      "mcp:write:u1",
-    ]);
+    expect(checks.map((c: { key: string }) => c.key)).toEqual(["mcp:write:u1"]);
   });
 });
 
@@ -7576,8 +7570,9 @@ describe("update_task: epicId", () => {
   it("keeps the 0.13.0 shape: no descriptionAppend or descriptionSection", async () => {
     const client = await connect(writeActor);
     const { tools } = await client.listTools();
-    const schema = tools.find((t) => t.name === "update_task")
-      ?.inputSchema as { properties: Record<string, unknown> };
+    const schema = tools.find((t) => t.name === "update_task")?.inputSchema as {
+      properties: Record<string, unknown>;
+    };
     expect(Object.keys(schema.properties).sort()).toEqual(
       [
         "taskId",
