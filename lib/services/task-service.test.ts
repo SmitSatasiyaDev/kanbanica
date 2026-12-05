@@ -787,6 +787,7 @@ describe("loadTaskDetail links", () => {
         duplicateOf: null,
         duplicates: [],
         hiddenCount: 0,
+        hiddenLinkCount: 0,
       },
       externalLinks: [
         {
@@ -840,7 +841,7 @@ describe("loadTaskDetail links", () => {
     const res = await loadTaskDetail(actor(), "t1");
 
     expect(res).toMatchObject({
-      links: { blocks: [], hiddenCount: 1 },
+      links: { blocks: [], hiddenCount: 1, hiddenLinkCount: 0 },
       // The web's own blocks list is unchanged and still carries it.
       blocks: [expect.objectContaining({ taskId: "b2" })],
     });

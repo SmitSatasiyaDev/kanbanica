@@ -28,7 +28,7 @@ export const PR_STATE_LABELS: Record<PrState, string> = {
 export const PR_STATE_TEXT: Record<PrState, string> = {
   open: "text-success",
   draft: "text-base-content/60",
-  merged: "text-primary",
+  merged: "text-info",
   closed: "text-error",
 };
 

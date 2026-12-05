@@ -61,6 +61,13 @@ import type {
 } from "@/lib/services/task-link-service";
 import type { ExternalLinkKind, PrState, TaskLinkKind } from "@/lib/task-links";
 import { PR_STATES, parseExternalUrl } from "@/lib/task-links";
+import {
+  countTaskLinks,
+  hasLinksToShow,
+  isHttpUrl,
+  linkEnds,
+  type TaskLinkGroup,
+} from "@/lib/task-links-ui";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 
@@ -85,13 +92,14 @@ const EXTERNAL_KIND_ICONS: Record<ExternalLinkKind, PhosphorIcon> = {
   url: LinkIcon,
 };
 
-// The pill for a pull request's state. `badge-*` colors the outline and text
-// from the theme, so it follows light and dark.
-const PR_STATE_PILL: Record<PrState, string> = {
-  open: "border-success/50 text-success",
-  draft: "border-base-300 text-base-content/60",
-  merged: "border-primary/50 text-primary",
-  closed: "border-error/50 text-error",
+// The outline of a pull request's state pill, from the theme tokens so it
+// follows light and dark. The pill's text color comes from PR_STATE_TEXT, the
+// one place the state colors are set (it also colors the icons on cards).
+const PR_STATE_BORDER: Record<PrState, string> = {
+  open: "border-success/50",
+  draft: "border-base-300",
+  merged: "border-info/50",
+  closed: "border-error/50",
 };
 
 const URL_KIND_OPTIONS: {
@@ -109,33 +117,6 @@ function isPrState(value: string): value is PrState {
   return (PR_STATES as readonly string[]).includes(value);
 }
 
-/** How many links the section lists (hidden ones are counted apart). */
-export function countTaskLinks(
-  links: TaskLinksView,
-  externalLinks: ExternalLinkView[]
-): number {
-  return (
-    links.relatesTo.length +
-    (links.duplicateOf ? 1 : 0) +
-    links.duplicates.length +
-    externalLinks.length
-  );
-}
-
-/**
- * The section shows when there is something to list, or when the viewer can
- * add a link. A view-only viewer with nothing to see gets no section.
- */
-export function hasLinksToShow(
-  links: TaskLinksView,
-  externalLinks: ExternalLinkView[],
-  canEdit: boolean
-): boolean {
-  return (
-    canEdit || links.hiddenCount > 0 || countTaskLinks(links, externalLinks) > 0
-  );
-}
-
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = React.useState(value);
   React.useEffect(() => {
@@ -144,8 +125,6 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
   }, [value, delayMs]);
   return debounced;
 }
-
-type TaskGroup = "related" | "duplicateOf" | "duplicates";
 
 export function TaskLinks({
   workspaceId,
@@ -180,26 +159,9 @@ export function TaskLinks({
   const hasItems = countTaskLinks(links, externalLinks) > 0;
 
   // A "Duplicates" row is owned by the other task (it is the duplicate), so
-  // that row is removed and re-added from the other task's side.
-  function endsOf(group: TaskGroup, row: TaskLinkRef) {
-    if (group === "duplicates") {
-      return {
-        source: row.taskId,
-        target: taskId,
-        kind: "duplicate_of" as TaskLinkKind,
-      };
-    }
-    return {
-      source: taskId,
-      target: row.taskId,
-      kind: (group === "related"
-        ? "relates_to"
-        : "duplicate_of") as TaskLinkKind,
-    };
-  }
-
-  async function removeTaskRow(group: TaskGroup, row: TaskLinkRef) {
-    const { source, target, kind } = endsOf(group, row);
+  // that row is removed and re-added from the other task's side (`linkEnds`).
+  async function removeTaskRow(group: TaskLinkGroup, row: TaskLinkRef) {
+    const { source, target, kind } = linkEnds(group, taskId, row.taskId);
     const res = await removeTaskLinkAction(source, target, kind);
     if ("error" in res) {
       toast.error(res.error);
@@ -319,15 +281,15 @@ export function TaskLinks({
         </div>
       ) : (
         canEdit &&
-        links.hiddenCount === 0 && (
+        links.hiddenLinkCount === 0 && (
           <p className="text-xs text-base-content/60">No links yet.</p>
         )
       )}
 
-      {links.hiddenCount > 0 && (
+      {links.hiddenLinkCount > 0 && (
         <p
           className={cn("text-xs text-base-content/60", hasItems && "mt-2")}
-        >{`+${links.hiddenCount} in projects you can't open`}</p>
+        >{`+${links.hiddenLinkCount} in projects you can't open`}</p>
       )}
 
       {canEdit && (
@@ -488,18 +450,26 @@ function ExternalLinkRow({
         <TooltipContent>{kindLabel}</TooltipContent>
       </Tooltip>
       <div className="flex min-w-0 flex-1 flex-col">
-        <a
-          className={cn(
-            "min-w-0 truncate rounded-sm text-sm hover:underline",
-            FOCUS_RING
-          )}
-          href={link.url}
-          rel="noopener noreferrer"
-          target="_blank"
-        >
-          {link.title ?? link.label}
-          <span className="sr-only"> (opens in a new tab)</span>
-        </a>
+        {/* Only an http(s) address becomes a link; anything else (the server
+            refuses it, but a stored row may predate that) is plain text. */}
+        {isHttpUrl(link.url) ? (
+          <a
+            className={cn(
+              "min-w-0 truncate rounded-sm text-sm hover:underline",
+              FOCUS_RING
+            )}
+            href={link.url}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {link.title ?? link.label}
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        ) : (
+          <span className="min-w-0 truncate text-sm">
+            {link.title ?? link.label}
+          </span>
+        )}
         {link.title && (
           <span className="truncate font-mono text-2xs text-base-content/60">
             {link.label}
@@ -514,7 +484,8 @@ function ExternalLinkRow({
           <Badge
             className={cn(
               "rounded-full border px-2 py-0.5 text-2xs font-medium",
-              PR_STATE_PILL[state]
+              PR_STATE_BORDER[state],
+              PR_STATE_TEXT[state]
             )}
             variant="outline"
           >
@@ -645,10 +616,13 @@ function AddTaskLinkForm({
   const debouncedQuery = useDebouncedValue(query, 200);
   const kindId = React.useId();
 
-  // Tasks already linked are never offered again.
+  // Tasks already linked are never offered again. Keyed on the ids' content,
+  // not the array: the parent builds a new array on every render, and a new
+  // identity would run the search again.
+  const existingKey = existingTaskIds.join(",");
   const excluded = React.useMemo(
-    () => new Set([taskId, ...existingTaskIds]),
-    [taskId, existingTaskIds]
+    () => new Set([taskId, ...existingKey.split(",").filter(Boolean)]),
+    [taskId, existingKey]
   );
 
   React.useEffect(() => {

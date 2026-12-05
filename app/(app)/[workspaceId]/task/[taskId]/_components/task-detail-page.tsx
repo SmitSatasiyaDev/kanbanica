@@ -92,11 +92,7 @@ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskExternalRef } from "@/components/task/task-external-ref";
-import {
-  countTaskLinks,
-  hasLinksToShow,
-  TaskLinks,
-} from "@/components/task/task-links";
+import { TaskLinks } from "@/components/task/task-links";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
 import { TaskTypeBadge, TaskTypeIcon } from "@/components/task/task-type-badge";
 import { TaskTypeSelect } from "@/components/task/task-type-select";
@@ -148,6 +144,7 @@ import { useTaskNavigation } from "@/hooks/use-task-navigation";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
+import { countTaskLinks, hasLinksToShow } from "@/lib/task-links-ui";
 import { isTaskType, type TaskType } from "@/lib/task-types";
 import { useSetTopbar } from "@/lib/topbar-context";
 import { toastWithUndo } from "@/lib/undo-toast";
