@@ -116,6 +116,24 @@ async function lockList(tx: StatusDb, listId: string): Promise<boolean> {
   return !!row;
 }
 
+// The status as it is now, read after the list lock is held and bound to the
+// authorized list. The type seen by the context lookup (before the lock) can be
+// out of date: another request may have changed it while this one waited, and
+// the last-CLOSED check must run against the current type. Null when the
+// status is gone.
+async function currentStatusType(
+  tx: StatusDb,
+  statusId: string,
+  listId: string
+): Promise<StatusType | null> {
+  const [row] = await tx
+    .select({ type: listStatus.type })
+    .from(listStatus)
+    .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)))
+    .limit(1);
+  return row?.type ?? null;
+}
+
 // Status names must be unique within a list (case-insensitive, trimmed): two
 // columns with the same name are indistinguishable on the board. `excludeId`
 // lets a rename keep its own name.
@@ -363,6 +381,10 @@ export async function updateStatus(
       if (!(await lockList(tx, ctx.listId))) {
         return { error: STATUS_NOT_FOUND };
       }
+      const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
+      if (!currentType) {
+        return { error: STATUS_NOT_FOUND };
+      }
 
       const updates: Partial<typeof listStatus.$inferInsert> = {
         updatedAt: new Date(),
@@ -386,7 +408,7 @@ export async function updateStatus(
       }
       if (patch.type !== undefined) {
         if (
-          ctx.type === "CLOSED" &&
+          currentType === "CLOSED" &&
           patch.type !== "CLOSED" &&
           !(await hasOtherClosedStatus(tx, ctx.listId, ctx.statusId))
         ) {
@@ -458,6 +480,10 @@ export async function deleteStatus(
       if (!(await lockList(tx, ctx.listId))) {
         return { error: STATUS_NOT_FOUND };
       }
+      const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
+      if (!currentType) {
+        return { error: STATUS_NOT_FOUND };
+      }
 
       const [{ n: activeCount }] = await tx
         .select({ n: count() })
@@ -493,7 +519,7 @@ export async function deleteStatus(
       }
 
       if (
-        ctx.type === "CLOSED" &&
+        currentType === "CLOSED" &&
         !(await hasOtherClosedStatus(tx, ctx.listId, ctx.statusId))
       ) {
         return { error: LAST_CLOSED_STATUS_ERROR };

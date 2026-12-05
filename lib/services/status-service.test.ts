@@ -70,6 +70,10 @@ const viewRow = (o: Record<string, unknown> = {}) => ({
 // The row the list-row lock select returns while the list exists.
 const lockedList = () => [{ id: "list-A" }];
 
+// The status's row as read under the lock (its current type, not the one the
+// context lookup saw before the lock).
+const currentStatus = (type: "OPEN" | "ACTIVE" | "CLOSED") => [{ type }];
+
 // The list-row lock is the first select inside the transaction, nothing but
 // the context lookup runs before it, and every select after it (the rule
 // checks) runs on the transaction handle. That is what makes parallel status
@@ -286,9 +290,12 @@ describe("updateStatus", () => {
   });
 
   it("refuses to change the last CLOSED status", async () => {
-    dbState.selectQueue.push([ownStatus("CLOSED")], lockedList(), [
-      { remaining: 0 },
-    ]);
+    dbState.selectQueue.push(
+      [ownStatus("CLOSED")],
+      lockedList(),
+      currentStatus("CLOSED"),
+      [{ remaining: 0 }]
+    );
 
     const res = await updateStatus(web, "st-A", { type: "OPEN" });
 
@@ -297,10 +304,51 @@ describe("updateStatus", () => {
     expect(dbState.writes).toEqual([]);
   });
 
+  it("uses the type read under the lock: refuses when it turned CLOSED after the first read", async () => {
+    // The context lookup (before the lock) saw OPEN; by the time the lock is
+    // held another request made the status CLOSED and it is the only one.
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("CLOSED"),
+      [{ remaining: 0 }]
+    );
+
+    const res = await updateStatus(web, "st-A", { type: "ACTIVE" });
+
+    expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("uses the type read under the lock: skips the check when it is no longer CLOSED", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("CLOSED")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [viewRow({ type: "ACTIVE" })]
+    );
+
+    const res = await updateStatus(web, "st-A", { type: "ACTIVE" });
+
+    expect(res).toMatchObject({ ok: true, status: { type: "ACTIVE" } });
+    expect(dbState.writes).toHaveLength(1);
+  });
+
+  it("answers Status not found when the status is gone under the lock", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), []);
+
+    const res = await updateStatus(web, "st-A", { color: "#000000" });
+
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
   it("allows it when another CLOSED status exists", async () => {
     dbState.selectQueue.push(
       [ownStatus("CLOSED")],
       lockedList(),
+      currentStatus("CLOSED"),
       [{ remaining: 1 }],
       [viewRow({ type: "OPEN" })]
     );
@@ -320,9 +368,12 @@ describe("updateStatus", () => {
   });
 
   it("binds the update to the authorized list", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), [
-      viewRow({ color: "#000000" }),
-    ]);
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [viewRow({ color: "#000000" })]
+    );
 
     await updateStatus(web, "st-A", { color: "#000000" });
 
@@ -330,9 +381,12 @@ describe("updateStatus", () => {
   });
 
   it("rejects a rename to another status's name", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), [
-      { id: "st-x" },
-    ]);
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [{ id: "st-x" }]
+    );
 
     const res = await updateStatus(web, "st-A", { name: "Done" });
 
@@ -348,6 +402,7 @@ describe("updateStatus", () => {
     dbState.selectQueue.push(
       [ownStatus("OPEN")],
       lockedList(),
+      currentStatus("OPEN"),
       [],
       [viewRow({ name: "Backlog" })]
     );
@@ -355,7 +410,7 @@ describe("updateStatus", () => {
     const res = await updateStatus(web, "st-A", { name: " Backlog " });
 
     expectListLockedFirst();
-    expect(dbState.selectLog).toHaveLength(4);
+    expect(dbState.selectLog).toHaveLength(5);
     expect(res).toMatchObject({ ok: true, status: { name: "Backlog" } });
   });
 
@@ -398,7 +453,12 @@ describe("deleteStatus", () => {
   });
 
   it("refuses while active tasks use it", async () => {
-    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), [{ n: 2 }]);
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [{ n: 2 }]
+    );
 
     const res = await deleteStatus(web, "st-A");
 
@@ -415,6 +475,7 @@ describe("deleteStatus", () => {
     dbState.selectQueue.push(
       [ownStatus("OPEN")],
       lockedList(),
+      currentStatus("OPEN"),
       [{ n: 0 }],
       [{ n: 1 }]
     );
@@ -429,6 +490,7 @@ describe("deleteStatus", () => {
     dbState.selectQueue.push(
       [ownStatus("CLOSED")],
       lockedList(),
+      currentStatus("CLOSED"),
       [{ n: 0 }],
       [{ n: 0 }],
       [{ remaining: 0 }]
@@ -439,6 +501,49 @@ describe("deleteStatus", () => {
     expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
     expectListLockedFirst();
     expect(dbState.writes).toEqual([]);
+  });
+
+  it("uses the type read under the lock: refuses when it turned CLOSED after the first read", async () => {
+    // The context lookup (before the lock) saw OPEN; by the time the lock is
+    // held another request made the status CLOSED and it is the only one.
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("CLOSED"),
+      [{ n: 0 }],
+      [{ n: 0 }],
+      [{ remaining: 0 }]
+    );
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toEqual({ error: LAST_CLOSED_STATUS_ERROR });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("uses the type read under the lock: skips the check when it is no longer CLOSED", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("CLOSED")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [{ n: 0 }],
+      [{ n: 0 }]
+    );
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toMatchObject({ ok: true, statusId: "st-A" });
+    expect(dbState.writes).toHaveLength(1);
+  });
+
+  it("answers Status not found when the status is gone under the lock", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")], lockedList(), []);
+
+    const res = await deleteStatus(web, "st-A");
+
+    expect(res).toEqual({ error: "Status not found" });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
   });
 
   it("answers Status not found when the list is gone under the lock", async () => {
@@ -455,6 +560,7 @@ describe("deleteStatus", () => {
     dbState.selectQueue.push(
       [ownStatus("OPEN")],
       lockedList(),
+      currentStatus("OPEN"),
       [{ n: 0 }],
       [{ n: 0 }]
     );
