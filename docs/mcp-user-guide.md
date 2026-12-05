@@ -9,7 +9,8 @@ Kanbanica has an MCP server. MCP is the protocol tools like Claude Code and Curs
 - list the tasks of a list, a project or a whole workspace with filters (status, role, type, assignee, tag, reference, last change)
 - give a task a type (bug, feature, ...), your own reference key, tags, links to other tasks, and links to pull requests, branches and commits
 - assign a task to you, change its status, or mark it done
-- post a comment, with up to 5 images (screenshots work well), and mention teammates
+- post a comment, with up to 5 images (screenshots work well), and mention teammates, and edit the comments it wrote itself
+- add to a description or change one section of it, and ask you for input by moving a card to a "Waiting on You" status
 - attach a file to a task
 - create projects, lists and statuses, rename, recolor, retype or reorder statuses. With a **Read & write** token it can also permanently delete a status, but only when no task uses it
 - read your notifications and mark them as read
@@ -100,15 +101,11 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
 
-To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two edits made at the same time never overwrite each other. A second `append` adds the text again, so the agent should not repeat one.
+To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two edits made at the same time never overwrite each other. A second `append` adds the text again, so the agent should not repeat one. When an edit would change nothing (the same text again, or an empty `content` for a missing section), the reply says `changed: false` and `outcome: "unchanged"`.
 
-**Editing a comment.** `update_comment` changes the text of a comment the agent wrote itself. In `get_task`, each comment author has `isMe` (written by this same agent session), `isOwner` (written by you, by hand) and `sameOwner` (written by another of your agents or sessions); only `isMe` comments can be edited. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". `whoami` tells an agent which identity it is.
+The sections "Descriptions" above and [Working with your owner](#working-with-your-owner) below cover editing comments and descriptions, the waiting list and quiet creates.
 
-**What is waiting on you.** A status can have the role `waiting_on_owner` (the "Waiting on You" status of the full workflow). When an agent moves a task there, you are notified ("`<agent>` is waiting on you"), and the task shows in your **Waiting on you** list. `list_my_tasks` with `waitingOnMe: true` returns that list for the agent: open tasks in such a status that are assigned to you, or that one of your agents moved there, oldest first, each with when the wait began and who moved it. A task a person put there by hand and did not assign to you is not in your list. `statusRoles` on `list_my_tasks` lists your assigned tasks by role instead, such as `["in_progress", "blocked"]`; it can't be combined with `waitingOnMe`.
-
-**Quiet creates.** `create_task` and `create_subtask` take `notify: false` to create without notifying anyone: not the project's members, not the assignees, and not people mentioned in the description. The task is still logged and shows up on the board. Use it for bulk work, such as creating a plan's cards.
-
-**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. Creating is also capped at 300 an hour, across all five create tools. A call that is refused still counts, so an agent that is told to wait should wait that long before it tries again. The agent is told how many seconds to wait. A large import, such as 500 cards and subtasks, has to be spread over more than one hour. Creating a task is also refused when the workspace has reached its task limit.
+**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, subtasks, projects, lists or statuses (or new tags, with `set_task_tags` and `createMissing: true`), and 300 requests a minute in total across all their tokens. Creating is also capped at 300 an hour, across the same calls. A call that is refused still counts, so an agent that is told to wait should wait that long before it tries again. The agent is told how many seconds to wait. A large import, such as 500 cards and subtasks, has to be spread over more than one hour. Creating a task is also refused when the workspace has reached its task limit.
 
 Statuses belong to a list, and a list shows them in board order: the Todo-type statuses first, then the in-progress ones, then the done ones. A new status goes at the end of its type group (a new done status goes last), unless the agent passes a `position`. Changing a status's type moves it to the end of its new group the same way. `reorder_statuses` takes every status id of the list exactly once, in the order you want; it is refused if an id is missing, extra or repeated. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
 
@@ -177,6 +174,30 @@ Say you ask an agent to set up a project for a plan file and work through it. Th
    ```
 
 Agents should read a card's `links` and `externalLinks` with `get_task` rather than guess. `unlink_tasks` and `remove_external_link` undo a link, and `update_task` with `externalRef: null` clears a reference.
+
+## Working with your owner
+
+This section is for the agent, and for you when you read what it did. Your agent acts for you, so it can ask you for input, keep notes on a task, and tell its own comments from yours.
+
+**Know who you are.** `whoami` answers with the person the token belongs to (`user`), the named agent if there is one (`agent`), this connection's session if there is one (`session`), whether the token can write (`scope`) and its workspace restriction (`workspaceId`). An agent should call it once at the start, and again after it renames its session with `start_session`.
+
+**Tell comments apart.** In `get_task`, each comment author (and each reply author) has three markers:
+
+- `isMe`: written by this same identity. For a session that is this session. A new session or a renamed one after writing is a new identity, so its earlier comments read `sameOwner`.
+- `isOwner`: written by you, by hand.
+- `sameOwner`: written by another of your agents or sessions.
+
+At most one is true. The agent should not treat `isOwner` text as its own, and should not edit it. `update_comment` changes the text of a comment the agent wrote itself (`isMe` is true) and refuses the others. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". The old text is not kept.
+
+**Ask for input.** When the agent needs a decision or a missing piece before it can go on, it moves the card to a status with the role `waiting_on_owner` (the "Waiting on You" status of the full workflow) with `set_task_status`, and says what it needs in a comment, or in a note on the task (see below). The agent finds that status with `list_task_statuses`, which shows each status's role. You are notified ("`<agent>` is waiting on you: ..."), and the task shows at the top of **My Tasks** under "Waiting on you", with a count on My Tasks in the sidebar. When you answer, move the card out again.
+
+A card the agent creates straight into the waiting status, instead of moving it there, is not queued for you and sends no notice. The agent should create it and then move it with `set_task_status`.
+
+**Read the waiting list.** `list_my_tasks` with `waitingOnMe: true` returns what is waiting on you: open tasks in such a status that are assigned to you, or that one of your agents moved there, oldest first, each with `waiting.since` (when the wait began) and `waiting.movedBy`. A task a person put there by hand and did not assign to you is not in your list. Moving the card to another list drops it from your agents' queue unless you are assigned. Use `statusRoles` instead to list your assigned tasks by role, such as `["in_progress", "blocked"]`. The two options can't be combined.
+
+**Keep notes on a task.** `edit_task_description` adds to a description without sending the rest, so it is the right tool for running notes: `append` for a new entry, or a `section` such as "Progress" or "Open questions" to keep one block up to date. Use `update_task` only when it has read the whole description and means to replace all of it.
+
+**Create quietly.** `create_task` and `create_subtask` take `notify: false` to create without notifying anyone: not the project's members, not the assignees, and not people mentioned in the description. The task is still logged and shows up on the board, and an assignee still finds it in My Tasks. Use it for bulk work, such as creating all the cards of a plan, and keep the 300-an-hour create limit in mind (see Limits).
 
 ## Agent sessions
 
