@@ -157,6 +157,7 @@ vi.mock("@/lib/db", () => ({
       const chain: Record<string, unknown> = {};
       chain.where = (where: unknown) => {
         h.deletes.push({ table, where });
+        h.order.push("delete");
         return chain;
       };
       chain.returning = () => next(h.deleteQueue);
@@ -368,6 +369,31 @@ describe("linkTasks: blockers", () => {
       type: "BLOCKED_BY",
     });
     expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    // t2 is in another project: its title stays out of t1's feed.
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "dependency_added",
+      { dependsOnTaskId: "t2", source: "mcp" }
+    );
+    // One refresh per task, each with its own task id and paths.
+    expect(h.refreshWorkspace.mock.calls).toEqual([
+      ["ws-1", PATH_1, { taskId: "t1" }],
+      ["ws-1", PATH_2, { taskId: "t2" }],
+    ]);
+  });
+
+  it("a blocker in the same project is named in the activity row", async () => {
+    h.ctxs.t2 = ctx({ taskId: "t2", title: "Task B" });
+    h.selectQueue.push([]);
+    h.insertQueue.push([{ id: "d1" }]);
+
+    await linkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "blocked_by",
+    });
+
     expect(h.writeActivityLog).toHaveBeenCalledWith(
       "t1",
       "u1",
@@ -378,14 +404,10 @@ describe("linkTasks: blockers", () => {
         source: "mcp",
       }
     );
-    // One refresh per task, each with its own task id and paths.
-    expect(h.refreshWorkspace.mock.calls).toEqual([
-      ["ws-1", PATH_1, { taskId: "t1" }],
-      ["ws-1", PATH_2, { taskId: "t2" }],
-    ]);
   });
 
   it("a web actor's activity row carries no source", async () => {
+    h.ctxs.t2 = ctx({ taskId: "t2", title: "Task B" });
     h.selectQueue.push([]);
     h.insertQueue.push([{ id: "d1" }]);
 
@@ -419,6 +441,26 @@ describe("linkTasks: blockers", () => {
       taskId: "t2",
       dependsOnTaskId: "t1",
     });
+    // The row is on t2's feed, and t1 is in another project: no title.
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t2",
+      "u1",
+      "dependency_added",
+      { dependsOnTaskId: "t1", source: "mcp" }
+    );
+  });
+
+  it("blocks names the blocker when both tasks are in one project", async () => {
+    h.ctxs.t2 = ctx({ taskId: "t2", title: "Task B" });
+    h.selectQueue.push([]);
+    h.insertQueue.push([{ id: "d1" }]);
+
+    await linkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "blocks",
+    });
+
     expect(h.writeActivityLog).toHaveBeenCalledWith(
       "t2",
       "u1",
@@ -507,8 +549,10 @@ describe("linkTasks: blockers", () => {
 
 describe("linkTasks: relates_to", () => {
   it("relates_to is stored normalized and unlinks from either end", async () => {
-    // t2 links to t1: the row is stored smaller id first.
-    h.selectQueue.push([], targetNumber(4));
+    // t2 links to t1: the row is stored smaller id first. They are in two
+    // projects, so the activity row names neither title nor number and the
+    // task number is not even read.
+    h.selectQueue.push([]);
     h.insertQueue.push([{ id: "l-1" }]);
 
     const res = await linkTasks(actor(), {
@@ -531,14 +575,11 @@ describe("linkTasks: relates_to", () => {
     expect(h.writeActivityLog).toHaveBeenCalledWith("t2", "u1", "link_added", {
       kind: "relates_to",
       targetTaskId: "t1",
-      target_title: "Task A",
-      target_number: 4,
       source: "mcp",
     });
 
     // Unlinking from either end deletes the same normalized row.
     h.deleteQueue.push([{ id: "l-1" }], [{ id: "l-1" }]);
-    h.selectQueue.push(targetNumber(4), targetNumber(5));
     expect(
       await unlinkTasks(actor(), {
         taskId: "t1",
@@ -602,7 +643,7 @@ describe("linkTasks: relates_to", () => {
         targetTaskId: asTarget ? task : `x${i}`,
         kind: "relates_to",
       }));
-    h.selectQueue.push(rows("t1", 99), targetNumber());
+    h.selectQueue.push(rows("t1", 99));
     h.insertQueue.push([{ id: "l-1" }]);
     expect(
       await linkTasks(actor(), {
@@ -626,7 +667,7 @@ describe("linkTasks: relates_to", () => {
 
 describe("linkTasks: duplicate_of", () => {
   it("duplicate_of stores the duplicate first and logs link_added", async () => {
-    h.selectQueue.push([], targetNumber(9));
+    h.selectQueue.push([]);
     h.insertQueue.push([{ id: "l-1" }]);
 
     expect(
@@ -648,6 +689,44 @@ describe("linkTasks: duplicate_of", () => {
       "link_added",
       expect.objectContaining({ kind: "duplicate_of", targetTaskId: "t1" })
     );
+  });
+
+  it("a link names the other task when both are in one project", async () => {
+    h.ctxs.t2 = ctx({ taskId: "t2", title: "Task B" });
+    h.selectQueue.push([], targetNumber(9));
+    h.insertQueue.push([{ id: "l-1" }]);
+
+    await linkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "duplicate_of",
+    });
+
+    expect(h.writeActivityLog).toHaveBeenCalledWith("t1", "u1", "link_added", {
+      kind: "duplicate_of",
+      targetTaskId: "t2",
+      target_title: "Task B",
+      target_number: 9,
+      source: "mcp",
+    });
+  });
+
+  it("a link to a task in another project names neither title nor number", async () => {
+    h.selectQueue.push([]);
+    h.insertQueue.push([{ id: "l-1" }]);
+
+    await linkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "duplicate_of",
+    });
+
+    const [, , , meta] = h.writeActivityLog.mock.calls[0];
+    expect(meta).toEqual({
+      kind: "duplicate_of",
+      targetTaskId: "t2",
+      source: "mcp",
+    });
   });
 
   it("duplicate_of to a second target is refused", async () => {
@@ -716,10 +795,9 @@ describe("linkTasks: duplicate_of", () => {
   });
 
   it("a relates_to link doesn't count as having duplicates", async () => {
-    h.selectQueue.push(
-      [{ taskId: "t1", targetTaskId: "t3", kind: "relates_to" }],
-      targetNumber()
-    );
+    h.selectQueue.push([
+      { taskId: "t1", targetTaskId: "t3", kind: "relates_to" },
+    ]);
     h.insertQueue.push([{ id: "l-1" }]);
 
     expect(
@@ -729,6 +807,159 @@ describe("linkTasks: duplicate_of", () => {
         type: "duplicate_of",
       })
     ).toEqual({ ok: true, changed: true });
+  });
+
+  describe("links whose other end is in the Trash count as absent", () => {
+    // `trashed` is true when either end of the row is in the Trash. Both ends
+    // of the new link are live, so that is the end outside the pair.
+    it("a trashed original no longer blocks a new one, and its row is deleted first", async () => {
+      h.selectQueue.push([
+        {
+          id: "old-link",
+          taskId: "t1",
+          targetTaskId: "t9",
+          kind: "duplicate_of",
+          trashed: true,
+        },
+      ]);
+      h.insertQueue.push([{ id: "l-1" }]);
+
+      expect(
+        await linkTasks(actor(), {
+          taskId: "t1",
+          targetTaskId: "t2",
+          type: "duplicate_of",
+        })
+      ).toEqual({ ok: true, changed: true });
+
+      expect(h.deletes).toHaveLength(1);
+      expect(h.deletes[0].table).toBe(taskLink);
+      expect(render(h.deletes[0].where).params).toEqual(["old-link"]);
+      // The partial unique index would raise on the insert otherwise.
+      expect(h.order.indexOf("delete")).toBeGreaterThan(-1);
+      expect(h.order.indexOf("delete")).toBeLessThan(h.order.indexOf("insert"));
+      expect(h.inserts[0].values).toMatchObject({
+        taskId: "t1",
+        targetTaskId: "t2",
+        kind: "duplicate_of",
+      });
+    });
+
+    it("a live original still refuses a second one and deletes nothing", async () => {
+      h.selectQueue.push([
+        {
+          id: "old-link",
+          taskId: "t1",
+          targetTaskId: "t9",
+          kind: "duplicate_of",
+          trashed: false,
+        },
+      ]);
+
+      expect(
+        await linkTasks(actor(), {
+          taskId: "t1",
+          targetTaskId: "t2",
+          type: "duplicate_of",
+        })
+      ).toEqual({ error: DUPLICATE_ALREADY_ERROR });
+      expect(h.deletes).toHaveLength(0);
+    });
+
+    it("a trashed original of the target is not a chain", async () => {
+      // t2 was marked a duplicate of t9, which is now in the Trash.
+      h.selectQueue.push([
+        {
+          id: "x",
+          taskId: "t2",
+          targetTaskId: "t9",
+          kind: "duplicate_of",
+          trashed: true,
+        },
+      ]);
+      h.insertQueue.push([{ id: "l-1" }]);
+
+      expect(
+        await linkTasks(actor(), {
+          taskId: "t1",
+          targetTaskId: "t2",
+          type: "duplicate_of",
+        })
+      ).toEqual({ ok: true, changed: true });
+      // Rows that are not the caller's own are left alone.
+      expect(h.deletes).toHaveLength(0);
+    });
+
+    it("a trashed duplicate of this task doesn't count as a duplicate of it", async () => {
+      // t3 was a duplicate of t1 and is now in the Trash.
+      h.selectQueue.push([
+        {
+          id: "x",
+          taskId: "t3",
+          targetTaskId: "t1",
+          kind: "duplicate_of",
+          trashed: true,
+        },
+      ]);
+      h.insertQueue.push([{ id: "l-1" }]);
+
+      expect(
+        await linkTasks(actor(), {
+          taskId: "t1",
+          targetTaskId: "t2",
+          type: "duplicate_of",
+        })
+      ).toEqual({ ok: true, changed: true });
+    });
+
+    it("trashed links don't count toward the 100-link cap", async () => {
+      const rows = Array.from({ length: 100 }, (_, i) => ({
+        id: `r${i}`,
+        taskId: "t1",
+        targetTaskId: `x${i}`,
+        kind: "relates_to",
+        // The last two other ends are in the Trash: 98 live links.
+        trashed: i >= 98,
+      }));
+      h.selectQueue.push(rows);
+      h.insertQueue.push([{ id: "l-1" }]);
+
+      expect(
+        await linkTasks(actor(), {
+          taskId: "t1",
+          targetTaskId: "t2",
+          type: "relates_to",
+        })
+      ).toEqual({ ok: true, changed: true });
+    });
+
+    it("the cap still holds with 100 live links beside trashed ones", async () => {
+      const live = Array.from({ length: 100 }, (_, i) => ({
+        id: `r${i}`,
+        taskId: "t1",
+        targetTaskId: `x${i}`,
+        kind: "relates_to",
+        trashed: false,
+      }));
+      h.selectQueue.push([
+        ...live,
+        {
+          id: "gone",
+          taskId: "t1",
+          targetTaskId: "tz",
+          kind: "relates_to",
+          trashed: true,
+        },
+      ]);
+
+      expect(
+        await linkTasks(actor(), {
+          taskId: "t1",
+          targetTaskId: "t2",
+          type: "relates_to",
+        })
+      ).toEqual({ error: LINK_LIMIT_ERROR });
+    });
   });
 
   it("a unique violation from a parallel request reads as already marked", async () => {
@@ -789,7 +1020,7 @@ describe("adds serialize per task", () => {
     });
 
   it("a link locks both tasks, in id order, before it counts", async () => {
-    h.selectQueue.push([], targetNumber());
+    h.selectQueue.push([]);
     h.insertQueue.push([{ id: "l-1" }]);
 
     // The caller names t2 first; the locks still go t1 then t2.
@@ -855,6 +1086,25 @@ describe("unlinkTasks", () => {
     ).toEqual({ ok: true, changed: true });
     expect(h.deletes[0].table).toBe(taskDependency);
     expect(render(h.deletes[0].where).params).toEqual(["t1", "t2"]);
+    // t2 is in another project: its title stays out of t1's feed.
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "dependency_removed",
+      { dependsOnTaskId: "t2", source: "mcp" }
+    );
+  });
+
+  it("a blocker unlink names the blocker when both tasks are in one project", async () => {
+    h.ctxs.t2 = ctx({ taskId: "t2", title: "Task B" });
+    h.deleteQueue.push([{ id: "d1" }]);
+
+    await unlinkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "blocked_by",
+    });
+
     expect(h.writeActivityLog).toHaveBeenCalledWith(
       "t1",
       "u1",
@@ -862,6 +1112,44 @@ describe("unlinkTasks", () => {
       {
         dependsOnTaskId: "t2",
         depends_on_task_title: "Task B",
+        source: "mcp",
+      }
+    );
+  });
+
+  it("a link unlink names the target only inside one project", async () => {
+    h.deleteQueue.push([{ id: "l-1" }], [{ id: "l-2" }]);
+
+    // t2 is in another project: no title, no number, and no number lookup.
+    await unlinkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    expect(h.writeActivityLog).toHaveBeenLastCalledWith(
+      "t1",
+      "u1",
+      "link_removed",
+      { kind: "relates_to", targetTaskId: "t2", source: "mcp" }
+    );
+    expect(db.select).not.toHaveBeenCalled();
+
+    h.ctxs.t2 = ctx({ taskId: "t2", title: "Task B" });
+    h.selectQueue.push(targetNumber(6));
+    await unlinkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "relates_to",
+    });
+    expect(h.writeActivityLog).toHaveBeenLastCalledWith(
+      "t1",
+      "u1",
+      "link_removed",
+      {
+        kind: "relates_to",
+        targetTaskId: "t2",
+        target_title: "Task B",
+        target_number: 6,
         source: "mcp",
       }
     );
@@ -975,7 +1263,7 @@ describe("unlinkTasks", () => {
 
 describe("agent writes", () => {
   it("agent writes stamp createdByAgentId and the activity agentId", async () => {
-    h.selectQueue.push([], targetNumber());
+    h.selectQueue.push([]);
     h.insertQueue.push([{ id: "l-1" }]);
 
     await linkTasks(agentActor(), {
@@ -1012,7 +1300,7 @@ describe("agent writes", () => {
   });
 
   it("a session's id is the agent id", async () => {
-    h.selectQueue.push([], targetNumber());
+    h.selectQueue.push([]);
     h.insertQueue.push([{ id: "l-1" }]);
 
     await linkTasks(
@@ -1647,6 +1935,11 @@ describe("loadTaskLinks", () => {
       duplicateOf: null,
       duplicates: [expect.objectContaining({ taskId: "d1", seqNumber: 5 })],
       hiddenCount: 2,
+      // The hidden blocker is in hiddenCount only; the hidden original counts
+      // in both.
+      hiddenLinkCount: 1,
+      // This task's original is in the private project.
+      hiddenDuplicateOf: true,
     });
     expect(res.externalLinks).toEqual([
       {
@@ -1675,6 +1968,110 @@ describe("loadTaskLinks", () => {
     expect(linkWhere.sql).toContain(`"task"."deleted_at" is null`);
     expect(linkWhere.params).toEqual(["t1", "t1"]);
     expect(render(h.selectWheres[1]).params).toEqual(["t1"]);
+  });
+
+  describe("hiddenDuplicateOf", () => {
+    const load = async (rows: unknown[]) => {
+      h.accessible = { "ws-1": ["sp-1"] };
+      h.selectQueue.push(rows, []);
+      return (await loadTaskLinks(actor(), ctx(), { blockedBy: [], blocks: [] }))
+        .links;
+    };
+
+    it("is true when this task's original is in a project the viewer can't open", async () => {
+      const links = await load([
+        linkRow({
+          kind: "duplicate_of",
+          sourceId: "t1",
+          taskId: "o1",
+          projectId: "sp-private",
+        }),
+      ]);
+      expect(links.hiddenDuplicateOf).toBe(true);
+      expect(links.duplicateOf).toBeNull();
+    });
+
+    it("is false when the original is visible, and then it is named", async () => {
+      const links = await load([
+        linkRow({ kind: "duplicate_of", sourceId: "t1", taskId: "o1" }),
+      ]);
+      expect(links.hiddenDuplicateOf).toBe(false);
+      expect(links.duplicateOf).toMatchObject({ taskId: "o1" });
+    });
+
+    it("is false for a task that is not a duplicate", async () => {
+      expect((await load([])).hiddenDuplicateOf).toBe(false);
+    });
+
+    it("is false when only a copy of this task or a related task is hidden", async () => {
+      const links = await load([
+        linkRow({
+          kind: "duplicate_of",
+          sourceId: "d1",
+          taskId: "d1",
+          projectId: "sp-private",
+        }),
+        linkRow({ taskId: "r1", projectId: "sp-private" }),
+      ]);
+      expect(links.hiddenDuplicateOf).toBe(false);
+      expect(links.hiddenLinkCount).toBe(2);
+    });
+
+    it("is false when the original is in the Trash: it is absent, as in linkCard", async () => {
+      // The read joins the other end with notDeleted(), so a trashed original
+      // produces no row at all.
+      const links = await load([]);
+      expect(render(h.selectWheres[0]).sql).toContain(
+        `"task"."deleted_at" is null`
+      );
+      expect(links.hiddenDuplicateOf).toBe(false);
+      expect(links.hiddenCount).toBe(0);
+    });
+  });
+
+  it("a hidden blocker counts in hiddenCount but not in hiddenLinkCount", async () => {
+    h.accessible = { "ws-1": ["sp-1"] };
+    h.selectQueue.push(
+      [{ id: "b1", projectId: "sp-private", projectName: "Secret" }],
+      [linkRow({ taskId: "r1", seqNumber: 4, projectId: "sp-1" })],
+      []
+    );
+
+    const res = await loadTaskLinks(actor(), ctx(), {
+      blockedBy: [blocker("b1", 3)],
+      blocks: [],
+    });
+
+    expect(res.links.relatesTo).toEqual([
+      expect.objectContaining({ taskId: "r1" }),
+    ]);
+    expect(res.links.blockedBy).toEqual([]);
+    expect(res.links.hiddenCount).toBe(1);
+    expect(res.links.hiddenLinkCount).toBe(0);
+  });
+
+  it("a hidden related link and a hidden duplicate count in both", async () => {
+    h.accessible = { "ws-1": ["sp-1"] };
+    h.selectQueue.push(
+      [
+        linkRow({ taskId: "r1", projectId: "sp-private" }),
+        linkRow({
+          kind: "duplicate_of",
+          sourceId: "t1",
+          taskId: "o1",
+          projectId: "sp-private",
+        }),
+      ],
+      []
+    );
+
+    const res = await loadTaskLinks(actor(), ctx(), {
+      blockedBy: [],
+      blocks: [],
+    });
+
+    expect(res.links.hiddenCount).toBe(2);
+    expect(res.links.hiddenLinkCount).toBe(2);
   });
 
   it("names a duplicate original the viewer can open", async () => {
@@ -1776,6 +2173,22 @@ describe("loadTaskLinks", () => {
 });
 
 describe("loadLinkSummaries", () => {
+  it("starts its three independent queries together, not one after another", async () => {
+    h.selectQueue.push(
+      [{ taskId: "a", state: "open", n: 1 }],
+      [{ owner: "a", kind: "relates_to", seqNumber: 5, projectId: "sp-1" }],
+      [{ owner: "a", kind: "relates_to", seqNumber: 6, projectId: "sp-1" }]
+    );
+
+    const pending = loadLinkSummaries(["a"], ["sp-1"]);
+
+    // Nothing has been awaited yet: a sequential version would have started
+    // one select by now.
+    expect(db.select).toHaveBeenCalledTimes(3);
+    const res = await pending;
+    expect(res.get("a")).toMatchObject({ pullRequests: 1, linkedTasks: 2 });
+  });
+
   it("loadLinkSummaries makes no query for an empty list and picks the best PR state", async () => {
     expect(await loadLinkSummaries([], ["sp-1"])).toEqual(new Map());
     expect(db.select).not.toHaveBeenCalled();

@@ -132,10 +132,11 @@ members, tags, and custom fields can change between the two steps):
   not an error.
 - **Priority**: must be `NONE`/`LOW`/`MEDIUM`/`HIGH`/`URGENT` (case-insensitive)
   or blank (defaults to `NONE`).
-- **Type**: must be `task`/`feature`/`bug`/`chore`/`spike`/`epic`
+- **Type**: should be `task`/`feature`/`bug`/`chore`/`spike`/`epic`
   (case-insensitive) or blank (defaults to `task`, also when the file has no
-  Type column). `epic` on a row that has a parent is an error, because a
-  subtask can't be an epic.
+  Type column). An unknown value is a warning, and the row imports as `task`.
+  `epic` on a row that has a parent is an error, because a subtask can't be
+  an epic.
 - **Dates**: must be a real calendar day written `YYYY-MM-DD` (a full ISO
   timestamp from an older export is accepted — its date part is used);
   anything else (`01/31/2030`, `2030-02-30`) is an error. A due date before
@@ -190,7 +191,6 @@ with its reason — never a bare "Import failed".
 | `Title is required` | The mapped Title column is blank for this row |
 | `Status "X" was not found. Valid statuses: ...` | No status named X exists in the target list |
 | `Priority "X" is invalid. Valid values: ...` | X isn't one of the five priority levels |
-| `Type "X" is invalid. Valid values: task, feature, bug, chore, spike, epic` | X isn't one of the six card types |
 | `A subtask can't be an epic.` | The row's Type is `epic` and it has a parent task |
 | `Assignee "X" was not found` | No active workspace member has that email |
 | `Parent task "X" was not found` | No task with that title/`#seq` exists in this list or file |

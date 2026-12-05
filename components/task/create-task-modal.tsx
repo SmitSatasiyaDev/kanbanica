@@ -60,6 +60,7 @@ type Priority = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
 interface Status {
   color: string;
   id: string;
+  listId?: string | null;
   name: string;
   orderIndex?: number;
   role?: StatusRole | null;
@@ -122,7 +123,7 @@ export function CreateTaskModal({
   // A new task lands where the list says new work starts (the Todo role),
   // not on whichever status happens to come first.
   const [statusId, setStatusId] = React.useState(
-    defaultStatusId ?? landingStatusOf(initialStatuses)?.id ?? ""
+    defaultStatusId ?? landingStatusOf(initialStatuses, listId)?.id ?? ""
   );
 
   React.useEffect(() => {
@@ -152,7 +153,9 @@ export function CreateTaskModal({
 
   React.useEffect(() => {
     if (open) {
-      setStatusId(defaultStatusId ?? landingStatusOf(localStatuses)?.id ?? "");
+      setStatusId(
+        defaultStatusId ?? landingStatusOf(localStatuses, listId)?.id ?? ""
+      );
       setTitle("");
       setDescriptionJson("");
       descImages.reset();
@@ -201,10 +204,10 @@ export function CreateTaskModal({
       prev && localStatuses.some((s) => s.id === prev)
         ? prev
         : (defaultStatusId ??
-          landingStatusOf(localStatuses)?.id ??
+          landingStatusOf(localStatuses, listId)?.id ??
           localStatuses[0].id)
     );
-  }, [open, localStatuses, defaultStatusId]);
+  }, [open, localStatuses, defaultStatusId, listId]);
 
   async function handleSubmit() {
     if (!title.trim()) {
@@ -761,7 +764,9 @@ export function CreateTaskModal({
         onSaved={(updated) => {
           setLocalStatuses(updated);
           if (!updated.find((s) => s.id === statusId)) {
-            setStatusId(updated[0]?.id ?? "");
+            setStatusId(
+              landingStatusOf(updated, listId)?.id ?? updated[0]?.id ?? ""
+            );
           }
         }}
         open={manageStatusesOpen}

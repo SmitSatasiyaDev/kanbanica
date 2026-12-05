@@ -1625,6 +1625,10 @@ function parseCreateRef(
   if (raw === undefined || raw === null) {
     return { ref: null };
   }
+  // A crafted web call can send any JSON value; only a string is a ref.
+  if (typeof raw !== "string") {
+    return { error: EXTERNAL_REF_INVALID_ERROR };
+  }
   const ref = normalizeExternalRef(raw);
   return ref === null ? { error: EXTERNAL_REF_INVALID_ERROR } : { ref };
 }
@@ -2417,9 +2421,13 @@ export async function updateTask(
   // undefined: leave the ref alone. null: clear it.
   let newRef: string | null | undefined;
   if (data.externalRef !== undefined) {
+    // A crafted web call can send any JSON value; only a string is a ref.
+    const raw: unknown = data.externalRef;
     newRef =
-      data.externalRef === null ? null : normalizeExternalRef(data.externalRef);
-    if (newRef === null && data.externalRef !== null) {
+      raw === null || typeof raw !== "string"
+        ? null
+        : normalizeExternalRef(raw);
+    if (newRef === null && raw !== null) {
       return { error: EXTERNAL_REF_INVALID_ERROR };
     }
   }

@@ -68,7 +68,9 @@ import {
 import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+import { TaskDuplicateLine } from "@/components/task/task-duplicate-line";
 import { TaskExternalRef } from "@/components/task/task-external-ref";
+import { TaskLinks } from "@/components/task/task-links";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
 import { TaskTypeBadge } from "@/components/task/task-type-badge";
 import { TaskTypeSelect } from "@/components/task/task-type-select";
@@ -273,6 +275,9 @@ export function TaskDetailPanel({
   > | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [titleEditing, setTitleEditing] = React.useState(false);
+  // The type just picked, shown until the refetch returns so the Type select
+  // doesn't snap back to the old value in between.
+  const [pendingType, setPendingType] = React.useState<TaskType | null>(null);
   const [titleDraft, setTitleDraft] = React.useState("");
   const [descDraft, setDescDraft] = React.useState("");
   const [members, setMembers] = React.useState<
@@ -437,6 +442,8 @@ export function TaskDetailPanel({
     checklists,
     blockedBy,
     blocks,
+    links,
+    externalLinks,
     timeEntries,
     canEdit,
     statuses,
@@ -495,13 +502,20 @@ export function TaskDetailPanel({
   }
 
   async function handleTypeChange(next: TaskType) {
-    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
-      type: next,
-    });
-    if ("error" in res) {
-      toast.error(res.error);
+    setPendingType(next);
+    try {
+      const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+        type: next,
+      });
+      if ("error" in res) {
+        toast.error(res.error);
+      }
+      await load();
+    } catch {
+      toast.error("Couldn't change the type. Try again.");
+    } finally {
+      setPendingType(null);
     }
-    load();
   }
 
   async function handleExternalRefSave(
@@ -513,7 +527,14 @@ export function TaskDetailPanel({
     if ("error" in res) {
       return { error: res.error };
     }
-    load();
+    // Wait for the refetch so the old ref doesn't flash after the editor
+    // closes. The ref is saved by now, so a refetch that fails still counts
+    // as success: the next refresh brings the value in.
+    try {
+      await load();
+    } catch {
+      // Saved. Nothing to report.
+    }
     return {};
   }
 
@@ -782,6 +803,11 @@ export function TaskDetailPanel({
               </button>
             </h2>
           )}
+          <TaskDuplicateLine
+            className="mt-1"
+            links={links}
+            workspaceId={workspaceId}
+          />
           <TaskExternalRef
             canEdit={canEdit}
             className="mt-1"
@@ -967,7 +993,7 @@ export function TaskDetailPanel({
               disabled={!canEdit}
               epicDisabled={!!t.parentTaskId}
               onChange={(next) => void handleTypeChange(next)}
-              value={t.type}
+              value={pendingType ?? t.type}
             />
           </div>
 
@@ -1305,6 +1331,17 @@ export function TaskDetailPanel({
             blocks={blocks}
             canEdit={canEdit}
             listId={listId}
+            onChanged={load}
+            spaceId={spaceId}
+            taskId={taskId}
+            workspaceId={workspaceId}
+          />
+
+          {/* Related and duplicate tasks, pull requests and URLs */}
+          <TaskLinks
+            canEdit={canEdit}
+            externalLinks={externalLinks}
+            links={links}
             onChanged={load}
             spaceId={spaceId}
             taskId={taskId}

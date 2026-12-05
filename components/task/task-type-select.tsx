@@ -1,9 +1,6 @@
 "use client";
 
-import {
-  TASK_TYPE_COLOR,
-  TaskTypeIcon,
-} from "@/components/task/task-type-badge";
+import { TaskTypeBadge, TaskTypeIcon } from "@/components/task/task-type-badge";
 import {
   Select,
   SelectContent,
@@ -37,6 +34,18 @@ export function TaskTypeSelect({
   className?: string;
 }) {
   const current: TaskType = isTaskType(value) ? value : "task";
+  // A person who can't edit the type reads it as a fact, at full contrast,
+  // instead of a dimmed control that does nothing.
+  if (disabled) {
+    return (
+      <TaskTypeBadge
+        className="min-h-7 px-0.5 text-sm"
+        showTask
+        type={current}
+        withLabel
+      />
+    );
+  }
   return (
     <Select
       disabled={disabled}
@@ -66,9 +75,9 @@ export function TaskTypeSelect({
             key={type}
             value={type}
           >
-            <span
-              className={cn("flex items-center gap-1.5", TASK_TYPE_COLOR[type])}
-            >
+            {/* The icon carries the type's color; the label stays in the text
+                color so it reads at 4.5:1 on light and dark. */}
+            <span className="flex items-center gap-1.5">
               <TaskTypeIcon type={type} />
               {TASK_TYPE_LABELS[type]}
             </span>

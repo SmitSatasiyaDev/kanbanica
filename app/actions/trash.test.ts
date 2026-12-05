@@ -150,6 +150,31 @@ describe("restoreDeletedTasks", () => {
     expect(activityBulkMock).not.toHaveBeenCalled();
   });
 
+  it("a second ref conflict after the retry returns a plain error and logs nothing", async () => {
+    restoreMock.mockRejectedValue(
+      Object.assign(new Error("Failed query"), {
+        cause: {
+          code: "23505",
+          constraint: "task_list_external_ref_unique",
+        },
+      })
+    );
+
+    expect(await restoreDeletedTasks("w1", ["t1", "t2"])).toEqual({
+      error: "Some tasks changed while restoring. Try again.",
+    });
+    expect(activityMock).not.toHaveBeenCalled();
+    expect(activityBulkMock).not.toHaveBeenCalled();
+  });
+
+  it("any other restore failure is still thrown", async () => {
+    restoreMock.mockRejectedValue(new Error("connection lost"));
+
+    await expect(restoreDeletedTasks("w1", ["t1", "t2"])).rejects.toThrow(
+      "connection lost"
+    );
+  });
+
   it("logs one external_ref_cleared_on_restore per cleared ref, with the restoring user", async () => {
     restoreMock.mockResolvedValue({
       restored: ["t1", "t2"],

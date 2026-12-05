@@ -103,3 +103,57 @@ describe("getWorkspaceOverview: recent activity agent via", () => {
     expect(entries[0]).not.toHaveProperty("actorAgentParentName");
   });
 });
+
+describe("getWorkspaceOverview: recent activity link targets", () => {
+  it("strips the title of a target in a project outside the viewer's accessible ones", async () => {
+    dbState.selectQueue = [
+      ...Array.from({ length: EMPTY_SELECTS_BEFORE_ACTIVITY }, () => []),
+      [
+        {
+          ...baseRow,
+          id: "a1",
+          eventType: "link_added",
+          meta: {
+            kind: "relates_to",
+            targetTaskId: "t-hidden",
+            target_title: "Secret plan",
+            target_number: 45,
+          },
+        },
+        {
+          ...baseRow,
+          id: "a2",
+          eventType: "link_added",
+          meta: {
+            kind: "relates_to",
+            targetTaskId: "t-open",
+            target_title: "Open task",
+            target_number: 3,
+          },
+        },
+      ],
+      // The one lookup for the page's targets.
+      [
+        { id: "t-hidden", spaceId: "sp-hidden" },
+        { id: "t-open", spaceId: "sp-1" },
+      ],
+    ];
+
+    const res = await getWorkspaceOverview("ws-1");
+
+    const entries = (res as { recentActivity: Record<string, unknown>[] })
+      .recentActivity;
+    expect(entries.map((e) => [e.id, e.meta])).toEqual([
+      ["a1", { kind: "relates_to", targetTaskId: "t-hidden" }],
+      [
+        "a2",
+        {
+          kind: "relates_to",
+          targetTaskId: "t-open",
+          target_title: "Open task",
+          target_number: 3,
+        },
+      ],
+    ]);
+  });
+});

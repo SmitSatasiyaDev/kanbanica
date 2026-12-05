@@ -94,6 +94,11 @@ import {
   type TaskDependencyIndicator,
 } from "@/components/task/task-dependency-badge";
 import {
+  TASK_LINK_FILTER_LABELS,
+  TASK_LINK_FILTER_OPTIONS,
+  TaskLinkIndicators,
+} from "@/components/task/task-link-indicators";
+import {
   TASK_TYPE_FILTER_OPTIONS,
   TaskTypeBadge,
 } from "@/components/task/task-type-badge";
@@ -159,8 +164,13 @@ import {
   useIsDuplicateHighlighted,
 } from "@/lib/duplicate-highlight";
 import { PRIORITY_OPTIONS } from "@/lib/filters/options";
-import { filterTasks } from "@/lib/filters/task-filter";
+import {
+  filterTasks,
+  isLinkFilterOption,
+  type LinkFilterOption,
+} from "@/lib/filters/task-filter";
 import { formatDueDate } from "@/lib/priority-config";
+import type { LinkSummary } from "@/lib/services/task-link-service";
 import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
 import type { StatusRole } from "@/lib/status-templates";
 import { doneStatusOf, reopenStatusOf } from "@/lib/status-ui-picks";
@@ -215,6 +225,7 @@ interface Task {
   dueDateStart: string | null;
   externalRef?: string | null;
   id: string;
+  linkSummary?: LinkSummary;
   orderIndex: number;
   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   seqNumber: number;
@@ -941,6 +952,7 @@ function CardContent({
                 total={task.dependencyInfo.total}
               />
             )}
+            <TaskLinkIndicators summary={task.linkSummary} />
             <TrackedTimeBadge seconds={task.trackedSeconds} />
             {task.externalRef && <ExternalRefChip value={task.externalRef} />}
           </div>
@@ -1760,6 +1772,7 @@ type BoardViewPrefs = {
   priorityFilter: string[];
   assigneeFilter: string[];
   typeFilter: string[];
+  linkFilter: string[];
   customFieldFilters: CustomFieldFilters;
 };
 
@@ -1893,6 +1906,7 @@ export function BoardView({
   const [priorityFilter, setPriorityFilter] = React.useState<string[]>([]);
   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
   const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
+  const [linkFilter, setLinkFilter] = React.useState<LinkFilterOption[]>([]);
   const [customFieldFilters, setCustomFieldFilters] =
     React.useState<CustomFieldFilters>({});
 
@@ -1921,6 +1935,9 @@ export function BoardView({
       if (p.typeFilter) {
         setTypeFilter(p.typeFilter.filter(isTaskType));
       }
+      if (p.linkFilter) {
+        setLinkFilter(p.linkFilter.filter(isLinkFilterOption));
+      }
       if (p.customFieldFilters) {
         setCustomFieldFilters(p.customFieldFilters);
       }
@@ -1943,6 +1960,7 @@ export function BoardView({
           priorityFilter,
           assigneeFilter,
           typeFilter,
+          linkFilter,
           customFieldFilters,
         })
       );
@@ -1958,6 +1976,7 @@ export function BoardView({
     priorityFilter,
     assigneeFilter,
     typeFilter,
+    linkFilter,
     customFieldFilters,
   ]);
 
@@ -2022,13 +2041,20 @@ export function BoardView({
     priorityFilter.length +
     assigneeFilter.length +
     typeFilter.length +
+    linkFilter.length +
     Object.keys(customFieldFilters).length;
+
+  // The facet hands back plain strings; keep only the options we know.
+  function changeLinkFilter(next: string[]) {
+    setLinkFilter(next.filter(isLinkFilterOption));
+  }
 
   function resetMobileFilters() {
     setStatusFilter([]);
     setPriorityFilter([]);
     setAssigneeFilter([]);
     setTypeFilter([]);
+    setLinkFilter([]);
     setCustomFieldFilters({});
   }
 
@@ -2042,6 +2068,7 @@ export function BoardView({
         priorityFilter,
         assigneeFilter,
         typeFilter,
+        linkFilter,
         customFieldFilters,
       },
       customFields,
@@ -2069,6 +2096,7 @@ export function BoardView({
     priorityFilter,
     assigneeFilter,
     typeFilter,
+    linkFilter,
     customFieldFilters,
     customFields,
     members,
@@ -2287,6 +2315,12 @@ export function BoardView({
               options={TASK_TYPE_FILTER_OPTIONS}
               selected={typeFilter}
             />
+            <FacetFilter
+              label="Links"
+              onChange={changeLinkFilter}
+              options={TASK_LINK_FILTER_OPTIONS}
+              selected={linkFilter}
+            />
             {members.length > 0 && (
               <FacetFilter
                 label="Assignee"
@@ -2320,6 +2354,13 @@ export function BoardView({
                 options: TASK_TYPE_FILTER_OPTIONS,
                 selected: typeFilter,
                 onChange: setTypeFilter,
+              },
+              {
+                key: "links",
+                label: "Links",
+                options: TASK_LINK_FILTER_OPTIONS,
+                selected: linkFilter,
+                onChange: changeLinkFilter,
               },
               ...(members.length > 0
                 ? [
@@ -2635,6 +2676,17 @@ export function BoardView({
                   />
                 </div>
 
+                <div>
+                  <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                    Links
+                  </p>
+                  <FacetOptionList
+                    onChange={changeLinkFilter}
+                    options={TASK_LINK_FILTER_OPTIONS}
+                    selected={linkFilter}
+                  />
+                </div>
+
                 {members.length > 0 && (
                   <div>
                     <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
@@ -2845,6 +2897,15 @@ export function BoardView({
                 label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
                 onRemove={() =>
                   setTypeFilter(typeFilter.filter((v) => v !== ty))
+                }
+              />
+            ))}
+            {linkFilter.map((option) => (
+              <FilterChip
+                key={option}
+                label={TASK_LINK_FILTER_LABELS[option]}
+                onRemove={() =>
+                  setLinkFilter(linkFilter.filter((v) => v !== option))
                 }
               />
             ))}

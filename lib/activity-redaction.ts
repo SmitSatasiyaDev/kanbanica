@@ -1,0 +1,130 @@
+import { type AnyColumn, and, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { list, task } from "@/db/schema";
+import { db } from "@/lib/db";
+import { effectiveTaskSpaceId } from "@/lib/services/task-context";
+import { notDeleted } from "@/lib/task-visibility";
+
+// Activity rows for links and dependencies carry the other task's title (and,
+// for links, its number) in their meta. Since 0.12.0 the write side leaves
+// them out when the other task is in a different project, but rows written
+// before that still hold them, and the other project may be one the viewer
+// can't open. Every reader of activity rows runs them through this first.
+
+// The meta keys that name the other task, per event family, and the key that
+// holds its id.
+const FAMILIES = [
+  {
+    prefix: "link_",
+    idKey: "targetTaskId",
+    nameKeys: ["target_title", "target_number"],
+  },
+  {
+    prefix: "dependency_",
+    idKey: "dependsOnTaskId",
+    nameKeys: ["depends_on_task_title"],
+  },
+] as const;
+
+/**
+ * The meta text a free-text search over activity rows should match: the whole
+ * meta, except that link and dependency events leave out the names of the
+ * other task. Without this a viewer could find a row by typing the title of a
+ * task in a project they can't open, even though the title is stripped from
+ * what they get back. `meta` is a json column, hence the jsonb cast.
+ */
+export function searchableActivityMeta(
+  meta: AnyColumn,
+  eventType: AnyColumn
+): SQL {
+  const prefixes = FAMILIES.map((f) => f.prefix.replace(/_$/, "")).join("|");
+  const keys = FAMILIES.flatMap((f) => f.nameKeys)
+    .map((k) => `'${k}'`)
+    .join(",");
+  return sql`case when ${eventType} ~ ${sql.raw(`'^(${prefixes})_'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text else ${meta}::text end`;
+}
+
+function familyOf(eventType: string) {
+  return FAMILIES.find((f) => eventType.startsWith(f.prefix));
+}
+
+function asMeta(meta: unknown): Record<string, unknown> | null {
+  return meta && typeof meta === "object" && !Array.isArray(meta)
+    ? (meta as Record<string, unknown>)
+    : null;
+}
+
+function withoutNames(
+  meta: Record<string, unknown>,
+  nameKeys: readonly string[]
+): Record<string, unknown> {
+  const copy = { ...meta };
+  for (const key of nameKeys) {
+    delete copy[key];
+  }
+  return copy;
+}
+
+/**
+ * Returns the rows with `target_title` / `target_number` (link events) and
+ * `depends_on_task_title` (dependency events) removed from the meta of every
+ * row whose other task the viewer can't open. A task that no longer resolves
+ * (purged, or in the Trash) or a row with no task id to check also loses the
+ * names: failing closed is the safe side. The input rows are not changed.
+ *
+ * One query looks up every target on the page. `accessibleSpaceIds` is only
+ * called when a row needs the check.
+ */
+export async function redactHiddenActivityTargets<
+  T extends { eventType: string; meta: unknown },
+>(
+  rows: T[],
+  accessibleSpaceIds: () => Promise<readonly string[]>
+): Promise<T[]> {
+  const toCheck = new Map<number, string>();
+  const strip = new Set<number>();
+  rows.forEach((row, index) => {
+    const family = familyOf(row.eventType);
+    const meta = asMeta(row.meta);
+    if (!(family && meta && family.nameKeys.some((key) => key in meta))) {
+      return;
+    }
+    const id = meta[family.idKey];
+    if (typeof id === "string" && id) {
+      toCheck.set(index, id);
+    } else {
+      strip.add(index);
+    }
+  });
+
+  if (toCheck.size > 0) {
+    const targetIds = [...new Set(toCheck.values())];
+    const [located, accessible] = await Promise.all([
+      db
+        .select({ id: task.id, spaceId: effectiveTaskSpaceId })
+        .from(task)
+        .leftJoin(list, eq(task.listId, list.id))
+        .where(and(inArray(task.id, targetIds), notDeleted())),
+      accessibleSpaceIds(),
+    ]);
+    const open = new Set(accessible);
+    const spaceById = new Map(located.map((t) => [t.id, t.spaceId]));
+    for (const [index, id] of toCheck) {
+      const spaceId = spaceById.get(id);
+      if (!(spaceId && open.has(spaceId))) {
+        strip.add(index);
+      }
+    }
+  }
+
+  if (strip.size === 0) {
+    return rows;
+  }
+  return rows.map((row, index) => {
+    const family = familyOf(row.eventType);
+    const meta = asMeta(row.meta);
+    if (!(strip.has(index) && family && meta)) {
+      return row;
+    }
+    return { ...row, meta: withoutNames(meta, family.nameKeys) };
+  });
+}

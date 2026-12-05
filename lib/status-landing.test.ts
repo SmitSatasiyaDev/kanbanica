@@ -6,12 +6,16 @@ import { describe, expect, it, vi } from "vitest";
 // behavior, and a mocked select cannot observe it. The fake database below
 // records what the helper passes to each builder step, and the test renders
 // that SQL with the Postgres dialect.
-import { doneStatusId, landingStatusId } from "@/lib/status-landing";
+import {
+  doneStatus,
+  doneStatusId,
+  landingStatusId,
+} from "@/lib/status-landing";
 
 const dialect = new PgDialect();
 const render = (value: SQL) => dialect.sqlToQuery(value);
 
-function fakeDb(rows: { id: string }[]) {
+function fakeDb(rows: { id: string; name?: string }[]) {
   const calls = {
     select: vi.fn(),
     from: vi.fn(),
@@ -114,5 +118,25 @@ describe("doneStatusId", () => {
   it("returns null for a list with no CLOSED status", async () => {
     const { database } = fakeDb([]);
     expect(await doneStatusId(database, "list-1")).toBeNull();
+  });
+});
+
+describe("doneStatus", () => {
+  it("is the same pick as doneStatusId, with the status name", async () => {
+    const { database, calls } = fakeDb([{ id: "st-done", name: "Done" }]);
+
+    expect(await doneStatus(database, "list-1")).toEqual({
+      id: "st-done",
+      name: "Done",
+    });
+    expect(calls.select).toHaveBeenCalledTimes(1);
+    expect(renderedOrder(calls)[0]).toBe(
+      `case when "list_status"."role" = 'done' then 0 else 1 end`
+    );
+  });
+
+  it("returns null for a list with no CLOSED status", async () => {
+    const { database } = fakeDb([]);
+    expect(await doneStatus(database, "list-1")).toBeNull();
   });
 });

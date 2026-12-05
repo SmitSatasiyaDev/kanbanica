@@ -721,7 +721,7 @@ Over-long input is rejected by the SDK's input validation, as a schema error, be
 | "The roles done and cancelled need a CLOSED status." | Same, for the CLOSED group. The text is keyed by the role's own type. |
 | "The status type, dashboard category or role is not valid." | A status value outside its enum, from a call that skipped the schema. |
 | "One or more tags don't exist. Use list_tags, or pass createMissing: true." | `create_task`, `create_subtask` or `set_task_tags` with a tag name the workspace doesn't have. |
-| "Agents can't create tags. Use list_tags to find existing ones." | `set_task_tags` with `createMissing: true` from a named agent's token. |
+| "Agents can't create tags. Use list_tags to find existing ones." | `set_task_tags` with `createMissing: true` and at least one name in `add` that doesn't exist, from a named agent's token (or a session on it). Existing names are attached normally. |
 | "Tag names are 1 to 50 characters." | A blank or over-long tag name. |
 | "A task can't be linked to itself." | `link_tasks` or `unlink_tasks` with the same id twice. |
 | "Target task not found" | The target is missing, in the Trash, or in a project the caller can't open. |
@@ -767,9 +767,9 @@ Seven new tools (40 in all), and new parameters on seven existing ones. The logi
 - **`externalRef`.** The caller's own stable key, exact and case-sensitive, unique per list among tasks not in the Trash, and needs a task that is in a list. A `create_task` or `create_subtask` whose ref is already held in that list (or, for a subtask, held by a subtask of the same parent) returns the existing task, with `created: false` and `archived: true` when it is archived, and writes, notifies and self-assigns nothing. So a retry after a timeout is safe. The check runs a second time inside the create transaction, under the workspace row lock, so two retries at once make one task and burn no task number. A subtask whose ref is held by a task that is not under the same parent is refused with "Another task in this list already uses that external ref." Restoring a task from the Trash clears its ref when a live task holds it. `search_tasks` also matches the ref (substring, case-insensitive); `list_tasks` matches it exactly.
 - **`tags`.** Names from `list_tags`. They must exist: `create_task` and `create_subtask` never create tags. The lookup runs before anything is created, so an unknown name creates nothing.
 - **`get_task`** adds `type`, `externalRef`, `status.role`, `links` and `externalLinks`:
-  - `links`: `{ blockedBy, blocks, relatesTo, duplicateOf, duplicates, hiddenCount }`. Each entry is `{ id, number, numberLabel, title, status: { name, type } | null, projectId }`; `duplicateOf` is one entry or `null`. A linked task in a project the caller can't open is left out and counted in `hiddenCount`. The caller's own project always counts as open, also when it is archived.
+  - `links`: `{ blockedBy, blocks, relatesTo, duplicateOf, duplicates, hiddenCount }`. Each entry is `{ id, number, numberLabel, title, status: { name, type } | null, projectId }`; `duplicateOf` is one entry or `null`. A linked task in a project the caller can't open is left out and counted in `hiddenCount`, blockers included. (The web Links section shows a separate count of hidden related and duplicate links only, because blockers show in Dependencies there.) The caller's own project always counts as open, also when it is archived.
   - `externalLinks`: `[{ id, kind, url, title, state, label }]`.
-  - The content notice now also names the titles in `links` and `externalLinks[].title` as text written by other people.
+  - The content notice now also names the titles in `links` and the title, label and url of each `externalLinks[]` entry as text written by other people.
 - **Activity.** A changed type writes `type_changed` and a changed ref writes `external_ref_changed` (`{ from, to }`), with the agent's id when there is one. Neither notifies anyone.
 - `list_my_tasks` and `list_agent_tasks` items carry `type`. `search_tasks` items carry `type` and `externalRef`.
 
@@ -789,7 +789,7 @@ Seven new tools (40 in all), and new parameters on seven existing ones. The logi
 | `unassigned` | Tasks with no person assigned. Not together with `assigneeId`. |
 | `agentAssigneeId` | An agent id, or `"me"` (this session, else the named agent). `"me"` without an agent identity returns the "no agent session" text. |
 | `tags` (up to 20 names) | A task matches when it has any of them. Names are trimmed and compared case-insensitively. |
-| `externalRef` | Exact match. It also finds subtasks and tasks of every status type (a duplicate made by a retry lives there), unless `includeSubtasks: false` or `statusTypes` say otherwise. |
+| `externalRef` | Exact match. It also finds subtasks and tasks of every status type (a duplicate made by a retry lives there), unless `includeSubtasks: false` or `statusTypes` say otherwise. Archived tasks are still left out unless `includeArchived` is true. |
 | `updatedSince` | An ISO 8601 date-time with `Z` or an offset: tasks changed at or after it. |
 | `includeArchived` | Default false. |
 | `orderBy` | `updated` (default, newest first), `created`, or `position` (board order: status order, then task order; needs `listId`). |

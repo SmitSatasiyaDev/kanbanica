@@ -21,6 +21,7 @@ import { ServerNowProvider } from "@/hooks/use-minute-tick";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { isMcpEnabled } from "@/lib/integration-settings";
+import { firstListOrder } from "@/lib/list-order";
 import {
   getAccessibleSpaceIds,
   getWorkspaceMembership,
@@ -196,7 +197,7 @@ export default async function WorkspaceLayout({
           .where(
             and(inArray(list.spaceId, spaceIdList), eq(list.isArchived, false))
           )
-          .orderBy(asc(list.orderIndex), asc(list.createdAt)),
+          .orderBy(...firstListOrder()),
 
         isAdminOrOwner
           ? Promise.resolve([] as { spaceId: string; permission: string }[])
@@ -226,7 +227,7 @@ export default async function WorkspaceLayout({
           .where(
             and(inArray(list.spaceId, spaceIdList), eq(list.isArchived, true))
           )
-          .orderBy(asc(list.orderIndex), asc(list.createdAt)),
+          .orderBy(...firstListOrder()),
 
         // Total tasks per list for the sidebar count badge — top-level
         // (non-subtask), non-archived tasks, matching the List view's own

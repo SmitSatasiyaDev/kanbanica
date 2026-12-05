@@ -1,5 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   list,
   listStatus,
@@ -83,7 +84,15 @@ export type TaskLinksView = {
   duplicateOf: TaskLinkRef | null;
   duplicates: TaskLinkRef[];
   // Linked tasks left out because they are in projects the viewer can't open.
+  // Counts blockers too (Ruling 14).
   hiddenCount: number;
+  // The same, for related and duplicate links only: what the Links section
+  // of the task views notes, since blockers show in Dependencies.
+  hiddenLinkCount: number;
+  // This task is a duplicate whose original is in a project the viewer can't
+  // open (`duplicateOf` is then null). A trashed original is absent, not
+  // hidden. Not part of the MCP output.
+  hiddenDuplicateOf: boolean;
 };
 
 export type ExternalLinkView = {
@@ -176,6 +185,13 @@ function refreshTasks(...contexts: TaskContext[]) {
       taskId: c.taskId,
     });
   }
+}
+
+// The activity row of a link or dependency names the other task only when
+// both are in one project. The feed is readable by everyone who can open this
+// task, and the other task's project may be closed to some of them.
+function sameProject(a: TaskContext, b: TaskContext): boolean {
+  return a.spaceId === b.spaceId;
 }
 
 async function taskNumber(taskId: string): Promise<number | undefined> {
@@ -287,7 +303,8 @@ async function linkDependency(
   }
 
   // `depends_on_task_title` is what describeEvent() renders. The row is logged
-  // on the dependent task.
+  // on the dependent task, so the blocker's title goes in only when both are
+  // in one project: anyone who can open the dependent task reads its feed.
   const blockerTitle = blocker === ctx.taskId ? ctx.title : target.title;
   await writeActivityLog(
     dependent,
@@ -295,7 +312,9 @@ async function linkDependency(
     "dependency_added",
     withActorSource(actor, {
       dependsOnTaskId: blocker,
-      depends_on_task_title: blockerTitle,
+      ...(sameProject(ctx, target)
+        ? { depends_on_task_title: blockerTitle }
+        : {}),
     })
   );
   refreshTasks(ctx, target);
@@ -345,19 +364,31 @@ async function linkCard(
       // Both tasks are locked before anything is counted, so two adds that
       // touch the same task run one after the other and the cap holds.
       await lockTasks(tx, ends);
-      const rows = await tx
+      // Both tasks of the new link are live, so a row with an end in the
+      // Trash is one whose other end was trashed. Such a row is absent as far
+      // as the checks below go (it is hidden from every read, so a person
+      // can't see it to remove it); only the caller's own duplicate_of row to
+      // a trashed original has to be deleted, for the partial unique index.
+      const linkedTask = alias(task, "linked_task");
+      const linkedTarget = alias(task, "linked_target");
+      const allRows = await tx
         .select({
+          id: taskLink.id,
           taskId: taskLink.taskId,
           targetTaskId: taskLink.targetTaskId,
           kind: taskLink.kind,
+          trashed: sql<boolean>`(${linkedTask.deletedAt} is not null or ${linkedTarget.deletedAt} is not null)`,
         })
         .from(taskLink)
+        .leftJoin(linkedTask, eq(linkedTask.id, taskLink.taskId))
+        .leftJoin(linkedTarget, eq(linkedTarget.id, taskLink.targetTaskId))
         .where(
           or(
             inArray(taskLink.taskId, ends),
             inArray(taskLink.targetTaskId, ends)
           )
         );
+      const rows = allRows.filter((r) => !r.trashed);
 
       if (kind === "relates_to") {
         const same = rows.some(
@@ -406,6 +437,16 @@ async function linkCard(
         }
       }
 
+      if (kind === "duplicate_of") {
+        const staleOwn = allRows.find(
+          (r) =>
+            r.trashed && r.kind === "duplicate_of" && r.taskId === ctx.taskId
+        );
+        if (staleOwn) {
+          await tx.delete(taskLink).where(eq(taskLink.id, staleOwn.id));
+        }
+      }
+
       const inserted =
         kind === "relates_to"
           ? await tx
@@ -442,7 +483,8 @@ async function linkCard(
     return outcome;
   }
 
-  const number = await taskNumber(target.taskId);
+  const named = sameProject(ctx, target);
+  const number = named ? await taskNumber(target.taskId) : undefined;
   await writeActivityLog(
     ctx.taskId,
     actor.userId,
@@ -450,7 +492,7 @@ async function linkCard(
     withActorSource(actor, {
       kind,
       targetTaskId: target.taskId,
-      target_title: target.title,
+      ...(named ? { target_title: target.title } : {}),
       ...(number === undefined ? {} : { target_number: number }),
     })
   );
@@ -519,9 +561,9 @@ export async function unlinkTasks(
       "dependency_removed",
       withActorSource(actor, {
         dependsOnTaskId: blocker,
-        ...(blockerTitle === undefined
-          ? {}
-          : { depends_on_task_title: blockerTitle }),
+        ...(target && sameProject(ctx, target) && blockerTitle !== undefined
+          ? { depends_on_task_title: blockerTitle }
+          : {}),
       })
     );
     refreshTasks(...(target ? [ctx, target] : [ctx]));
@@ -546,7 +588,8 @@ export async function unlinkTasks(
     return { ok: true, changed: false };
   }
 
-  const number = target ? await taskNumber(target.taskId) : undefined;
+  const named = target !== null && sameProject(ctx, target);
+  const number = named ? await taskNumber(target.taskId) : undefined;
   await writeActivityLog(
     ctx.taskId,
     actor.userId,
@@ -554,7 +597,7 @@ export async function unlinkTasks(
     withActorSource(actor, {
       kind: input.type,
       targetTaskId: input.targetTaskId,
-      ...(target ? { target_title: target.title } : {}),
+      ...(named ? { target_title: target.title } : {}),
       ...(number === undefined ? {} : { target_number: number }),
     })
   );
@@ -1083,35 +1126,54 @@ export async function loadTaskLinks(
     .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
 
   let hiddenCount = 0;
-  const visibleRefs = (rows: PlacedRow[]): TaskLinkRef[] => {
+  let hiddenLinkCount = 0;
+  const visibleRefs = (
+    rows: PlacedRow[],
+    countsAsLink: boolean
+  ): TaskLinkRef[] => {
     const shown: TaskLinkRef[] = [];
     for (const row of rows) {
       if (row.projectId !== null && accessible.has(row.projectId)) {
         shown.push(toRef(row));
       } else {
         hiddenCount += 1;
+        if (countsAsLink) {
+          hiddenLinkCount += 1;
+        }
       }
     }
     return shown.sort(bySeq);
   };
 
   // `duplicate_of` rows whose source is this task name its original; the
-  // others are copies of this task.
-  const blockedBy = visibleRefs(blockedByRows);
-  const blocks = visibleRefs(blocksRows);
+  // others are copies of this task. Blockers are not links here: they count
+  // in `hiddenCount` only.
+  const blockedBy = visibleRefs(blockedByRows, false);
+  const blocks = visibleRefs(blocksRows, false);
   const relatesTo = visibleRefs(
-    linkRows.filter((r) => r.kind === "relates_to")
+    linkRows.filter((r) => r.kind === "relates_to"),
+    true
   );
   const duplicateOf =
     visibleRefs(
       linkRows.filter(
         (r) => r.kind === "duplicate_of" && r.sourceId === ctx.taskId
-      )
+      ),
+      true
     )[0] ?? null;
   const duplicates = visibleRefs(
     linkRows.filter(
       (r) => r.kind === "duplicate_of" && r.sourceId !== ctx.taskId
-    )
+    ),
+    true
+  );
+  // The rows above exclude trashed tasks, so only a live original in a closed
+  // project is hidden.
+  const hiddenDuplicateOf = linkRows.some(
+    (r) =>
+      r.kind === "duplicate_of" &&
+      r.sourceId === ctx.taskId &&
+      !(r.projectId !== null && accessible.has(r.projectId))
   );
 
   return {
@@ -1122,6 +1184,8 @@ export async function loadTaskLinks(
       duplicateOf,
       duplicates,
       hiddenCount,
+      hiddenLinkCount,
+      hiddenDuplicateOf,
     },
     externalLinks: externalRows.map(externalView),
   };
@@ -1165,20 +1229,48 @@ export async function loadLinkSummaries(
     return s;
   };
 
-  const prRows = await db
-    .select({
-      taskId: taskExternalLink.taskId,
-      state: taskExternalLink.state,
-      n: count(),
-    })
-    .from(taskExternalLink)
-    .where(
-      and(
-        inArray(taskExternalLink.taskId, taskIds),
-        eq(taskExternalLink.kind, "pull_request")
+  // The three reads don't depend on each other, so they run together. Links
+  // where the card is the source, then where it is the target: each joins the
+  // other end's task row, so the Trash filter and the real project apply to it.
+  const [prRows, asSource, asTarget] = await Promise.all([
+    db
+      .select({
+        taskId: taskExternalLink.taskId,
+        state: taskExternalLink.state,
+        n: count(),
+      })
+      .from(taskExternalLink)
+      .where(
+        and(
+          inArray(taskExternalLink.taskId, taskIds),
+          eq(taskExternalLink.kind, "pull_request")
+        )
       )
-    )
-    .groupBy(taskExternalLink.taskId, taskExternalLink.state);
+      .groupBy(taskExternalLink.taskId, taskExternalLink.state),
+    db
+      .select({
+        owner: taskLink.taskId,
+        kind: taskLink.kind,
+        seqNumber: task.seqNumber,
+        projectId: effectiveTaskSpaceId,
+      })
+      .from(taskLink)
+      .innerJoin(task, eq(task.id, taskLink.targetTaskId))
+      .leftJoin(list, eq(list.id, task.listId))
+      .where(and(inArray(taskLink.taskId, taskIds), notDeleted())),
+    db
+      .select({
+        owner: taskLink.targetTaskId,
+        kind: taskLink.kind,
+        seqNumber: task.seqNumber,
+        projectId: effectiveTaskSpaceId,
+      })
+      .from(taskLink)
+      .innerJoin(task, eq(task.id, taskLink.taskId))
+      .leftJoin(list, eq(list.id, task.listId))
+      .where(and(inArray(taskLink.targetTaskId, taskIds), notDeleted())),
+  ]);
+
   for (const row of prRows) {
     const s = summaryOf(row.taskId);
     s.pullRequests += row.n;
@@ -1190,32 +1282,6 @@ export async function loadLinkSummaries(
       s.prState = row.state;
     }
   }
-
-  // Links where the card is the source, then where it is the target. Each
-  // joins the other end's task row, so the Trash filter and the real project
-  // apply to it.
-  const asSource = await db
-    .select({
-      owner: taskLink.taskId,
-      kind: taskLink.kind,
-      seqNumber: task.seqNumber,
-      projectId: effectiveTaskSpaceId,
-    })
-    .from(taskLink)
-    .innerJoin(task, eq(task.id, taskLink.targetTaskId))
-    .leftJoin(list, eq(list.id, task.listId))
-    .where(and(inArray(taskLink.taskId, taskIds), notDeleted()));
-  const asTarget = await db
-    .select({
-      owner: taskLink.targetTaskId,
-      kind: taskLink.kind,
-      seqNumber: task.seqNumber,
-      projectId: effectiveTaskSpaceId,
-    })
-    .from(taskLink)
-    .innerJoin(task, eq(task.id, taskLink.taskId))
-    .leftJoin(list, eq(list.id, task.listId))
-    .where(and(inArray(taskLink.targetTaskId, taskIds), notDeleted()));
 
   for (const row of asSource) {
     const canSee = row.projectId !== null && accessible.has(row.projectId);

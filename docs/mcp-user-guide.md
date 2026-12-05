@@ -26,7 +26,7 @@ The **API tokens & MCP** page also keeps the setup steps for Claude Code and the
 1. Open the bottom-left user menu → **API tokens & MCP**. The menu item is hidden when an admin has turned API access off.
 2. Under **API tokens**, choose **Create token**.
 3. Pick:
-   - **Name**, so you can recognise it later (for example "Claude Code on laptop").
+   - **Name**, so you can recognize it later (for example "Claude Code on laptop").
    - **Scope**. **Read only** can look but not change anything. **Read & write** is needed to comment, change status or upload.
    - **Workspace**: all your workspaces, or just one.
    - **Expiry**: 30, 90 or 365 days, or never.
@@ -101,7 +101,7 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
 
-To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two `edit_task_description` calls made at the same time never overwrite each other. A full `update_task` or an open web editor can still replace the text. A second `append` adds the text again, so the agent should not repeat one. When an edit would change nothing (the same text again, or an empty `content` for a missing section), the reply says `changed: false` and `outcome: "unchanged"`.
+To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two `edit_task_description` calls made at the same time are applied one after the other, so two appends both keep their text, but if both replace the same section the later one wins. A full `update_task` or an open web editor can still replace the text. A second `append` adds the text again, so the agent should not repeat one. When an edit would change nothing (the same text again, or an empty `content` for a missing section), the reply says `changed: false` and `outcome: "unchanged"`.
 
 The sections "Descriptions" above and [Working with your owner](#working-with-your-owner) below cover editing comments and descriptions, the waiting list and quiet creates.
 
@@ -119,13 +119,13 @@ These tools let an agent run a board: give cards a type and a reference key, tag
 
 **Type.** Every task has a type: `task` (the default), `feature`, `bug`, `chore`, `spike` or `epic`. A subtask can't be an epic. `create_task`, `create_subtask` and `update_task` take it, and `list_tasks` can filter on it.
 
-**Reference (`externalRef`).** A reference is the agent's own key for a task, such as `plan.md#T3`. It is up to 200 characters, matched exactly, and unique within a list. Pass it when creating a task and a retry is safe: if the list already has a task with that reference, the call returns that task with `created: false` and changes nothing. To look a task up by reference, call `list_tasks` with `externalRef` (it also finds subtasks and finished tasks). `update_task` sets, changes or clears it.
+**Reference (`externalRef`).** A reference is the agent's own key for a task, such as `plan.md#T3`. It is up to 200 characters, matched exactly, and unique within a list. Pass it when creating a task and a retry is safe: if the list already has a task with that reference, the call returns that task with `created: false` and changes nothing. To look a task up by reference, call `list_tasks` with `externalRef` (it also finds subtasks and finished tasks, but still leaves out archived tasks unless you pass `includeArchived: true`). `update_task` sets, changes or clears it.
 
 **Tags.** `list_tags` shows the workspace's tags. `create_task` and `create_subtask` accept names of tags that already exist. `set_task_tags` adds and removes tags by name, and case does not matter. With `createMissing: true` it also creates new tags, except for a named agent, which can't create tags.
 
-**Links.** `link_tasks` links two tasks in the same workspace with one of four types: `blocks`, `blocked_by`, `relates_to` or `duplicate_of`. It needs Edit on the task and View on the other one, and linking twice changes nothing. A task can duplicate one task only, and that task can't itself be a duplicate. `get_task` shows the links. Tasks in projects you can't open are left out and counted in `hiddenCount`.
+**Links.** `link_tasks` links two tasks in the same workspace with one of four types: `blocks`, `blocked_by`, `relates_to` or `duplicate_of`. It needs Edit on the task and View on the other one, and linking twice changes nothing. A task can duplicate one task only, and that task can't itself be a duplicate. `get_task` shows the links. Tasks in projects you can't open are left out and counted in `hiddenCount`, blockers included.
 
-`add_external_link` attaches a pull request, branch, commit or any other web address to a task. GitHub and GitLab addresses are recognised, and adding the same address again updates the link. `remove_external_link` takes the `linkId` from `get_task`, or the address.
+`add_external_link` attaches a pull request, branch, commit or any other web address to a task. GitHub and GitLab addresses are recognized, and adding the same address again updates the link. `remove_external_link` takes the `linkId` from `get_task`, or the address.
 
 **Listing tasks.** `list_tasks` takes exactly one of `listId`, `projectId` or `workspaceId`. By default it returns open top-level tasks, newest change first. Filters cover status, status role, type, assignee (`"me"` works), agent, tag, reference and `updatedSince`. Order by `position` to read one list in board order. An empty array in a filter means no filter.
 
@@ -157,7 +157,7 @@ Say you ask an agent to set up a project for a plan file and work through it. Th
    list_tasks { projectId: "p1", statusRoles: ["blocked", "waiting_on_owner"] }
    ```
 
-4. **Start the work and link it.** The agent picks the In Progress status by its role from `list_task_statuses`, then links the card to the card it waits for. When the pull request opens, it attaches the address. GitHub addresses are recognised, so the kind is a pull request and the label reads `acme/web#12`. When the pull request is merged, the same call updates the link.
+4. **Start the work and link it.** The agent picks the In Progress status by its role from `list_task_statuses`, then links the card to the card it waits for. When the pull request opens, it attaches the address. GitHub addresses are recognized, so the kind is a pull request and the label reads `acme/web#12`. When the pull request is merged, the same call updates the link.
 
    ```text
    set_task_status { taskId: "t1", statusId: "<the status with role in_progress>" }
@@ -167,7 +167,7 @@ Say you ask an agent to set up a project for a plan file and work through it. Th
    -> { created: false, link: { kind: "pull_request", label: "acme/web#12", state: "merged" } }
    ```
 
-5. **Finish.** `complete_task` moves the card to the status with the `done` role. It never picks Cancelled, even when Cancelled comes first on the board.
+5. **Finish.** `complete_task` moves the card to the status with the `done` role. It never picks Cancelled, even when Cancelled comes first on the board. On a list whose statuses have no roles, it takes the first done-type status in board order.
 
    ```text
    complete_task { taskId: "t1" }

@@ -1,6 +1,6 @@
 # Task model: card types, refs, links and status roles
 
-Status: built for release 0.12.0. The services, the MCP tools and the status screens are in place. The card views (type badge, ref field, Links section, filters) are described from the plan of the two UI tasks and are marked in the text. Release 0.13.0 adds what the `waiting_on_owner` role does and how a description can be edited in parts (both below). It has no migration.
+Status: built for release 0.12.0. The services, the MCP tools, the status screens and the card views (type, ref, links, filters) are in place. Release 0.13.0 adds what the `waiting_on_owner` role does and how a description can be edited in parts (both below). It has no migration.
 
 This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15 and §16. The agent side is in `docs/agents.md`.
 
@@ -54,7 +54,7 @@ Changing a status's type clears a role that no longer fits, and the result says 
 
 Roles are set in the list's status settings (Full Access on the project), and over MCP with `create_status` and `update_status`.
 
-In the status settings (List settings, Statuses), each status has a "Role" select. It offers "None" and the roles that fit the status's type. A help line under the header reads "Agents and automations use the role to find the right status, for example where new tasks land (Todo) and where finished work goes (Done)." Changing a status to a type its role doesn't fit shows "The role is cleared on save: it doesn't fit this type." and, after saving, the toast "Role cleared: it didn't fit the new type." The role labels are Backlog, Todo, On hold, In progress, In review, Waiting on owner, Blocked, Done and Cancelled.
+In the status settings (List settings, Statuses), each status row shows "Role: `<label>`" only when the role label differs from the status name, so a status named Todo with the Todo role shows nothing extra. In the edit form, each status has a "Role" select. It offers "None" and the roles that fit the status's type. The dashboard category and the role each have a one-line help under their select, because they are separate settings: the category groups the status on dashboards, and the role tells agents and automations what the status means. Escape closes the inline edit. A help line under the header reads "Agents and automations use the role to find the right status, for example where new tasks land (Todo) and where finished work goes (Done)." Changing a status to a type its role doesn't fit shows "The role is cleared on save: it doesn't fit this type." and, after saving, the toast "Role cleared: it didn't fit the new type." The role labels are Backlog, Todo, On hold, In progress, In review, Waiting on owner, Blocked, Done and Cancelled.
 
 ### Where a new task lands, and where a finished one goes
 
@@ -67,8 +67,12 @@ The landing rule applies to `create_task` and `create_subtask`, the web create p
 
 The two SQL helpers order by `id COLLATE "C"` as the last tie-break, so they agree with the JavaScript pickers.
 
-<!-- CHECK AFTER TASKS 7-8 MERGE: the create-task dialog, the list quick-add default, the Sprint create path and the board's reopen target should all use pickLandingStatus. -->
-The create-task dialog, the quick-add row in the List view and the board's "reopen" move use the same landing rule, so a reopened card goes to Todo, not Plans.
+The web UI uses the same rule through `lib/status-ui-picks.ts`, a client-safe wrapper over the pure pickers (`landingStatusOf`, `doneStatusOf`, `reopenStatusOf`):
+
+- Every create dialog defaults to the landing status: the create-task dialog, the quick-add row and the group quick-add in the List view. The Sprint create dialog does too. It passes its list id, so it picks the Todo-role status of the list the task is created in and never borrows another list's.
+- Reopening a finished card on the Board with the card's Complete/Reopen toggle goes to the landing status, so a reopened card lands in Todo, not Plans. If the list has no open status, it goes to the first ACTIVE status. Dragging a card is different: it goes to the column it is dropped on.
+- Marking a card done with the same toggle goes to the done status (`doneStatusOf`): Done, never Cancelled, as long as a status has the `done` role. Without one, the first CLOSED status is used.
+- "Mark all done" in the close-sprint dialog (`markAllSprintTasksDone`) uses the same done status of the list (`doneStatusId`), so a Cancelled status that sits before Done on the board is not picked.
 
 ### The `waiting_on_owner` role (0.13.0)
 
@@ -118,10 +122,10 @@ A new project or list can start from a template, or copy the statuses of another
 | 9000 | Cancelled | CLOSED | `#6B7280` | COMPLETED | `cancelled` |
 
 - Over MCP, `create_project` and `create_list` take `statusTemplate`. `create_list` also takes `copyStatusesFrom` (a project id, same rules as `create_project`). Passing both fails with "Pass copyStatusesFrom or statusTemplate, not both." An unknown template id reads "Unknown status template."
-- On the web, the Create project and Create list dialogs have a "Statuses" field with the two templates and one "Copy from `<project>`" entry per project you can open. It shows the template's colors, or "Copies the statuses and roles of `<list>` in `<project>`." for a copy. The field sends either `statusTemplate` or `copyStatusesFrom`, never both.
+- On the web, the Create project and Create list dialogs have a "Statuses" field with the two templates and one "Copy from `<project>`" entry per project you can open. The select shows a short label for each template (its name and how many statuses it has), because the chips below the select already list the statuses and show their colors. A copy shows "Copies the statuses and roles of `<list>` in `<project>`." instead. The field sends either `statusTemplate` or `copyStatusesFrom`, never both.
 - Templates write their own `orderIndex` values (1000, 2000, and so on), the same scheme `reorder_statuses` writes.
 - There is no way to apply a template to an existing list. Edit its statuses one by one. Changing statuses needs Full Access.
-- The onboarding project's first list gets the `default` roles.
+- The onboarding project's first list gets the `default` template's statuses: the same names, types, roles and colors, read from `DEFAULT_STATUSES` in `lib/status-templates.ts`, so the two can't drift apart. A new workspace's first list therefore uses the template colors.
 
 ## External refs
 
@@ -147,7 +151,7 @@ A new project or list can start from a template, or copy the statuses of another
 |---|---|
 | `update_task` / `updateTask` | The ref can be set, changed or cleared (`null`). A ref another live task in the list holds is refused with the same "Another task in this list already uses that external ref." |
 | `moveTask`, `bulkMoveTasks`, `bulkUpdateStatus` into another list | Refused when the target list holds the ref. `bulkMoveTasks` refuses the whole batch, also when two moved tasks share a ref. |
-| Restore from the Trash | Never fails on a ref. A restored task whose ref a live task now holds loses it. When two restored tasks share a ref, the smaller id keeps it. An `external_ref_cleared_on_restore` activity row records `{ ref }`. See `docs/trash.md`. |
+| Restore from the Trash | A clashing ref is cleared instead of refusing the restore. A restored task whose ref a live task now holds loses it. When two restored tasks share a ref, the smaller id keeps it. An `external_ref_cleared_on_restore` activity row records `{ ref }`. If a live task takes a ref during the restore, the restore retries once. If a second conflict happens on the retry, nothing is restored and the action returns "Some tasks changed while restoring. Try again."; trying again works. See `docs/trash.md`. |
 | `duplicateTask`, `duplicateList` | The copies get no ref. |
 | CSV export | An "External Ref" column. |
 | CSV import | Ignores refs. |
@@ -182,6 +186,7 @@ Rules:
 - Linking twice, or unlinking a link that isn't there, is not an error. The result says `changed: false`. The web `addDependency` action keeps its own "This dependency already exists" error.
 - Adds to one task run one after the other, under a per-task advisory lock, so the caps hold under concurrency.
 - Deleting a task (permanently) deletes its links. A task in the Trash drops out of the other end's links.
+- A link whose other end is in the Trash counts as absent for the duplicate, chain and has-duplicates rules and for the 100-link cap. If a task's own `duplicate_of` link points at a trashed task, linking it to a new original replaces that link.
 
 ### External links
 
@@ -204,27 +209,35 @@ Fixed messages for the MCP tools are listed in `docs/mcp.md` §14.5.
 
 | Action | Needs |
 |---|---|
-| `blocked_by`, `relates_to`, `duplicate_of`, unlink of the same | Edit on `taskId`'s project, View on the target |
-| `blocks`, unlink of `blocks` | Edit on both projects, because it changes the target's blockers |
+| Link with `blocked_by`, `relates_to` or `duplicate_of` | Edit on `taskId`'s project, View on the target |
+| Unlink with `blocked_by`, `relates_to` or `duplicate_of` | Edit on `taskId`'s project. View on the target is not needed. |
+| Link or unlink with `blocks` | Edit on `taskId`'s project, and View and Edit on the target, because it changes the target's blockers |
 | Add, update or remove an external link | Edit on the task's project |
 
 A target the actor can't see reads "Target task not found". That check comes before the workspace check, so a task in a private project can't be probed. Unlinking a link whose other end the actor can no longer see still removes it, for `relates_to`, `duplicate_of` and `blocked_by`. The activity row then leaves out the target's title and number.
 
-Readers show linked tasks only from projects the viewer can open. The rest are counted in `hiddenCount`, which the interface shows as "+N in projects you can't open". This covers the new `links` data (blockers included). The existing web `blockedBy` and `blocks` data and the List badge counts are unchanged. A link to a task in the Trash is left out and not counted. A task's own project always counts as open, even when it is archived. Card summaries (`loadLinkSummaries`) apply the same rule, and a duplicate whose original is hidden still shows "Duplicate", without a number.
+Readers show linked tasks only from projects the viewer can open. The rest are counted. MCP `get_task` counts every hidden link in `links.hiddenCount`, blockers included. The web Links section shows `hiddenLinkCount` as "+N in projects you can't open": hidden related and duplicate links only, because blockers show in the Dependencies section. The existing web `blockedBy` and `blocks` data and the List badge counts are unchanged. A link to a task in the Trash is left out and not counted. A task's own project always counts as open, even when it is archived. Card summaries (`loadLinkSummaries`) apply the same rule, and a duplicate whose original is hidden still shows "Duplicate", without a number.
 
 ## Where they show
 
-On the web, today:
+On the web:
 
 - Status roles in the list's status settings, and the Statuses field of the Create project and Create list dialogs (see above).
+- Task detail, panel and full page: a "Type" row after Priority and a "Ref" row, both in the properties card like the other rows. People with Edit get a Type select, where "Epic" is disabled for a subtask. People without Edit see the type badge with its label instead of a disabled select. The Ref row shows the value in monospace with "Copy ref". Editors also get "Edit ref" and "Clear ref", and "Add ref" when the task has none. Enter saves. Escape cancels the edit wherever focus is inside the editor, including on the Save button. Saving an empty value works as Clear, and clearing a ref shows the undo toast, like removing a link. A ref that can't be saved shows its reason inline under the field, with the input in its error state: "Enter a ref of up to 200 characters, or use Clear." for an invalid ref, and "Another task in this workspace already uses this ref." when another task holds it. A person with View only sees "Copy ref" and no other control, and sees nothing when the task has no ref. The type badge and its label sit in the header of the task panel (inbox and deep link) and in the footer of the task page.
+- Under the title, a task that is a duplicate shows a small "Duplicate of #N" line, which links to the original when the viewer can open it. When the viewer can't, it reads "Duplicate of a task in a project you can't open", with no link.
+- List rows and Board cards: a type badge (none for `task`) and a ref chip (monospace, the first 16 characters and an ellipsis, the full value in a tooltip). Where a List row's name cell is narrower than 28rem, the chip is hidden on every row, because the detail view shows the ref. Where it is shown, it truncates with an ellipsis instead of being cut off, and the tooltip still shows the whole ref. The panel and the task page always show the full ref. The Epic badge uses the warning color. Every List row reserves the space of the type icon, so the titles of plain tasks line up with typed ones.
+- List rows and Board cards also show link indicators after the dependency badge: a pull request count, a linked-task count and a "Duplicate" badge. The type badge and these indicators can be reached with the keyboard, and their tooltips open on focus. The pull request count reflects the best state among the task's pull requests, in the order Open, Draft, Merged, Closed, and its tooltip names the state ("1 pull request, open", or "2 pull requests, best is merged"). The linked-task count (tooltip "Linked to N tasks") counts related and duplicate links in both directions that the viewer can see. The "Duplicate" badge has the tooltip "Duplicate of #N", or "Duplicate of a task in a project you can't open" when the original is hidden. In a List row narrower than 28rem the badge becomes an icon. Nothing shows for a task with no links.
+- List and Board filters: a "Type" facet and a "Links" facet, in the desktop filters, the combined popover and the mobile filters sheet, with chips, counted in the mobile filter total and saved in the view preferences. The "Links" options are "Has pull request", "Has linked tasks" and "Duplicate". A task matches when it meets any picked option, and a task with no link summary never matches. The search box also matches the ref. The List view can group by "Type", with one group per type in the order Task, Feature, Bug, Chore, Spike, Epic, and empty groups hidden. Dragging a card between type groups changes its type.
+- The create-task dialog has a Type select (default Task).
+- Task detail, panel and full page: a "Links" section under Dependencies (on the task page it is an accordion item with a count, open when the task has links). Its groups are "Related", "Duplicate of", "Duplicates" and "Pull requests and links", and a group shows only when it has rows. Each task row shows the number, the title (a link to the task), a status pill and the project name. Each external row shows a kind icon, the label or title as a link that opens in a new tab, and the pull request state.
+  - With Edit, a pull request row has a state select (Open, Draft, Merged, Closed). Without Edit, the state is a read-only pill. With Edit, every row has a "Remove link" button that removes at once and shows the undo toast "Link removed". Each button and select carries its row in its accessible name, for example "Remove link to #4 Bulk edit" and "Pull request state for northwind/web#415", and on narrow screens the buttons and selects are at least 36px high. Removing a row under "Duplicates" removes the link from the duplicate's side, so it needs Edit on the duplicate's project, and the error toast shows when the viewer lacks it.
+  - "Link a task" opens a popover with a kind select ("Relates to" or "Duplicate of") and a task search. The search is the dependency picker's: it looks in the projects the viewer can open, skips the Trash, and matches part of a title or a task number (`#42` or `42`), up to 10 results. "Duplicate of" is disabled when the task already has an original.
+  - "Add URL" opens a popover with the URL, an optional title, and a kind select ("Detect", "Pull request", "Branch", "Commit", "Link"). "Detect" is the default and reads the kind from the address. A state select appears when the kind is, or is detected as, a pull request.
+  - With nothing to list, an editor sees "No links yet." and the two buttons. A viewer without Edit sees no buttons, and no section at all when there is nothing to show.
+  - Linked tasks the viewer can't open show as "+N in projects you can't open", counting the hidden related and duplicate links.
+- Not covered in 0.12.0: type badges and link indicators in Sprint rows, My Tasks, Calendar, the search palette and the Agents page. Their data carries `type`, so each needs only a badge later.
 
-<!-- CHECK AFTER TASKS 7-8 MERGE: everything in this list comes from the plan of the two UI tasks. Verify the labels and behavior against the merged code. -->
-On the web, with the card views (labels from the plan):
-
-- Task detail (panel and full page): a "Type" select next to Priority, a "Ref" field under the title with "Copy ref", "Edit ref" and "Clear ref" actions (and "Add ref" when empty), and a "Links" section with the groups "Related", "Duplicate of", "Duplicates" and "Pull requests and links". The buttons are "Add link" and "Add URL". The kinds are "Relates to" and "Duplicate of" for tasks, and "Pull request", "Branch", "Commit" and "Link" for URLs. Pull request states read "Open", "Draft", "Merged" and "Closed". An empty section reads "No links yet." Removing a link shows the undo toast "Link removed". People without Edit see no add or remove buttons, and the section is hidden when there is nothing to show.
-- List rows and Board cards: a type badge (none for `task`), a ref chip (monospace, the first 16 characters, the full value in a tooltip), and link indicators: a pull request count colored by its best state, a linked-task count, and a "Duplicate" badge.
-- List and Board filters: a "Type" facet and a "Links" facet ("Has pull request", "Has linked tasks", "Duplicate"). The search box also matches the ref. The List view can group by "Type". The create-task dialog has a Type select.
-- Not covered in 0.12.0: Sprint views, My Tasks, Calendar, the search palette and the Agents page. Their data carries `type`, so each needs only a badge later.
+The Links section does not list blockers: "Blocks" and "Blocked by" stay in the existing Dependencies section.
 
 Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `search_tasks`, `list_tasks`, `get_task` and the create and update results. `get_task` adds `externalRef`, `links` and `externalLinks`, and each status carries its `role`. See `docs/mcp.md` §15.
 
@@ -240,6 +253,8 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
 | `dependency_added`, `dependency_removed` | as before | the dependent task |
 | `status_changed` | `{ from, to, from_status_name, to_status_name }`. `to` is what the waiting queue reads (0.13.0). | the task. Written by `setTaskStatus`, `bulkUpdateStatus` and the sprint "mark all done", not by list moves |
 | `description_updated` | none for a full edit. 0.13.0 partial edits add `{ edit: "append" }` or `{ edit: "section", heading, outcome }` | the task |
+
+`link_added`, `link_removed`, `dependency_added` and `dependency_removed` write `target_title` and `target_number` only when the target task is in the same project as the task. Otherwise both keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop both keys when the viewer can't open the target's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match these two keys. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
 
 Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
 
@@ -267,12 +282,12 @@ The merge rules are pure (`lib/description-sections.ts`). The service (`updateTa
 - `duplicateTask`: copies the type. The copy gets no ref, no `task_link` rows and no external links.
 - `duplicateList`: copies the type and the status roles. It copies `task_link` rows whose two ends are both copied, under the same "copy dependencies" option as dependencies. External links and refs are not copied, because they point at the original's pull requests and keys.
 - CSV export adds "Type" (after "Priority") and "External Ref" (after "Parent Task").
-- CSV import reads an optional Type column (headers `type`, `task type`, `issue type`, `card type`, case-insensitive). A blank value means `task`. An unknown value is a row error, and so is `epic` on a row that has a parent. Imported tasks get no ref. See `docs/import-export.md`.
+- CSV import reads an optional Type column (headers `type`, `task type`, `issue type`, `card type`, case-insensitive). A blank value means `task`. An unknown value is a row warning, and the row imports as `task`. `epic` on a row that has a parent is a row error. Imported tasks get no ref. See `docs/import-export.md`.
 - Trash: restore clears a clashing ref and logs it. See `docs/trash.md`.
 
 ## Agents
 
-Agents use all of this through MCP, within their grants. A named agent can attach existing tags but can't create tags: "Agents can't create tags. Use list_tags to find existing ones." A session on a personal token acts as the person and may create tags. New link, external link and tag rows record the agent id (`created_by_agent_id` on the two link tables, `agentId` in activity meta). `list_tasks` can filter on agent assignees. See `docs/agents.md`.
+Agents use all of this through MCP, within their grants. A named agent can attach existing tags but can't create tags: `set_task_tags` with `createMissing: true` and a name that doesn't exist yet returns "Agents can't create tags. Use list_tags to find existing ones." A session on a personal token acts as the person and may create tags. New link, external link and tag rows record the agent id (`created_by_agent_id` on the two link tables, `agentId` in activity meta). `list_tasks` can filter on agent assignees. `set_task_tags` with `createMissing: true` counts against the create limit (`mcp:create`) as well as the write limit. See `docs/agents.md`.
 
 ## Migration 0046
 
@@ -311,6 +326,7 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 
 ### Upgrade notes
 
+- A board with an OPEN status before "Todo" (for example Backlog, then Todo) now lands new tasks in Todo instead of the first OPEN status, because the backfill gives the status named "Todo" the `todo` role. To get the old landing back, clear the role of that status in the status settings.
 - Production and other installs upgrading from 0.11.0 run 0046 automatically on start. The migration takes locks on `task` and `list_status` and holds them until the whole file finishes, because the migrator runs it in one transaction. Reads and writes on those tables wait meanwhile, which is short on most instances. It sets a 5-second lock timeout, so when the running app holds a conflicting lock, the migration fails and rolls back with nothing half applied. Stop the app before upgrading, or run the upgrade again at a quieter time.
 - A local development database that applied an earlier draft of 0046 must be reset with `pnpm db:reset`. The migration was edited after that draft ran (it gained `task_external_link_task_external_id_unique`, and it no longer creates the two workspace-wide `task` indexes). The reset drops the `public` and `drizzle` schemas and migrates again, so it deletes local data. Installs that never ran a pre-release 0046 are not affected.
 
@@ -323,6 +339,8 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 | Landing and done status (SQL and pickers) | `lib/status-landing.test.ts`, `lib/status-templates.test.ts` |
 | Status roles and templates (services) | `lib/services/status-service.test.ts`, `lib/services/project-create-service.test.ts`, `app/actions/list-duplicate-limit.test.ts` |
 | Status roles and templates (web) | `lib/status-choice.test.ts`, `lib/status-role-options.test.ts` |
+| Landing, done and reopen picks in the UI | `lib/status-ui-picks.test.ts` |
+| Type and Links filters and ref search in List and Board | `lib/filters/task-filter.test.ts` |
 | Task create, update, ref rules, subtask status, `complete_task` | `lib/services/task-service-write.test.ts`, `lib/services/task-service.test.ts`, `lib/services/task-context.test.ts` |
 | Ref rules on moves | `app/actions/task-move-ref.test.ts` |
 | Trash restore | `lib/trash.test.ts`, `app/actions/trash.test.ts` |
@@ -339,5 +357,5 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 
 - Epic membership (`epic_id`), `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.14.0. (The "waiting on owner" queue shipped in 0.13.0, above.)
 - Applying a template to an existing list.
-- Type, ref and link data in Sprint views, My Tasks, Calendar and the search palette.
+- Type badges, refs and link data in Sprint rows, My Tasks, Calendar and the search palette.
 - Webhook upserts. The `external_id` column and its index are there for them.
