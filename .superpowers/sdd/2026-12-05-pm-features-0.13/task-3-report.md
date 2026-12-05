@@ -70,7 +70,7 @@ Notes for Task 6 (MCP) and Task 7 (UI):
 - `pnpm test` (full, in Docker): 196 files, 3349 tests, all passed.
 - Biome on touched files: no new finding kinds. Remaining ones match the repo baseline (`useImportsFirst` after `vi.mock` in tests, the existing regex rules in `cursor.ts`, `useImportType` on the existing line 6 of `my-tasks.ts`).
 - Preflight: `preflight.md` (read at 73 lines) names F2, F5, F15 and F17 against Task 3 but the finding texts were not in the file yet. Applied from the facts and the per-task row: the movers query joins `task` without `notDeleted()` (the ids already come from candidates that exclude trashed tasks; a code comment says so), the local `selectDistinctOn` mock (F15), the `CursorKind` union entry, and a moved task (no row with `to` = its status) reading `updated_at` as `since`. Re-check F5 and F17 when the finding texts land.
-- ~~Known drift, by design (F2): a task moved to a list by `moveTask` and later moved back lands in its old status again, so an old `status_changed` row with the same `to` matches and `since` can be stale. The read model has no way to tell; Ruling 1's stored column is the escape.~~ Superseded: the F2 fix below (a newer `task_moved` row ends the agent entry) closes this drift.
+- Known drift, by design (F2): a task moved to a list by `moveTask` and later moved back lands in its old status again, so an old `status_changed` row with the same `to` matches and `since` can be stale. The read model has no way to tell; Ruling 1's stored column is the escape.
 
 ## Fix round 1
 
