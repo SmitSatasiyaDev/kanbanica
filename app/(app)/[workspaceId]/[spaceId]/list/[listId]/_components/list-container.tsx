@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/popover";
 import { PRODUCT_NAME } from "@/config/platform";
 import type { AgentChipData } from "@/lib/agent-chips";
+import type { EpicRef } from "@/lib/epics";
 import type { LinkSummary } from "@/lib/services/task-link-service";
 import type { StatusRole } from "@/lib/status-templates";
 import { useSetTopbar } from "@/lib/topbar-context";
@@ -76,6 +77,8 @@ interface Task {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd: string | null;
   dueDateStart: string | null;
+  epic?: EpicRef | null;
+  epicId?: string | null;
   externalRef?: string | null;
   id: string;
   isPinnedToList: boolean;

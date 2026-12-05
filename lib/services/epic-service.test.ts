@@ -436,6 +436,7 @@ describe("loadEpicProgress", () => {
           statusColor: "#0a0",
           statusType: "CLOSED",
           projectId: "sp-A",
+          projectName: "Alpha",
         },
         {
           id: "m2",
@@ -445,6 +446,7 @@ describe("loadEpicProgress", () => {
           statusColor: null,
           statusType: null,
           projectId: "sp-A",
+          projectName: "Alpha",
         },
       ],
     ];
@@ -458,6 +460,7 @@ describe("loadEpicProgress", () => {
         title: "One",
         status: { name: "Done", color: "#0a0", type: "CLOSED" },
         projectId: "sp-A",
+        projectName: "Alpha",
       },
       {
         id: "m2",
@@ -465,6 +468,7 @@ describe("loadEpicProgress", () => {
         title: "Two",
         status: null,
         projectId: "sp-A",
+        projectName: "Alpha",
       },
     ]);
     // Live, non-archived members of this epic, in this workspace.

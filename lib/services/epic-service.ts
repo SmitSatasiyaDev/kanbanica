@@ -12,7 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { list, listStatus, task } from "@/db/schema";
+import { list, listStatus, space, task } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { db } from "@/lib/db";
 import type { EpicMember, EpicProgress, EpicRef } from "@/lib/epics";
@@ -288,10 +288,14 @@ export async function loadEpicProgress(
       statusColor: listStatus.color,
       statusType: listStatus.type,
       projectId: sql<string>`${effectiveTaskSpaceId}`,
+      projectName: space.name,
     })
     .from(task)
     .leftJoin(list, eq(list.id, task.listId))
     .leftJoin(listStatus, eq(listStatus.id, task.statusId))
+    // The project's name rides along only for members already limited to
+    // projects the viewer can open.
+    .leftJoin(space, eq(space.id, effectiveTaskSpaceId))
     .where(and(live, visible))
     .orderBy(
       asc(
@@ -313,6 +317,7 @@ export async function loadEpicProgress(
           }
         : null,
     projectId: row.projectId,
+    projectName: row.projectName ?? "",
   }));
   return { progress, members, totalMembers: total };
 }

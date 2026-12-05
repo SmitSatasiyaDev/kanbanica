@@ -59,7 +59,10 @@ import { AuthorName } from "@/components/common/author-name";
 import { UserAvatar } from "@/components/common/user-avatar";
 import { ManageStatusesDialog } from "@/components/list/manage-statuses-dialog";
 import { AttachmentPreviewProvider } from "@/components/task/attachment-preview-modal";
+import { CardKeyChip } from "@/components/task/card-key-chip";
 import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+import { EpicPicker } from "@/components/task/epic-picker";
+import { EpicTasks } from "@/components/task/epic-tasks";
 import { MemberSearchInput } from "@/components/task/member-search-input";
 import {
   TaskActivityFeed,
@@ -119,6 +122,8 @@ import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
 import { reporterDisplay } from "@/lib/author";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
+import type { EpicRef } from "@/lib/epics";
+import { formatCardKey } from "@/lib/git/card-keys";
 import { filterMembersByQuery } from "@/lib/member-search";
 import type { TaskType } from "@/lib/task-types";
 import { toastWithUndo } from "@/lib/undo-toast";
@@ -450,7 +455,14 @@ export function TaskDetailPanel({
     currentUserId,
     reporterAgent,
     agentAssignees,
+    cardKeyPrefix,
+    epic,
+    epicProgress,
+    epicMembers,
+    epicTotalMembers,
   } = data;
+  const showEpicPicker =
+    !t.parentTaskId && t.type !== "epic" && (canEdit || epic !== null);
   const isWatching = watchers.some((w) => w.userId === currentUserId);
   const priority =
     PRIORITY_CONFIG[t.priority as Priority] ?? PRIORITY_CONFIG.NONE;
@@ -515,6 +527,21 @@ export function TaskDetailPanel({
       toast.error("Couldn't change the type. Try again.");
     } finally {
       setPendingType(null);
+    }
+  }
+
+  async function handleEpicChange(next: EpicRef | null) {
+    try {
+      const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+        epicId: next?.id ?? null,
+      });
+      if ("error" in res) {
+        toast.error(res.error);
+        return;
+      }
+      await load();
+    } catch {
+      toast.error("Couldn't change the epic. Try again.");
     }
   }
 
@@ -752,7 +779,11 @@ export function TaskDetailPanel({
           <div className="flex items-center gap-2 text-xs text-base-content/60 mb-1">
             <ClipboardTextIcon className="size-3.5" />
             <TaskTypeBadge type={t.type} withLabel />
-            <span className="font-mono">#{t.seqNumber}</span>
+            {cardKeyPrefix ? (
+              <CardKeyChip value={formatCardKey(cardKeyPrefix, t.seqNumber)} />
+            ) : (
+              <span className="font-mono">#{t.seqNumber}</span>
+            )}
             <button
               className="flex items-center gap-1 hover:text-base-content"
               onClick={() => void copyLink()}
@@ -996,6 +1027,22 @@ export function TaskDetailPanel({
               value={pendingType ?? t.type}
             />
           </div>
+
+          {/* A top-level task that is not an epic can belong to one. A
+              subtask follows its parent task, and an epic can't be in one. */}
+          {showEpicPicker && (
+            <div className="flex items-center gap-3">
+              <span className="w-16 shrink-0 text-xs text-base-content/60">
+                Epic
+              </span>
+              <EpicPicker
+                disabled={!canEdit}
+                onChange={handleEpicChange}
+                value={epic}
+                workspaceId={workspaceId}
+              />
+            </div>
+          )}
 
           {/* Mobile-only compact Assignee + Due date (< sm) — the sidebar's
             own Assignees/Due date blocks (below) are hidden on mobile in
@@ -1324,6 +1371,16 @@ export function TaskDetailPanel({
             taskId={taskId}
             workspaceId={workspaceId}
           />
+
+          {/* An epic's tasks and how many are closed */}
+          {epicProgress && (
+            <EpicTasks
+              members={epicMembers}
+              progress={epicProgress}
+              totalMembers={epicTotalMembers}
+              workspaceId={workspaceId}
+            />
+          )}
 
           {/* Dependencies */}
           <TaskDependencies

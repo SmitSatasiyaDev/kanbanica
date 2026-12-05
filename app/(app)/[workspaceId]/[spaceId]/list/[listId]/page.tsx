@@ -29,6 +29,7 @@ import {
 import { toAgentChips } from "@/lib/agent-chips";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { cardEpicFields, distinctEpicIds } from "@/lib/epics-ui";
 import { listPageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
@@ -38,6 +39,7 @@ import {
   hasPermissionLevel,
 } from "@/lib/permissions";
 import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+import { loadEpicSummaries } from "@/lib/services/epic-service";
 import { loadLinkSummaries } from "@/lib/services/task-link-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { ListContainer } from "./_components/list-container";
@@ -137,6 +139,9 @@ export default async function ListPage({ params }: ListPageProps) {
         pinnedToListOrder: task.pinnedToListOrder,
         type: task.type,
         externalRef: task.externalRef,
+        // Only to look the epic up below. It never reaches the client: a card
+        // shows the epic the viewer can see, and nothing else.
+        epicId: task.epicId,
       })
       .from(task)
       .where(
@@ -277,13 +282,23 @@ export default async function ListPage({ params }: ListPageProps) {
   ]);
 
   // After every select above, so the existing queries keep their order. The
-  // two don't depend on each other.
+  // three don't depend on each other.
   // Link indicators count only tasks in projects this viewer can open. The
   // accessible list leaves archived projects out, so the project being shown
   // (already checked above) is passed too.
-  const [agentsByTaskId, linkSummaries] = await Promise.all([
+  // The epic each card shows: `loadEpicSummaries` returns only live epics in
+  // projects this viewer can open, so a trashed epic, a task that is not an
+  // epic and an epic in a private project all read as "no epic". No query when
+  // no card has an epic.
+  const [agentsByTaskId, linkSummaries, epicsById] = await Promise.all([
     loadAgentAssigneesByTask(taskIds),
     loadLinkSummaries(taskIds, accessibleSpaceIds, spaceId),
+    loadEpicSummaries(
+      distinctEpicIds(tasks),
+      accessibleSpaceIds.includes(spaceId)
+        ? accessibleSpaceIds
+        : [...accessibleSpaceIds, spaceId]
+    ),
   ]);
 
   const customFields =
@@ -354,7 +369,14 @@ export default async function ListPage({ params }: ListPageProps) {
     }
   }
 
-  const tasksWithTags = tasks.map((t) => ({
+  // The raw `epic_id` stops here: a card carries the epic the viewer can see
+  // (`epic`) and that epic's id (`epicId`, for the Epic filter), or null.
+  const tasksWithEpic = tasks.map(({ epicId: rawEpicId, ...t }) => ({
+    ...t,
+    ...cardEpicFields(rawEpicId, epicsById),
+  }));
+
+  const tasksWithTags = tasksWithEpic.map((t) => ({
     ...t,
     tags: tagsByTaskId.get(t.id) ?? [],
     assignees: assigneesByTaskId.get(t.id) ?? [],

@@ -35,8 +35,10 @@ function makeTask(overrides: {
   type?: string;
   externalRef?: string | null;
   linkSummary?: LinkSummary;
+  epicId?: string | null;
 }) {
   return {
+    epicId: overrides.epicId,
     title: overrides.title ?? "Untitled",
     statusId: overrides.statusId ?? null,
     priority: overrides.priority ?? "NONE",
@@ -204,6 +206,51 @@ describe("filterTasks — card type and external ref", () => {
 
     expect(filterTasks(tasks, base)).toHaveLength(2);
     expect(filterTasks(tasks, { ...base, typeFilter: [] })).toHaveLength(2);
+  });
+});
+
+describe("filterTasks — epic filter", () => {
+  const base = {
+    searchQuery: "",
+    statusFilter: [],
+    priorityFilter: [],
+    assigneeFilter: [],
+  };
+  const tasks = [
+    makeTask({ title: "In checkout", epicId: "epic_1" }),
+    makeTask({ title: "In search", epicId: "epic_2" }),
+    makeTask({ title: "Loose", epicId: null }),
+    makeTask({ title: "Legacy row" }),
+  ];
+
+  it("epicFilter matches ids and none", () => {
+    const byId = filterTasks(tasks, { ...base, epicFilter: ["epic_1"] });
+    expect(byId.map((t) => t.title)).toEqual(["In checkout"]);
+
+    const byTwoIds = filterTasks(tasks, {
+      ...base,
+      epicFilter: ["epic_1", "epic_2"],
+    });
+    expect(byTwoIds.map((t) => t.title)).toEqual(["In checkout", "In search"]);
+
+    // "none" matches a null or missing epic, never a card in an epic.
+    const none = filterTasks(tasks, { ...base, epicFilter: ["none"] });
+    expect(none.map((t) => t.title)).toEqual(["Loose", "Legacy row"]);
+
+    const noneAndOne = filterTasks(tasks, {
+      ...base,
+      epicFilter: ["none", "epic_2"],
+    });
+    expect(noneAndOne.map((t) => t.title)).toEqual([
+      "In search",
+      "Loose",
+      "Legacy row",
+    ]);
+  });
+
+  it("no epicFilter changes nothing", () => {
+    expect(filterTasks(tasks, base)).toHaveLength(4);
+    expect(filterTasks(tasks, { ...base, epicFilter: [] })).toHaveLength(4);
   });
 });
 

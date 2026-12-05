@@ -87,6 +87,7 @@ import {
 } from "@/components/import-export/import-wizard";
 import { useRealtimePause } from "@/components/realtime/realtime-provider";
 import { CreateTaskModal } from "@/components/task/create-task-modal";
+import { EpicChip } from "@/components/task/epic-chip";
 import { ExternalRefChip } from "@/components/task/external-ref-chip";
 import { KeyboardShortcutsDialog } from "@/components/task/keyboard-shortcuts-dialog";
 import {
@@ -163,6 +164,8 @@ import {
   flashDuplicatedTask,
   useIsDuplicateHighlighted,
 } from "@/lib/duplicate-highlight";
+import type { EpicRef } from "@/lib/epics";
+import { epicFacetOptions } from "@/lib/epics-ui";
 import { PRIORITY_OPTIONS } from "@/lib/filters/options";
 import {
   filterTasks,
@@ -223,6 +226,10 @@ interface Task {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd: string | null;
   dueDateStart: string | null;
+  // The epic this card shows (the viewer can open it), and its id for the
+  // Epic filter. Both null when the card has none or the epic is hidden.
+  epic?: EpicRef | null;
+  epicId?: string | null;
   externalRef?: string | null;
   id: string;
   linkSummary?: LinkSummary;
@@ -956,6 +963,13 @@ function CardContent({
             <TrackedTimeBadge seconds={task.trackedSeconds} />
             {task.externalRef && <ExternalRefChip value={task.externalRef} />}
           </div>
+          {/* On its own row: next to the number, ref and link indicators the
+              chip left one of them alone on a second line. */}
+          {task.epic && (
+            <div className="flex min-w-0">
+              <EpicChip epic={task.epic} />
+            </div>
+          )}
           {/* Assignee / Due Date / Priority — persistent quick-edit controls,
               not just quick-SET. Each stays clickable whether the value is
               set or not, so a card never needs to be opened just to change
@@ -1772,6 +1786,8 @@ type BoardViewPrefs = {
   priorityFilter: string[];
   assigneeFilter: string[];
   typeFilter: string[];
+  // Missing in prefs saved before the Epic facet existed.
+  epicFilter?: string[];
   linkFilter: string[];
   customFieldFilters: CustomFieldFilters;
 };
@@ -1906,9 +1922,29 @@ export function BoardView({
   const [priorityFilter, setPriorityFilter] = React.useState<string[]>([]);
   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
   const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
+  const [epicFilter, setEpicFilter] = React.useState<string[]>([]);
   const [linkFilter, setLinkFilter] = React.useState<LinkFilterOption[]>([]);
   const [customFieldFilters, setCustomFieldFilters] =
     React.useState<CustomFieldFilters>({});
+
+  // The Epic facet lists the epics these cards show, plus "No epic". A saved
+  // pick for an epic no card shows now (trashed, retyped, or the viewer lost
+  // its project) is ignored instead of hiding every card, and the facet hides
+  // when no card has an epic.
+  const epicOptions = React.useMemo(
+    () => epicFacetOptions(localTasks),
+    [localTasks]
+  );
+  const hasEpics = epicOptions.length > 1;
+  const activeEpicFilter = React.useMemo(() => {
+    // "No epic" is always an option, so without any epic the whole pick is
+    // stale, "No epic" included.
+    if (!hasEpics) {
+      return [];
+    }
+    const known = new Set(epicOptions.map((o) => o.value));
+    return epicFilter.filter((v) => known.has(v));
+  }, [hasEpics, epicOptions, epicFilter]);
 
   // Apply persisted view prefs after mount (avoids SSR/client hydration mismatch).
   // `prefsHydrated` gates the persist effect so we never overwrite saved prefs
@@ -1935,6 +1971,9 @@ export function BoardView({
       if (p.typeFilter) {
         setTypeFilter(p.typeFilter.filter(isTaskType));
       }
+      if (Array.isArray(p.epicFilter)) {
+        setEpicFilter(p.epicFilter.filter((v) => typeof v === "string"));
+      }
       if (p.linkFilter) {
         setLinkFilter(p.linkFilter.filter(isLinkFilterOption));
       }
@@ -1960,6 +1999,7 @@ export function BoardView({
           priorityFilter,
           assigneeFilter,
           typeFilter,
+          epicFilter,
           linkFilter,
           customFieldFilters,
         })
@@ -1976,9 +2016,17 @@ export function BoardView({
     priorityFilter,
     assigneeFilter,
     typeFilter,
+    epicFilter,
     linkFilter,
     customFieldFilters,
   ]);
+
+  // Drops a stale Epic pick from the state, so it is not saved with the prefs.
+  React.useEffect(() => {
+    if (prefsHydrated && activeEpicFilter.length !== epicFilter.length) {
+      setEpicFilter(activeEpicFilter);
+    }
+  }, [prefsHydrated, activeEpicFilter, epicFilter]);
 
   // ── Filters (built-in + custom fields) ────────────────────────────────────
   // Option lists shared between the standalone toolbar buttons above and the
@@ -2041,6 +2089,7 @@ export function BoardView({
     priorityFilter.length +
     assigneeFilter.length +
     typeFilter.length +
+    activeEpicFilter.length +
     linkFilter.length +
     Object.keys(customFieldFilters).length;
 
@@ -2054,6 +2103,7 @@ export function BoardView({
     setPriorityFilter([]);
     setAssigneeFilter([]);
     setTypeFilter([]);
+    setEpicFilter([]);
     setLinkFilter([]);
     setCustomFieldFilters({});
   }
@@ -2068,6 +2118,7 @@ export function BoardView({
         priorityFilter,
         assigneeFilter,
         typeFilter,
+        epicFilter: activeEpicFilter,
         linkFilter,
         customFieldFilters,
       },
@@ -2096,6 +2147,7 @@ export function BoardView({
     priorityFilter,
     assigneeFilter,
     typeFilter,
+    activeEpicFilter,
     linkFilter,
     customFieldFilters,
     customFields,
@@ -2315,6 +2367,15 @@ export function BoardView({
               options={TASK_TYPE_FILTER_OPTIONS}
               selected={typeFilter}
             />
+            {hasEpics && (
+              <FacetFilter
+                label="Epic"
+                onChange={setEpicFilter}
+                options={epicOptions}
+                searchable
+                selected={activeEpicFilter}
+              />
+            )}
             <FacetFilter
               label="Links"
               onChange={changeLinkFilter}
@@ -2355,6 +2416,18 @@ export function BoardView({
                 selected: typeFilter,
                 onChange: setTypeFilter,
               },
+              ...(hasEpics
+                ? [
+                    {
+                      key: "epic",
+                      label: "Epic",
+                      options: epicOptions,
+                      selected: activeEpicFilter,
+                      onChange: setEpicFilter,
+                      searchable: true,
+                    },
+                  ]
+                : []),
               {
                 key: "links",
                 label: "Links",
@@ -2676,6 +2749,21 @@ export function BoardView({
                   />
                 </div>
 
+                {hasEpics && (
+                  <div>
+                    <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                      Epic
+                    </p>
+                    <FacetOptionList
+                      onChange={setEpicFilter}
+                      options={epicOptions}
+                      searchable
+                      searchPlaceholder="Search epics…"
+                      selected={activeEpicFilter}
+                    />
+                  </div>
+                )}
+
                 <div>
                   <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
                     Links
@@ -2897,6 +2985,17 @@ export function BoardView({
                 label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
                 onRemove={() =>
                   setTypeFilter(typeFilter.filter((v) => v !== ty))
+                }
+              />
+            ))}
+            {activeEpicFilter.map((value) => (
+              <FilterChip
+                key={value}
+                label={
+                  epicOptions.find((o) => o.value === value)?.label ?? value
+                }
+                onRemove={() =>
+                  setEpicFilter(activeEpicFilter.filter((v) => v !== value))
                 }
               />
             ))}

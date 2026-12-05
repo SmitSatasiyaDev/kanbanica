@@ -23,7 +23,10 @@ function Progress({
     >
       <div
         data-slot="progress-indicator"
-        className="size-full flex-1 rounded-full bg-primary transition-all"
+        // The dark fill is lifted toward white: the plain primary measured
+        // 2.8:1 on the page and 2.1:1 on the track. Light keeps the primary
+        // (8.8:1 on the track).
+        className="size-full flex-1 rounded-full bg-primary transition-all dark:bg-[color-mix(in_oklab,var(--color-primary)_75%,white)]"
         style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
       />
     </div>
