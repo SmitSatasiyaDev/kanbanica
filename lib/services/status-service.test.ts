@@ -231,11 +231,16 @@ describe("createStatus", () => {
 
   it("inserts one normalized status and refreshes", async () => {
     // Todo, Doing, Review: a new ACTIVE status goes right after Review.
-    dbState.selectQueue.push([ownList()], lockedList(), [], [
-      viewRow({ id: "st-1", orderIndex: 1000 }),
-      viewRow({ id: "st-2", type: "ACTIVE", orderIndex: 2000 }),
-      viewRow({ id: "st-3", type: "ACTIVE", orderIndex: 3000 }),
-    ]);
+    dbState.selectQueue.push(
+      [ownList()],
+      lockedList(),
+      [],
+      [
+        viewRow({ id: "st-1", orderIndex: 1000 }),
+        viewRow({ id: "st-2", type: "ACTIVE", orderIndex: 2000 }),
+        viewRow({ id: "st-3", type: "ACTIVE", orderIndex: 3000 }),
+      ]
+    );
 
     const res = await createStatus(web, "list-A", {
       name: " QA ",
@@ -711,9 +716,9 @@ describe("status values are checked before the transaction", () => {
       currentStatus("OPEN"),
       [viewRow({ color: "#000000" })]
     );
-    expect(
-      await updateStatus(web, "st-A", { color: "#000000" })
-    ).toMatchObject({ ok: true });
+    expect(await updateStatus(web, "st-A", { color: "#000000" })).toMatchObject(
+      { ok: true }
+    );
   });
 });
 
@@ -803,26 +808,32 @@ describe("archived lists and projects refuse status changes", () => {
   it.each([
     ["an archived list", archivedStatusList],
     ["an archived project", archivedStatusProject],
-  ])("updateStatus on a status of %s answers Status not found", async (_label, row) => {
-    dbState.selectQueue.push([row()]);
-    expect(await updateStatus(web, "st-A", { color: "#000000" })).toEqual({
-      error: "Status not found",
-    });
-    expect(db.transaction).not.toHaveBeenCalled();
-    expect(dbState.writes).toEqual([]);
-  });
+  ])(
+    "updateStatus on a status of %s answers Status not found",
+    async (_label, row) => {
+      dbState.selectQueue.push([row()]);
+      expect(await updateStatus(web, "st-A", { color: "#000000" })).toEqual({
+        error: "Status not found",
+      });
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+    }
+  );
 
   it.each([
     ["an archived list", archivedStatusList],
     ["an archived project", archivedStatusProject],
-  ])("deleteStatus on a status of %s answers Status not found", async (_label, row) => {
-    dbState.selectQueue.push([row()]);
-    expect(await deleteStatus(web, "st-A")).toEqual({
-      error: "Status not found",
-    });
-    expect(db.transaction).not.toHaveBeenCalled();
-    expect(dbState.writes).toEqual([]);
-  });
+  ])(
+    "deleteStatus on a status of %s answers Status not found",
+    async (_label, row) => {
+      dbState.selectQueue.push([row()]);
+      expect(await deleteStatus(web, "st-A")).toEqual({
+        error: "Status not found",
+      });
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+    }
+  );
 
   it("a permission failure on an archived list still reports the permission", async () => {
     authz.perms = { "ws-1/space-A": "edit" };
@@ -867,7 +878,10 @@ describe("reorderStatuses", () => {
   it.each([
     ["a list in another workspace", () => [listRow()]],
     ["an archived list", () => [{ ...ownList(), isArchived: true }]],
-    ["a list in an archived project", () => [{ ...ownList(), spaceIsArchived: true }]],
+    [
+      "a list in an archived project",
+      () => [{ ...ownList(), spaceIsArchived: true }],
+    ],
   ])("answers List not found for %s", async (_label, rows) => {
     dbState.selectQueue.push(rows());
 
@@ -896,7 +910,10 @@ describe("reorderStatuses", () => {
   it("an agent needs a Full Access grant, and no grant means not found", async () => {
     dbState.selectQueue.push([ownList()]);
     expect(
-      await reorderStatuses(agentWith({ "space-other": "full_access" }), order("st-A"))
+      await reorderStatuses(
+        agentWith({ "space-other": "full_access" }),
+        order("st-A")
+      )
     ).toEqual({ error: "List not found" });
 
     dbState.selectQueue.push([ownList()]);
@@ -920,7 +937,10 @@ describe("reorderStatuses", () => {
 
     expectListLockedFirst();
     expect(dbState.selectLog).toHaveLength(3);
-    expect(dbState.selectLog[2]).toMatchObject({ table: listStatus, inTx: true });
+    expect(dbState.selectLog[2]).toMatchObject({
+      table: listStatus,
+      inTx: true,
+    });
   });
 
   it.each([
@@ -958,14 +978,18 @@ describe("reorderStatuses", () => {
     expect(dbState.writes).toHaveLength(3);
     expect(dbState.writes.every((w) => w.op === "update")).toBe(true);
     expect(dbState.writes.every((w) => w.table === listStatus)).toBe(true);
-    expect(
-      dbState.writes.map((w) => writtenSet(w).orderIndex).sort()
-    ).toEqual([1000, 2000, 3000]);
+    expect(dbState.writes.map((w) => writtenSet(w).orderIndex).sort()).toEqual([
+      1000, 2000, 3000,
+    ]);
     for (const id of ["st-A", "st-B", "st-C"]) {
       expect(hasAndOfIdAndList(id, "list-A")).toBe(true);
     }
     expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
-    expect(res).toMatchObject({ ok: true, workspaceId: "ws-1", listId: "list-A" });
+    expect(res).toMatchObject({
+      ok: true,
+      workspaceId: "ws-1",
+      listId: "list-A",
+    });
     if ("ok" in res) {
       expect(res.statuses.map((s) => [s.id, s.orderIndex])).toEqual([
         ["st-C", 1000],
@@ -981,20 +1005,16 @@ describe("reorderStatuses", () => {
     await reorderStatuses(web, order("st-A", "st-C", "st-B"));
 
     expect(dbState.writes).toHaveLength(2);
-    expect(
-      dbState.writes.map((w) => writtenSet(w).orderIndex).sort()
-    ).toEqual([2000, 3000]);
+    expect(dbState.writes.map((w) => writtenSet(w).orderIndex).sort()).toEqual([
+      2000, 3000,
+    ]);
   });
 
   it("renumbers a list whose indexes had gaps, even when the order is unchanged", async () => {
-    dbState.selectQueue.push(
-      [ownList()],
-      lockedList(),
-      [
-        viewRow({ id: "st-A", orderIndex: 10 }),
-        viewRow({ id: "st-B", orderIndex: 20 }),
-      ]
-    );
+    dbState.selectQueue.push([ownList()], lockedList(), [
+      viewRow({ id: "st-A", orderIndex: 10 }),
+      viewRow({ id: "st-B", orderIndex: 20 }),
+    ]);
 
     const res = await reorderStatuses(web, order("st-A", "st-B"));
 
@@ -1202,7 +1222,13 @@ describe("a new status goes to the end of its type group", () => {
       1000,
       [2000],
     ],
-    ["CLOSED into a list with only OPEN goes last", "CLOSED", ["OPEN"], 2000, []],
+    [
+      "CLOSED into a list with only OPEN goes last",
+      "CLOSED",
+      ["OPEN"],
+      2000,
+      [],
+    ],
     ["any type into an empty list gets 1000", "ACTIVE", [], 1000, []],
   ])("%s", async (_label, type, types, index, shifted) => {
     dbState.selectQueue.push([ownList()], lockedList(), [], boardOf(...types));
@@ -1236,17 +1262,22 @@ describe("a new status goes to the end of its type group", () => {
   });
 
   it("renumbers rows that had gaps, so the list ends up 1000, 2000, ...", async () => {
-    dbState.selectQueue.push([ownList()], lockedList(), [], [
-      viewRow({ id: "s0", type: "OPEN", orderIndex: 10 }),
-      viewRow({ id: "s1", type: "CLOSED", orderIndex: 4000 }),
-    ]);
+    dbState.selectQueue.push(
+      [ownList()],
+      lockedList(),
+      [],
+      [
+        viewRow({ id: "s0", type: "OPEN", orderIndex: 10 }),
+        viewRow({ id: "s1", type: "CLOSED", orderIndex: 4000 }),
+      ]
+    );
 
     await createStatus(web, "list-A", newStatus("OPEN"));
 
     // s0 -> 1000, new -> 2000, s1 -> 3000 (inserted first, then the rewrites).
-    expect(dbState.writes.slice(1).map((w) => writtenSet(w).orderIndex)).toEqual(
-      [1000, 3000]
-    );
+    expect(
+      dbState.writes.slice(1).map((w) => writtenSet(w).orderIndex)
+    ).toEqual([1000, 3000]);
   });
 });
 
@@ -1272,13 +1303,23 @@ describe("a type change moves the status to the end of its new type group", () =
   };
 
   it("OPEN to CLOSED goes to the end", async () => {
-    const rows = await change("OPEN", "CLOSED", ["OPEN", "ACTIVE", "CLOSED"], "s0");
+    const rows = await change(
+      "OPEN",
+      "CLOSED",
+      ["OPEN", "ACTIVE", "CLOSED"],
+      "s0"
+    );
     // Order becomes ACTIVE, CLOSED, OPEN: every row moves.
     expect(rows).toEqual([[1000], [2000], [3000]]);
   });
 
   it("OPEN to ACTIVE goes after the last ACTIVE", async () => {
-    const rows = await change("OPEN", "ACTIVE", ["OPEN", "ACTIVE", "CLOSED"], "s0");
+    const rows = await change(
+      "OPEN",
+      "ACTIVE",
+      ["OPEN", "ACTIVE", "CLOSED"],
+      "s0"
+    );
     // Order becomes ACTIVE, OPEN(moved), CLOSED: only the first two change.
     expect(rows).toEqual([[1000], [2000]]);
   });

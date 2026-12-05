@@ -2081,7 +2081,13 @@ describe("project, list and status tools", () => {
       workspaceId: "w1",
       listId: "l1",
       statuses: [
-        { ...statusRow, id: "st2", name: "Done", type: "CLOSED", orderIndex: 1000 },
+        {
+          ...statusRow,
+          id: "st2",
+          name: "Done",
+          type: "CLOSED",
+          orderIndex: 1000,
+        },
         { ...statusRow, id: "st1", name: "Todo", orderIndex: 2000 },
       ],
     });

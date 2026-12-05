@@ -86,9 +86,7 @@ async function _create(params: CreateNotificationParams) {
   const addressesOwner =
     Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType);
   const eligibleIds = [
-    ...new Set(
-      recipientIds.filter((id) => addressesOwner || id !== actorId)
-    ),
+    ...new Set(recipientIds.filter((id) => addressesOwner || id !== actorId)),
   ];
   if (eligibleIds.length === 0) {
     return;

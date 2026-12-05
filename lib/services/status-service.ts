@@ -25,14 +25,12 @@ export type StatusType = (typeof STATUS_TYPES)[number];
 export type DashboardCategory = (typeof DASHBOARD_CATEGORIES)[number];
 
 // The category a status gets when its type changes and the caller names none.
-export const DASHBOARD_CATEGORY_BY_TYPE: Record<
-  StatusType,
-  DashboardCategory
-> = {
-  OPEN: "OPEN",
-  ACTIVE: "WORKING",
-  CLOSED: "COMPLETED",
-};
+export const DASHBOARD_CATEGORY_BY_TYPE: Record<StatusType, DashboardCategory> =
+  {
+    OPEN: "OPEN",
+    ACTIVE: "WORKING",
+    CLOSED: "COMPLETED",
+  };
 export type StatusSeed = {
   name: string;
   color: string;
@@ -598,8 +596,7 @@ export async function updateStatus(
         const ordered = placeId(
           others.map((s) => s.id),
           ctx.statusId,
-          patch.position ??
-            defaultPosition(others, patch.type ?? currentType)
+          patch.position ?? defaultPosition(others, patch.type ?? currentType)
         );
         await renumber(
           tx,
@@ -760,7 +757,9 @@ export async function reorderStatuses(
   if ("denied" in access) {
     return {
       error:
-        access.denied === "not_found" ? LIST_NOT_FOUND : REORDER_FORBIDDEN_ERROR,
+        access.denied === "not_found"
+          ? LIST_NOT_FOUND
+          : REORDER_FORBIDDEN_ERROR,
     };
   }
   const { ctx } = access;

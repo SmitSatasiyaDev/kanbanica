@@ -173,51 +173,53 @@ describe("createNotifications", () => {
     expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
   });
 
-  it.each([
-    "task_assigned",
-    "mention_comment",
-    "mention_description",
-  ] as const)("keeps the owner as a recipient when their agent addresses them with %s", async (triggerType) => {
-    queueSelectResults([], []);
-    createNotifications(
-      baseParams({
-        actorId: "owner1",
-        actorAgentId: "ag1",
-        recipientIds: ["owner1", "u2"],
-        triggerType,
-      })
-    );
-    await flush();
-    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
-      recipientId: string;
-      actorId: string;
-      actorAgentId: string | null;
-    }>;
-    expect(rows.map((r) => r.recipientId)).toEqual(["owner1", "u2"]);
-    expect(rows[0]).toMatchObject({ actorId: "owner1", actorAgentId: "ag1" });
-  });
+  it.each(["task_assigned", "mention_comment", "mention_description"] as const)(
+    "keeps the owner as a recipient when their agent addresses them with %s",
+    async (triggerType) => {
+      queueSelectResults([], []);
+      createNotifications(
+        baseParams({
+          actorId: "owner1",
+          actorAgentId: "ag1",
+          recipientIds: ["owner1", "u2"],
+          triggerType,
+        })
+      );
+      await flush();
+      const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+        recipientId: string;
+        actorId: string;
+        actorAgentId: string | null;
+      }>;
+      expect(rows.map((r) => r.recipientId)).toEqual(["owner1", "u2"]);
+      expect(rows[0]).toMatchObject({ actorId: "owner1", actorAgentId: "ag1" });
+    }
+  );
 
   it.each([
     "comment_added",
     "comment_reply",
     "task_status_changed",
     "task_due_date_changed",
-  ] as const)("still drops the owner from watcher and broadcast traffic (%s) of their own agent", async (triggerType) => {
-    queueSelectResults([], []);
-    createNotifications(
-      baseParams({
-        actorId: "owner1",
-        actorAgentId: "ag1",
-        recipientIds: ["owner1", "u2"],
-        triggerType,
-      })
-    );
-    await flush();
-    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
-      recipientId: string;
-    }>;
-    expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
-  });
+  ] as const)(
+    "still drops the owner from watcher and broadcast traffic (%s) of their own agent",
+    async (triggerType) => {
+      queueSelectResults([], []);
+      createNotifications(
+        baseParams({
+          actorId: "owner1",
+          actorAgentId: "ag1",
+          recipientIds: ["owner1", "u2"],
+          triggerType,
+        })
+      );
+      await flush();
+      const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+        recipientId: string;
+      }>;
+      expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
+    }
+  );
 
   it("a person who assigns or mentions themselves still gets no notification", async () => {
     createNotifications(

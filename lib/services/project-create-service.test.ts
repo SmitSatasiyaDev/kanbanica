@@ -319,7 +319,10 @@ describe("createProject", () => {
         [{ value: 3 }]
       );
 
-      await createProject(web, { ...projectInput, copyStatusesFrom: "space-S" });
+      await createProject(web, {
+        ...projectInput,
+        copyStatusesFrom: "space-S",
+      });
 
       const statusW = dbState.writes.find((w) => w.table === listStatus);
       const rows = statusW?.args[1] as Record<string, unknown>[];

@@ -155,7 +155,9 @@ describe("GET /api/me/notifications — agent actors", () => {
   it("the search matches the agent's name in the list and both counts", async () => {
     h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
 
-    await GET(new NextRequest("http://localhost/api/me/notifications?q=triage"));
+    await GET(
+      new NextRequest("http://localhost/api/me/notifications?q=triage")
+    );
 
     expect(h.wheres).toHaveLength(3);
     for (const where of h.wheres) {

@@ -94,8 +94,7 @@ const activityRow = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const activityQuery = () =>
-  h.queries.find((q) => "actorAgentName" in q.fields);
+const activityQuery = () => h.queries.find((q) => "actorAgentName" in q.fields);
 
 beforeEach(() => {
   h.queries.length = 0;

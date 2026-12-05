@@ -193,12 +193,7 @@ describe("status actions", () => {
   it("deleteListStatus: foreign status is refused", async () => {
     dbState.selectQueue.push([statusRow()]);
 
-    const res = await deleteListStatus(
-      "ws-1",
-      "space-A",
-      "list-A",
-      "status-V"
-    );
+    const res = await deleteListStatus("ws-1", "space-A", "list-A", "status-V");
 
     expect(res).toEqual({ error: "Status not found" });
     expect(dbState.writes).toEqual([]);
@@ -293,7 +288,9 @@ function builtAnd(
       args.some((a) => {
         const i = eqIndex(a);
         return (
-          i !== -1 && h.eq.mock.calls[i][0] === col && h.eq.mock.calls[i][1] === val
+          i !== -1 &&
+          h.eq.mock.calls[i][0] === col &&
+          h.eq.mock.calls[i][1] === val
         );
       })
     );
@@ -418,7 +415,12 @@ describe("createListStatus goes through createStatus, so it gets the type-group 
     const ownListRow = () =>
       listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
 
-    dbState.selectQueue.push([ownListRow()], [{ id: "list-A" }], [], siblings());
+    dbState.selectQueue.push(
+      [ownListRow()],
+      [{ id: "list-A" }],
+      [],
+      siblings()
+    );
     const open = await createListStatus("ws-1", "space-A", "list-A", {
       name: "Backlog",
       color: "#112233",
@@ -431,7 +433,11 @@ describe("createListStatus goes through createStatus, so it gets the type-group 
     expect(
       dbState.writes
         .slice(1)
-        .map((w) => (w.args[w.args.indexOf("set") + 1] as { orderIndex: number }).orderIndex)
+        .map(
+          (w) =>
+            (w.args[w.args.indexOf("set") + 1] as { orderIndex: number })
+              .orderIndex
+        )
     ).toEqual([3000, 4000]);
   });
 });
