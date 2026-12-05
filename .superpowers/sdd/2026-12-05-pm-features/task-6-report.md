@@ -116,7 +116,7 @@ Also: `lib/mcp/server.test.ts` was run through the Biome formatter (it had forma
 
 ### Real check (brief step 5)
 
-Stack: local Docker, Postgres 17 plus the app (`next dev`) from this worktree, migrations 0000 to 0046 applied by `scripts/migrate.ts`, a seeded workspace, an owner user and a write-scope token (saved under `~/.config/kanbanica/` with mode 600; never printed), then plain JSON-RPC `tools/call` POSTs to `/api/mcp`. The remote host was not used. Everything was torn down afterwards (containers, network, Postgres volume).
+Stack: local Docker, Postgres 17 plus the app (`next dev`) from this worktree, migrations 0000 to 0046 applied by `scripts/migrate.ts`, a seeded workspace, an owner user and a write-scope token (never printed; deleted at teardown), then plain JSON-RPC `tools/call` POSTs to `/api/mcp`. The remote host was not used. Everything was torn down afterwards (containers, network, Postgres volume).
 
 | Tool or flow | Result |
 | --- | --- |
@@ -133,6 +133,23 @@ Stack: local Docker, Postgres 17 plus the app (`next dev`) from this worktree, m
 | `updatedSince` without an offset | Rejected by the schema ("Invalid ISO datetime"). |
 
 No failure came up, so no extra regression test was needed.
+
+### Real check, second run (the four skipped brief step-5 items)
+
+Run on the merged code: `wt-pm-task6` fast-forwarded to `feat/pm-card-model` 545f64f (no conflicts), a fresh stack built the same way. This time the token was kept only in a temporary file outside the repo and the home folder, deleted at teardown; the containers, network and both volumes are gone too.
+
+| Item | Result |
+| --- | --- |
+| 1. `create_subtask` with the In Review status id | The subtask came back `created: true` with status In Review (ACTIVE), and the `task` and `list_status` tables agree (role `in_review`). Without `statusId` the subtask lands in Todo (role `todo`). A subtask with `externalRef` was created too. |
+| 2a. `link_tasks` `relates_to` | `changed: true`; the other task's `get_task` shows the inverse `relatesTo` entry. |
+| 2b. `link_tasks` `duplicate_of` | Alpha duplicate_of Beta: `changed: true`, `duplicateOf` is Beta. |
+| 2c. One duplicate-of per task | Alpha duplicate_of a second target refused: "This task is already marked as a duplicate of another task. Unlink it first." |
+| 2d. The target can't itself be a duplicate | Gamma duplicate_of Alpha (a duplicate) refused: "That task is itself a duplicate. Link to the original task instead." |
+| 2e. A task that has duplicates can't become one | Beta (which has Alpha as a duplicate) duplicate_of Gamma refused: "This task has duplicates of its own, so it can't be marked as a duplicate." All three are the `SAFE_ERRORS` texts, not the generic message. |
+| 3. `list_tasks` by list with `types: ["bug"]` | Returned the two top-level bugs (Delta, Parent) and not the task, feature or the bug subtask; with `includeSubtasks: true` the bug subtask (In Review) appears too. |
+| 4. `list_tasks` by workspace with `externalRef` | `externalRef: "ref-Gamma"` returned exactly Gamma with its ref and `nextCursor: null`; a ref nothing has returns `[]`; a ref held by a subtask finds the subtask (no `includeSubtasks` needed). |
+
+No failure came up, so again no regression test was needed.
 
 ### Concerns
 

@@ -1,0 +1,924 @@
+# Review package: 01ba7ff..0099957
+
+## Commits
+0099957 fix(tasks): count only hidden links in the Links note, Merged in info, guard external urls
+
+## Files changed
+ .../sdd/2026-12-05-pm-features/task-8-report.md    |  13 ++
+ .../task/[taskId]/_components/task-detail-page.tsx |   7 +-
+ components/task/task-link-indicators.tsx           |   2 +-
+ components/task/task-links.tsx                     | 124 ++++++++-----------
+ lib/mcp/server.test.ts                             |   1 +
+ lib/services/task-link-service.test.ts             |  48 ++++++++
+ lib/services/task-link-service.ts                  |  30 +++--
+ lib/services/task-service.test.ts                  |   3 +-
+ lib/task-links-ui.test.ts                          | 136 +++++++++++++++++++++
+ lib/task-links-ui.ts                               |  67 ++++++++++
+ 10 files changed, 342 insertions(+), 89 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features/task-8-report.md b/.superpowers/sdd/2026-12-05-pm-features/task-8-report.md
+index 3f1c7f0..84f15cc 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features/task-8-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features/task-8-report.md
+@@ -40,13 +40,26 @@ Branch `wt-pm-task8` from 7f822e3, with `feat/pm-card-model` at 934b565 (Task 7
+ - `TaskLinks({ workspaceId, spaceId, taskId, links, externalLinks, canEdit, onChanged, hideHeader? })`, `countTaskLinks(links, externalLinks)`, `hasLinksToShow(links, externalLinks, canEdit)`.
+ - `TaskLinkIndicators({ summary, className?, compactDuplicate? })`.
+ - `isLinkFilterOption`, `LinkFilterOption`, `TaskFilterState.linkFilter`, `FilterableTask.linkSummary`.
+ 
+ ## Concerns
+ 
+ - `text-primary` for Merged (brief value) reads dim on the dark default theme (dark green): the PR icon and the Merged pill are the least visible of the four states there. Task 7 changed Epic to `text-warning` for the same reason; a ruling on Merged is open (I kept the brief's value).
+ - The Links section's "+N in projects you can't open" counts every hidden linked task, including hidden blockers (`links.hiddenCount` from Task 4), so it can appear on a task whose visible links are all in Dependencies.
+ - The ref chip is hidden in narrow List rows that have link indicators (see Decisions); the full ref stays on the panel and page. The coordinator asked for it "always visible"; at 261px it can't fit beside the indicators without making the title unreadable.
+ 
++## Fix round 1 (review)
++
++Merged `01ba7ff` first.
++
++- Merged uses `text-info` (lead ruling). `PR_STATE_TEXT` in `task-link-indicators.tsx` is the one source: the card icons and the pill text both read it; the pill's outline is a separate `PR_STATE_BORDER` map (`border-info/50` for merged). The stale `badge-*` comment is replaced.
++- `TaskLinksView.hiddenLinkCount` (new): `loadTaskLinks` gives `visibleRefs` a `countsAsLink` flag, false for blockers. `hiddenCount` is unchanged (Ruling 14; MCP `get_task` still returns only `hiddenCount`, and a test already shows `hiddenLinkCount` does not reach the MCP output). The Links section, its "No links yet." and `hasLinksToShow` use `hiddenLinkCount`, so a viewer with only a hidden blocker gets no section and an editor gets "No links yet." with no "+N". Fixtures updated: `task-link-service.test.ts`, `task-service.test.ts` (two sites), `server.test.ts` (the `loadTaskLinks` mock input; the MCP output fixtures at the other sites are unchanged on purpose, since they are the tool's output).
++- Tests first (red, then green): `a hidden blocker counts in hiddenCount but not in hiddenLinkCount` (hidden blocker plus a visible related link gives `hiddenCount` 1, `hiddenLinkCount` 0), `a hidden related link and a hidden duplicate count in both`, and the existing full `links` expectation now has `hiddenLinkCount: 1`.
++- New pure module `lib/task-links-ui.ts` with tests in `lib/task-links-ui.test.ts` (10 tests): `linkEnds` (source, target and kind for the related, original and duplicates groups), `countTaskLinks`, `hasLinksToShow` (including hidden blockers only and hidden links), `isHttpUrl`. The component imports them; the task page imports the two helpers from the lib file.
++- `AddTaskLinkForm`: the `excluded` set is keyed on `existingTaskIds.join(",")`, so a parent re-render no longer reruns the search.
++- External links render as `<a>` only when `isHttpUrl(link.url)` (`/^https?:\/\//iu`); otherwise plain text with the same label.
++- Verification: `pnpm typecheck` and `pnpm lint:tokens` clean; `pnpm test` 200 files, 3677 tests passed. Biome on the touched files shows the same repo classes as before.
++- Re-rendered at 1440 dark on a fresh local stack: Merged is `rgb(96, 165, 250)` on the task page pill, the row icon and the Board card icon; as a member, a task with only a private blocker shows "No links yet." and no "+N", and a task related to a private task shows "+1 in projects you can't open". Stack, volume and tab removed.
++
+ ## Worth remembering (project map)
+ 
+ "Card links UI: `components/task/task-links.tsx` (Links section on panel and page), `components/task/task-link-indicators.tsx` (List/Board indicators and Links facet options); the Links filter lives in `lib/filters/task-filter.ts` (`linkFilter`); the List page loads `linkSummary` through `loadLinkSummaries`."
+diff --git a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+index 235702b..cd5019f 100644
+--- a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
++++ b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+@@ -85,25 +85,21 @@ import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import { SubtaskRow } from "@/components/task/subtask-row";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
+ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+ import { TaskExternalRef } from "@/components/task/task-external-ref";
+-import {
+-  countTaskLinks,
+-  hasLinksToShow,
+-  TaskLinks,
+-} from "@/components/task/task-links";
++import { TaskLinks } from "@/components/task/task-links";
+ import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+ import { TaskTypeBadge, TaskTypeIcon } from "@/components/task/task-type-badge";
+ import { TaskTypeSelect } from "@/components/task/task-type-select";
+ import {
+   Accordion,
+   AccordionContent,
+   AccordionItem,
+   AccordionTrigger,
+ } from "@/components/ui/accordion";
+ import {
+@@ -141,20 +137,21 @@ import {
+   TooltipContent,
+   TooltipProvider,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
+ import { useTaskNavShortcut } from "@/hooks/use-task-nav-shortcut";
+ import { useTaskNavigation } from "@/hooks/use-task-navigation";
+ import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
+ import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
+ import { filterMembersByQuery } from "@/lib/member-search";
++import { countTaskLinks, hasLinksToShow } from "@/lib/task-links-ui";
+ import { isTaskType, type TaskType } from "@/lib/task-types";
+ import { useSetTopbar } from "@/lib/topbar-context";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ import { TaskDetailSkeleton } from "./task-detail-skeleton";
+ 
+ type Priority = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+ 
+ const PRIORITY_CONFIG: Record<
+   Priority,
+diff --git a/components/task/task-link-indicators.tsx b/components/task/task-link-indicators.tsx
+index d2962b6..809f46f 100644
+--- a/components/task/task-link-indicators.tsx
++++ b/components/task/task-link-indicators.tsx
+@@ -21,21 +21,21 @@ export const PR_STATE_LABELS: Record<PrState, string> = {
+   draft: "Draft",
+   merged: "Merged",
+   closed: "Closed",
+ };
+ 
+ // Text color per pull request state, from the theme tokens so it follows light
+ // and dark. A draft stays neutral, like a card with no state.
+ export const PR_STATE_TEXT: Record<PrState, string> = {
+   open: "text-success",
+   draft: "text-base-content/60",
+-  merged: "text-primary",
++  merged: "text-info",
+   closed: "text-error",
+ };
+ 
+ export const TASK_LINK_FILTER_LABELS: Record<LinkFilterOption, string> = {
+   has_pr: "Has pull request",
+   has_links: "Has linked tasks",
+   duplicate: "Duplicate",
+ };
+ 
+ // Options for the "Links" facet on List and Board.
+diff --git a/components/task/task-links.tsx b/components/task/task-links.tsx
+index a2a3d20..bd14f77 100644
+--- a/components/task/task-links.tsx
++++ b/components/task/task-links.tsx
+@@ -54,20 +54,27 @@ import {
+   TooltipContent,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import type {
+   ExternalLinkView,
+   TaskLinkRef,
+   TaskLinksView,
+ } from "@/lib/services/task-link-service";
+ import type { ExternalLinkKind, PrState, TaskLinkKind } from "@/lib/task-links";
+ import { PR_STATES, parseExternalUrl } from "@/lib/task-links";
++import {
++  countTaskLinks,
++  hasLinksToShow,
++  isHttpUrl,
++  linkEnds,
++  type TaskLinkGroup,
++} from "@/lib/task-links-ui";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ 
+ // Keyboard focus on the plain buttons and links in this section: a ring that
+ // only shows for the keyboard, with enough contrast on dark and light.
+ const FOCUS_RING =
+   "outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
+ 
+ const FALLBACK_STATUS_COLOR = "#6B7280";
+ 
+@@ -78,82 +85,54 @@ const EXTERNAL_KIND_LABELS: Record<ExternalLinkKind, string> = {
+   url: "Link",
+ };
+ 
+ const EXTERNAL_KIND_ICONS: Record<ExternalLinkKind, PhosphorIcon> = {
+   pull_request: GitPullRequestIcon,
+   branch: GitBranchIcon,
+   commit: GitCommitIcon,
+   url: LinkIcon,
+ };
+ 
+-// The pill for a pull request's state. `badge-*` colors the outline and text
+-// from the theme, so it follows light and dark.
+-const PR_STATE_PILL: Record<PrState, string> = {
+-  open: "border-success/50 text-success",
+-  draft: "border-base-300 text-base-content/60",
+-  merged: "border-primary/50 text-primary",
+-  closed: "border-error/50 text-error",
++// The outline of a pull request's state pill, from the theme tokens so it
++// follows light and dark. The pill's text color comes from PR_STATE_TEXT, the
++// one place the state colors are set (it also colors the icons on cards).
++const PR_STATE_BORDER: Record<PrState, string> = {
++  open: "border-success/50",
++  draft: "border-base-300",
++  merged: "border-info/50",
++  closed: "border-error/50",
+ };
+ 
+ const URL_KIND_OPTIONS: {
+   value: "detect" | ExternalLinkKind;
+   label: string;
+ }[] = [
+   { value: "detect", label: "Detect" },
+   { value: "pull_request", label: "Pull request" },
+   { value: "branch", label: "Branch" },
+   { value: "commit", label: "Commit" },
+   { value: "url", label: "Link" },
+ ];
+ 
+ function isPrState(value: string): value is PrState {
+   return (PR_STATES as readonly string[]).includes(value);
+ }
+ 
+-/** How many links the section lists (hidden ones are counted apart). */
+-export function countTaskLinks(
+-  links: TaskLinksView,
+-  externalLinks: ExternalLinkView[]
+-): number {
+-  return (
+-    links.relatesTo.length +
+-    (links.duplicateOf ? 1 : 0) +
+-    links.duplicates.length +
+-    externalLinks.length
+-  );
+-}
+-
+-/**
+- * The section shows when there is something to list, or when the viewer can
+- * add a link. A view-only viewer with nothing to see gets no section.
+- */
+-export function hasLinksToShow(
+-  links: TaskLinksView,
+-  externalLinks: ExternalLinkView[],
+-  canEdit: boolean
+-): boolean {
+-  return (
+-    canEdit || links.hiddenCount > 0 || countTaskLinks(links, externalLinks) > 0
+-  );
+-}
+-
+ function useDebouncedValue<T>(value: T, delayMs: number): T {
+   const [debounced, setDebounced] = React.useState(value);
+   React.useEffect(() => {
+     const timer = window.setTimeout(() => setDebounced(value), delayMs);
+     return () => window.clearTimeout(timer);
+   }, [value, delayMs]);
+   return debounced;
+ }
+ 
+-type TaskGroup = "related" | "duplicateOf" | "duplicates";
+-
+ export function TaskLinks({
+   workspaceId,
+   spaceId,
+   taskId,
+   links,
+   externalLinks,
+   canEdit,
+   onChanged,
+   hideHeader = false,
+ }: {
+@@ -173,40 +152,23 @@ export function TaskLinks({
+     Record<string, { from: PrState | null; to: PrState }>
+   >({});
+ 
+   if (!hasLinksToShow(links, externalLinks, canEdit)) {
+     return null;
+   }
+ 
+   const hasItems = countTaskLinks(links, externalLinks) > 0;
+ 
+   // A "Duplicates" row is owned by the other task (it is the duplicate), so
+-  // that row is removed and re-added from the other task's side.
+-  function endsOf(group: TaskGroup, row: TaskLinkRef) {
+-    if (group === "duplicates") {
+-      return {
+-        source: row.taskId,
+-        target: taskId,
+-        kind: "duplicate_of" as TaskLinkKind,
+-      };
+-    }
+-    return {
+-      source: taskId,
+-      target: row.taskId,
+-      kind: (group === "related"
+-        ? "relates_to"
+-        : "duplicate_of") as TaskLinkKind,
+-    };
+-  }
+-
+-  async function removeTaskRow(group: TaskGroup, row: TaskLinkRef) {
+-    const { source, target, kind } = endsOf(group, row);
++  // that row is removed and re-added from the other task's side (`linkEnds`).
++  async function removeTaskRow(group: TaskLinkGroup, row: TaskLinkRef) {
++    const { source, target, kind } = linkEnds(group, taskId, row.taskId);
+     const res = await removeTaskLinkAction(source, target, kind);
+     if ("error" in res) {
+       toast.error(res.error);
+       return;
+     }
+     onChanged();
+     toastWithUndo("Link removed", async () => {
+       const back = await addTaskLinkAction(source, target, kind);
+       if ("error" in back) {
+         toast.error(back.error);
+@@ -312,29 +274,29 @@ export function TaskLinks({
+                     onRemove={() => removeExternalRow(link)}
+                     state={shownState(link)}
+                   />
+                 ))}
+               </ul>
+             </div>
+           )}
+         </div>
+       ) : (
+         canEdit &&
+-        links.hiddenCount === 0 && (
++        links.hiddenLinkCount === 0 && (
+           <p className="text-xs text-base-content/60">No links yet.</p>
+         )
+       )}
+ 
+-      {links.hiddenCount > 0 && (
++      {links.hiddenLinkCount > 0 && (
+         <p
+           className={cn("text-xs text-base-content/60", hasItems && "mt-2")}
+-        >{`+${links.hiddenCount} in projects you can't open`}</p>
++        >{`+${links.hiddenLinkCount} in projects you can't open`}</p>
+       )}
+ 
+       {canEdit && (
+         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+           <AddTaskLinkPopover
+             canMarkDuplicate={links.duplicateOf === null}
+             existingTaskIds={[
+               ...links.relatesTo.map((r) => r.taskId),
+               ...links.duplicates.map((r) => r.taskId),
+               ...(links.duplicateOf ? [links.duplicateOf.taskId] : []),
+@@ -481,47 +443,56 @@ function ExternalLinkRow({
+                 isPullRequest && state
+                   ? PR_STATE_TEXT[state]
+                   : "text-base-content/60"
+               )}
+             />
+           </span>
+         </TooltipTrigger>
+         <TooltipContent>{kindLabel}</TooltipContent>
+       </Tooltip>
+       <div className="flex min-w-0 flex-1 flex-col">
+-        <a
+-          className={cn(
+-            "min-w-0 truncate rounded-sm text-sm hover:underline",
+-            FOCUS_RING
+-          )}
+-          href={link.url}
+-          rel="noopener noreferrer"
+-          target="_blank"
+-        >
+-          {link.title ?? link.label}
+-          <span className="sr-only"> (opens in a new tab)</span>
+-        </a>
++        {/* Only an http(s) address becomes a link; anything else (the server
++            refuses it, but a stored row may predate that) is plain text. */}
++        {isHttpUrl(link.url) ? (
++          <a
++            className={cn(
++              "min-w-0 truncate rounded-sm text-sm hover:underline",
++              FOCUS_RING
++            )}
++            href={link.url}
++            rel="noopener noreferrer"
++            target="_blank"
++          >
++            {link.title ?? link.label}
++            <span className="sr-only"> (opens in a new tab)</span>
++          </a>
++        ) : (
++          <span className="min-w-0 truncate text-sm">
++            {link.title ?? link.label}
++          </span>
++        )}
+         {link.title && (
+           <span className="truncate font-mono text-2xs text-base-content/60">
+             {link.label}
+           </span>
+         )}
+       </div>
+       {isPullRequest &&
+         state &&
+         (canEdit ? (
+           <PrStateSelect onChange={onChangeState} value={state} />
+         ) : (
+           <Badge
+             className={cn(
+               "rounded-full border px-2 py-0.5 text-2xs font-medium",
+-              PR_STATE_PILL[state]
++              PR_STATE_BORDER[state],
++              PR_STATE_TEXT[state]
+             )}
+             variant="outline"
+           >
+             {PR_STATE_LABELS[state]}
+           </Badge>
+         ))}
+       {isPullRequest && !state && canEdit && (
+         <PrStateSelect onChange={onChangeState} value={undefined} />
+       )}
+       {canEdit && <RemoveButton onClick={onRemove} />}
+@@ -638,24 +609,27 @@ function AddTaskLinkForm({
+   onChanged: () => void;
+   onDone: () => void;
+ }) {
+   const [kind, setKind] = React.useState<TaskLinkKind>("relates_to");
+   const [query, setQuery] = React.useState("");
+   const [results, setResults] = React.useState<SearchResult[]>([]);
+   const [submitting, setSubmitting] = React.useState(false);
+   const debouncedQuery = useDebouncedValue(query, 200);
+   const kindId = React.useId();
+ 
+-  // Tasks already linked are never offered again.
++  // Tasks already linked are never offered again. Keyed on the ids' content,
++  // not the array: the parent builds a new array on every render, and a new
++  // identity would run the search again.
++  const existingKey = existingTaskIds.join(",");
+   const excluded = React.useMemo(
+-    () => new Set([taskId, ...existingTaskIds]),
+-    [taskId, existingTaskIds]
++    () => new Set([taskId, ...existingKey.split(",").filter(Boolean)]),
++    [taskId, existingKey]
+   );
+ 
+   React.useEffect(() => {
+     let active = true;
+     searchTasksForDependency(workspaceId, spaceId, debouncedQuery, taskId).then(
+       (res) => {
+         if (active && "tasks" in res) {
+           setResults((res.tasks ?? []).filter((t) => !excluded.has(t.id)));
+         }
+       }
+diff --git a/lib/mcp/server.test.ts b/lib/mcp/server.test.ts
+index 459262a..8d9fdb3 100644
+--- a/lib/mcp/server.test.ts
++++ b/lib/mcp/server.test.ts
+@@ -3861,20 +3861,21 @@ describe("get_task: type, ref, status role, links and external links", () => {
+       agentAssignees: [],
+       links: {
+         blockedBy: [ref({})],
+         blocks: [ref({ taskId: "t10", seqNumber: 10, title: "Ship" })],
+         relatesTo: [
+           ref({ taskId: "t8", seqNumber: 8, title: "Docs", status: null }),
+         ],
+         duplicateOf: ref({ taskId: "t7", seqNumber: 7, title: "Original" }),
+         duplicates: [ref({ taskId: "t6", seqNumber: 6, title: "Copy" })],
+         hiddenCount: 2,
++        hiddenLinkCount: 1,
+       },
+       externalLinks: [
+         {
+           id: "x1",
+           kind: "pull_request",
+           url: "https://github.com/acme/web/pull/12",
+           title: "Fix login",
+           state: "open",
+           provider: "github",
+           label: "acme/web#12",
+diff --git a/lib/services/task-link-service.test.ts b/lib/services/task-link-service.test.ts
+index da04d82..7d83322 100644
+--- a/lib/services/task-link-service.test.ts
++++ b/lib/services/task-link-service.test.ts
+@@ -1640,20 +1640,23 @@ describe("loadTaskLinks", () => {
+       ],
+       blocks: [],
+       // Ordered by task number.
+       relatesTo: [
+         expect.objectContaining({ taskId: "r2", seqNumber: 3 }),
+         expect.objectContaining({ taskId: "r1", seqNumber: 8 }),
+       ],
+       duplicateOf: null,
+       duplicates: [expect.objectContaining({ taskId: "d1", seqNumber: 5 })],
+       hiddenCount: 2,
++      // The hidden blocker is in hiddenCount only; the hidden original counts
++      // in both.
++      hiddenLinkCount: 1,
+     });
+     expect(res.externalLinks).toEqual([
+       {
+         id: "e1",
+         kind: "pull_request",
+         url: "https://github.com/o/r/pull/12",
+         title: null,
+         state: "open",
+         provider: "github",
+         label: "o/r#12",
+@@ -1670,20 +1673,65 @@ describe("loadTaskLinks", () => {
+     await loadTaskLinks(actor(), ctx(), { blockedBy: [], blocks: [] });
+ 
+     // task_link rows then external links: no blocker lookup without blockers.
+     expect(h.selectWheres).toHaveLength(2);
+     const linkWhere = render(h.selectWheres[0]);
+     expect(linkWhere.sql).toContain(`"task"."deleted_at" is null`);
+     expect(linkWhere.params).toEqual(["t1", "t1"]);
+     expect(render(h.selectWheres[1]).params).toEqual(["t1"]);
+   });
+ 
++  it("a hidden blocker counts in hiddenCount but not in hiddenLinkCount", async () => {
++    h.accessible = { "ws-1": ["sp-1"] };
++    h.selectQueue.push(
++      [{ id: "b1", projectId: "sp-private", projectName: "Secret" }],
++      [linkRow({ taskId: "r1", seqNumber: 4, projectId: "sp-1" })],
++      []
++    );
++
++    const res = await loadTaskLinks(actor(), ctx(), {
++      blockedBy: [blocker("b1", 3)],
++      blocks: [],
++    });
++
++    expect(res.links.relatesTo).toEqual([
++      expect.objectContaining({ taskId: "r1" }),
++    ]);
++    expect(res.links.blockedBy).toEqual([]);
++    expect(res.links.hiddenCount).toBe(1);
++    expect(res.links.hiddenLinkCount).toBe(0);
++  });
++
++  it("a hidden related link and a hidden duplicate count in both", async () => {
++    h.accessible = { "ws-1": ["sp-1"] };
++    h.selectQueue.push(
++      [
++        linkRow({ taskId: "r1", projectId: "sp-private" }),
++        linkRow({
++          kind: "duplicate_of",
++          sourceId: "t1",
++          taskId: "o1",
++          projectId: "sp-private",
++        }),
++      ],
++      []
++    );
++
++    const res = await loadTaskLinks(actor(), ctx(), {
++      blockedBy: [],
++      blocks: [],
++    });
++
++    expect(res.links.hiddenCount).toBe(2);
++    expect(res.links.hiddenLinkCount).toBe(2);
++  });
++
+   it("names a duplicate original the viewer can open", async () => {
+     h.selectQueue.push(
+       [
+         linkRow({
+           kind: "duplicate_of",
+           sourceId: "t1",
+           taskId: "o1",
+           seqNumber: 2,
+           title: "Original",
+         }),
+diff --git a/lib/services/task-link-service.ts b/lib/services/task-link-service.ts
+index dbd9691..06a6318 100644
+--- a/lib/services/task-link-service.ts
++++ b/lib/services/task-link-service.ts
+@@ -76,21 +76,25 @@ export type TaskLinkRef = {
+   projectName: string;
+ };
+ 
+ export type TaskLinksView = {
+   blockedBy: TaskLinkRef[];
+   blocks: TaskLinkRef[];
+   relatesTo: TaskLinkRef[];
+   duplicateOf: TaskLinkRef | null;
+   duplicates: TaskLinkRef[];
+   // Linked tasks left out because they are in projects the viewer can't open.
++  // Counts blockers too (Ruling 14).
+   hiddenCount: number;
++  // The same, for related and duplicate links only: what the Links section
++  // of the task views notes, since blockers show in Dependencies.
++  hiddenLinkCount: number;
+ };
+ 
+ export type ExternalLinkView = {
+   id: string;
+   kind: ExternalLinkKind;
+   url: string;
+   title: string | null;
+   state: PrState | null;
+   provider: "github" | "gitlab" | null;
+   label: string;
+@@ -1076,59 +1080,71 @@ export async function loadTaskLinks(
+     )
+     .orderBy(asc(task.seqNumber));
+ 
+   const externalRows = await db
+     .select(externalColumns)
+     .from(taskExternalLink)
+     .where(eq(taskExternalLink.taskId, ctx.taskId))
+     .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
+ 
+   let hiddenCount = 0;
+-  const visibleRefs = (rows: PlacedRow[]): TaskLinkRef[] => {
++  let hiddenLinkCount = 0;
++  const visibleRefs = (
++    rows: PlacedRow[],
++    countsAsLink: boolean
++  ): TaskLinkRef[] => {
+     const shown: TaskLinkRef[] = [];
+     for (const row of rows) {
+       if (row.projectId !== null && accessible.has(row.projectId)) {
+         shown.push(toRef(row));
+       } else {
+         hiddenCount += 1;
++        if (countsAsLink) {
++          hiddenLinkCount += 1;
++        }
+       }
+     }
+     return shown.sort(bySeq);
+   };
+ 
+   // `duplicate_of` rows whose source is this task name its original; the
+-  // others are copies of this task.
+-  const blockedBy = visibleRefs(blockedByRows);
+-  const blocks = visibleRefs(blocksRows);
++  // others are copies of this task. Blockers are not links here: they count
++  // in `hiddenCount` only.
++  const blockedBy = visibleRefs(blockedByRows, false);
++  const blocks = visibleRefs(blocksRows, false);
+   const relatesTo = visibleRefs(
+-    linkRows.filter((r) => r.kind === "relates_to")
++    linkRows.filter((r) => r.kind === "relates_to"),
++    true
+   );
+   const duplicateOf =
+     visibleRefs(
+       linkRows.filter(
+         (r) => r.kind === "duplicate_of" && r.sourceId === ctx.taskId
+-      )
++      ),
++      true
+     )[0] ?? null;
+   const duplicates = visibleRefs(
+     linkRows.filter(
+       (r) => r.kind === "duplicate_of" && r.sourceId !== ctx.taskId
+-    )
++    ),
++    true
+   );
+ 
+   return {
+     links: {
+       blockedBy,
+       blocks,
+       relatesTo,
+       duplicateOf,
+       duplicates,
+       hiddenCount,
++      hiddenLinkCount,
+     },
+     externalLinks: externalRows.map(externalView),
+   };
+ }
+ 
+ // The best state first: an open pull request outranks a merged one.
+ const PR_STATE_RANK: PrState[] = ["open", "draft", "merged", "closed"];
+ 
+ // Link indicators for a page of cards, in three selects whatever the page
+ // size. Only live tasks (not in the Trash) in projects the viewer can open
+diff --git a/lib/services/task-service.test.ts b/lib/services/task-service.test.ts
+index 8653b02..6f52073 100644
+--- a/lib/services/task-service.test.ts
++++ b/lib/services/task-service.test.ts
+@@ -780,20 +780,21 @@ describe("loadTaskDetail links", () => {
+             status: { name: "Open", color: "#fff", type: "OPEN" },
+             projectId: "sp-1",
+             projectName: "Alpha",
+           },
+         ],
+         blocks: [],
+         relatesTo: [expect.objectContaining({ taskId: "r1", seqNumber: 8 })],
+         duplicateOf: null,
+         duplicates: [],
+         hiddenCount: 0,
++        hiddenLinkCount: 0,
+       },
+       externalLinks: [
+         {
+           id: "e1",
+           kind: "pull_request",
+           url: "https://github.com/o/r/pull/12",
+           state: "open",
+           label: "o/r#12",
+           createdAt: "2026-12-01T10:00:00.000Z",
+         },
+@@ -833,21 +834,21 @@ describe("loadTaskDetail links", () => {
+       [],
+       [],
+       [{ id: "b2", projectId: "sp-private", projectName: "Secret" }],
+       [],
+       []
+     );
+ 
+     const res = await loadTaskDetail(actor(), "t1");
+ 
+     expect(res).toMatchObject({
+-      links: { blocks: [], hiddenCount: 1 },
++      links: { blocks: [], hiddenCount: 1, hiddenLinkCount: 0 },
+       // The web's own blocks list is unchanged and still carries it.
+       blocks: [expect.objectContaining({ taskId: "b2" })],
+     });
+   });
+ 
+   it("a task the actor can't view makes no link query", async () => {
+     h.perm = null;
+     h.selectQueue.push([{ id: "unused" }]);
+     expect(await loadTaskDetail(actor(), "t1")).toEqual({
+       error: "Task not found",
+diff --git a/lib/task-links-ui.test.ts b/lib/task-links-ui.test.ts
+new file mode 100644
+index 0000000..b3e17d4
+--- /dev/null
++++ b/lib/task-links-ui.test.ts
+@@ -0,0 +1,136 @@
++import { describe, expect, it } from "vitest";
++import type {
++  ExternalLinkView,
++  TaskLinkRef,
++  TaskLinksView,
++} from "@/lib/services/task-link-service";
++import {
++  countTaskLinks,
++  hasLinksToShow,
++  isHttpUrl,
++  linkEnds,
++} from "./task-links-ui";
++
++const ref = (taskId: string): TaskLinkRef => ({
++  taskId,
++  seqNumber: 1,
++  title: "Task",
++  status: null,
++  projectId: "sp-1",
++  projectName: "Alpha",
++});
++
++const external = (id: string): ExternalLinkView => ({
++  id,
++  kind: "url",
++  url: "https://example.com",
++  title: null,
++  state: null,
++  provider: null,
++  label: "example.com",
++  createdAt: "2026-12-01T10:00:00.000Z",
++});
++
++const emptyLinks = (over: Partial<TaskLinksView> = {}): TaskLinksView => ({
++  blockedBy: [],
++  blocks: [],
++  relatesTo: [],
++  duplicateOf: null,
++  duplicates: [],
++  hiddenCount: 0,
++  hiddenLinkCount: 0,
++  ...over,
++});
++
++describe("linkEnds", () => {
++  it("a related row is removed and re-added from this task", () => {
++    expect(linkEnds("related", "this", "other")).toEqual({
++      source: "this",
++      target: "other",
++      kind: "relates_to",
++    });
++  });
++
++  it("the original of this task is linked from this task", () => {
++    expect(linkEnds("duplicateOf", "this", "original")).toEqual({
++      source: "this",
++      target: "original",
++      kind: "duplicate_of",
++    });
++  });
++
++  it("a copy of this task owns the link, so it is the source", () => {
++    expect(linkEnds("duplicates", "this", "copy")).toEqual({
++      source: "copy",
++      target: "this",
++      kind: "duplicate_of",
++    });
++  });
++});
++
++describe("countTaskLinks", () => {
++  it("counts related, the original, duplicates and external links", () => {
++    expect(countTaskLinks(emptyLinks(), [])).toBe(0);
++    expect(
++      countTaskLinks(
++        emptyLinks({
++          relatesTo: [ref("a"), ref("b")],
++          duplicateOf: ref("c"),
++          duplicates: [ref("d")],
++          // Blockers show in Dependencies, not here.
++          blockedBy: [ref("e")],
++          blocks: [ref("f")],
++        }),
++        [external("x"), external("y")]
++      )
++    ).toBe(6);
++  });
++});
++
++describe("hasLinksToShow", () => {
++  it("shows for an editor even with nothing to list", () => {
++    expect(hasLinksToShow(emptyLinks(), [], true)).toBe(true);
++  });
++
++  it("hides for a viewer with nothing to see", () => {
++    expect(hasLinksToShow(emptyLinks(), [], false)).toBe(false);
++  });
++
++  it("hides when the only hidden tasks are blockers", () => {
++    expect(
++      hasLinksToShow(
++        emptyLinks({ hiddenCount: 2, hiddenLinkCount: 0 }),
++        [],
++        false
++      )
++    ).toBe(false);
++  });
++
++  it("shows for a viewer when a hidden link needs its note", () => {
++    expect(
++      hasLinksToShow(
++        emptyLinks({ hiddenCount: 1, hiddenLinkCount: 1 }),
++        [],
++        false
++      )
++    ).toBe(true);
++  });
++
++  it("shows for a viewer when a link or external link is listed", () => {
++    expect(
++      hasLinksToShow(emptyLinks({ relatesTo: [ref("a")] }), [], false)
++    ).toBe(true);
++    expect(hasLinksToShow(emptyLinks(), [external("x")], false)).toBe(true);
++  });
++});
++
++describe("isHttpUrl", () => {
++  it("accepts http and https only", () => {
++    expect(isHttpUrl("https://github.com/o/r/pull/1")).toBe(true);
++    expect(isHttpUrl("HTTP://example.com")).toBe(true);
++    expect(isHttpUrl("javascript:alert(1)")).toBe(false);
++    expect(isHttpUrl("data:text/html,hi")).toBe(false);
++    expect(isHttpUrl("ftp://example.com")).toBe(false);
++    expect(isHttpUrl(" https://example.com")).toBe(false);
++  });
++});
+diff --git a/lib/task-links-ui.ts b/lib/task-links-ui.ts
+new file mode 100644
+index 0000000..99bef8b
+--- /dev/null
++++ b/lib/task-links-ui.ts
+@@ -0,0 +1,67 @@
++// Pure helpers behind the Links section of the task views, kept out of the
++// component so they can be tested. Client-safe: types only from the service.
++
++import type {
++  ExternalLinkView,
++  TaskLinksView,
++} from "@/lib/services/task-link-service";
++import type { TaskLinkKind } from "@/lib/task-links";
++
++// The groups of task rows in the Links section.
++export type TaskLinkGroup = "related" | "duplicateOf" | "duplicates";
++
++/**
++ * Which task owns a row's link and which kind it is, seen from the task being
++ * viewed (`thisTaskId`) and the other end of the row (`otherTaskId`). A
++ * "Duplicates" row is a copy of this task, and the copy owns the
++ * `duplicate_of` link, so it is the source.
++ */
++export function linkEnds(
++  group: TaskLinkGroup,
++  thisTaskId: string,
++  otherTaskId: string
++): { source: string; target: string; kind: TaskLinkKind } {
++  if (group === "duplicates") {
++    return { source: otherTaskId, target: thisTaskId, kind: "duplicate_of" };
++  }
++  return {
++    source: thisTaskId,
++    target: otherTaskId,
++    kind: group === "related" ? "relates_to" : "duplicate_of",
++  };
++}
++
++/** How many links the section lists. Blockers show in Dependencies. */
++export function countTaskLinks(
++  links: TaskLinksView,
++  externalLinks: ExternalLinkView[]
++): number {
++  return (
++    links.relatesTo.length +
++    (links.duplicateOf ? 1 : 0) +
++    links.duplicates.length +
++    externalLinks.length
++  );
++}
++
++/**
++ * The section shows when there is something to list, when hidden related or
++ * duplicate links need their note, or when the viewer can add a link. Hidden
++ * blockers don't count: they are not links here.
++ */
++export function hasLinksToShow(
++  links: TaskLinksView,
++  externalLinks: ExternalLinkView[],
++  canEdit: boolean
++): boolean {
++  return (
++    canEdit ||
++    links.hiddenLinkCount > 0 ||
++    countTaskLinks(links, externalLinks) > 0
++  );
++}
++
++/** Only http and https addresses are rendered as links. */
++export function isHttpUrl(url: string): boolean {
++  return /^https?:\/\//iu.test(url);
++}

@@ -12,4 +12,4 @@ A task's activity feed, a project's activity and the workspace overview named th
 
 ## Root cause
 
-The writers (`lib/services/task-link-service.ts` and `app/actions/task-dependency.ts`) stored `target_title` and `target_number` in the activity row's `meta` whatever project the target was in. The readers returned `meta` as stored, so the viewer's access to the target was never checked. The project activity search matched on `meta::text`, so it also matched the stored title.
+The writers (`lib/services/task-link-service.ts` and `app/actions/task-dependency.ts`) stored the other task's name in the activity row's `meta` whatever project it was in: `target_title` and `target_number` on link rows, `depends_on_task_title` on dependency rows. The readers returned `meta` as stored, so the viewer's access to the target was never checked. The project activity search matched on `meta::text`, so it also matched the stored title.

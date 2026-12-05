@@ -123,6 +123,93 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
 
+      # The same check for every other opt-in Postgres test: each reads SQL the
+      # mocked unit tests cannot run, skips itself without its flag, and a
+      # skipped run exits 0, so each JSON report must show a real pass.
+      - name: Run the activity-redaction test against the migrated database
+        run: |
+          ACTIVITY_REDACTION_PG_TEST=1 pnpm vitest run lib/activity-redaction.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/activity-redaction-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`activity-redaction pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The activity-redaction pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/activity-redaction-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the card-template test against the migrated database
+        run: |
+          CARD_TEMPLATE_PG_TEST=1 pnpm vitest run lib/services/card-template-service.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/card-template-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`card-template pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The card-template pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/card-template-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the custom-field test against the migrated database
+        run: |
+          CUSTOM_FIELD_PG_TEST=1 pnpm vitest run lib/services/custom-field-service.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/custom-field-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`custom-field pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The custom-field pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/custom-field-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the epic test against the migrated database
+        run: |
+          EPIC_PG_TEST=1 pnpm vitest run lib/services/epic-service.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/epic-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`epic pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The epic pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/epic-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the git-binding test against the migrated database
+        run: |
+          GIT_BINDING_PG_TEST=1 pnpm vitest run lib/services/git-binding-service.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/git-binding-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`git-binding pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The git-binding pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/git-binding-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the git-effects test against the migrated database
+        run: |
+          GIT_EFFECTS_PG_TEST=1 pnpm vitest run lib/services/git-effects-service.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/git-effects-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`git-effects pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The git-effects pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/git-effects-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
       - name: Fail if the schema has uncommitted migrations
         run: |
           pnpm db:generate

@@ -366,6 +366,44 @@ describe("searchTasksForDependency", () => {
     expect(renderedWhere().params).toContain("%50\\%\\_a\\\\b%");
   });
 
+  it("leaves out the ids the picker already shows as linked, in SQL, before the limit", async () => {
+    await searchTasksForDependency("ws-1", "space-A", "bulk edit", "task-A", [
+      "linked-1",
+      "linked-2",
+      "linked-1",
+    ]);
+
+    const where = renderedWhere();
+    expect(where.sql).toContain(`"task"."id" not in ($`);
+    expect(where.params).toContain("linked-1");
+    expect(where.params).toContain("linked-2");
+    // A repeated id binds once.
+    expect(where.params.filter((p) => p === "linked-1")).toHaveLength(1);
+    expect(searchLimit()).toBe(10);
+  });
+
+  it("leaves out the linked ids from the recent list too", async () => {
+    await searchTasksForDependency("ws-1", "space-A", "", "task-A", [
+      "linked-1",
+    ]);
+
+    const where = renderedWhere();
+    expect(where.sql).toContain(`"task"."id" not in ($`);
+    expect(where.params).toContain("linked-1");
+  });
+
+  it("adds no not-in filter when nothing is linked", async () => {
+    await searchTasksForDependency(
+      "ws-1",
+      "space-A",
+      "bulk edit",
+      "task-A",
+      []
+    );
+
+    expect(renderedWhere().sql).not.toContain(`"task"."id" not in`);
+  });
+
   it("a query with a digit run too long for a task number matches titles only", async () => {
     await searchTasksForDependency("ws-1", "space-A", "#12345678901", "t");
 

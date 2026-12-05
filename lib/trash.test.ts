@@ -140,9 +140,14 @@ function restoreTx(script: {
   }[];
   cleared?: { id: string; ref: string }[];
   restored?: string[];
+  // What each batch of the restore update returns, in call order; falls back
+  // to `restored` for every call.
+  restoredBatches?: string[][];
 }) {
   const calls: string[] = [];
   const executed: unknown[] = [];
+  const wheres: unknown[] = [];
+  let returningCalls = 0;
   let attempt = -1;
   const tx = {
     transaction: (fn: (sp: unknown) => unknown) => {
@@ -160,16 +165,21 @@ function restoreTx(script: {
       expect(table).toBe(task);
       return {
         set: () => ({
-          where: () => {
+          where: (cond: unknown) => {
             calls.push("update");
+            wheres.push(cond);
             const failWith = script.attempts?.[attempt]?.failWith;
             return {
-              returning: () =>
-                failWith === undefined
-                  ? Promise.resolve(
-                      (script.restored ?? []).map((id) => ({ id }))
-                    )
-                  : Promise.reject(failWith),
+              returning: () => {
+                const ids =
+                  script.restoredBatches?.[returningCalls] ??
+                  script.restored ??
+                  [];
+                returningCalls += 1;
+                return failWith === undefined
+                  ? Promise.resolve(ids.map((id) => ({ id })))
+                  : Promise.reject(failWith);
+              },
               // biome-ignore lint/suspicious/noThenProperty: thenable for awaiting without returning()
               then: (ok: (v: unknown) => unknown) =>
                 Promise.resolve(undefined).then(ok),
@@ -179,7 +189,7 @@ function restoreTx(script: {
       };
     },
   };
-  return { tx, calls, executed };
+  return { tx, calls, executed, wheres };
 }
 
 describe("restoreTasks", () => {
@@ -220,6 +230,36 @@ describe("restoreTasks", () => {
     // Four uses of a 20,000-id list would be 80,000 parameters, over
     // Postgres's limit of 65,535.
     expect(render(executed[0]).params).toHaveLength(1);
+  });
+
+  it("a restore of any size runs its updates in batches of 5000 ids", async () => {
+    const ids = Array.from({ length: 12_000 }, (_, i) => `task-${i}`);
+    const { tx, calls, wheres } = restoreTx({
+      restoredBatches: [
+        ids.slice(0, 5000),
+        ids.slice(5000, 10_000),
+        ids.slice(10_000),
+      ],
+    });
+
+    const res = await restoreTasks(tx as never, ids);
+
+    expect(res.restored).toEqual(ids);
+    // Three batches restore the ids, three more bring back their subtasks.
+    expect(calls.filter((c) => c === "update")).toHaveLength(6);
+    expect(calls.filter((c) => c === "savepoint")).toHaveLength(1);
+    const rendered = wheres.map(render);
+    expect(rendered.map((q) => q.params.length)).toEqual([
+      5000, 5000, 2000, 5000, 5000, 2000,
+    ]);
+    // The first three select by task id, the last three by parent id.
+    for (const [i, q] of rendered.entries()) {
+      expect(q.sql).toContain(
+        i < 3 ? '"task"."id" in' : '"task"."deleted_with_parent_id" in'
+      );
+    }
+    // Every id is restored exactly once, in order.
+    expect(rendered.slice(0, 3).flatMap((q) => q.params)).toEqual(ids);
   });
 
   it("two restored tasks with one ref keep it on the smaller id", async () => {

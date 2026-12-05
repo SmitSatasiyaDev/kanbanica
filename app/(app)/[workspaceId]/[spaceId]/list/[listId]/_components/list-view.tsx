@@ -874,10 +874,9 @@ function StatusGroup({
           {/* Pill Badge */}
           {headerBadge ?? (
             <span
-              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border transition-all"
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border text-base-content transition-all"
               style={{
                 backgroundColor: `${status.color}12`,
-                color: status.color,
                 borderColor: `${status.color}25`,
               }}
             >

@@ -115,6 +115,14 @@ export function TaskExternalRef({
     }
   }, [editing]);
 
+  // After an inline error, put focus back in the field so the person can fix
+  // it. The field is disabled while saving, so this waits for `saving` to end.
+  React.useEffect(() => {
+    if (editing && error && !saving) {
+      inputRef.current?.focus();
+    }
+  }, [editing, error, saving]);
+
   const stopEdit = React.useCallback(() => {
     returnFocus.current = true;
     setError(null);
@@ -318,7 +326,16 @@ export function TaskExternalRef({
           Ref
         </span>
       )}
-      <span className="min-w-0 flex-1 break-all pt-1.5 font-mono text-sm sm:pt-1">
+      {/* In a properties row a long ref ends in an ellipsis, with the whole
+          value in the title (Copy ref still copies all of it). Under a title
+          there is room to wrap it. */}
+      <span
+        className={cn(
+          "min-w-0 flex-1 pt-1.5 font-mono text-sm sm:pt-1",
+          layout === "row" ? "truncate" : "break-all"
+        )}
+        title={layout === "row" ? value : undefined}
+      >
         {value}
       </span>
       <div className="flex shrink-0 items-center">

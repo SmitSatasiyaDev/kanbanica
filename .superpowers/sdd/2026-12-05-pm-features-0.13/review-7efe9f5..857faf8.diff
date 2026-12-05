@@ -1,0 +1,780 @@
+# Review package: 7efe9f5..857faf8
+
+## Commits
+857faf8 fix(attachments): get_task omits the files of a deleted comment
+68826c8 chore(superpowers): merge-step report for 0.12.0 into 0.13.0
+57b3ec0 chore: CI pg-test failure text, storage-cleanup comment and log text
+01a11a3 fix(attachments): hide the files of a deleted comment
+8f678c1 test(links): add hiddenDuplicateOf to the duplicate-cue fixture
+
+## Files changed
+ .github/workflows/ci.yml                           |   2 +-
+ .../2026-12-05-pm-features-0.13/merge-12-report.md |  59 ++++++++++
+ app/api/tasks/[taskId]/attachments/route.test.ts   | 119 +++++++++++++++++++++
+ app/api/tasks/[taskId]/attachments/route.ts        |  18 +++-
+ docs/mcp.md                                        |   2 +-
+ docs/task-model.md                                 |   2 +-
+ lib/mcp/server.ts                                  |   2 +-
+ lib/services/attachment-service.test.ts            |  17 +++
+ lib/services/attachment-service.ts                 |   8 +-
+ lib/services/comment-service.test.ts               |  30 ++++++
+ lib/services/comment-service.ts                    |   4 +-
+ lib/services/task-service.test.ts                  |  32 ++++++
+ lib/services/task-service.ts                       |  12 ++-
+ lib/storage-cleanup.test.ts                        |  10 ++
+ lib/storage-cleanup.ts                             |   3 +-
+ lib/task-duplicate-cue.test.ts                     |   1 +
+ 16 files changed, 306 insertions(+), 15 deletions(-)
+
+## Diff
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index a93ffd8..6a42fa4 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -104,21 +104,21 @@ jobs:
+         run: pnpm db:migrate
+         env:
+           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+ 
+       # The waiting queue is decided by SQL that the mocked unit tests can only
+       # read. This runs it on the migrated database; it cleans up its own rows.
+       # The test skips itself when its flag or DATABASE_URL is missing, and a
+       # skipped run exits 0, so the JSON report must show it really passed.
+       - name: Run the waiting-queue test against the migrated database
+         run: |
+-          WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts --reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"
++          WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"
+           node -e '
+             const r = require(process.argv[1]);
+             console.log(`waiting-queue pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+             if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+               console.error("::error::The waiting-queue pg test did not run to a pass (skipped or failed).");
+               process.exit(1);
+             }
+           ' "$RUNNER_TEMP/waiting-queue-pg.json"
+         env:
+           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md
+new file mode 100644
+index 0000000..1649ab2
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.13/merge-12-report.md
+@@ -0,0 +1,59 @@
++# Merge step report: 0.12.0 into 0.13.0 (wt-13-merge12)
++
++Branch `wt-13-merge12` = `feat/pm-agent-workflow` (dedb63c) + `feat/pm-card-model` (39a26db), plus the merge-step fixes. Not pushed.
++
++## Commits
++
++- 7efe9f5 Merge branch 'feat/pm-card-model' into wt-13-merge12 (conflicts resolved; the `docs/mcp-user-guide.md` wording fix is inside it)
++- 8f678c1 test(links): add hiddenDuplicateOf to the duplicate-cue fixture
++- 01a11a3 fix(attachments): hide the files of a deleted comment
++- 57b3ec0 chore: CI pg-test failure text, storage-cleanup comment and log text
++- one more commit adds this report
++
++## Conflicts
++
++| File | Resolution |
++|---|---|
++| `.claude/agent-memory/anthology-ui-designer/reference-local-app-browser-check.md` | Kept both bodies (0.13's paragraph, then 0.12's paragraph with the overlay quirks). The frontmatter description names both topics. |
++| `docs/agents.md` (card model tools section) | Took 0.12's bullet (five write tools count against `mcp:write`; `set_task_tags` with `createMissing` also counts against `mcp:create`; `list_tasks` with `agentAssigneeId: "me"` fails closed). Added "and the 300-an-hour create cap" from 0.13. |
++| `docs/mcp-user-guide.md` | Kept 0.13's block (`edit_task_description` paragraph, pointer paragraph, Limits with subtasks, tags, hourly cap, refused calls count). Dropped 0.12's shorter Limits paragraph, which 0.13's text supersedes. Fix 5 applied here (below). |
++| `docs/permission-model.md` | Kept 0.13's two new bullets (editing a comment, editing a description in parts) and 0.12's newer Links bullet (hidden-link counts, activity-row rules). |
++| `docs/task-model.md` | 0.12 base. Re-applied 0.13: the status line, the `waiting_on_owner` section, the `status_changed` and `description_updated` rows, the "Every write by a non-web actor" paragraph with `waiting_on_you`, the "Description edits" and "Quiet create" sections, the test rows, the "Not in 0.12.0" line. Kept 0.12's link/dependency redaction paragraph before them. `grep CHECK AFTER docs/` finds nothing. |
++
++Auto-merged without conflict and checked: `lib/mcp/server.ts` has 43 `define(` calls; `lib/mcp/server.test.ts` and `app/api/mcp/route.test.ts` expect 43; `docs/mcp.md` says 40, then 43. Redaction: `redactHiddenActivityTargets` is called in `getTaskActivity` (`app/actions/task.ts`), `getSpaceActivity` (with `searchableActivityMeta` for search) and the workspace overview. The other `activity_log` readers (`lib/services/waiting-queue.ts`, `lib/services/agents-overview.ts`) read only `meta->>'to'` and `source` inside SQL and return no meta.
++
++Migrations: `pnpm db:generate` reports "No schema changes, nothing to migrate".
++
++## Fixes
++
++1. `listComments` returns `attachments: []` for a deleted comment. Test: `lib/services/comment-service.test.ts`, "returns no attachments for a deleted comment, even when a row is kept" (failed first: c1 returned `["a1"]`). The change is in `assembleComments`, so `loadComments` and `loadCommentsPage` (used by `get_task`) get it too.
++2. `readAttachment` answers "Attachment not found" (no name, no size) for a file whose comment is deleted: left join on `comment`, check `comment.isDeleted`. Tests in `lib/services/attachment-service.test.ts` (deleted comment refused, live comment still read); the deleted case failed first. `GET /api/tasks/:taskId/attachments` omits those rows: left join plus `comment_id is null or comment.is_deleted = false`. New `app/api/tasks/[taskId]/attachments/route.test.ts` renders the where clause with `PgDialect` and checks it (failed first).
++3. `.github/workflows/ci.yml`: the waiting-queue pg step runs `--reporter=default --reporter=json --outputFile=...`; the skip guard is untouched. Checked by running the same vitest line against postgres:16 (passes, prints the default report).
++4. `lib/storage-cleanup.ts`: duplicate comment line removed; the log reads "could not delete attachment <id>; keeping its row". Test added in `lib/storage-cleanup.test.ts`. I wrote this test after the code change, so I did not watch it fail.
++5. `docs/mcp-user-guide.md`: dedb63c had already scoped the sentence to `edit_task_description` calls, but "never overwrite each other" still overclaims (two replaces of one section: the later wins). It now reads "applied one after the other, so two appends both keep their text, but if both replace the same section the later one wins." The same sentence is in the `edit_task_description` tool description (`lib/mcp/server.ts`) and in `docs/mcp.md` (the row-lock paragraph). I left both, because the list names only the user guide.
++
++Also: the `lib/task-duplicate-cue.test.ts` fixture got `hiddenDuplicateOf: false` before `...partial`, nothing else (the known 39a26db typecheck error, per the lead's note).
++
++## Checks (remote host, node:26 container)
++
++- `pnpm typecheck`: clean after the fixture fix. Before it, one error in `lib/task-duplicate-cue.test.ts` (present on 39a26db).
++- `pnpm lint:tokens`: clean.
++- `pnpm docs:check`: README in sync.
++- `pnpm test`: 217 files passed, 1 skipped (the pg test, which needs its flag); 4004 tests passed, 1 skipped.
++- Opt-in pg test (`WAITING_QUEUE_PG_TEST=1`, the only `*_PG_TEST` in the tree) against a throwaway postgres:16 after `pnpm db:migrate`: 1 passed.
++- `pnpm db:generate`: "No schema changes".
++- Cleanup: container and network removed on the host; remote copy cleaned with `--clean`.
++
++## Concerns
++
++- `get_task` (`lib/services/task-service.ts`, the attachment summary query near line 1030) still lists every attachment of the task, including the kept file of a deleted comment, and `get_attachment` now refuses it. The same predicate would fix it. Not done: outside the list.
++- `/api/files/[...key]` serves a kept file by key to anyone who can view the task; unchanged.
++- The `edit_task_description` tool text and `docs/mcp.md` still say concurrent edits never overwrite / neither loses the other's text (see fix 5). Resolved in "Follow-ups".
++
++## Follow-ups
++
++1. `get_task` (`getTask` in `lib/services/task-service.ts`) omits the attachments of a deleted comment: left join on `comment` with `comment_id is null or comment.is_deleted = false`, the same predicate as `readAttachment` and the web attachments route. Test: `lib/services/task-service.test.ts`, "leaves out the attachments of a deleted comment, as get_attachment does" (renders the where clause; failed first on the missing `comment_id is null` guard).
++2. The `edit_task_description` tool description (`lib/mcp/server.ts`), `docs/mcp.md` (row-lock bullet) and `docs/task-model.md` (Safety bullet, found by grep) now use the user-guide wording: applied one after the other, two appends both keep their text, two replaces of the same section: the later one wins. No test pinned the old text.
++3. Ruling, no change: `/api/files/[...key]` keeps serving by key. The key is unguessable and the viewer could already open the task.
++
++Checks (remote host): `pnpm typecheck`, `pnpm lint:tokens`, `pnpm docs:check` clean; `pnpm test` 217 files passed, 1 skipped; 4005 tests passed, 1 skipped. Remote copy cleaned.
+diff --git a/app/api/tasks/[taskId]/attachments/route.test.ts b/app/api/tasks/[taskId]/attachments/route.test.ts
+new file mode 100644
+index 0000000..09bb19b
+--- /dev/null
++++ b/app/api/tasks/[taskId]/attachments/route.test.ts
+@@ -0,0 +1,119 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  session: null as null | { user: { id: string } },
++  canAccess: true,
++  taskRow: null as null | Record<string, unknown>,
++  attachmentRows: [] as Record<string, unknown>[],
++  wheres: [] as unknown[],
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({
++  auth: { api: { getSession: vi.fn(async () => h.session) } },
++}));
++vi.mock("@/lib/permissions", () => ({
++  canAccessSpace: vi.fn(async () => h.canAccess),
++  getWorkspaceMembership: vi.fn(async () => null),
++}));
++vi.mock("@/lib/storage", () => ({
++  MAX_FILE_SIZE: 10 * 1024 * 1024,
++  storage: { url: vi.fn(async (key: string) => `/f/${key}`) },
++}));
++vi.mock("@/lib/rate-limit", () => ({ rateLimit: vi.fn(() => ({ ok: true })) }));
++vi.mock("@/lib/services/attachment-service", () => ({
++  checkUploadAccess: vi.fn(),
++  uploadAttachment: vi.fn(),
++}));
++
++// The first select resolves the task (…limit(1)); the second lists the
++// attachments (awaited after where). Both record their where clause.
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(() => {
++      const chain: Record<string, unknown> = {};
++      for (const m of ["from", "innerJoin", "leftJoin", "orderBy"]) {
++        chain[m] = () => chain;
++      }
++      chain.where = (clause: unknown) => {
++        h.wheres.push(clause);
++        return chain;
++      };
++      chain.limit = () => Promise.resolve(h.taskRow ? [h.taskRow] : []);
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        Promise.resolve(h.attachmentRows).then(resolve);
++      return chain;
++    }),
++  },
++}));
++
++import { GET } from "@/app/api/tasks/[taskId]/attachments/route";
++
++const dialect = new PgDialect();
++
++beforeEach(() => {
++  h.session = { user: { id: "u1" } };
++  h.canAccess = true;
++  h.taskRow = {
++    workspaceId: "ws-1",
++    listId: "l1",
++    spaceId: "sp-1",
++    title: "Task",
++  };
++  h.attachmentRows = [];
++  h.wheres.length = 0;
++});
++
++const call = () =>
++  GET(new Request("http://x/api/tasks/t1/attachments") as never, {
++    params: Promise.resolve({ taskId: "t1" }),
++  });
++
++describe("GET /api/tasks/:taskId/attachments", () => {
++  it("401 without a session", async () => {
++    h.session = null;
++    expect((await call()).status).toBe(401);
++  });
++
++  it("omits the attachments of a deleted comment in the query", async () => {
++    const res = await call();
++    expect(res.status).toBe(200);
++
++    // wheres[0] is the task lookup, wheres[1] the attachment listing.
++    expect(h.wheres).toHaveLength(2);
++    const { sql, params } = dialect.sqlToQuery(h.wheres[1] as never);
++    expect(sql).toContain('"task_attachment"."task_id" = $1');
++    expect(sql).toContain('"task_attachment"."comment_id" is null');
++    expect(sql).toContain('"comment"."is_deleted" = $2');
++    expect(params).toEqual(["t1", false]);
++  });
++
++  it("returns the rows the query gives, with serving URLs", async () => {
++    h.attachmentRows = [
++      {
++        attachment: {
++          id: "a1",
++          taskId: "t1",
++          commentId: null,
++          uploadedBy: "u1",
++          fileName: "x.png",
++          fileSize: 3,
++          mimeType: "image/png",
++          isInline: false,
++          fileUrl: "attachments/ws-1/t1/a1/x.png",
++          createdAt: new Date("2026-01-01T00:00:00Z"),
++        },
++      },
++    ];
++    const res = await call();
++    const body = await res.json();
++    expect(body.attachments).toEqual([
++      expect.objectContaining({
++        id: "a1",
++        url: "/f/attachments/ws-1/t1/a1/x.png",
++      }),
++    ]);
++  });
++});
+diff --git a/app/api/tasks/[taskId]/attachments/route.ts b/app/api/tasks/[taskId]/attachments/route.ts
+index 549b626..a78701a 100644
+--- a/app/api/tasks/[taskId]/attachments/route.ts
++++ b/app/api/tasks/[taskId]/attachments/route.ts
+@@ -1,14 +1,14 @@
+-import { and, eq } from "drizzle-orm";
++import { and, eq, isNull, or } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
+-import { list, task, taskAttachment } from "@/db/schema";
++import { comment, list, task, taskAttachment } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { canAccessSpace } from "@/lib/permissions";
+ import { rateLimit } from "@/lib/rate-limit";
+ import { webActor } from "@/lib/services/actor";
+ import {
+   type AttachmentErrorCode,
+   checkUploadAccess,
+   uploadAttachment,
+ } from "@/lib/services/attachment-service";
+@@ -57,27 +57,35 @@ export async function GET(
+ 
+   const accessible = await canAccessSpace(
+     session.user.id,
+     ctx.workspaceId,
+     ctx.spaceId
+   );
+   if (!accessible) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
++  // A deleted comment can keep an attachment row when its file delete failed.
++  // Those files are not offered any more.
+   const rows = await db
+-    .select()
++    .select({ attachment: taskAttachment })
+     .from(taskAttachment)
+-    .where(eq(taskAttachment.taskId, taskId));
++    .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
++    .where(
++      and(
++        eq(taskAttachment.taskId, taskId),
++        or(isNull(taskAttachment.commentId), eq(comment.isDeleted, false))
++      )
++    );
+ 
+   const attachments = await Promise.all(
+-    rows.map(async (a) => ({
++    rows.map(async ({ attachment: a }) => ({
+       id: a.id,
+       taskId: a.taskId,
+       commentId: a.commentId,
+       uploadedBy: a.uploadedBy,
+       fileName: a.fileName,
+       fileSize: a.fileSize,
+       mimeType: a.mimeType,
+       isInline: a.isInline,
+       createdAt: a.createdAt,
+       url: await storage.url(a.fileUrl),
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 2c89364..c7001d6 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -902,21 +902,21 @@ Silencing assignee and mention notices is deliberate: `task_created` is an opt-i
+ 
+ ### 16.5 `edit_task_description`
+ 
+ `edit_task_description({ taskId, append? , section? })` changes part of a description. Exactly one of `append` or `section` is required ("Pass exactly one of append or section."). The tool converts the Markdown in `description` mode (mentions through `resolveProjectUsers`, attachments through `listDescriptionAttachments`, so `![alt](attachment:<id>)` links resolve only to this task's own inline files and any other id stays plain text; the converted document is then checked against the description allowlist by `validateTiptapDoc`), and passes the document's blocks to `updateTaskDescription`.
+ 
+ - `append` (1 to 100,000 characters): added at the end. A description that is one empty paragraph is replaced instead.
+ - `section: { heading, content, mode? }`: `heading` (1 to 200 characters) matches the first top-level heading with that text, at any level, case-insensitively, ignoring leading `#`. The section runs to the next heading of the same or a higher level; a deeper heading stays inside it. `mode` `replace` (default) swaps the blocks and keeps the heading; `append` adds to the end of the section. A leading heading in `content` with the same text is dropped, so repeating the heading does not duplicate it.
+ - **Missing section:** added at the end under a new level-2 heading, spelled as the caller wrote it. A description that is one empty paragraph has that paragraph replaced instead. With empty `content`, or content that only repeats the heading, nothing is added and the call is a no-op (`changed: false`, `outcome: "unchanged"`).
+ - **Empty `content` with `mode: "replace"`** clears the section and keeps its heading.
+ - Images and files linked only from a replaced part are deleted (after the commit, storage first); appends delete nothing.
+-- The service reads the task row `FOR UPDATE` (trashed tasks excluded) and merges inside one transaction, so two `edit_task_description` calls at the same moment run one after the other and neither loses the other's text. The transaction also saves the previous description as the task's description snapshot, as `update_task` does. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor. The lock protects partial edits from each other only.
++- The service reads the task row `FOR UPDATE` (trashed tasks excluded) and merges inside one transaction, so two `edit_task_description` calls at the same moment are applied one after the other, so two appends both keep their text, but if both replace the same section the later one wins. The transaction also saves the previous description as the task's description snapshot, as `update_task` does. `update_task` (a full replace) takes no such lock and can still overwrite a concurrent edit, and so can a stale web editor. The lock protects partial edits from each other only.
+ - The stored description may be an object (MCP) or a JSON string (the web editor). The service reads both and always writes an object. A stored value that is not a document reads "This description can't be edited in parts. Replace it with update_task."
+ - Needs Edit on the project. After a real change the service writes the activity row `description_updated`, sends `mention_description` to newly added mentions, and refreshes the workspace. The activity feed reads "added to the description" for `append`, `updated the "<heading>" section of the description` for a replaced or extended section, and `added a "<heading>" section to the description` for a created one. The agent's id is stamped on the row.
+ - A merge that equals the stored document writes nothing and returns `changed: false`; that check runs before the size cap. The merged document may serialize to at most 1,000,000 characters.
+ - Result: `{ changed, outcome: "appended" | "replaced" | "created" | "unchanged", url }`. `changed: false` means nothing was written, and the tool then always reports `outcome: "unchanged"`: a replace with identical text, an append that adds nothing, or a missing section with nothing to add. (The service names the outcome it would have had; the tool maps it so a no-op never reads as a change.) Not idempotent (no `idempotentHint`): a second append adds the text again.
+ 
+ ### 16.6 Gates, limits and fixed errors
+ 
+ All three tools go through `define()`. `whoami` is read-only. `update_comment` and `edit_task_description` are refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached, then counted against `mcp:write` (60 a minute) only. None of the three counts against `mcp:create` or `mcp:create-hour`. `edit_task_description` names a `taskId`, so it keeps an agent's working-now claim alive.
+ 
+ Every tool that counts against `mcp:create` (the five create tools `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` with `createMissing: true`) now also consumes `mcp:create-hour:<userId>` (300 an hour, §11.4). Rejected calls count, and the cap covers all of those calls together.
+diff --git a/docs/task-model.md b/docs/task-model.md
+index 876d8cb..3634b2c 100644
+--- a/docs/task-model.md
++++ b/docs/task-model.md
+@@ -263,21 +263,21 @@ Every write by a non-web actor wraps its meta in `withActorSource`, so an agent'
+ A description is a Tiptap document. The column holds an object (MCP writes one) or a JSON string (the web editor saves one), and every reader goes through `asDoc` (`lib/description-sections.ts`). A partial edit changes part of it without the caller sending the rest. The MCP tool is `edit_task_description`. Release 0.13.0 has no web control for it.
+ 
+ The merge rules are pure (`lib/description-sections.ts`). The service (`updateTaskDescription`, `lib/services/task-description-service.ts`) reads the row, merges and writes.
+ 
+ - **Whole-document append.** The blocks go after the last one. A document that is one empty paragraph is replaced instead.
+ - **Heading key.** Leading `#` characters and spaces are dropped, whitespace is collapsed, the text is trimmed and lowercased. A heading node's text joins its text nodes and the label of each mention. A heading with an empty key, or one over 200 characters, is refused: "The section heading must have 1 to 200 characters of text."
+ - **Section.** Only top-level blocks count. A section starts after the first heading, of any level, with the given key, and runs to just before the next top-level heading of the same or a higher level (a lower number). A deeper heading stays inside it. Headings inside lists or quotes never start a section.
+ - **Replace** (the default) swaps the section's blocks and keeps the heading. **Append** adds at the end of the section.
+ - **Missing section.** The service adds a level-2 heading, with the caller's spelling, and the blocks at the end of the document (replacing a lone empty paragraph). With no blocks to add, nothing is created.
+ - **Repeated heading.** A first content block that is a heading with the same key is dropped, so an agent that repeats the heading doesn't duplicate it.
+-- **Safety.** The row is read `FOR UPDATE` and written in one transaction (with `notDeleted()`), so partial edits run one after the other and none loses another's text. The previous description is saved as the task's snapshot. A merge that equals the stored document writes nothing. The merged document may serialize to at most 1,000,000 characters. A stored value that isn't a document reads "This description can't be edited in parts. Replace it with update_task." The lock covers partial edits only: a full `updateTask` takes no such lock, and a stale web editor can still overwrite a concurrent partial edit.
++- **Safety.** The row is read `FOR UPDATE` and written in one transaction (with `notDeleted()`), so partial edits run one after the other: two appends both keep their text, but if both replace the same section the later one wins. The previous description is saved as the task's snapshot. A merge that equals the stored document writes nothing. The merged document may serialize to at most 1,000,000 characters. A stored value that isn't a document reads "This description can't be edited in parts. Replace it with update_task." The lock covers partial edits only: a full `updateTask` takes no such lock, and a stale web editor can still overwrite a concurrent partial edit.
+ - **Attachments.** Inline images and files linked only from the removed blocks, and not from anywhere in the new document, are deleted after the commit, storage first. An append deletes nothing, and pending uploads elsewhere are never touched.
+ 
+ ## Quiet create (0.13.0)
+ 
+ `createTask` and `createSubtask` take `notify` (default `true`). With `false` they send none of `task_created`, `task_assigned` and `mention_description`, and skip the project-member lookup. The activity row, the refresh, self-assignment and the assignees' rows are unchanged. Only MCP passes it, through `create_task` and `create_subtask`.
+ 
+ ## Copying, import, export and the Trash
+ 
+ - `duplicateTask`: copies the type. The copy gets no ref, no `task_link` rows and no external links.
+ - `duplicateList`: copies the type and the status roles. It copies `task_link` rows whose two ends are both copied, under the same "copy dependencies" option as dependencies. External links and refs are not copied, because they point at the original's pull requests and keys.
+diff --git a/lib/mcp/server.ts b/lib/mcp/server.ts
+index cb96149..6c4ba8d 100644
+--- a/lib/mcp/server.ts
++++ b/lib/mcp/server.ts
+@@ -2351,21 +2351,21 @@ export function createMcpServer(
+         return jsonResult({ updated: true });
+       }
+       return jsonResult(cardView(card.card));
+     },
+   });
+ 
+   // Not idempotent: a second append adds the text again, so it must not carry
+   // idempotentHint (update_task keeps it because it only ever replaces).
+   define("edit_task_description", {
+     description:
+-      "Change part of a task's description without sending all of it. Give exactly one of append (Markdown added at the end) or section. section edits the blocks under the first heading whose text matches heading (any level, case-insensitive), up to the next heading of the same or a higher level: mode replace (default) swaps them and keeps the heading, mode append adds to their end. A missing section is added at the end under a new level-2 heading. Empty content with mode replace clears the section; a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted; appends delete nothing. Two edit_task_description calls made at the same time never overwrite each other. A full update_task or an open web editor can still replace the text. <@userId> mentions a teammate (new mentions are notified), and ![alt](attachment:<id>) may link this task's inline images. Needs Edit permission. Not safe to repeat: a second append adds the text again.",
++      "Change part of a task's description without sending all of it. Give exactly one of append (Markdown added at the end) or section. section edits the blocks under the first heading whose text matches heading (any level, case-insensitive), up to the next heading of the same or a higher level: mode replace (default) swaps them and keeps the heading, mode append adds to their end. A missing section is added at the end under a new level-2 heading. Empty content with mode replace clears the section; a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted; appends delete nothing. Two edit_task_description calls made at the same time are applied one after the other, so two appends both keep their text, but if both replace the same section the later one wins. A full update_task or an open web editor can still replace the text. <@userId> mentions a teammate (new mentions are notified), and ![alt](attachment:<id>) may link this task's inline images. Needs Edit permission. Not safe to repeat: a second append adds the text again.",
+     readOnly: false,
+     shape: {
+       taskId: z.string(),
+       append: z
+         .string()
+         .trim()
+         .min(1)
+         .max(MAX_DESCRIPTION_LENGTH)
+         .optional()
+         .describe("Markdown added at the end."),
+diff --git a/lib/services/attachment-service.test.ts b/lib/services/attachment-service.test.ts
+index 60768a8..c6b2d87 100644
+--- a/lib/services/attachment-service.test.ts
++++ b/lib/services/attachment-service.test.ts
+@@ -340,20 +340,37 @@ describe("readAttachment", () => {
+ 
+     h.selectQueue.push([row]);
+     h.resolveTaskContext.mockResolvedValue(ctx);
+     h.perm = false;
+     expect(await readAttachment(actor(), "a1")).toEqual({
+       error: "Attachment not found",
+     });
+     expect(h.download).not.toHaveBeenCalled();
+   });
+ 
++  it("says 'Attachment not found' for a file of a deleted comment, without detail", async () => {
++    // The comment was deleted but a failed file delete kept the row.
++    h.selectQueue.push([{ ...row, commentId: "c1", commentIsDeleted: true }]);
++    expect(await readAttachment(actor(), "a1")).toEqual({
++      error: "Attachment not found",
++    });
++    expect(h.download).not.toHaveBeenCalled();
++  });
++
++  it("still returns a file of a live comment", async () => {
++    h.selectQueue.push([{ ...row, commentId: "c1", commentIsDeleted: false }]);
++    h.download.mockResolvedValue({
++      arrayBuffer: async () => new Uint8Array([1]).buffer,
++    });
++    expect(await readAttachment(actor(), "a1")).toMatchObject({ ok: true });
++  });
++
+   it("refuses a file over maxBytes before downloading it", async () => {
+     h.selectQueue.push([{ ...row, fileSize: 6_000_000 }]);
+     expect(
+       await readAttachment(actor(), "a1", { maxBytes: 5_000_000 })
+     ).toEqual({
+       error: "File is too large to return.",
+       fileName: "x.png",
+       size: 6_000_000,
+     });
+     expect(h.download).not.toHaveBeenCalled();
+diff --git a/lib/services/attachment-service.ts b/lib/services/attachment-service.ts
+index 088c0c2..2922fff 100644
+--- a/lib/services/attachment-service.ts
++++ b/lib/services/attachment-service.ts
+@@ -1,13 +1,13 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { eq } from "drizzle-orm";
+-import { taskAssignee, taskAttachment } from "@/db/schema";
++import { comment, taskAssignee, taskAttachment } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   type Actor,
+   actorAgentId,
+   actorDisplayName,
+   READ_ONLY_ERROR,
+@@ -268,25 +268,29 @@ export async function readAttachment(
+     }
+   | { error: string; fileName?: string; size?: number }
+ > {
+   const [row] = await db
+     .select({
+       taskId: taskAttachment.taskId,
+       fileUrl: taskAttachment.fileUrl,
+       fileName: taskAttachment.fileName,
+       mimeType: taskAttachment.mimeType,
+       fileSize: taskAttachment.fileSize,
++      commentIsDeleted: comment.isDeleted,
+     })
+     .from(taskAttachment)
++    .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
+     .where(eq(taskAttachment.id, attachmentId))
+     .limit(1);
+-  if (!row) {
++  // A deleted comment can keep an attachment row when its file delete failed.
++  // That file is not offered any more, so it reads as missing.
++  if (!row || row.commentIsDeleted === true) {
+     return { error: "Attachment not found" };
+   }
+ 
+   // Access follows the attachment's task; no access looks like a missing file.
+   const ctx = await resolveTaskContext(row.taskId, actor);
+   if (!ctx) {
+     return { error: "Attachment not found" };
+   }
+   const permErr = await actorRequireViewAccess(
+     actor,
+diff --git a/lib/services/comment-service.test.ts b/lib/services/comment-service.test.ts
+index 4c8ddee..dd624ff 100644
+--- a/lib/services/comment-service.test.ts
++++ b/lib/services/comment-service.test.ts
+@@ -734,20 +734,50 @@ describe("listComments", () => {
+     // Newest-first rows from SQL; the parent c1 is not in them.
+     h.selectQueue.push([row("c3", "c1"), row("c2")], [], []);
+     const res = await listComments(actor(), "t1", { limit: 2 });
+     expect(h.limits).toEqual([2]);
+     expect(res).toMatchObject({
+       ok: true,
+       comments: [{ id: "c2" }, { id: "c3", parentCommentId: "c1" }],
+     });
+   });
+ 
++  it("returns no attachments for a deleted comment, even when a row is kept", async () => {
++    // A deleted comment whose file delete failed keeps its attachment row (the
++    // tombstone). Its file must not be listed or linked any more.
++    const attachment = (id: string, commentId: string) => ({
++      id,
++      commentId,
++      fileName: `${id}.pdf`,
++      fileUrl: `attachments/ws-1/t1/${id}/${id}.pdf`,
++      mimeType: "application/pdf",
++      fileSize: 10,
++      isInline: false,
++    });
++    h.selectQueue.push(
++      [{ ...row("c1"), isDeleted: true }, row("c2")],
++      [],
++      [attachment("a1", "c1"), attachment("a2", "c2")]
++    );
++    const res = await listComments(actor(), "t1");
++    expect(res).toMatchObject({ ok: true });
++    if (!("comments" in res)) {
++      throw new Error("expected comments");
++    }
++    expect(res.comments.map((c) => [c.id, c.attachments.map((a) => a.id)])).toEqual(
++      [
++        ["c1", []],
++        ["c2", ["a2"]],
++      ]
++    );
++  });
++
+   it("refuses someone without View access and passes the actor on", async () => {
+     h.canAccess = false;
+     const a = actor();
+     expect(await listComments(a, "t1")).toEqual({ error: "Unauthorized" });
+     expect(h.resolveTaskContext).toHaveBeenCalledWith("t1", a);
+   });
+ 
+   it("maps a missing agent to Deleted agent", async () => {
+     h.selectQueue.push(
+       [{ ...row("c1"), agentId: "ag9", agentName: null, agentImage: "x.webp" }],
+diff --git a/lib/services/comment-service.ts b/lib/services/comment-service.ts
+index bdaf01b..24b67a5 100644
+--- a/lib/services/comment-service.ts
++++ b/lib/services/comment-service.ts
+@@ -369,21 +369,23 @@ async function assembleComments(
+         agentId: row.agentId,
+         agentName: row.agentName,
+         agentImage: row.agentImage,
+       }),
+       // Session fields only mean something for an agent author.
+       agentKind: row.agentId ? row.agentKind : null,
+       agentParentId: row.agentId ? row.agentParentId : null,
+       agentParentName: row.agentId ? row.agentParentName : null,
+       body: row.body,
+       reactions: buildReactions(row.id),
+-      attachments: attachmentMap.get(row.id) ?? [],
++      // A deleted comment keeps its row when a file delete failed; the file
++      // is then no longer listed or linked.
++      attachments: row.isDeleted ? [] : (attachmentMap.get(row.id) ?? []),
+       replies: [],
+     });
+   }
+ 
+   const topLevel: CommentWithReplies[] = [];
+   for (const row of rows) {
+     const node = byId.get(row.id)!;
+     const parent = row.parentCommentId ? byId.get(row.parentCommentId) : null;
+     if (parent) {
+       parent.replies.push(node);
+diff --git a/lib/services/task-service.test.ts b/lib/services/task-service.test.ts
+index 41e686b..8b22d03 100644
+--- a/lib/services/task-service.test.ts
++++ b/lib/services/task-service.test.ts
+@@ -385,20 +385,52 @@ describe("listTaskStatuses", () => {
+ 
+   it("hides the task from someone without View access", async () => {
+     h.perm = null;
+     expect(await listTaskStatuses(actor(), "t1")).toEqual({
+       error: "Task not found",
+     });
+   });
+ });
+ 
+ describe("getTask", () => {
++  it("leaves out the attachments of a deleted comment, as get_attachment does", async () => {
++    h.resolveTaskContext.mockResolvedValue(
++      ctx({ listId: null, statusId: null })
++    );
++    h.selectQueue.push(
++      [{ id: "t1", listId: null, parentTaskId: null, title: "Task" }], // task row
++      [],
++      [],
++      [],
++      [],
++      [],
++      [],
++      [],
++      [],
++      [], // 9 detail queries (listless: no statuses)
++      [], // agent assignees
++      [], // task_link rows
++      [], // external links
++      [], // comments
++      []
++    );
++
++    await getTask(actor(), { taskId: "t1" });
++
++    // The attachment listing is the last query getTask runs.
++    const { sql, params } = render(h.wheres[h.wheres.length - 1]);
++    expect(sql).toContain('"task_attachment"."task_id" = $1');
++    expect(sql).toContain('"task_attachment"."comment_id" is null');
++    expect(sql).toContain('"comment"."is_deleted" = $2');
++    expect(params).toEqual(["t1", false]);
++  });
++
+   it("finds a task by its per-workspace number", async () => {
+     h.resolveTaskContext.mockResolvedValue(
+       ctx({ listId: null, statusId: null })
+     );
+     h.selectQueue.push(
+       [{ id: "t1" }], // number lookup
+       [{ id: "t1", listId: null, parentTaskId: null, title: "Task" }], // task row
+       [],
+       [],
+       [],
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index c37bb59..67c8324 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -1,28 +1,30 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import {
+   and,
+   asc,
+   desc,
+   eq,
+   inArray,
+   isNull,
+   ne,
+   notInArray,
++  or,
+   type SQL,
+   sql,
+ } from "drizzle-orm";
+ import { alias } from "drizzle-orm/pg-core";
+ import {
+   agent,
+   checklist,
+   checklistItem,
++  comment,
+   customFieldDefinition,
+   customFieldValue,
+   list,
+   listStatus,
+   space,
+   tag,
+   task,
+   taskAssignee,
+   taskAttachment,
+   taskDependency,
+@@ -1028,21 +1030,29 @@ export async function getTask(
+         : undefined,
+     }),
+     db
+       .select({
+         id: taskAttachment.id,
+         fileName: taskAttachment.fileName,
+         mimeType: taskAttachment.mimeType,
+         size: taskAttachment.fileSize,
+       })
+       .from(taskAttachment)
+-      .where(eq(taskAttachment.taskId, taskId))
++      .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
++      // Same rule as readAttachment: a deleted comment can keep an attachment
++      // row when its file delete failed, and that file is not offered.
++      .where(
++        and(
++          eq(taskAttachment.taskId, taskId),
++          or(isNull(taskAttachment.commentId), eq(comment.isDeleted, false))
++        )
++      )
+       .orderBy(asc(taskAttachment.createdAt)),
+   ]);
+   const attachments: TaskAttachmentSummary[] = attachmentRows.map((a) => ({
+     ...a,
+     isImage: a.mimeType.startsWith("image/"),
+   }));
+ 
+   return {
+     ...(detail as TaskDetail),
+     comments: commentPage.comments,
+diff --git a/lib/storage-cleanup.test.ts b/lib/storage-cleanup.test.ts
+index 8a90ce9..cd80d03 100644
+--- a/lib/storage-cleanup.test.ts
++++ b/lib/storage-cleanup.test.ts
+@@ -25,20 +25,30 @@ describe("deleteAttachmentFiles", () => {
+   it("keeps the row whose storage delete rejected, and logs it", async () => {
+     h.storageDelete.mockImplementation(async (key: string) => {
+       if (key === "k1") {
+         throw new Error("down");
+       }
+     });
+     expect(await deleteAttachmentFiles(rows)).toEqual(["a2"]);
+     expect(console.error).toHaveBeenCalled();
+   });
+ 
++  it("names the row an attachment in the log, not an inline image", async () => {
++    // The sweep also covers comment and task attachments, not only inline images.
++    h.storageDelete.mockRejectedValueOnce(new Error("down"));
++    await deleteAttachmentFiles([rows[0]]);
++    expect(console.error).toHaveBeenCalledWith(
++      "[storage] could not delete attachment a1; keeping its row",
++      expect.any(Error)
++    );
++  });
++
+   it("handles a storage delete that throws synchronously, per row", () => {
+     h.storageDelete.mockImplementation((key: string) => {
+       if (key === "k1") {
+         throw new Error("sync boom");
+       }
+       return Promise.resolve();
+     });
+     return expect(deleteAttachmentFiles(rows)).resolves.toEqual(["a2"]);
+   });
+ 
+diff --git a/lib/storage-cleanup.ts b/lib/storage-cleanup.ts
+index 1aeb391..2a759ff 100644
+--- a/lib/storage-cleanup.ts
++++ b/lib/storage-cleanup.ts
+@@ -13,27 +13,26 @@ export function isMissingFileError(err: unknown): boolean {
+ 
+ // Storage-first sweep of attachment rows. Deletes each row's storage object and
+ // returns the ids whose object is gone (deleted, or already missing): only
+ // those rows may be deleted. A row whose storage delete failed stays, so the
+ // object is not orphaned with no row left to find it. The failure is logged and
+ // never thrown: a storage outage must not fail an edit that already committed.
+ export async function deleteAttachmentFiles(
+   rows: { id: string; fileUrl: string }[]
+ ): Promise<string[]> {
+   const results = await Promise.allSettled(
+-    // An async callback turns a synchronous throw into a rejection for that row.
+     // An async callback turns a synchronous throw into a rejection for that row.
+     rows.map(async (row) => storage.delete(row.fileUrl))
+   );
+   const removable: string[] = [];
+   results.forEach((result, i) => {
+     if (result.status === "fulfilled" || isMissingFileError(result.reason)) {
+       removable.push(rows[i].id);
+       return;
+     }
+     console.error(
+-      `[storage] could not delete inline image ${rows[i].id}; keeping its row`,
++      `[storage] could not delete attachment ${rows[i].id}; keeping its row`,
+       result.reason
+     );
+   });
+   return removable;
+ }
+diff --git a/lib/task-duplicate-cue.test.ts b/lib/task-duplicate-cue.test.ts
+index be02ef8..d7b4aef 100644
+--- a/lib/task-duplicate-cue.test.ts
++++ b/lib/task-duplicate-cue.test.ts
+@@ -4,20 +4,21 @@ import { duplicateCue } from "@/lib/task-duplicate-cue";
+ 
+ function links(partial: Partial<TaskLinksView> = {}): TaskLinksView {
+   return {
+     blockedBy: [],
+     blocks: [],
+     relatesTo: [],
+     duplicateOf: null,
+     duplicates: [],
+     hiddenCount: 0,
+     hiddenLinkCount: 0,
++    hiddenDuplicateOf: false,
+     ...partial,
+   };
+ }
+ 
+ describe("duplicateCue", () => {
+   it("is null for a task that is not a duplicate", () => {
+     expect(duplicateCue(links())).toBeNull();
+     expect(
+       duplicateCue(links({ hiddenLinkCount: 2, hiddenCount: 2 }))
+     ).toBeNull();

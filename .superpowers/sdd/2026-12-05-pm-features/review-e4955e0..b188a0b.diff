@@ -1,0 +1,4895 @@
+# Review package: e4955e0..b188a0b
+
+## Commits
+b188a0b feat(tasks): task links, external links and tag service
+
+## Files changed
+ .../agent-memory/anthology-implementer/MEMORY.md   |    1 +
+ .../project-task-detail-link-selects.md            |   13 +
+ app/actions/task-dependency.ts                     |   29 +-
+ app/actions/task-link-scope.test.ts                |  202 +++
+ app/actions/task-link.ts                           |  135 ++
+ db/migrations/pm-card-model-migration.test.ts      |    8 +-
+ lib/services/tag-service.test.ts                   |  487 ++++++
+ lib/services/tag-service.ts                        |  294 ++++
+ lib/services/task-link-service.test.ts             | 1653 ++++++++++++++++++++
+ lib/services/task-link-service.ts                  | 1152 ++++++++++++++
+ lib/services/task-service.test.ts                  |  168 +-
+ lib/services/task-service.ts                       |   12 +
+ lib/status-landing.test.ts                         |    4 +-
+ lib/status-landing.ts                              |    8 +-
+ lib/status-templates.test.ts                       |   13 +
+ lib/status-templates.ts                            |    2 +
+ lib/task-dependency-cycle.test.ts                  |   57 +
+ lib/task-dependency-cycle.ts                       |   34 +
+ lib/task-links.test.ts                             |   41 +
+ lib/task-links.ts                                  |   19 +-
+ 20 files changed, 4286 insertions(+), 46 deletions(-)
+
+## Diff
+diff --git a/.claude/agent-memory/anthology-implementer/MEMORY.md b/.claude/agent-memory/anthology-implementer/MEMORY.md
+index 50ff3c1..477d6f9 100644
+--- a/.claude/agent-memory/anthology-implementer/MEMORY.md
++++ b/.claude/agent-memory/anthology-implementer/MEMORY.md
+@@ -2,10 +2,11 @@
+ ## project
+ - [Agents assign themselves; people only remove](project-agent-assignment-self-only.md) — Agent assignment rules and the test gotchas they cause (assignee select order, targetAgentId, tool counts)
+ - [Assert SQL guards by rendering the where clause](project-testing-drizzle-where-clauses.md) — The shared db mock never evaluates WHERE; spy on and() and render with PgDialect to assert guards
+ - [MCP connection sessions ride on a route-issued Mcp-Session-Id](project-mcp-connection-sessions.md) — How agent sessions get identity: stateless transport ignores the header, the route signs and ve…
+ - [No named regex groups: tsconfig target is ES2017](project-tsconfig-es2017-no-named-groups.md) — Biome asks for named capture groups but tsc rejects them with TS1503 at target ES2017
+ - [Raw sql params fail on postgres-js (Date, array); mocks do not catch it](project-raw-sql-date-params-and-db-mock-gaps.md) — Binding a Date or a JS array inside a raw sql template throws on postgre…
+ - [Status and project writes lock a parent row](project-status-and-project-row-locks.md) — Status writes lock the list row FOR NO KEY UPDATE, createProject locks the workspace row FOR UPDATE; status …
+ - [Verify a migration on a real 0N-1 database; new-column indexes cannot lead the file](project-migration-ordering-and-upgrade-check.md) — How to check a hand-ordered migration against a seeded previ…
+ - [Working now is a claim on task_agent_assignee, kept alive by call heartbeats](project-agent-working-now-claim.md) — start_work/stop_work/touchWork/endWorkOnClose semantics and the test tables a ne…
+ - [list_tasks service builds subqueries as raw sql and renders the where in tests](project-list-tasks-service-query-design.md) — lib/services/task-list-service.ts: why assignee/tag filters are raw sq…
++- [loadTaskDetail ends with link selects, and loadTaskLinks needs the effective project](project-task-detail-link-selects.md) — Where loadTaskLinks sits in the detail select order, why it looks up ea…
+diff --git a/.claude/agent-memory/anthology-implementer/project-task-detail-link-selects.md b/.claude/agent-memory/anthology-implementer/project-task-detail-link-selects.md
+new file mode 100644
+index 0000000..d8bdd5e
+--- /dev/null
++++ b/.claude/agent-memory/anthology-implementer/project-task-detail-link-selects.md
+@@ -0,0 +1,13 @@
++---
++name: 'loadTaskDetail ends with link selects, and loadTaskLinks needs the effective project'
++description: 'Where loadTaskLinks sits in the detail select order, why it looks up each blocker project, and the fixture shape for queue-fed tests'
++metadata:
++  type: project
++  modified: 2026-12-05
++---
++
++loadTaskDetail ends with loadTaskLinks(actor, ctx, { blockedBy, blocks }): after the agent assignees come one project lookup (skipped when there are no blockers), the task_link rows, then the external links. Queue-fed tests that put a sentinel row after the agent assignees must add two empty rows (three with blockers) before it.
++
++**Why:** the blocker rows loadTaskDetail already selects carry task.spaceId, which is null for subtasks and stale for old moves, so visibility must use effectiveTaskSpaceId. A lookup by blocker id costs one select and stays correct. Reading the loaded rows alone would hide subtask blockers.
++
++**How to apply:** when you change the detail selects or add a queue-fed loadTaskDetail test, keep link selects last. Link visibility always compares against actorAccessibleSpaceIds; count hidden ones in hiddenCount, never name them.
+diff --git a/app/actions/task-dependency.ts b/app/actions/task-dependency.ts
+index 1fe534c..794d31b 100644
+--- a/app/actions/task-dependency.ts
++++ b/app/actions/task-dependency.ts
+@@ -18,59 +18,32 @@ import {
+   authorizeTask,
+   deniedError,
+   isDenied,
+ } from "@/lib/services/resource-context";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
++import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ // `taskId` lets an open task detail view skip refetching for other tasks. The
+ // location comes from the task's own context, and the refresh also runs for
+ // tasks that have no list.
+ function revalidateTask(ctx: TaskContext) {
+   void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+     taskId: ctx.taskId,
+   });
+ }
+ 
+-// DFS cycle detection: returns true if adding taskId -> dependsOnTaskId would create a cycle
+-async function wouldCreateCycle(
+-  taskId: string,
+-  dependsOnTaskId: string
+-): Promise<boolean> {
+-  const visited = new Set<string>();
+-  const queue = [dependsOnTaskId];
+-
+-  while (queue.length > 0) {
+-    const current = queue.shift()!;
+-    if (current === taskId) {
+-      return true;
+-    }
+-    if (visited.has(current)) {
+-      continue;
+-    }
+-    visited.add(current);
+-
+-    const deps = await db
+-      .select({ dependsOnTaskId: taskDependency.dependsOnTaskId })
+-      .from(taskDependency)
+-      .where(eq(taskDependency.taskId, current));
+-
+-    queue.push(...deps.map((d) => d.dependsOnTaskId));
+-  }
+-  return false;
+-}
+-
+ export async function addDependency(
+   _workspaceId: string,
+   _spaceId: string,
+   _listId: string,
+   taskId: string,
+   dependsOnTaskId: string
+ ): Promise<{ dependencyId: string } | { error: string }> {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+diff --git a/app/actions/task-link-scope.test.ts b/app/actions/task-link-scope.test.ts
+new file mode 100644
+index 0000000..c02fb64
+--- /dev/null
++++ b/app/actions/task-link-scope.test.ts
+@@ -0,0 +1,202 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The web link actions are thin: they build the web actor from the session and
++// hand the ids to the link service, which owns every permission rule. These
++// tests pin that wiring.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  linkTasks: vi.fn(),
++  unlinkTasks: vi.fn(),
++  addExternalLink: vi.fn(),
++  updateExternalLink: vi.fn(),
++  removeExternalLink: vi.fn(),
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/services/task-link-service", () => ({
++  linkTasks: h.linkTasks,
++  unlinkTasks: h.unlinkTasks,
++  addExternalLink: h.addExternalLink,
++  updateExternalLink: h.updateExternalLink,
++  removeExternalLink: h.removeExternalLink,
++}));
++
++import {
++  addExternalLinkAction,
++  addTaskLinkAction,
++  removeExternalLinkAction,
++  removeTaskLinkAction,
++  updateExternalLinkAction,
++} from "@/app/actions/task-link";
++
++const webActor = {
++  userId: "user-1",
++  name: "Mallory",
++  email: "m@example.com",
++  source: "web",
++  scope: "write",
++  workspaceId: null,
++};
++
++const link = {
++  id: "e1",
++  kind: "pull_request" as const,
++  url: "https://github.com/o/r/pull/1",
++  title: null,
++  state: null,
++  provider: "github" as const,
++  label: "o/r#1",
++  createdAt: "2026-12-01T10:00:00.000Z",
++};
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.getSession.mockResolvedValue({
++    user: { id: "user-1", name: "Mallory", email: "m@example.com" },
++  });
++  h.linkTasks.mockResolvedValue({ ok: true, changed: true });
++  h.unlinkTasks.mockResolvedValue({ ok: true, changed: true });
++  h.addExternalLink.mockResolvedValue({ ok: true, created: true, link });
++  h.updateExternalLink.mockResolvedValue({ ok: true, link });
++  h.removeExternalLink.mockResolvedValue({ ok: true, changed: true });
++});
++
++describe("task link actions", () => {
++  it("each action is Unauthorized without a session", async () => {
++    h.getSession.mockResolvedValue(null);
++
++    const results = await Promise.all([
++      addTaskLinkAction("t1", "t2", "relates_to"),
++      removeTaskLinkAction("t1", "t2", "relates_to"),
++      addExternalLinkAction("t1", { url: "https://example.com" }),
++      updateExternalLinkAction("e1", { title: "x" }),
++      removeExternalLinkAction("t1", "e1"),
++    ]);
++
++    for (const res of results) {
++      expect(res).toEqual({ error: "Unauthorized" });
++    }
++    expect(h.linkTasks).not.toHaveBeenCalled();
++    expect(h.unlinkTasks).not.toHaveBeenCalled();
++    expect(h.addExternalLink).not.toHaveBeenCalled();
++    expect(h.updateExternalLink).not.toHaveBeenCalled();
++    expect(h.removeExternalLink).not.toHaveBeenCalled();
++  });
++
++  it("passes the web actor and the ids through", async () => {
++    expect(await addTaskLinkAction("t1", "t2", "duplicate_of")).toEqual({
++      ok: true,
++    });
++    expect(h.linkTasks).toHaveBeenCalledWith(webActor, {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "duplicate_of",
++    });
++
++    expect(await removeTaskLinkAction("t1", "t2", "relates_to")).toEqual({
++      ok: true,
++    });
++    expect(h.unlinkTasks).toHaveBeenCalledWith(webActor, {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "relates_to",
++    });
++
++    expect(
++      await addExternalLinkAction("t1", {
++        url: "https://github.com/o/r/pull/1",
++        kind: "pull_request",
++        title: "Fix",
++        state: "open",
++      })
++    ).toEqual({ ok: true, link });
++    expect(h.addExternalLink).toHaveBeenCalledWith(webActor, "t1", {
++      url: "https://github.com/o/r/pull/1",
++      kind: "pull_request",
++      title: "Fix",
++      state: "open",
++    });
++
++    expect(
++      await updateExternalLinkAction("e1", { title: null, state: "merged" })
++    ).toEqual({ ok: true });
++    expect(h.updateExternalLink).toHaveBeenCalledWith(webActor, "e1", {
++      title: null,
++      state: "merged",
++    });
++
++    expect(await removeExternalLinkAction("t1", "e1")).toEqual({ ok: true });
++    expect(h.removeExternalLink).toHaveBeenCalledWith(webActor, "t1", {
++      linkId: "e1",
++    });
++  });
++
++  it("returns the service's error as { error }", async () => {
++    h.linkTasks.mockResolvedValue({ error: "Target task not found" });
++    h.unlinkTasks.mockResolvedValue({ error: "Forbidden" });
++    h.addExternalLink.mockResolvedValue({
++      error: "A task can have at most 50 external links.",
++    });
++    h.updateExternalLink.mockResolvedValue({
++      error: "External link not found",
++    });
++    h.removeExternalLink.mockResolvedValue({ error: "Task not found" });
++
++    expect(await addTaskLinkAction("t1", "t2", "relates_to")).toEqual({
++      error: "Target task not found",
++    });
++    expect(await removeTaskLinkAction("t1", "t2", "relates_to")).toEqual({
++      error: "Forbidden",
++    });
++    expect(
++      await addExternalLinkAction("t1", { url: "https://example.com" })
++    ).toEqual({ error: "A task can have at most 50 external links." });
++    expect(await updateExternalLinkAction("e1", {})).toEqual({
++      error: "External link not found",
++    });
++    expect(await removeExternalLinkAction("t1", "e1")).toEqual({
++      error: "Task not found",
++    });
++  });
++
++  it("an unchanged link is still ok", async () => {
++    h.linkTasks.mockResolvedValue({ ok: true, changed: false });
++    expect(await addTaskLinkAction("t1", "t2", "relates_to")).toEqual({
++      ok: true,
++    });
++    h.removeExternalLink.mockResolvedValue({ ok: true, changed: false });
++    expect(await removeExternalLinkAction("t1", "e1")).toEqual({ ok: true });
++  });
++
++  it("refuses a link kind, external kind or state a client invented", async () => {
++    // Blockers have their own web actions; a crafted "blocks" must not reach
++    // the service through this one.
++    expect(await addTaskLinkAction("t1", "t2", "blocks" as never)).toEqual({
++      error: "Invalid link.",
++    });
++    expect(
++      await removeTaskLinkAction("t1", "t2", "blocked_by" as never)
++    ).toEqual({ error: "Invalid link." });
++    expect(
++      await addExternalLinkAction("t1", {
++        url: "https://example.com",
++        kind: "nope" as never,
++      })
++    ).toEqual({ error: "Invalid link." });
++    expect(
++      await addExternalLinkAction("t1", {
++        url: "https://example.com",
++        state: "nope" as never,
++      })
++    ).toEqual({ error: "Invalid link." });
++    expect(
++      await updateExternalLinkAction("e1", { state: "nope" as never })
++    ).toEqual({ error: "Invalid link." });
++    expect(h.linkTasks).not.toHaveBeenCalled();
++    expect(h.unlinkTasks).not.toHaveBeenCalled();
++    expect(h.addExternalLink).not.toHaveBeenCalled();
++    expect(h.updateExternalLink).not.toHaveBeenCalled();
++  });
++});
+diff --git a/app/actions/task-link.ts b/app/actions/task-link.ts
+new file mode 100644
+index 0000000..00eb08b
+--- /dev/null
++++ b/app/actions/task-link.ts
+@@ -0,0 +1,135 @@
++"use server";
++
++import { headers } from "next/headers";
++import { auth } from "@/lib/auth";
++import { webActor } from "@/lib/services/actor";
++import {
++  addExternalLink,
++  type ExternalLinkView,
++  linkTasks,
++  removeExternalLink,
++  unlinkTasks,
++  updateExternalLink,
++} from "@/lib/services/task-link-service";
++import {
++  EXTERNAL_LINK_KINDS,
++  type ExternalLinkKind,
++  PR_STATES,
++  type PrState,
++  TASK_LINK_KINDS,
++  type TaskLinkKind,
++} from "@/lib/task-links";
++
++// The web side of card links. Each action only builds the web actor and hands
++// the ids to the link service, which holds every permission and limit rule.
++// Blockers keep their own actions (app/actions/task-dependency.ts), so only
++// the two card kinds are accepted here.
++
++const INVALID_LINK_ERROR = "Invalid link.";
++
++async function actorFromSession() {
++  const session = await auth.api.getSession({ headers: await headers() });
++  return session ? webActor(session) : null;
++}
++
++// Values from the browser are checked against the lists the database allows,
++// so a crafted call gets an error and not a constraint failure.
++const isKind = (kind: unknown): kind is TaskLinkKind =>
++  (TASK_LINK_KINDS as readonly unknown[]).includes(kind);
++const isExternalKind = (kind: unknown): kind is ExternalLinkKind =>
++  (EXTERNAL_LINK_KINDS as readonly unknown[]).includes(kind);
++const isState = (state: unknown): state is PrState =>
++  (PR_STATES as readonly unknown[]).includes(state);
++const isOptionalState = (state: unknown) =>
++  state === undefined || state === null || isState(state);
++
++export async function addTaskLinkAction(
++  taskId: string,
++  targetTaskId: string,
++  kind: TaskLinkKind
++): Promise<{ ok: true } | { error: string }> {
++  const actor = await actorFromSession();
++  if (!actor) {
++    return { error: "Unauthorized" };
++  }
++  if (!isKind(kind)) {
++    return { error: INVALID_LINK_ERROR };
++  }
++  const res = await linkTasks(actor, { taskId, targetTaskId, type: kind });
++  return "error" in res ? { error: res.error } : { ok: true };
++}
++
++export async function removeTaskLinkAction(
++  taskId: string,
++  targetTaskId: string,
++  kind: TaskLinkKind
++): Promise<{ ok: true } | { error: string }> {
++  const actor = await actorFromSession();
++  if (!actor) {
++    return { error: "Unauthorized" };
++  }
++  if (!isKind(kind)) {
++    return { error: INVALID_LINK_ERROR };
++  }
++  const res = await unlinkTasks(actor, { taskId, targetTaskId, type: kind });
++  return "error" in res ? { error: res.error } : { ok: true };
++}
++
++export async function addExternalLinkAction(
++  taskId: string,
++  input: {
++    url: string;
++    kind?: ExternalLinkKind;
++    title?: string;
++    state?: PrState;
++  }
++): Promise<{ ok: true; link: ExternalLinkView } | { error: string }> {
++  const actor = await actorFromSession();
++  if (!actor) {
++    return { error: "Unauthorized" };
++  }
++  if (
++    (input.kind !== undefined && !isExternalKind(input.kind)) ||
++    !isOptionalState(input.state)
++  ) {
++    return { error: INVALID_LINK_ERROR };
++  }
++  // Field by field, so nothing else a client sends reaches the service.
++  const res = await addExternalLink(actor, taskId, {
++    url: input.url,
++    kind: input.kind,
++    title: input.title,
++    state: input.state,
++  });
++  return "error" in res ? { error: res.error } : { ok: true, link: res.link };
++}
++
++export async function updateExternalLinkAction(
++  linkId: string,
++  patch: { title?: string | null; state?: PrState | null }
++): Promise<{ ok: true } | { error: string }> {
++  const actor = await actorFromSession();
++  if (!actor) {
++    return { error: "Unauthorized" };
++  }
++  if (!isOptionalState(patch.state)) {
++    return { error: INVALID_LINK_ERROR };
++  }
++  const res = await updateExternalLink(actor, linkId, {
++    title: patch.title,
++    state: patch.state,
++  });
++  return "error" in res ? { error: res.error } : { ok: true };
++}
++
++export async function removeExternalLinkAction(
++  taskId: string,
++  linkId: string
++): Promise<{ ok: true } | { error: string }> {
++  const actor = await actorFromSession();
++  if (!actor) {
++    return { error: "Unauthorized" };
++  }
++  const res = await removeExternalLink(actor, taskId, { linkId });
++  return "error" in res ? { error: res.error } : { ok: true };
++}
+diff --git a/db/migrations/pm-card-model-migration.test.ts b/db/migrations/pm-card-model-migration.test.ts
+index 1a279c4..fcaa91a 100644
+--- a/db/migrations/pm-card-model-migration.test.ts
++++ b/db/migrations/pm-card-model-migration.test.ts
+@@ -11,24 +11,26 @@ const journal = JSON.parse(
+ 
+ describe("pm card model migration", () => {
+   const entry = journal.entries.find((e) => e.tag.endsWith("_pm_card_model"));
+   const sql = () => readFileSync(join(dir, `${entry!.tag}.sql`), "utf8");
+   const statements = () =>
+     sql()
+       .split("--> statement-breakpoint")
+       .map((x) => x.trim())
+       .filter(Boolean);
+ 
+-  it("is registered in the journal as 0046 and its SQL file exists", () => {
++  // The number is whatever follows the newest migration the base had; only the
++  // suffix is fixed.
++  it("is registered in the journal by its _pm_card_model suffix and its SQL file exists", () => {
+     expect(entry).toBeDefined();
+-    expect(entry!.idx).toBe(46);
+-    expect(entry!.tag).toBe("0046_pm_card_model");
++    expect(entry!.tag).toMatch(/^\d{4}_pm_card_model$/);
++    expect(entry!.tag.slice(0, 4)).toBe(String(entry!.idx).padStart(4, "0"));
+     expect(() => sql()).not.toThrow();
+   });
+ 
+   it("adds task.type with default task and its check", () => {
+     const s = sql();
+     expect(s).toContain(
+       `ALTER TABLE "task" ADD COLUMN "type" text DEFAULT 'task' NOT NULL;`
+     );
+     expect(s).toMatch(
+       /ALTER TABLE "task" ADD CONSTRAINT "task_type_check" CHECK \("task"\."type" in \('task','feature','bug','chore','spike','epic'\)\);/
+diff --git a/lib/services/tag-service.test.ts b/lib/services/tag-service.test.ts
+new file mode 100644
+index 0000000..17daae0
+--- /dev/null
++++ b/lib/services/tag-service.test.ts
+@@ -0,0 +1,487 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import type { Actor } from "@/lib/services/actor";
++
++const h = vi.hoisted(() => ({
++  selectQueue: [] as unknown[][],
++  wheres: [] as unknown[],
++  orderBys: [] as unknown[][],
++  limits: [] as number[],
++  inserts: [] as unknown[],
++  insertRows: [] as unknown[][],
++  deleteRows: [] as unknown[][],
++  perm: "edit" as "view" | "edit" | "full_access" | null,
++  memberships: {} as Record<string, { role: string; status: string } | null>,
++  resolveTaskContext: vi.fn(),
++  writeActivityLog: vi.fn(),
++  refreshWorkspace: vi.fn(),
++  findOrCreateTagsByNames: vi.fn(),
++}));
++
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: h.writeActivityLog }));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: h.refreshWorkspace,
++}));
++vi.mock("@/lib/tags", () => ({
++  findOrCreateTagsByNames: h.findOrCreateTagsByNames,
++}));
++
++vi.mock("@/lib/permissions", () => {
++  const order = { view: 0, edit: 1, full_access: 2 } as const;
++  return {
++    hasPermissionLevel: (p: keyof typeof order, min: keyof typeof order) =>
++      order[p] >= order[min],
++    requireEditAccess: vi.fn(async () =>
++      h.perm === null || order[h.perm] < order.edit
++        ? { error: "Forbidden" }
++        : null
++    ),
++    getWorkspaceMembership: vi.fn(
++      async (_u: string, ws: string) => h.memberships[ws] ?? null
++    ),
++  };
++});
++
++vi.mock("@/lib/services/task-context", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-context")>();
++  return { ...actual, resolveTaskContext: h.resolveTaskContext };
++});
++
++function selectChain() {
++  const rows = h.selectQueue.shift() ?? [];
++  const chain: Record<string, unknown> = {};
++  for (const m of ["from", "leftJoin", "innerJoin"]) {
++    chain[m] = () => chain;
++  }
++  chain.where = (w: unknown) => {
++    h.wheres.push(w);
++    return chain;
++  };
++  chain.orderBy = (...o: unknown[]) => {
++    h.orderBys.push(o);
++    return chain;
++  };
++  chain.limit = (n: number) => {
++    h.limits.push(n);
++    return Promise.resolve(rows);
++  };
++  // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++  chain.then = (resolve: (v: unknown) => unknown) =>
++    Promise.resolve(rows).then(resolve);
++  return chain;
++}
++
++function writeChain(record: unknown[] | null, rows: unknown[][]) {
++  const chain: Record<string, unknown> = {};
++  for (const m of ["where", "onConflictDoNothing"]) {
++    chain[m] = () => chain;
++  }
++  chain.values = (v: unknown) => {
++    record?.push(v);
++    return chain;
++  };
++  chain.returning = () => Promise.resolve(rows.shift() ?? []);
++  return chain;
++}
++
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(selectChain),
++    insert: vi.fn(() => writeChain(h.inserts, h.insertRows)),
++    delete: vi.fn(() => writeChain(null, h.deleteRows)),
++  },
++}));
++
++import { db } from "@/lib/db";
++import { encodeCursor } from "@/lib/services/cursor";
++import {
++  AGENT_TAG_CREATE_ERROR,
++  listTags,
++  resolveTagIds,
++  setTaskTags,
++  TAG_NAME_ERROR,
++  TAGS_NOT_FOUND_ERROR,
++} from "@/lib/services/tag-service";
++
++const dialect = new PgDialect();
++const render = (q: unknown) =>
++  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
++const decode = (cursor: string | null) =>
++  JSON.parse(Buffer.from(cursor ?? "", "base64url").toString("utf8"));
++
++const actor = (over: Partial<Actor> = {}): Actor => ({
++  userId: "u1",
++  name: "U",
++  email: "u@x.io",
++  source: "mcp",
++  tokenId: "tok",
++  scope: "write",
++  workspaceId: null,
++  ...over,
++});
++
++const ctx = (over: Record<string, unknown> = {}) => ({
++  taskId: "t1",
++  workspaceId: "ws-1",
++  spaceId: "sp-1",
++  listId: "l1",
++  statusId: "s1",
++  title: "Task",
++  externalRef: null,
++  ...over,
++});
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.selectQueue.length = 0;
++  h.wheres.length = 0;
++  h.orderBys.length = 0;
++  h.limits.length = 0;
++  h.inserts.length = 0;
++  h.insertRows.length = 0;
++  h.deleteRows.length = 0;
++  h.perm = "edit";
++  h.memberships = { "ws-1": { role: "MEMBER", status: "ACTIVE" } };
++  h.resolveTaskContext.mockResolvedValue(ctx());
++  h.findOrCreateTagsByNames.mockResolvedValue(new Map());
++});
++
++describe("listTags", () => {
++  it("listTags pages by name with a tags cursor", async () => {
++    h.selectQueue.push([
++      { id: "t1", name: "Alpha", color: "#111" },
++      { id: "t2", name: "beta", color: "#222" },
++      { id: "t3", name: "Gamma", color: "#333" },
++    ]);
++
++    const res = await listTags(actor(), {
++      workspaceId: "ws-1",
++      query: "a_b",
++      limit: 2,
++    });
++
++    expect(res).toMatchObject({
++      ok: true,
++      items: [
++        { id: "t1", name: "Alpha", color: "#111" },
++        { id: "t2", name: "beta", color: "#222" },
++      ],
++    });
++    if (!("items" in res)) {
++      throw new Error("expected a page");
++    }
++    expect(decode(res.nextCursor)).toEqual({ k: "tags", n: "beta", i: "t2" });
++    expect(h.limits).toEqual([3]);
++    expect(h.orderBys[0].map((o) => render(o).sql)).toEqual([
++      `lower("tag"."name")`,
++      `"tag"."id" asc`,
++    ]);
++    // The text is matched as a substring, case-insensitively, with the LIKE
++    // wildcards in it escaped.
++    const where = render(h.wheres[0]);
++    expect(where.sql).toContain(`"tag"."name" ilike`);
++    expect(where.params).toEqual(["ws-1", "%a\\_b%"]);
++  });
++
++  it("continues after a cursor with a row comparison on lower(name), id", async () => {
++    h.selectQueue.push([]);
++
++    const next = await listTags(actor(), {
++      workspaceId: "ws-1",
++      cursor: encodeCursor("tags", { n: "Alpha", i: "t1" }),
++    });
++
++    expect(next).toMatchObject({ ok: true, items: [], nextCursor: null });
++    const where = render(h.wheres[0]);
++    expect(where.sql).toContain(
++      `(lower("tag"."name"), "tag"."id") > (lower($2), $3)`
++    );
++    expect(where.params).toEqual(["ws-1", "Alpha", "t1"]);
++  });
++
++  it("refuses a cursor of another kind", async () => {
++    expect(
++      await listTags(actor(), { workspaceId: "ws-1", cursor: "bogus" })
++    ).toEqual({ error: "Invalid cursor" });
++  });
++
++  it("defaults to 100 and caps at 200 per page", async () => {
++    h.selectQueue.push([], []);
++    await listTags(actor(), { workspaceId: "ws-1" });
++    await listTags(actor(), { workspaceId: "ws-1", limit: 9999 });
++    expect(h.limits).toEqual([101, 201]);
++  });
++
++  it("says Workspace not found for a workspace the actor can't use", async () => {
++    h.memberships = {};
++    expect(await listTags(actor(), { workspaceId: "ws-1" })).toEqual({
++      error: "Workspace not found",
++    });
++    expect(h.selectQueue).toHaveLength(0);
++    expect(db.select).not.toHaveBeenCalled();
++  });
++});
++
++describe("resolveTagIds", () => {
++  it("matches names case-insensitively inside the workspace", async () => {
++    h.selectQueue.push([{ id: "tg1", name: "Backend" }]);
++
++    const res = await resolveTagIds(actor(), "ws-1", ["  backend "], {
++      createMissing: false,
++    });
++
++    expect(res).toEqual({ ok: true, ids: ["tg1"] });
++    const where = render(h.wheres[0]);
++    expect(where.sql).toContain(`lower("tag"."name") in ($2)`);
++    expect(where.params).toEqual(["ws-1", "backend"]);
++  });
++
++  it("a 51-character name is refused", async () => {
++    const res = await resolveTagIds(actor(), "ws-1", ["x".repeat(51)], {
++      createMissing: true,
++    });
++    expect(res).toEqual({ error: TAG_NAME_ERROR });
++    expect(TAG_NAME_ERROR).toBe("Tag names are 1 to 50 characters.");
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("accepts a 50-character name and refuses an empty one", async () => {
++    h.selectQueue.push([{ id: "tg1", name: "x".repeat(50) }]);
++    expect(
++      await resolveTagIds(actor(), "ws-1", ["x".repeat(50)], {
++        createMissing: false,
++      })
++    ).toEqual({ ok: true, ids: ["tg1"] });
++    expect(
++      await resolveTagIds(actor(), "ws-1", ["   "], { createMissing: false })
++    ).toEqual({ error: TAG_NAME_ERROR });
++  });
++
++  it("returns each id once for names that differ only in case", async () => {
++    h.selectQueue.push([{ id: "tg1", name: "Backend" }]);
++    expect(
++      await resolveTagIds(actor(), "ws-1", ["backend", "BACKEND"], {
++        createMissing: false,
++      })
++    ).toEqual({ ok: true, ids: ["tg1"] });
++  });
++
++  it("makes no query for an empty list", async () => {
++    expect(
++      await resolveTagIds(actor(), "ws-1", [], { createMissing: false })
++    ).toEqual({ ok: true, ids: [] });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++});
++
++describe("setTaskTags", () => {
++  it("setTaskTags adds and removes by name case-insensitively and logs each change", async () => {
++    h.selectQueue.push(
++      [{ id: "tg1", name: "backend" }], // add: "BACKEND"
++      [{ id: "tg2", name: "old" }], // remove: "Old"
++      [
++        { id: "tg1", name: "backend", color: "#111" },
++        { id: "tg3", name: "keep", color: "#333" },
++      ] // the task's tags after the change
++    );
++    h.insertRows.push([{ tagId: "tg1" }]);
++    h.deleteRows.push([{ tagId: "tg2" }]);
++
++    const res = await setTaskTags(actor(), "t1", {
++      add: ["BACKEND"],
++      remove: ["Old"],
++    });
++
++    expect(res).toEqual({
++      ok: true,
++      changed: true,
++      tags: [
++        { id: "tg1", name: "backend", color: "#111" },
++        { id: "tg3", name: "keep", color: "#333" },
++      ],
++    });
++    expect(h.inserts).toEqual([[{ taskId: "t1", tagId: "tg1" }]]);
++    expect(h.writeActivityLog.mock.calls).toEqual([
++      ["t1", "u1", "tag_added", { tagName: "backend", source: "mcp" }],
++      ["t1", "u1", "tag_removed", { tagName: "old", source: "mcp" }],
++    ]);
++    expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
++    expect(h.refreshWorkspace).toHaveBeenCalledWith(
++      "ws-1",
++      ["/ws-1/sp-1/list/l1"],
++      { taskId: "t1" }
++    );
++    // Names are matched in lower case, inside the task's own workspace.
++    expect(render(h.wheres[0]).params).toEqual(["ws-1", "backend"]);
++    expect(render(h.wheres[1]).params).toEqual(["ws-1", "old"]);
++  });
++
++  it("logs a web actor's change without a source", async () => {
++    h.selectQueue.push([{ id: "tg1", name: "backend" }], []);
++    h.insertRows.push([{ tagId: "tg1" }]);
++
++    await setTaskTags(actor({ source: "web", tokenId: undefined }), "t1", {
++      add: ["backend"],
++    });
++
++    expect(h.writeActivityLog).toHaveBeenCalledWith("t1", "u1", "tag_added", {
++      tagName: "backend",
++    });
++  });
++
++  it("unknown names without createMissing are refused", async () => {
++    h.selectQueue.push([]);
++
++    const res = await setTaskTags(actor(), "t1", { add: ["nope"] });
++
++    expect(res).toEqual({ error: TAGS_NOT_FOUND_ERROR });
++    expect(TAGS_NOT_FOUND_ERROR).toBe(
++      "One or more tags don't exist. Use list_tags, or pass createMissing: true."
++    );
++    expect(h.inserts).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("an unknown name to remove is ignored", async () => {
++    h.selectQueue.push([], [{ id: "tg3", name: "keep", color: "#333" }]);
++
++    const res = await setTaskTags(actor(), "t1", { remove: ["ghost"] });
++
++    expect(res).toEqual({
++      ok: true,
++      changed: false,
++      tags: [{ id: "tg3", name: "keep", color: "#333" }],
++    });
++    expect(db.delete).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("a named agent can't create tags", async () => {
++    h.selectQueue.push([]);
++    const agent = actor({
++      agent: {
++        id: "ag1",
++        name: "Bot",
++        image: null,
++        workspaceId: "ws-1",
++        grants: { "sp-1": "edit" },
++      },
++    });
++
++    const res = await setTaskTags(agent, "t1", {
++      add: ["fresh"],
++      createMissing: true,
++    });
++
++    expect(res).toEqual({ error: AGENT_TAG_CREATE_ERROR });
++    expect(AGENT_TAG_CREATE_ERROR).toBe(
++      "Agents can't create tags. Use list_tags to find existing ones."
++    );
++    expect(h.findOrCreateTagsByNames).not.toHaveBeenCalled();
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("a named agent may attach a tag that exists", async () => {
++    h.selectQueue.push([{ id: "tg1", name: "backend" }], []);
++    h.insertRows.push([{ tagId: "tg1" }]);
++    const agent = actor({
++      agent: {
++        id: "ag1",
++        name: "Bot",
++        image: null,
++        workspaceId: "ws-1",
++        grants: { "sp-1": "edit" },
++      },
++    });
++
++    const res = await setTaskTags(agent, "t1", {
++      add: ["backend"],
++      createMissing: true,
++    });
++
++    expect(res).toMatchObject({ ok: true, changed: true });
++    expect(h.findOrCreateTagsByNames).not.toHaveBeenCalled();
++  });
++
++  it("a personal-token session can create tags", async () => {
++    h.selectQueue.push([], []);
++    h.findOrCreateTagsByNames.mockResolvedValue(new Map([["fresh", "tg9"]]));
++    h.insertRows.push([{ tagId: "tg9" }]);
++    const session = actor({
++      session: {
++        id: "se1",
++        name: "Session",
++        label: null,
++        parentAgentId: null,
++        hasWritten: false,
++      },
++    });
++
++    const res = await setTaskTags(session, "t1", {
++      add: ["Fresh"],
++      createMissing: true,
++    });
++
++    expect(res).toMatchObject({ ok: true, changed: true });
++    expect(h.findOrCreateTagsByNames).toHaveBeenCalledWith("ws-1", ["Fresh"]);
++    expect(h.inserts).toEqual([[{ taskId: "t1", tagId: "tg9" }]]);
++    // The session's id travels with the activity row.
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "tag_added",
++      expect.objectContaining({ tagName: "Fresh", agentId: "se1" })
++    );
++  });
++
++  it("read-only tokens are refused", async () => {
++    const res = await setTaskTags(actor({ scope: "read" }), "t1", {
++      add: ["a"],
++    });
++    expect(res).toEqual({ error: "This token is read-only." });
++    expect(h.resolveTaskContext).not.toHaveBeenCalled();
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("says Task not found when the task can't be resolved", async () => {
++    h.resolveTaskContext.mockResolvedValue(null);
++    expect(await setTaskTags(actor(), "t1", { add: ["a"] })).toEqual({
++      error: "Task not found",
++    });
++    expect(h.resolveTaskContext).toHaveBeenCalledWith("t1", expect.anything());
++  });
++
++  it("needs Edit access to the task's project", async () => {
++    h.perm = "view";
++    expect(await setTaskTags(actor(), "t1", { add: ["a"] })).toEqual({
++      error: "Forbidden",
++    });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("adding a tag the task has changes nothing", async () => {
++    h.selectQueue.push(
++      [{ id: "tg1", name: "backend" }],
++      [{ id: "tg1", name: "backend", color: "#111" }]
++    );
++    h.insertRows.push([]); // onConflictDoNothing: no row came back
++
++    const res = await setTaskTags(actor(), "t1", { add: ["backend"] });
++
++    expect(res).toEqual({
++      ok: true,
++      changed: false,
++      tags: [{ id: "tg1", name: "backend", color: "#111" }],
++    });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("a 51-character name is refused before anything is written", async () => {
++    const res = await setTaskTags(actor(), "t1", { add: ["x".repeat(51)] });
++    expect(res).toEqual({ error: TAG_NAME_ERROR });
++    expect(h.inserts).toHaveLength(0);
++  });
++});
+diff --git a/lib/services/tag-service.ts b/lib/services/tag-service.ts
+new file mode 100644
+index 0000000..551f905
+--- /dev/null
++++ b/lib/services/tag-service.ts
+@@ -0,0 +1,294 @@
++import { and, asc, eq, ilike, inArray, type SQL, sql } from "drizzle-orm";
++import { tag, taskTag } from "@/db/schema";
++import { writeActivityLog } from "@/lib/activity-log";
++import { db } from "@/lib/db";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import {
++  type Actor,
++  READ_ONLY_ERROR,
++  withActorSource,
++} from "@/lib/services/actor";
++import { actorRequireEditAccess } from "@/lib/services/actor-access";
++import {
++  encodeCursor,
++  INVALID_CURSOR_ERROR,
++  pageOf,
++  readCursor,
++} from "@/lib/services/cursor";
++import {
++  resolveTaskContext,
++  taskRevalidatePaths,
++} from "@/lib/services/task-context";
++import type { TaskServiceError } from "@/lib/services/task-service";
++import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
++import { findOrCreateTagsByNames } from "@/lib/tags";
++
++export const TAGS_NOT_FOUND_ERROR =
++  "One or more tags don't exist. Use list_tags, or pass createMissing: true.";
++export const AGENT_TAG_CREATE_ERROR =
++  "Agents can't create tags. Use list_tags to find existing ones.";
++export const TAG_NAME_ERROR = "Tag names are 1 to 50 characters.";
++
++const MAX_TAG_NAME_LENGTH = 50;
++const DEFAULT_TAG_LIMIT = 100;
++const MAX_TAG_LIMIT = 200;
++
++export type TagView = { id: string; name: string; color: string };
++
++function clampLimit(value: number | undefined): number {
++  if (value === undefined || !Number.isFinite(value)) {
++    return DEFAULT_TAG_LIMIT;
++  }
++  return Math.min(Math.max(Math.floor(value), 1), MAX_TAG_LIMIT);
++}
++
++// Escapes the characters LIKE treats as wildcards.
++function likePattern(text: string): string {
++  return `%${text.replace(/[\\%_]/gu, "\\$&")}%`;
++}
++
++// ─── listTags ─────────────────────────────────────────────────────────────────
++
++// The workspace's tags ordered by lower(name), then id. `query` is a
++// case-insensitive substring of the name.
++export async function listTags(
++  actor: Actor,
++  opts: { workspaceId: string; query?: string; limit?: number; cursor?: string }
++): Promise<
++  { ok: true; items: TagView[]; nextCursor: string | null } | TaskServiceError
++> {
++  const after = opts.cursor ? readCursor("tags", opts.cursor) : null;
++  if (opts.cursor && !after) {
++    return { error: INVALID_CURSOR_ERROR };
++  }
++  if (!(await actorCanUseWorkspace(actor, opts.workspaceId))) {
++    return { error: "Workspace not found" };
++  }
++
++  const conditions: SQL[] = [eq(tag.workspaceId, opts.workspaceId)];
++  const text = opts.query?.trim();
++  if (text) {
++    conditions.push(ilike(tag.name, likePattern(text)));
++  }
++  if (after) {
++    conditions.push(
++      sql`(lower(${tag.name}), ${tag.id}) > (lower(${after.n}), ${after.i})`
++    );
++  }
++  const limit = clampLimit(opts.limit);
++  const rows = await db
++    .select({ id: tag.id, name: tag.name, color: tag.color })
++    .from(tag)
++    .where(and(...conditions))
++    .orderBy(sql`lower(${tag.name})`, asc(tag.id))
++    .limit(limit + 1);
++
++  const { items, hasMore } = pageOf(rows, limit);
++  const last = items[items.length - 1];
++  return {
++    ok: true,
++    items,
++    nextCursor:
++      hasMore && last
++        ? encodeCursor("tags", { n: last.name, i: last.id })
++        : null,
++  };
++}
++
++// ─── Resolving names ──────────────────────────────────────────────────────────
++
++type NamedTag = { id: string; name: string };
++
++// "create": missing names are created. "require": missing names are an error.
++// "ignore": missing names are skipped.
++type MissingMode = "create" | "require" | "ignore";
++
++async function resolveTags(
++  actor: Actor,
++  workspaceId: string,
++  names: string[],
++  mode: MissingMode
++): Promise<{ ok: true; tags: NamedTag[] } | TaskServiceError> {
++  // One entry per name ignoring case, in the order given.
++  const wanted = new Map<string, string>();
++  for (const raw of names) {
++    const name = raw.trim();
++    const { length } = [...name];
++    if (length === 0 || length > MAX_TAG_NAME_LENGTH) {
++      return { error: TAG_NAME_ERROR };
++    }
++    const key = name.toLowerCase();
++    if (!wanted.has(key)) {
++      wanted.set(key, name);
++    }
++  }
++  if (wanted.size === 0) {
++    return { ok: true, tags: [] };
++  }
++
++  const found = await db
++    .select({ id: tag.id, name: tag.name })
++    .from(tag)
++    .where(
++      and(
++        eq(tag.workspaceId, workspaceId),
++        inArray(sql`lower(${tag.name})`, [...wanted.keys()])
++      )
++    );
++  const byKey = new Map(found.map((row) => [row.name.toLowerCase(), row]));
++
++  const missing = [...wanted.entries()].filter(([key]) => !byKey.has(key));
++  if (missing.length > 0 && mode === "require") {
++    return { error: TAGS_NOT_FOUND_ERROR };
++  }
++  if (missing.length > 0 && mode === "create") {
++    // Tags are workspace-wide and a named agent's grants are per project, so
++    // an agent may attach existing tags but not make new ones.
++    if (actor.agent) {
++      return { error: AGENT_TAG_CREATE_ERROR };
++    }
++    const created = await findOrCreateTagsByNames(
++      workspaceId,
++      missing.map(([, name]) => name)
++    );
++    for (const [key, name] of missing) {
++      const id = created.get(key);
++      if (id) {
++        byKey.set(key, { id, name });
++      }
++    }
++  }
++
++  const tags: NamedTag[] = [];
++  for (const key of wanted.keys()) {
++    const row = byKey.get(key);
++    if (row) {
++      tags.push(row);
++    }
++  }
++  return { ok: true, tags };
++}
++
++// Tag ids for names, matched case-insensitively inside the workspace. The
++// caller has already authorized the workspace. Missing names: an error when
++// `createMissing` is false, an error for a named agent, else created.
++export async function resolveTagIds(
++  actor: Actor,
++  workspaceId: string,
++  names: string[],
++  opts: { createMissing: boolean }
++): Promise<{ ok: true; ids: string[] } | TaskServiceError> {
++  const res = await resolveTags(
++    actor,
++    workspaceId,
++    names,
++    opts.createMissing ? "create" : "require"
++  );
++  return "error" in res
++    ? res
++    : { ok: true, ids: res.tags.map((row) => row.id) };
++}
++
++// ─── setTaskTags ──────────────────────────────────────────────────────────────
++
++// Adds and removes tags on one task, by name. `remove` never creates and
++// ignores unknown names. Each tag that actually changed gets an activity row;
++// adding a tag the task already has is not a change.
++export async function setTaskTags(
++  actor: Actor,
++  taskId: string,
++  input: { add?: string[]; remove?: string[]; createMissing?: boolean }
++): Promise<{ ok: true; tags: TagView[]; changed: boolean } | TaskServiceError> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++
++  const ctx = await resolveTaskContext(taskId, actor);
++  if (!ctx) {
++    return { error: "Task not found" };
++  }
++  const err = await actorRequireEditAccess(actor, ctx.workspaceId, ctx.spaceId);
++  if (err) {
++    return err;
++  }
++
++  const toAdd = await resolveTags(
++    actor,
++    ctx.workspaceId,
++    input.add ?? [],
++    input.createMissing ? "create" : "require"
++  );
++  if ("error" in toAdd) {
++    return toAdd;
++  }
++  const toRemove = await resolveTags(
++    actor,
++    ctx.workspaceId,
++    input.remove ?? [],
++    "ignore"
++  );
++  if ("error" in toRemove) {
++    return toRemove;
++  }
++
++  let added: NamedTag[] = [];
++  if (toAdd.tags.length > 0) {
++    const inserted = await db
++      .insert(taskTag)
++      .values(toAdd.tags.map((row) => ({ taskId, tagId: row.id })))
++      .onConflictDoNothing()
++      .returning({ tagId: taskTag.tagId });
++    const insertedIds = new Set(inserted.map((row) => row.tagId));
++    added = toAdd.tags.filter((row) => insertedIds.has(row.id));
++  }
++
++  let removed: NamedTag[] = [];
++  if (toRemove.tags.length > 0) {
++    const deleted = await db
++      .delete(taskTag)
++      .where(
++        and(
++          eq(taskTag.taskId, taskId),
++          inArray(
++            taskTag.tagId,
++            toRemove.tags.map((row) => row.id)
++          )
++        )
++      )
++      .returning({ tagId: taskTag.tagId });
++    const deletedIds = new Set(deleted.map((row) => row.tagId));
++    removed = toRemove.tags.filter((row) => deletedIds.has(row.id));
++  }
++
++  const changed = added.length > 0 || removed.length > 0;
++  if (changed) {
++    await Promise.all([
++      ...added.map((row) =>
++        writeActivityLog(
++          taskId,
++          actor.userId,
++          "tag_added",
++          withActorSource(actor, { tagName: row.name })
++        )
++      ),
++      ...removed.map((row) =>
++        writeActivityLog(
++          taskId,
++          actor.userId,
++          "tag_removed",
++          withActorSource(actor, { tagName: row.name })
++        )
++      ),
++    ]);
++    void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
++      taskId,
++    });
++  }
++
++  const tags = await db
++    .select({ id: tag.id, name: tag.name, color: tag.color })
++    .from(taskTag)
++    .innerJoin(tag, eq(taskTag.tagId, tag.id))
++    .where(eq(taskTag.taskId, taskId));
++  return { ok: true, tags, changed };
++}
+diff --git a/lib/services/task-link-service.test.ts b/lib/services/task-link-service.test.ts
+new file mode 100644
+index 0000000..6277e75
+--- /dev/null
++++ b/lib/services/task-link-service.test.ts
+@@ -0,0 +1,1653 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { taskDependency, taskExternalLink, taskLink } from "@/db/schema";
++import type { Actor } from "@/lib/services/actor";
++import type { TaskContext } from "@/lib/services/task-context";
++import {
++  DUPLICATE_ALREADY_ERROR,
++  DUPLICATE_CHAIN_ERROR,
++  EXTERNAL_LINK_LIMIT_ERROR,
++  EXTERNAL_LINK_NOT_FOUND,
++  EXTERNAL_URL_ERROR,
++  LINK_CROSS_WORKSPACE_ERROR,
++  LINK_CYCLE_ERROR,
++  LINK_LIMIT_ERROR,
++  LINK_SELF_ERROR,
++  LINK_TARGET_NOT_FOUND,
++  PR_STATE_KIND_ERROR,
++} from "@/lib/task-links";
++
++type Rows = unknown[];
++type WriteResult = Rows | Error;
++
++const h = vi.hoisted(() => ({
++  selectQueue: [] as unknown[][],
++  selectWheres: [] as unknown[],
++  inserts: [] as { table: unknown; values: unknown }[],
++  insertQueue: [] as unknown[],
++  updates: [] as { table: unknown; set: unknown }[],
++  updateWheres: [] as unknown[],
++  updateQueue: [] as unknown[],
++  deletes: [] as { table: unknown; where: unknown }[],
++  deleteQueue: [] as unknown[],
++  // Edit level per space id (absent: no access).
++  perms: {} as Record<string, "view" | "edit" | "full_access">,
++  // Spaces the actor can view (absent: visible).
++  hidden: [] as string[],
++  accessible: {} as Record<string, string[]>,
++  memberships: {} as Record<string, { role: string; status: string } | null>,
++  ctxs: {} as Record<string, unknown>,
++  wouldCreateCycle: vi.fn(),
++  writeActivityLog: vi.fn(),
++  refreshWorkspace: vi.fn(),
++}));
++
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: h.writeActivityLog }));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: h.refreshWorkspace,
++}));
++vi.mock("@/lib/task-dependency-cycle", () => ({
++  wouldCreateCycle: h.wouldCreateCycle,
++}));
++
++vi.mock("@/lib/permissions", () => {
++  const order = { view: 0, edit: 1, full_access: 2 } as const;
++  return {
++    hasPermissionLevel: (p: keyof typeof order, min: keyof typeof order) =>
++      order[p] >= order[min],
++    requireEditAccess: vi.fn(async (_u: string, _w: string, space: string) => {
++      const level = h.perms[space];
++      return level && order[level] >= order.edit
++        ? null
++        : { error: "Forbidden" };
++    }),
++    canAccessSpace: vi.fn(
++      async (_u: string, _w: string, space: string) => !h.hidden.includes(space)
++    ),
++    getAccessibleSpaceIds: vi.fn(
++      async (_u: string, ws: string) => h.accessible[ws] ?? []
++    ),
++    getWorkspaceMembership: vi.fn(
++      async (_u: string, ws: string) => h.memberships[ws] ?? null
++    ),
++  };
++});
++
++vi.mock("@/lib/services/task-context", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-context")>();
++  return {
++    ...actual,
++    resolveTaskContext: vi.fn(async (id: string) => h.ctxs[id] ?? null),
++  };
++});
++
++function selectChain() {
++  const rows = h.selectQueue.shift() ?? [];
++  const chain: Record<string, unknown> = {};
++  for (const m of [
++    "from",
++    "leftJoin",
++    "innerJoin",
++    "groupBy",
++    "orderBy",
++    "limit",
++  ]) {
++    chain[m] = () => chain;
++  }
++  chain.where = (w: unknown) => {
++    h.selectWheres.push(w);
++    return chain;
++  };
++  // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++  chain.then = (resolve: (v: unknown) => unknown) =>
++    Promise.resolve(rows).then(resolve);
++  return chain;
++}
++
++// A write answers with the next queued result: rows, or an Error to throw.
++function next(queue: unknown[]): Promise<Rows> {
++  const item = queue.shift() as WriteResult | undefined;
++  if (item instanceof Error) {
++    return Promise.reject(item);
++  }
++  return Promise.resolve(item ?? []);
++}
++
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(selectChain),
++    insert: vi.fn((table: unknown) => {
++      const chain: Record<string, unknown> = {};
++      chain.values = (values: unknown) => {
++        h.inserts.push({ table, values });
++        return chain;
++      };
++      chain.onConflictDoNothing = () => chain;
++      chain.returning = () => next(h.insertQueue);
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (
++        resolve: (v: unknown) => unknown,
++        reject: (e: unknown) => unknown
++      ) => next(h.insertQueue).then(resolve, reject);
++      return chain;
++    }),
++    update: vi.fn((table: unknown) => {
++      const chain: Record<string, unknown> = {};
++      chain.set = (set: unknown) => {
++        h.updates.push({ table, set });
++        return chain;
++      };
++      chain.where = (w: unknown) => {
++        h.updateWheres.push(w);
++        return chain;
++      };
++      chain.returning = () => next(h.updateQueue);
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        next(h.updateQueue).then(resolve);
++      return chain;
++    }),
++    delete: vi.fn((table: unknown) => {
++      const chain: Record<string, unknown> = {};
++      chain.where = (where: unknown) => {
++        h.deletes.push({ table, where });
++        return chain;
++      };
++      chain.returning = () => next(h.deleteQueue);
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        next(h.deleteQueue).then(resolve);
++      return chain;
++    }),
++  },
++}));
++
++import { db } from "@/lib/db";
++import {
++  addExternalLink,
++  EXTERNAL_LINK_REF_ERROR,
++  linkTasks,
++  loadLinkSummaries,
++  loadTaskLinks,
++  removeExternalLink,
++  unlinkTasks,
++  updateExternalLink,
++} from "@/lib/services/task-link-service";
++
++const dialect = new PgDialect();
++const render = (q: unknown) =>
++  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
++
++const actor = (over: Partial<Actor> = {}): Actor => ({
++  userId: "u1",
++  name: "U",
++  email: "u@x.io",
++  source: "mcp",
++  tokenId: "tok",
++  scope: "write",
++  workspaceId: null,
++  ...over,
++});
++
++const ctx = (over: Partial<TaskContext> = {}): TaskContext => ({
++  taskId: "t1",
++  workspaceId: "ws-1",
++  spaceId: "sp-1",
++  listId: "l1",
++  statusId: "s1",
++  title: "Task A",
++  externalRef: null,
++  ...over,
++});
++
++const agentActor = () =>
++  actor({
++    agent: {
++      id: "ag1",
++      name: "Bot",
++      image: null,
++      workspaceId: "ws-1",
++      grants: { "sp-1": "edit", "sp-2": "edit" },
++    },
++  });
++
++const PATH_1 = ["/ws-1/sp-1/list/l1"];
++const PATH_2 = ["/ws-1/sp-2/list/l2"];
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.selectQueue.length = 0;
++  h.selectWheres.length = 0;
++  h.inserts.length = 0;
++  h.insertQueue.length = 0;
++  h.updates.length = 0;
++  h.updateWheres.length = 0;
++  h.updateQueue.length = 0;
++  h.deletes.length = 0;
++  h.deleteQueue.length = 0;
++  h.perms = { "sp-1": "edit", "sp-2": "edit" };
++  h.hidden = [];
++  h.accessible = { "ws-1": ["sp-1", "sp-2"] };
++  h.memberships = { "ws-1": { role: "MEMBER", status: "ACTIVE" } };
++  h.ctxs = {
++    t1: ctx(),
++    t2: ctx({
++      taskId: "t2",
++      spaceId: "sp-2",
++      listId: "l2",
++      title: "Task B",
++    }),
++  };
++  h.wouldCreateCycle.mockResolvedValue(false);
++});
++
++// The target's task number, read once for the activity row after a change.
++const targetNumber = (n = 7) => [{ seqNumber: n }];
++
++describe("linkTasks: checks", () => {
++  it("read-only tokens are refused before anything is resolved", async () => {
++    const res = await linkTasks(actor({ scope: "read" }), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "relates_to",
++    });
++    expect(res).toEqual({ error: "This token is read-only." });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("says Task not found for a task that can't be resolved", async () => {
++    h.ctxs.t1 = null;
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: "Task not found" });
++  });
++
++  it("needs Edit on the task", async () => {
++    h.perms = { "sp-1": "view", "sp-2": "edit" };
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: "Forbidden" });
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("refuses a task linked to itself", async () => {
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t1",
++        type: "relates_to",
++      })
++    ).toEqual({ error: LINK_SELF_ERROR });
++  });
++
++  it("an invisible target reads Target task not found", async () => {
++    h.hidden = ["sp-2"];
++    h.ctxs.t2 = ctx({ taskId: "t2", spaceId: "sp-2", workspaceId: "ws-2" });
++    // Visibility is checked before the workspace, so a task in a project the
++    // actor can't open reads the same whichever workspace it is in.
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: LINK_TARGET_NOT_FOUND });
++    h.ctxs.t2 = null;
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: LINK_TARGET_NOT_FOUND });
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("a target in another workspace is refused after the visibility check", async () => {
++    h.ctxs.t2 = ctx({ taskId: "t2", spaceId: "sp-9", workspaceId: "ws-2" });
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocked_by",
++      })
++    ).toEqual({ error: LINK_CROSS_WORKSPACE_ERROR });
++    expect(h.inserts).toHaveLength(0);
++  });
++});
++
++describe("linkTasks: blockers", () => {
++  it("blocked_by writes a task_dependency row and logs dependency_added", async () => {
++    h.selectQueue.push([]); // no existing dependency
++    h.insertQueue.push([{ id: "d1" }]);
++
++    const res = await linkTasks(actor(), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "blocked_by",
++    });
++
++    expect(res).toEqual({ ok: true, changed: true });
++    expect(h.wouldCreateCycle).toHaveBeenCalledWith("t1", "t2");
++    expect(h.inserts).toHaveLength(1);
++    expect(h.inserts[0].table).toBe(taskDependency);
++    expect(h.inserts[0].values).toMatchObject({
++      taskId: "t1",
++      dependsOnTaskId: "t2",
++      type: "BLOCKED_BY",
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "dependency_added",
++      {
++        dependsOnTaskId: "t2",
++        depends_on_task_title: "Task B",
++        source: "mcp",
++      }
++    );
++    // One refresh per task, each with its own task id and paths.
++    expect(h.refreshWorkspace.mock.calls).toEqual([
++      ["ws-1", PATH_1, { taskId: "t1" }],
++      ["ws-1", PATH_2, { taskId: "t2" }],
++    ]);
++  });
++
++  it("a web actor's activity row carries no source", async () => {
++    h.selectQueue.push([]);
++    h.insertQueue.push([{ id: "d1" }]);
++
++    await linkTasks(actor({ source: "web", tokenId: undefined }), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "blocked_by",
++    });
++
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "dependency_added",
++      { dependsOnTaskId: "t2", depends_on_task_title: "Task B" }
++    );
++  });
++
++  it("blocks writes the row the other way and logs on the blocked task", async () => {
++    h.selectQueue.push([]);
++    h.insertQueue.push([{ id: "d1" }]);
++
++    const res = await linkTasks(actor(), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "blocks",
++    });
++
++    expect(res).toEqual({ ok: true, changed: true });
++    expect(h.wouldCreateCycle).toHaveBeenCalledWith("t2", "t1");
++    expect(h.inserts[0].values).toMatchObject({
++      taskId: "t2",
++      dependsOnTaskId: "t1",
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t2",
++      "u1",
++      "dependency_added",
++      {
++        dependsOnTaskId: "t1",
++        depends_on_task_title: "Task A",
++        source: "mcp",
++      }
++    );
++  });
++
++  it("blocks needs Edit on the target", async () => {
++    h.perms = { "sp-1": "edit", "sp-2": "view" };
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocks",
++      })
++    ).toEqual({ error: "Forbidden" });
++    expect(h.inserts).toHaveLength(0);
++
++    // blocked_by changes only t1's own blockers, so View on the target is
++    // enough there.
++    h.selectQueue.push([]);
++    h.insertQueue.push([{ id: "d1" }]);
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocked_by",
++      })
++    ).toEqual({ ok: true, changed: true });
++  });
++
++  it("a cycle is refused", async () => {
++    h.selectQueue.push([]);
++    h.wouldCreateCycle.mockResolvedValue(true);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocked_by",
++      })
++    ).toEqual({ error: LINK_CYCLE_ERROR });
++    expect(LINK_CYCLE_ERROR).toBe(
++      "Adding this dependency would create a circular reference"
++    );
++    expect(h.inserts).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("linking twice changes nothing", async () => {
++    h.selectQueue.push([{ id: "d1" }]); // the dependency already exists
++
++    const res = await linkTasks(actor(), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "blocked_by",
++    });
++
++    expect(res).toEqual({ ok: true, changed: false });
++    expect(h.wouldCreateCycle).not.toHaveBeenCalled();
++    expect(h.inserts).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("a row that a parallel request wrote first is not an error", async () => {
++    h.selectQueue.push([]);
++    h.insertQueue.push([]); // ON CONFLICT DO NOTHING returned nothing
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocked_by",
++      })
++    ).toEqual({ ok: true, changed: false });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++});
++
++describe("linkTasks: relates_to", () => {
++  it("relates_to is stored normalized and unlinks from either end", async () => {
++    // t2 links to t1: the row is stored smaller id first.
++    h.selectQueue.push([], targetNumber(4));
++    h.insertQueue.push([{ id: "l-1" }]);
++
++    const res = await linkTasks(actor(), {
++      taskId: "t2",
++      targetTaskId: "t1",
++      type: "relates_to",
++    });
++
++    expect(res).toEqual({ ok: true, changed: true });
++    expect(h.inserts[0].table).toBe(taskLink);
++    expect(h.inserts[0].values).toMatchObject({
++      workspaceId: "ws-1",
++      taskId: "t1",
++      targetTaskId: "t2",
++      kind: "relates_to",
++      createdBy: "u1",
++      createdByAgentId: null,
++    });
++    // The activity row is on the task the caller named.
++    expect(h.writeActivityLog).toHaveBeenCalledWith("t2", "u1", "link_added", {
++      kind: "relates_to",
++      targetTaskId: "t1",
++      target_title: "Task A",
++      target_number: 4,
++      source: "mcp",
++    });
++
++    // Unlinking from either end deletes the same normalized row.
++    h.deleteQueue.push([{ id: "l-1" }], [{ id: "l-1" }]);
++    h.selectQueue.push(targetNumber(4), targetNumber(5));
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ ok: true, changed: true });
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t2",
++        targetTaskId: "t1",
++        type: "relates_to",
++      })
++    ).toEqual({ ok: true, changed: true });
++    const [first, second] = h.deletes.map((d) => render(d.where));
++    expect(first.params).toEqual(second.params);
++    expect(first.params).toEqual(
++      expect.arrayContaining(["t1", "t2", "relates_to"])
++    );
++  });
++
++  it("linking twice changes nothing", async () => {
++    h.selectQueue.push([
++      { taskId: "t1", targetTaskId: "t2", kind: "relates_to" },
++    ]);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t2",
++        targetTaskId: "t1",
++        type: "relates_to",
++      })
++    ).toEqual({ ok: true, changed: false });
++    expect(h.inserts).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("the 101st link is refused", async () => {
++    const hundred = Array.from({ length: 100 }, (_, i) => ({
++      taskId: "t1",
++      targetTaskId: `x${i}`,
++      kind: "relates_to",
++    }));
++    h.selectQueue.push(hundred);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: LINK_LIMIT_ERROR });
++    expect(LINK_LIMIT_ERROR).toBe("A task can have at most 100 links.");
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("the 100th link is allowed, and the limit also holds for the target's end", async () => {
++    const rows = (task: string, n: number, asTarget = false) =>
++      Array.from({ length: n }, (_, i) => ({
++        taskId: asTarget ? `y${i}` : task,
++        targetTaskId: asTarget ? task : `x${i}`,
++        kind: "relates_to",
++      }));
++    h.selectQueue.push(rows("t1", 99), targetNumber());
++    h.insertQueue.push([{ id: "l-1" }]);
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ ok: true, changed: true });
++
++    // 100 links arriving at the target (as its target end) refuse a new one.
++    h.selectQueue.push(rows("t2", 100, true));
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: LINK_LIMIT_ERROR });
++  });
++});
++
++describe("linkTasks: duplicate_of", () => {
++  it("duplicate_of stores the duplicate first and logs link_added", async () => {
++    h.selectQueue.push([], targetNumber(9));
++    h.insertQueue.push([{ id: "l-1" }]);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t2",
++        targetTaskId: "t1",
++        type: "duplicate_of",
++      })
++    ).toEqual({ ok: true, changed: true });
++    // Not normalized: the direction is the meaning.
++    expect(h.inserts[0].values).toMatchObject({
++      taskId: "t2",
++      targetTaskId: "t1",
++      kind: "duplicate_of",
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t2",
++      "u1",
++      "link_added",
++      expect.objectContaining({ kind: "duplicate_of", targetTaskId: "t1" })
++    );
++  });
++
++  it("duplicate_of to a second target is refused", async () => {
++    h.selectQueue.push([
++      { taskId: "t1", targetTaskId: "t9", kind: "duplicate_of" },
++    ]);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ error: DUPLICATE_ALREADY_ERROR });
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("duplicate_of to the same target again changes nothing", async () => {
++    h.selectQueue.push([
++      { taskId: "t1", targetTaskId: "t2", kind: "duplicate_of" },
++    ]);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ ok: true, changed: false });
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("duplicate_of to a duplicate is refused", async () => {
++    h.selectQueue.push([
++      { taskId: "t2", targetTaskId: "t9", kind: "duplicate_of" },
++    ]);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ error: DUPLICATE_CHAIN_ERROR });
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("a unique violation from a parallel request reads as already marked", async () => {
++    const violation = Object.assign(new Error("duplicate key"), {
++      code: "23505",
++    });
++    h.selectQueue.push([]);
++    h.insertQueue.push(new Error("Failed query", { cause: violation }));
++    // The re-read finds the other request's row, which names another target.
++    h.selectQueue.push([{ targetTaskId: "t9" }]);
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ error: DUPLICATE_ALREADY_ERROR });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("a unique violation from a retry of the same link changes nothing", async () => {
++    const violation = Object.assign(new Error("duplicate key"), {
++      code: "23505",
++    });
++    h.selectQueue.push([], [{ targetTaskId: "t2" }]);
++    h.insertQueue.push(new Error("Failed query", { cause: violation }));
++
++    expect(
++      await linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ ok: true, changed: false });
++  });
++
++  it("any other insert error is thrown", async () => {
++    h.selectQueue.push([]);
++    h.insertQueue.push(new Error("connection lost"));
++
++    await expect(
++      linkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).rejects.toThrow("connection lost");
++  });
++});
++
++describe("unlinkTasks", () => {
++  it("a blocker unlink deletes the dependency row and logs dependency_removed", async () => {
++    h.deleteQueue.push([{ id: "d1" }]);
++
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocked_by",
++      })
++    ).toEqual({ ok: true, changed: true });
++    expect(h.deletes[0].table).toBe(taskDependency);
++    expect(render(h.deletes[0].where).params).toEqual(["t1", "t2"]);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "dependency_removed",
++      {
++        dependsOnTaskId: "t2",
++        depends_on_task_title: "Task B",
++        source: "mcp",
++      }
++    );
++  });
++
++  it("blocks reverses the pair and needs Edit on the target", async () => {
++    h.perms = { "sp-1": "edit", "sp-2": "view" };
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocks",
++      })
++    ).toEqual({ error: "Forbidden" });
++    expect(h.deletes).toHaveLength(0);
++
++    h.perms = { "sp-1": "edit", "sp-2": "edit" };
++    h.deleteQueue.push([{ id: "d1" }]);
++    await unlinkTasks(actor(), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "blocks",
++    });
++    expect(render(h.deletes[0].where).params).toEqual(["t2", "t1"]);
++  });
++
++  it("changed is false when no row matched", async () => {
++    h.deleteQueue.push([]);
++
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ ok: true, changed: false });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("an invisible target can still be unlinked by id, without naming it in the log", async () => {
++    h.hidden = ["sp-2"];
++    h.deleteQueue.push([{ id: "l-1" }]);
++
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ ok: true, changed: true });
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "link_removed",
++      {
++        kind: "relates_to",
++        targetTaskId: "t2",
++        source: "mcp",
++      }
++    );
++    // Only the task the actor can see is refreshed.
++    expect(h.refreshWorkspace.mock.calls).toEqual([
++      ["ws-1", PATH_1, { taskId: "t1" }],
++    ]);
++  });
++
++  it("a trashed or unknown target can still be unlinked for the row kinds that need no Edit on it", async () => {
++    h.ctxs.t2 = null;
++    h.deleteQueue.push([{ id: "l-1" }]);
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "duplicate_of",
++      })
++    ).toEqual({ ok: true, changed: true });
++  });
++
++  it("blocks with a target that can't be seen reads Target task not found", async () => {
++    h.hidden = ["sp-2"];
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "blocks",
++      })
++    ).toEqual({ error: LINK_TARGET_NOT_FOUND });
++    expect(h.deletes).toHaveLength(0);
++  });
++
++  it("is refused for a read-only token and without Edit", async () => {
++    expect(
++      await unlinkTasks(actor({ scope: "read" }), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: "This token is read-only." });
++    h.perms = { "sp-1": "view" };
++    expect(
++      await unlinkTasks(actor(), {
++        taskId: "t1",
++        targetTaskId: "t2",
++        type: "relates_to",
++      })
++    ).toEqual({ error: "Forbidden" });
++    expect(h.deletes).toHaveLength(0);
++  });
++});
++
++describe("agent writes", () => {
++  it("agent writes stamp createdByAgentId and the activity agentId", async () => {
++    h.selectQueue.push([], targetNumber());
++    h.insertQueue.push([{ id: "l-1" }]);
++
++    await linkTasks(agentActor(), {
++      taskId: "t1",
++      targetTaskId: "t2",
++      type: "relates_to",
++    });
++
++    expect(h.inserts[0].values).toMatchObject({
++      createdBy: "u1",
++      createdByAgentId: "ag1",
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "link_added",
++      expect.objectContaining({ source: "mcp", agentId: "ag1" })
++    );
++
++    // External links carry the agent too.
++    h.insertQueue.push([{ id: "e1" }]);
++    h.selectQueue.push([], [{ n: 0 }]);
++    await addExternalLink(agentActor(), "t1", {
++      url: "https://example.com/a",
++    });
++    expect(h.inserts[1].table).toBe(taskExternalLink);
++    expect(h.inserts[1].values).toMatchObject({ createdByAgentId: "ag1" });
++    expect(h.writeActivityLog).toHaveBeenLastCalledWith(
++      "t1",
++      "u1",
++      "external_link_added",
++      expect.objectContaining({ agentId: "ag1" })
++    );
++  });
++
++  it("a session's id is the agent id", async () => {
++    h.selectQueue.push([], targetNumber());
++    h.insertQueue.push([{ id: "l-1" }]);
++
++    await linkTasks(
++      actor({
++        session: {
++          id: "se1",
++          name: "S",
++          label: null,
++          parentAgentId: null,
++          hasWritten: false,
++        },
++      }),
++      { taskId: "t1", targetTaskId: "t2", type: "relates_to" }
++    );
++
++    expect(h.inserts[0].values).toMatchObject({ createdByAgentId: "se1" });
++  });
++});
++
++describe("addExternalLink", () => {
++  const stored = (over: Record<string, unknown> = {}) => ({
++    id: "e1",
++    kind: "pull_request",
++    url: "https://github.com/o/r/pull/12",
++    title: null,
++    state: null,
++    provider: "github",
++    externalId: "o/r#12",
++    createdAt: new Date("2026-12-01T10:00:00Z"),
++    ...over,
++  });
++
++  it("addExternalLink infers a GitHub PR and upserts by url", async () => {
++    h.selectQueue.push([], [{ n: 3 }]); // no row with that url; 3 links so far
++    h.insertQueue.push([stored({ title: "Fix it" })]);
++
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/pull/12/files#diff",
++      title: "  Fix it ",
++      state: "open",
++    });
++
++    expect(res).toMatchObject({
++      ok: true,
++      created: true,
++      link: {
++        id: expect.any(String),
++        kind: "pull_request",
++        url: "https://github.com/o/r/pull/12",
++        title: "Fix it",
++        state: "open",
++        provider: "github",
++        label: "o/r#12",
++      },
++    });
++    expect(h.inserts[0].table).toBe(taskExternalLink);
++    expect(h.inserts[0].values).toMatchObject({
++      workspaceId: "ws-1",
++      taskId: "t1",
++      kind: "pull_request",
++      url: "https://github.com/o/r/pull/12",
++      title: "Fix it",
++      state: "open",
++      provider: "github",
++      externalId: "o/r#12",
++      createdBy: "u1",
++      createdByAgentId: null,
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "external_link_added",
++      {
++        kind: "pull_request",
++        url: "https://github.com/o/r/pull/12",
++        label: "o/r#12",
++        source: "mcp",
++      }
++    );
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", PATH_1, {
++      taskId: "t1",
++    });
++  });
++
++  it("the same url again updates the fields that differ and says created: false", async () => {
++    h.selectQueue.push([stored({ state: "open" })]);
++    h.updateQueue.push([]);
++
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/pull/12/",
++      state: "merged",
++      title: "Done",
++    });
++
++    expect(res).toMatchObject({
++      ok: true,
++      created: false,
++      link: { id: "e1", state: "merged", title: "Done" },
++    });
++    expect(h.inserts).toHaveLength(0);
++    expect(h.updates).toHaveLength(1);
++    expect(h.updates[0].set).toMatchObject({
++      state: "merged",
++      title: "Done",
++      updatedAt: expect.any(Date),
++    });
++    expect(h.updates[0].set).not.toHaveProperty("url");
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "external_link_updated",
++      expect.objectContaining({ kind: "pull_request", label: "o/r#12" })
++    );
++  });
++
++  it("the same url with nothing different writes and logs nothing", async () => {
++    h.selectQueue.push([stored({ state: "open", title: "Fix" })]);
++
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/pull/12",
++      state: "open",
++      title: "Fix",
++    });
++
++    expect(res).toMatchObject({ ok: true, created: false });
++    expect(h.updates).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("matches the lookup on the url or the provider's own key, so a case variant is one link", async () => {
++    h.selectQueue.push([
++      stored({
++        url: "https://github.com/acme/web/pull/12",
++        externalId: "acme/web#12",
++      }),
++    ]);
++
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/Acme/Web/pull/12",
++    });
++
++    expect(res).toMatchObject({
++      ok: true,
++      created: false,
++      link: { url: "https://github.com/acme/web/pull/12" },
++    });
++    expect(h.inserts).toHaveLength(0);
++    const where = render(h.selectWheres[0]);
++    expect(where.params).toEqual(
++      expect.arrayContaining([
++        "t1",
++        "https://github.com/Acme/Web/pull/12",
++        "acme/web#12",
++      ])
++    );
++  });
++
++  it("leaves a given kind and clears the state when the kind leaves pull_request", async () => {
++    h.selectQueue.push([stored({ state: "open" })]);
++
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/pull/12",
++      kind: "url",
++    });
++
++    expect(res).toMatchObject({ ok: true, link: { kind: "url", state: null } });
++    expect(h.updates[0].set).toMatchObject({ kind: "url", state: null });
++  });
++
++  it("state on a branch link is refused", async () => {
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/tree/feat/x",
++      state: "open",
++    });
++
++    expect(res).toEqual({ error: PR_STATE_KIND_ERROR });
++    expect(h.inserts).toHaveLength(0);
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
++  it("refuses a url that is not plain http or https", async () => {
++    expect(
++      await addExternalLink(actor(), "t1", { url: "javascript:alert(1)" })
++    ).toEqual({ error: EXTERNAL_URL_ERROR });
++  });
++
++  it("the 51st external link is refused", async () => {
++    h.selectQueue.push([], [{ n: 50 }]);
++
++    expect(
++      await addExternalLink(actor(), "t1", { url: "https://example.com/a" })
++    ).toEqual({ error: EXTERNAL_LINK_LIMIT_ERROR });
++    expect(h.inserts).toHaveLength(0);
++  });
++
++  it("a parallel request that added the same url first leaves one link", async () => {
++    h.selectQueue.push([], [{ n: 0 }], [stored()]);
++    h.insertQueue.push([]); // ON CONFLICT DO NOTHING returned nothing
++
++    const res = await addExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/pull/12",
++    });
++
++    expect(res).toMatchObject({
++      ok: true,
++      created: false,
++      link: { id: "e1" },
++    });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("an empty title is stored as null", async () => {
++    h.selectQueue.push([], [{ n: 0 }]);
++    h.insertQueue.push([stored({ kind: "url", url: "https://example.com/a" })]);
++
++    await addExternalLink(actor(), "t1", {
++      url: "https://example.com/a",
++      title: "   ",
++    });
++
++    expect(h.inserts[0].values).toMatchObject({ title: null, kind: "url" });
++  });
++
++  it("needs Edit and a write token", async () => {
++    expect(
++      await addExternalLink(actor({ scope: "read" }), "t1", {
++        url: "https://example.com/a",
++      })
++    ).toEqual({ error: "This token is read-only." });
++    h.perms = { "sp-1": "view" };
++    expect(
++      await addExternalLink(actor(), "t1", { url: "https://example.com/a" })
++    ).toEqual({ error: "Forbidden" });
++    h.ctxs.t1 = null;
++    expect(
++      await addExternalLink(actor(), "t1", { url: "https://example.com/a" })
++    ).toEqual({ error: "Task not found" });
++    expect(h.inserts).toHaveLength(0);
++  });
++});
++
++describe("updateExternalLink", () => {
++  const row = {
++    id: "e1",
++    taskId: "t1",
++    kind: "pull_request",
++    url: "https://github.com/o/r/pull/12",
++    title: null,
++    state: "open",
++    provider: "github",
++    externalId: "o/r#12",
++    createdAt: new Date("2026-12-01T10:00:00Z"),
++  };
++
++  it("updates the title and state and logs external_link_updated", async () => {
++    h.selectQueue.push([row]);
++
++    const res = await updateExternalLink(actor(), "e1", {
++      state: "merged",
++      title: " Shipped ",
++    });
++
++    expect(res).toMatchObject({
++      ok: true,
++      link: { id: "e1", state: "merged", title: "Shipped", label: "o/r#12" },
++    });
++    expect(h.updates[0].set).toMatchObject({
++      state: "merged",
++      title: "Shipped",
++    });
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "external_link_updated",
++      expect.objectContaining({ kind: "pull_request" })
++    );
++  });
++
++  it("null clears a title and a state", async () => {
++    h.selectQueue.push([{ ...row, title: "T" }]);
++
++    const res = await updateExternalLink(actor(), "e1", {
++      title: null,
++      state: null,
++    });
++
++    expect(res).toMatchObject({ ok: true, link: { title: null, state: null } });
++    expect(h.updates[0].set).toMatchObject({ title: null, state: null });
++  });
++
++  it("a link that doesn't exist reads External link not found", async () => {
++    h.selectQueue.push([]);
++    expect(await updateExternalLink(actor(), "nope", { title: "x" })).toEqual({
++      error: EXTERNAL_LINK_NOT_FOUND,
++    });
++    expect(EXTERNAL_LINK_NOT_FOUND).toBe("External link not found");
++  });
++
++  it("a link on a task the actor can't resolve also reads not found", async () => {
++    h.selectQueue.push([row]);
++    h.ctxs.t1 = null;
++    expect(await updateExternalLink(actor(), "e1", { title: "x" })).toEqual({
++      error: EXTERNAL_LINK_NOT_FOUND,
++    });
++  });
++
++  it("needs Edit on the link's task", async () => {
++    h.selectQueue.push([row]);
++    h.perms = { "sp-1": "view" };
++    expect(await updateExternalLink(actor(), "e1", { title: "x" })).toEqual({
++      error: "Forbidden",
++    });
++    expect(h.updates).toHaveLength(0);
++  });
++
++  it("state on a link that is not a pull request is refused", async () => {
++    h.selectQueue.push([{ ...row, kind: "branch", state: null }]);
++    expect(await updateExternalLink(actor(), "e1", { state: "open" })).toEqual({
++      error: PR_STATE_KIND_ERROR,
++    });
++    expect(h.updates).toHaveLength(0);
++  });
++
++  it("a patch with nothing different writes nothing", async () => {
++    h.selectQueue.push([row]);
++    const res = await updateExternalLink(actor(), "e1", { state: "open" });
++    expect(res).toMatchObject({ ok: true });
++    expect(h.updates).toHaveLength(0);
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("is refused for a read-only token", async () => {
++    expect(
++      await updateExternalLink(actor({ scope: "read" }), "e1", { title: "x" })
++    ).toEqual({ error: "This token is read-only." });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++});
++
++describe("removeExternalLink", () => {
++  it("removeExternalLink matches only the task's own rows", async () => {
++    h.deleteQueue.push([
++      { id: "e1", kind: "pull_request", url: "https://github.com/o/r/pull/12" },
++    ]);
++
++    const res = await removeExternalLink(actor(), "t1", { linkId: "e1" });
++
++    expect(res).toEqual({ ok: true, changed: true });
++    expect(h.deletes[0].table).toBe(taskExternalLink);
++    const where = render(h.deletes[0].where);
++    expect(where.sql).toContain(`"task_external_link"."task_id" = $1`);
++    expect(where.params).toEqual(["t1", "e1"]);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "external_link_removed",
++      {
++        kind: "pull_request",
++        url: "https://github.com/o/r/pull/12",
++        label: "o/r#12",
++        source: "mcp",
++      }
++    );
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", PATH_1, {
++      taskId: "t1",
++    });
++  });
++
++  it("finds a link by any form of its url", async () => {
++    h.deleteQueue.push([
++      { id: "e1", kind: "pull_request", url: "https://github.com/o/r/pull/12" },
++    ]);
++
++    await removeExternalLink(actor(), "t1", {
++      url: "https://github.com/o/r/pull/12/files",
++    });
++
++    expect(render(h.deletes[0].where).params).toEqual([
++      "t1",
++      "https://github.com/o/r/pull/12",
++    ]);
++  });
++
++  it("changed is false when nothing matched", async () => {
++    h.deleteQueue.push([]);
++    expect(
++      await removeExternalLink(actor(), "t1", { linkId: "other-tasks-link" })
++    ).toEqual({ ok: true, changed: false });
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("needs exactly one of linkId and url", async () => {
++    expect(await removeExternalLink(actor(), "t1", {})).toEqual({
++      error: EXTERNAL_LINK_REF_ERROR,
++    });
++    expect(
++      await removeExternalLink(actor(), "t1", {
++        linkId: "e1",
++        url: "https://example.com",
++      })
++    ).toEqual({ error: EXTERNAL_LINK_REF_ERROR });
++    expect(h.deletes).toHaveLength(0);
++  });
++
++  it("refuses a url that can't be one", async () => {
++    expect(await removeExternalLink(actor(), "t1", { url: "nope" })).toEqual({
++      error: EXTERNAL_URL_ERROR,
++    });
++  });
++
++  it("needs Edit and a write token", async () => {
++    expect(
++      await removeExternalLink(actor({ scope: "read" }), "t1", {
++        linkId: "e1",
++      })
++    ).toEqual({ error: "This token is read-only." });
++    h.perms = { "sp-1": "view" };
++    expect(await removeExternalLink(actor(), "t1", { linkId: "e1" })).toEqual({
++      error: "Forbidden",
++    });
++    expect(h.deletes).toHaveLength(0);
++  });
++});
++
++describe("loadTaskLinks", () => {
++  const blocker = (taskId: string, seqNumber: number) => ({
++    taskId,
++    seqNumber,
++    title: `Task ${taskId}`,
++    statusName: "Open",
++    statusColor: "#fff",
++    statusType: "OPEN",
++  });
++  // A task_link row seen from the task being read: `taskId` is the other end,
++  // `sourceId` the link's own task_id column.
++  const linkRow = (over: Record<string, unknown>) => ({
++    kind: "relates_to",
++    sourceId: "t1",
++    taskId: "x",
++    seqNumber: 1,
++    title: "Other",
++    statusName: null,
++    statusColor: null,
++    statusType: null,
++    projectId: "sp-1",
++    projectName: "Alpha",
++    ...over,
++  });
++
++  it("loadTaskLinks hides targets outside the viewer's projects and counts them", async () => {
++    h.accessible = { "ws-1": ["sp-1"] };
++    h.selectQueue.push(
++      // Where each loaded blocker really lives (effective project).
++      [
++        { id: "b1", projectId: "sp-1", projectName: "Alpha" },
++        { id: "b2", projectId: "sp-private", projectName: "Secret" },
++      ],
++      // task_link rows in either direction.
++      [
++        linkRow({
++          kind: "relates_to",
++          sourceId: "t1",
++          taskId: "r1",
++          seqNumber: 8,
++          title: "Related",
++        }),
++        linkRow({
++          kind: "duplicate_of",
++          sourceId: "t1",
++          taskId: "o1",
++          seqNumber: 2,
++          projectId: "sp-private",
++          projectName: "Secret",
++        }),
++        linkRow({
++          kind: "duplicate_of",
++          sourceId: "d1",
++          taskId: "d1",
++          seqNumber: 5,
++          title: "Copy",
++        }),
++        linkRow({
++          kind: "relates_to",
++          sourceId: "r2",
++          taskId: "r2",
++          seqNumber: 3,
++          title: "Earlier related",
++        }),
++      ],
++      // External links.
++      [
++        {
++          id: "e1",
++          kind: "pull_request",
++          url: "https://github.com/o/r/pull/12",
++          title: null,
++          state: "open",
++          provider: "github",
++          createdAt: new Date("2026-12-01T10:00:00Z"),
++        },
++      ]
++    );
++
++    const res = await loadTaskLinks(actor(), ctx(), {
++      blockedBy: [blocker("b1", 3)],
++      blocks: [blocker("b2", 4)],
++    });
++
++    expect(res.links).toEqual({
++      blockedBy: [
++        {
++          taskId: "b1",
++          seqNumber: 3,
++          title: "Task b1",
++          status: { name: "Open", color: "#fff", type: "OPEN" },
++          projectId: "sp-1",
++          projectName: "Alpha",
++        },
++      ],
++      blocks: [],
++      // Ordered by task number.
++      relatesTo: [
++        expect.objectContaining({ taskId: "r2", seqNumber: 3 }),
++        expect.objectContaining({ taskId: "r1", seqNumber: 8 }),
++      ],
++      duplicateOf: null,
++      duplicates: [expect.objectContaining({ taskId: "d1", seqNumber: 5 })],
++      hiddenCount: 2,
++    });
++    expect(res.externalLinks).toEqual([
++      {
++        id: "e1",
++        kind: "pull_request",
++        url: "https://github.com/o/r/pull/12",
++        title: null,
++        state: "open",
++        provider: "github",
++        label: "o/r#12",
++        createdAt: "2026-12-01T10:00:00.000Z",
++      },
++    ]);
++    // The accessible ids are read before any select.
++    expect(h.selectQueue).toHaveLength(0);
++  });
++
++  it("each task read ANDs notDeleted and the other end is joined on the effective project", async () => {
++    h.selectQueue.push([], []);
++
++    await loadTaskLinks(actor(), ctx(), { blockedBy: [], blocks: [] });
++
++    // task_link rows then external links: no blocker lookup without blockers.
++    expect(h.selectWheres).toHaveLength(2);
++    const linkWhere = render(h.selectWheres[0]);
++    expect(linkWhere.sql).toContain(`"task"."deleted_at" is null`);
++    expect(linkWhere.params).toEqual(["t1", "t1"]);
++    expect(render(h.selectWheres[1]).params).toEqual(["t1"]);
++  });
++
++  it("names a duplicate original the viewer can open", async () => {
++    h.selectQueue.push(
++      [
++        linkRow({
++          kind: "duplicate_of",
++          sourceId: "t1",
++          taskId: "o1",
++          seqNumber: 2,
++          title: "Original",
++        }),
++      ],
++      []
++    );
++
++    const res = await loadTaskLinks(actor(), ctx(), {
++      blockedBy: [],
++      blocks: [],
++    });
++
++    expect(res.links.duplicateOf).toMatchObject({
++      taskId: "o1",
++      seqNumber: 2,
++      title: "Original",
++      projectId: "sp-1",
++      projectName: "Alpha",
++    });
++    expect(res.links.hiddenCount).toBe(0);
++  });
++
++  it("without rows from the caller, reads the blockers itself", async () => {
++    h.selectQueue.push(
++      [{ ...blocker("b1", 3), projectId: "sp-1", projectName: "Alpha" }], // blockers
++      [{ ...blocker("b2", 4), projectId: "sp-2", projectName: "Beta" }], // blocked
++      [],
++      []
++    );
++
++    const res = await loadTaskLinks(actor(), ctx());
++
++    expect(res.links.blockedBy).toEqual([
++      expect.objectContaining({ taskId: "b1" }),
++    ]);
++    expect(res.links.blocks).toEqual([
++      expect.objectContaining({ taskId: "b2", projectName: "Beta" }),
++    ]);
++    const [blockedByWhere, blocksWhere] = h.selectWheres.map(render);
++    expect(blockedByWhere.sql).toContain(`"task"."deleted_at" is null`);
++    expect(blocksWhere.sql).toContain(`"task"."deleted_at" is null`);
++  });
++
++  it("an agent only sees the projects it holds a grant on", async () => {
++    // The owner reaches sp-1 and sp-2; the agent's grants are checked inside
++    // actorAccessibleSpaceIds, which filters the owner's ids.
++    h.accessible = { "ws-1": ["sp-1", "sp-2"] };
++    const limited = actor({
++      agent: {
++        id: "ag1",
++        name: "Bot",
++        image: null,
++        workspaceId: "ws-1",
++        grants: { "sp-1": "view" },
++      },
++    });
++    h.selectQueue.push([linkRow({ taskId: "r1", projectId: "sp-2" })], []);
++
++    const res = await loadTaskLinks(limited, ctx(), {
++      blockedBy: [],
++      blocks: [],
++    });
++
++    expect(res.links.relatesTo).toEqual([]);
++    expect(res.links.hiddenCount).toBe(1);
++  });
++});
++
++describe("loadLinkSummaries", () => {
++  it("loadLinkSummaries makes no query for an empty list and picks the best PR state", async () => {
++    expect(await loadLinkSummaries([], ["sp-1"])).toEqual(new Map());
++    expect(db.select).not.toHaveBeenCalled();
++
++    h.selectQueue.push(
++      // PR links per task and state.
++      [
++        { taskId: "a", state: "closed", n: 2 },
++        { taskId: "a", state: "merged", n: 1 },
++        { taskId: "a", state: "draft", n: 1 },
++        { taskId: "b", state: null, n: 1 },
++        { taskId: "c", state: "merged", n: 1 },
++        { taskId: "c", state: "closed", n: 1 },
++        { taskId: "d", state: "draft", n: 1 },
++        { taskId: "d", state: "merged", n: 1 },
++        { taskId: "e", state: "open", n: 1 },
++        { taskId: "e", state: "draft", n: 1 },
++      ],
++      [], // links where the task is the source
++      [] // links where the task is the target
++    );
++
++    const res = await loadLinkSummaries(
++      ["a", "b", "c", "d", "e", "f"],
++      ["sp-1"]
++    );
++
++    expect(db.select).toHaveBeenCalledTimes(3);
++    expect(res.get("a")).toEqual({
++      pullRequests: 4,
++      prState: "draft",
++      linkedTasks: 0,
++      isDuplicate: false,
++      duplicateOfNumber: null,
++    });
++    // A link without a state counts but has no state to show.
++    expect(res.get("b")).toMatchObject({ pullRequests: 1, prState: null });
++    expect(res.get("c")).toMatchObject({ prState: "merged" });
++    expect(res.get("d")).toMatchObject({ prState: "draft" });
++    expect(res.get("e")).toMatchObject({ prState: "open" });
++    // Tasks without any link are left out.
++    expect(res.has("f")).toBe(false);
++  });
++
++  it("counts linked tasks in either direction and names the original of a duplicate", async () => {
++    h.selectQueue.push(
++      [],
++      [
++        { owner: "a", kind: "relates_to", seqNumber: 5, projectId: "sp-1" },
++        { owner: "a", kind: "duplicate_of", seqNumber: 2, projectId: "sp-1" },
++      ],
++      [{ owner: "a", kind: "relates_to", seqNumber: 9, projectId: "sp-2" }]
++    );
++
++    const res = await loadLinkSummaries(["a"], ["sp-1", "sp-2"]);
++
++    expect(res.get("a")).toEqual({
++      pullRequests: 0,
++      prState: null,
++      linkedTasks: 3,
++      isDuplicate: true,
++      duplicateOfNumber: 2,
++    });
++  });
++
++  it("ignores trashed tasks and tasks outside the viewer's projects", async () => {
++    h.selectQueue.push(
++      [],
++      [
++        { owner: "a", kind: "relates_to", seqNumber: 5, projectId: "sp-1" },
++        {
++          owner: "a",
++          kind: "relates_to",
++          seqNumber: 6,
++          projectId: "sp-private",
++        },
++        { owner: "a", kind: "relates_to", seqNumber: 7, projectId: null },
++      ],
++      [
++        {
++          owner: "a",
++          kind: "relates_to",
++          seqNumber: 8,
++          projectId: "sp-private",
++        },
++      ]
++    );
++
++    const res = await loadLinkSummaries(["a"], ["sp-1"]);
++
++    expect(res.get("a")).toMatchObject({ linkedTasks: 1 });
++    // The two link reads join the other end's task row and AND notDeleted.
++    const [, forward, reverse] = h.selectWheres.map(render);
++    expect(forward.sql).toContain(`"task"."deleted_at" is null`);
++    expect(reverse.sql).toContain(`"task"."deleted_at" is null`);
++  });
++
++  it("a hidden original shows Duplicate without a number", async () => {
++    h.selectQueue.push(
++      [],
++      [
++        {
++          owner: "a",
++          kind: "duplicate_of",
++          seqNumber: 2,
++          projectId: "sp-private",
++        },
++      ],
++      []
++    );
++
++    const res = await loadLinkSummaries(["a"], ["sp-1"]);
++
++    expect(res.get("a")).toEqual({
++      pullRequests: 0,
++      prState: null,
++      linkedTasks: 0,
++      isDuplicate: true,
++      duplicateOfNumber: null,
++    });
++  });
++});
+diff --git a/lib/services/task-link-service.ts b/lib/services/task-link-service.ts
+new file mode 100644
+index 0000000..5e15b2c
+--- /dev/null
++++ b/lib/services/task-link-service.ts
+@@ -0,0 +1,1152 @@
++import { createId } from "@paralleldrive/cuid2";
++import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
++import {
++  list,
++  listStatus,
++  space,
++  task,
++  taskDependency,
++  taskExternalLink,
++  taskLink,
++} from "@/db/schema";
++import { writeActivityLog } from "@/lib/activity-log";
++import { db } from "@/lib/db";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import {
++  type Actor,
++  actorAgentId,
++  READ_ONLY_ERROR,
++  withActorSource,
++} from "@/lib/services/actor";
++import {
++  actorAccessibleSpaceIds,
++  actorCanAccessSpace,
++  actorRequireEditAccess,
++} from "@/lib/services/actor-access";
++import {
++  effectiveTaskSpaceId,
++  resolveTaskContext,
++  type TaskContext,
++  taskRevalidatePaths,
++} from "@/lib/services/task-context";
++import type { TaskServiceError } from "@/lib/services/task-service";
++import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
++import {
++  DUPLICATE_ALREADY_ERROR,
++  DUPLICATE_CHAIN_ERROR,
++  EXTERNAL_LINK_LIMIT_ERROR,
++  EXTERNAL_LINK_NOT_FOUND,
++  EXTERNAL_URL_ERROR,
++  type ExternalLinkKind,
++  externalLinkLabel,
++  LINK_CROSS_WORKSPACE_ERROR,
++  LINK_CYCLE_ERROR,
++  LINK_LIMIT_ERROR,
++  LINK_SELF_ERROR,
++  LINK_TARGET_NOT_FOUND,
++  type LinkType,
++  MAX_EXTERNAL_LINKS_PER_TASK,
++  MAX_TASK_LINKS_PER_TASK,
++  normalizeRelatedPair,
++  PR_STATE_KIND_ERROR,
++  type PrState,
++  parseExternalUrl,
++  type TaskLinkKind,
++} from "@/lib/task-links";
++import { notDeleted } from "@/lib/task-visibility";
++
++// Moved to lib/task-dependency-cycle.ts so the dependency action can use it
++// without loading this module; re-exported here for the callers of the link
++// service.
++export { wouldCreateCycle };
++
++export const EXTERNAL_LINK_REF_ERROR = "Give exactly one of linkId or url.";
++
++// ─── Types ────────────────────────────────────────────────────────────────────
++
++export type TaskLinkRef = {
++  taskId: string;
++  seqNumber: number;
++  title: string;
++  status: { name: string; color: string; type: string } | null;
++  projectId: string;
++  projectName: string;
++};
++
++export type TaskLinksView = {
++  blockedBy: TaskLinkRef[];
++  blocks: TaskLinkRef[];
++  relatesTo: TaskLinkRef[];
++  duplicateOf: TaskLinkRef | null;
++  duplicates: TaskLinkRef[];
++  // Linked tasks left out because they are in projects the viewer can't open.
++  hiddenCount: number;
++};
++
++export type ExternalLinkView = {
++  id: string;
++  kind: ExternalLinkKind;
++  url: string;
++  title: string | null;
++  state: PrState | null;
++  provider: "github" | "gitlab" | null;
++  label: string;
++  createdAt: string;
++};
++
++// What a List or Board card shows. Only live tasks in projects the viewer can
++// open are counted. `isDuplicate` is true even when the original is in a
++// project the viewer can't open; `duplicateOfNumber` is then null.
++export type LinkSummary = {
++  pullRequests: number;
++  prState: PrState | null;
++  linkedTasks: number;
++  isDuplicate: boolean;
++  duplicateOfNumber: number | null;
++};
++
++// A blocker or blocked task as `loadTaskDetail` already loads it.
++export type LoadedBlocker = {
++  taskId: string;
++  seqNumber: number;
++  title: string;
++  statusName: string | null;
++  statusColor: string | null;
++  statusType: string | null;
++};
++
++// ─── Helpers ──────────────────────────────────────────────────────────────────
++
++// Postgres unique violation, found on the error or anywhere down its causes
++// (drizzle wraps the driver error).
++function isUniqueViolation(error: unknown): boolean {
++  let current: unknown = error;
++  for (let depth = 0; current && depth < 5; depth += 1) {
++    if ((current as { code?: unknown }).code === "23505") {
++      return true;
++    }
++    current = (current as { cause?: unknown }).cause;
++  }
++  return false;
++}
++
++// Read-only check, the task's real location, then Edit on it.
++async function editableTask(
++  actor: Actor,
++  taskId: string
++): Promise<{ ctx: TaskContext } | TaskServiceError> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const ctx = await resolveTaskContext(taskId, actor);
++  if (!ctx) {
++    return { error: "Task not found" };
++  }
++  const err = await actorRequireEditAccess(actor, ctx.workspaceId, ctx.spaceId);
++  if (err) {
++    return err;
++  }
++  return { ctx };
++}
++
++// The target task and whether the actor may view it.
++async function resolveTarget(
++  actor: Actor,
++  targetTaskId: string
++): Promise<{ ctx: TaskContext; visible: boolean } | null> {
++  const ctx = await resolveTaskContext(targetTaskId, actor);
++  if (!ctx) {
++    return null;
++  }
++  return {
++    ctx,
++    visible: await actorCanAccessSpace(actor, ctx.workspaceId, ctx.spaceId),
++  };
++}
++
++// One refresh per task, each with its own task id and paths, so another
++// person's open view of either task updates. (A single call carries one task
++// id, and the realtime client ignores changes for a different open task.)
++function refreshTasks(...contexts: TaskContext[]) {
++  for (const c of contexts) {
++    void refreshWorkspace(c.workspaceId, taskRevalidatePaths(c), {
++      taskId: c.taskId,
++    });
++  }
++}
++
++async function taskNumber(taskId: string): Promise<number | undefined> {
++  const [row] = await db
++    .select({ seqNumber: task.seqNumber })
++    .from(task)
++    .where(and(eq(task.id, taskId), notDeleted()))
++    .limit(1);
++  return row?.seqNumber;
++}
++
++// The dependent task is the one that is blocked; the blocker is what it
++// depends on. "blocked_by": the named task is dependent. "blocks": the target.
++function dependencyEnds(
++  taskId: string,
++  targetTaskId: string,
++  type: "blocks" | "blocked_by"
++): { dependent: string; blocker: string } {
++  return type === "blocked_by"
++    ? { dependent: taskId, blocker: targetTaskId }
++    : { dependent: targetTaskId, blocker: taskId };
++}
++
++// ─── Linking ──────────────────────────────────────────────────────────────────
++
++export async function linkTasks(
++  actor: Actor,
++  input: { taskId: string; targetTaskId: string; type: LinkType }
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  const source = await editableTask(actor, input.taskId);
++  if ("error" in source) {
++    return source;
++  }
++  const { ctx } = source;
++  if (input.taskId === input.targetTaskId) {
++    return { error: LINK_SELF_ERROR };
++  }
++
++  // Visibility comes before the workspace match, so a task in a project the
++  // actor can't open reads as "not found" whichever workspace it is in.
++  const found = await resolveTarget(actor, input.targetTaskId);
++  if (!found?.visible) {
++    return { error: LINK_TARGET_NOT_FOUND };
++  }
++  const target = found.ctx;
++  if (target.workspaceId !== ctx.workspaceId) {
++    return { error: LINK_CROSS_WORKSPACE_ERROR };
++  }
++
++  if (input.type === "blocks" || input.type === "blocked_by") {
++    if (input.type === "blocks") {
++      // "blocks" changes the target's blockers, so it needs Edit there too.
++      const err = await actorRequireEditAccess(
++        actor,
++        target.workspaceId,
++        target.spaceId
++      );
++      if (err) {
++        return err;
++      }
++    }
++    return linkDependency(actor, ctx, target, input.type);
++  }
++  return linkCard(actor, ctx, target, input.type);
++}
++
++async function linkDependency(
++  actor: Actor,
++  ctx: TaskContext,
++  target: TaskContext,
++  type: "blocks" | "blocked_by"
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  const { dependent, blocker } = dependencyEnds(
++    ctx.taskId,
++    target.taskId,
++    type
++  );
++
++  const [existing] = await db
++    .select({ id: taskDependency.id })
++    .from(taskDependency)
++    .where(
++      and(
++        eq(taskDependency.taskId, dependent),
++        eq(taskDependency.dependsOnTaskId, blocker)
++      )
++    )
++    .limit(1);
++  if (existing) {
++    return { ok: true, changed: false };
++  }
++  if (await wouldCreateCycle(dependent, blocker)) {
++    return { error: LINK_CYCLE_ERROR };
++  }
++
++  const inserted = await db
++    .insert(taskDependency)
++    .values({
++      id: createId(),
++      taskId: dependent,
++      dependsOnTaskId: blocker,
++      type: "BLOCKED_BY",
++    })
++    .onConflictDoNothing()
++    .returning({ id: taskDependency.id });
++  if (inserted.length === 0) {
++    // A parallel request wrote the same row first.
++    return { ok: true, changed: false };
++  }
++
++  // `depends_on_task_title` is what describeEvent() renders. The row is logged
++  // on the dependent task.
++  const blockerTitle = blocker === ctx.taskId ? ctx.title : target.title;
++  await writeActivityLog(
++    dependent,
++    actor.userId,
++    "dependency_added",
++    withActorSource(actor, {
++      dependsOnTaskId: blocker,
++      depends_on_task_title: blockerTitle,
++    })
++  );
++  refreshTasks(ctx, target);
++  return { ok: true, changed: true };
++}
++
++async function linkCard(
++  actor: Actor,
++  ctx: TaskContext,
++  target: TaskContext,
++  kind: TaskLinkKind
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  // relates_to is stored once, smaller id first. duplicate_of keeps its
++  // direction: the named task is the duplicate.
++  const pair =
++    kind === "relates_to"
++      ? normalizeRelatedPair(ctx.taskId, target.taskId)
++      : { taskId: ctx.taskId, targetTaskId: target.taskId };
++
++  const ends = [ctx.taskId, target.taskId];
++  const rows = await db
++    .select({
++      taskId: taskLink.taskId,
++      targetTaskId: taskLink.targetTaskId,
++      kind: taskLink.kind,
++    })
++    .from(taskLink)
++    .where(
++      or(inArray(taskLink.taskId, ends), inArray(taskLink.targetTaskId, ends))
++    );
++
++  if (kind === "relates_to") {
++    const same = rows.some(
++      (r) =>
++        r.kind === "relates_to" &&
++        r.taskId === pair.taskId &&
++        r.targetTaskId === pair.targetTaskId
++    );
++    if (same) {
++      return { ok: true, changed: false };
++    }
++  } else {
++    const own = rows.find(
++      (r) => r.kind === "duplicate_of" && r.taskId === ctx.taskId
++    );
++    if (own) {
++      return own.targetTaskId === target.taskId
++        ? { ok: true, changed: false }
++        : { error: DUPLICATE_ALREADY_ERROR };
++    }
++    // The original can't itself be a duplicate: that stops chains and cycles.
++    if (
++      rows.some((r) => r.kind === "duplicate_of" && r.taskId === target.taskId)
++    ) {
++      return { error: DUPLICATE_CHAIN_ERROR };
++    }
++  }
++
++  // A link touches both tasks, so neither may be at the cap.
++  for (const end of ends) {
++    const touching = rows.filter(
++      (r) => r.taskId === end || r.targetTaskId === end
++    ).length;
++    if (touching >= MAX_TASK_LINKS_PER_TASK) {
++      return { error: LINK_LIMIT_ERROR };
++    }
++  }
++
++  const now = new Date();
++  const values = {
++    id: crypto.randomUUID(),
++    workspaceId: ctx.workspaceId,
++    ...pair,
++    kind,
++    createdBy: actor.userId,
++    createdByAgentId: actorAgentId(actor) ?? null,
++    createdAt: now,
++    updatedAt: now,
++  };
++  let inserted: { id: string }[];
++  try {
++    inserted =
++      kind === "relates_to"
++        ? await db
++            .insert(taskLink)
++            .values(values)
++            .onConflictDoNothing()
++            .returning({ id: taskLink.id })
++        : // No ON CONFLICT here: the partial unique index (one original per
++          // duplicate) must raise so a different target can be told apart
++          // from a retry of the same link.
++          await db
++            .insert(taskLink)
++            .values(values)
++            .returning({ id: taskLink.id });
++  } catch (error) {
++    if (kind !== "duplicate_of" || !isUniqueViolation(error)) {
++      throw error;
++    }
++    const [winner] = await db
++      .select({ targetTaskId: taskLink.targetTaskId })
++      .from(taskLink)
++      .where(
++        and(eq(taskLink.taskId, ctx.taskId), eq(taskLink.kind, "duplicate_of"))
++      )
++      .limit(1);
++    return winner?.targetTaskId === target.taskId
++      ? { ok: true, changed: false }
++      : { error: DUPLICATE_ALREADY_ERROR };
++  }
++  if (inserted.length === 0) {
++    return { ok: true, changed: false };
++  }
++
++  const number = await taskNumber(target.taskId);
++  await writeActivityLog(
++    ctx.taskId,
++    actor.userId,
++    "link_added",
++    withActorSource(actor, {
++      kind,
++      targetTaskId: target.taskId,
++      target_title: target.title,
++      ...(number === undefined ? {} : { target_number: number }),
++    })
++  );
++  refreshTasks(ctx, target);
++  return { ok: true, changed: true };
++}
++
++export async function unlinkTasks(
++  actor: Actor,
++  input: { taskId: string; targetTaskId: string; type: LinkType }
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  const source = await editableTask(actor, input.taskId);
++  if ("error" in source) {
++    return source;
++  }
++  const { ctx } = source;
++  if (input.taskId === input.targetTaskId) {
++    return { error: LINK_SELF_ERROR };
++  }
++
++  // The target's visibility is not required: the row lives on a task the actor
++  // can see, so a link to a project the actor can't open can still be removed
++  // by id. What the actor can't see is never named in the activity row.
++  const found = await resolveTarget(actor, input.targetTaskId);
++  const visible = found?.visible === true;
++  const target = visible ? found.ctx : null;
++  if (target && target.workspaceId !== ctx.workspaceId) {
++    return { error: LINK_CROSS_WORKSPACE_ERROR };
++  }
++
++  if (input.type === "blocks" || input.type === "blocked_by") {
++    if (input.type === "blocks") {
++      if (!target) {
++        return { error: LINK_TARGET_NOT_FOUND };
++      }
++      const err = await actorRequireEditAccess(
++        actor,
++        target.workspaceId,
++        target.spaceId
++      );
++      if (err) {
++        return err;
++      }
++    }
++    const { dependent, blocker } = dependencyEnds(
++      ctx.taskId,
++      input.targetTaskId,
++      input.type
++    );
++    const deleted = await db
++      .delete(taskDependency)
++      .where(
++        and(
++          eq(taskDependency.taskId, dependent),
++          eq(taskDependency.dependsOnTaskId, blocker)
++        )
++      )
++      .returning({ id: taskDependency.id });
++    if (deleted.length === 0) {
++      return { ok: true, changed: false };
++    }
++    const blockerTitle = blocker === ctx.taskId ? ctx.title : target?.title;
++    await writeActivityLog(
++      dependent,
++      actor.userId,
++      "dependency_removed",
++      withActorSource(actor, {
++        dependsOnTaskId: blocker,
++        ...(blockerTitle === undefined
++          ? {}
++          : { depends_on_task_title: blockerTitle }),
++      })
++    );
++    refreshTasks(...(target ? [ctx, target] : [ctx]));
++    return { ok: true, changed: true };
++  }
++
++  const pair =
++    input.type === "relates_to"
++      ? normalizeRelatedPair(ctx.taskId, input.targetTaskId)
++      : { taskId: ctx.taskId, targetTaskId: input.targetTaskId };
++  const deleted = await db
++    .delete(taskLink)
++    .where(
++      and(
++        eq(taskLink.taskId, pair.taskId),
++        eq(taskLink.targetTaskId, pair.targetTaskId),
++        eq(taskLink.kind, input.type)
++      )
++    )
++    .returning({ id: taskLink.id });
++  if (deleted.length === 0) {
++    return { ok: true, changed: false };
++  }
++
++  const number = target ? await taskNumber(target.taskId) : undefined;
++  await writeActivityLog(
++    ctx.taskId,
++    actor.userId,
++    "link_removed",
++    withActorSource(actor, {
++      kind: input.type,
++      targetTaskId: input.targetTaskId,
++      ...(target ? { target_title: target.title } : {}),
++      ...(number === undefined ? {} : { target_number: number }),
++    })
++  );
++  refreshTasks(...(target ? [ctx, target] : [ctx]));
++  return { ok: true, changed: true };
++}
++
++// ─── External links ───────────────────────────────────────────────────────────
++
++type ExternalRow = {
++  id: string;
++  kind: ExternalLinkKind;
++  url: string;
++  title: string | null;
++  state: PrState | null;
++  provider: "github" | "gitlab" | null;
++  createdAt: Date;
++};
++
++const externalColumns = {
++  id: taskExternalLink.id,
++  kind: taskExternalLink.kind,
++  url: taskExternalLink.url,
++  title: taskExternalLink.title,
++  state: taskExternalLink.state,
++  provider: taskExternalLink.provider,
++  createdAt: taskExternalLink.createdAt,
++};
++
++function externalView(row: ExternalRow): ExternalLinkView {
++  return {
++    id: row.id,
++    kind: row.kind,
++    url: row.url,
++    title: row.title,
++    state: row.state,
++    provider: row.provider,
++    label: externalLinkLabel(row.url, row.kind),
++    createdAt: row.createdAt.toISOString(),
++  };
++}
++
++// An empty title is no title.
++function cleanTitle(title: string | null | undefined): string | null {
++  const trimmed = title?.trim();
++  return trimmed ? trimmed : null;
++}
++
++function externalMeta(actor: Actor, row: Pick<ExternalRow, "kind" | "url">) {
++  return withActorSource(actor, {
++    kind: row.kind,
++    url: row.url,
++    label: externalLinkLabel(row.url, row.kind),
++  });
++}
++
++export async function addExternalLink(
++  actor: Actor,
++  taskId: string,
++  input: {
++    url: string;
++    kind?: ExternalLinkKind;
++    title?: string | null;
++    state?: PrState | null;
++  }
++): Promise<
++  { ok: true; created: boolean; link: ExternalLinkView } | TaskServiceError
++> {
++  const source = await editableTask(actor, taskId);
++  if ("error" in source) {
++    return source;
++  }
++  const { ctx } = source;
++
++  const parsed = parseExternalUrl(input.url);
++  if (!parsed) {
++    return { error: EXTERNAL_URL_ERROR };
++  }
++  const kind = input.kind ?? parsed.kind;
++  if (input.state && kind !== "pull_request") {
++    return { error: PR_STATE_KIND_ERROR };
++  }
++
++  // The same url, or the same object under another spelling (the provider's
++  // own key), is one link.
++  const matches = await db
++    .select(externalColumns)
++    .from(taskExternalLink)
++    .where(
++      and(
++        eq(taskExternalLink.taskId, taskId),
++        parsed.externalId
++          ? or(
++              eq(taskExternalLink.url, parsed.url),
++              eq(taskExternalLink.externalId, parsed.externalId)
++            )
++          : eq(taskExternalLink.url, parsed.url)
++      )
++    );
++  const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
++
++  if (existing) {
++    const newKind = input.kind ?? existing.kind;
++    if (input.state && newKind !== "pull_request") {
++      return { error: PR_STATE_KIND_ERROR };
++    }
++    const patch = changedFields(existing, newKind, input);
++    if (patch === null) {
++      return { ok: true, created: false, link: externalView(existing) };
++    }
++    await db
++      .update(taskExternalLink)
++      .set({ ...patch.set, updatedAt: new Date() })
++      .where(eq(taskExternalLink.id, existing.id));
++    const link = { ...existing, ...patch.set };
++    await writeActivityLog(
++      taskId,
++      actor.userId,
++      "external_link_updated",
++      externalMeta(actor, link)
++    );
++    refreshTasks(ctx);
++    return { ok: true, created: false, link: externalView(link) };
++  }
++
++  const [{ n }] = await db
++    .select({ n: count() })
++    .from(taskExternalLink)
++    .where(eq(taskExternalLink.taskId, taskId));
++  if (n >= MAX_EXTERNAL_LINKS_PER_TASK) {
++    return { error: EXTERNAL_LINK_LIMIT_ERROR };
++  }
++
++  const now = new Date();
++  const row: ExternalRow = {
++    id: crypto.randomUUID(),
++    kind,
++    url: parsed.url,
++    title: cleanTitle(input.title),
++    state: input.state ?? null,
++    provider: parsed.provider,
++    createdAt: now,
++  };
++  const inserted = await db
++    .insert(taskExternalLink)
++    .values({
++      ...row,
++      workspaceId: ctx.workspaceId,
++      taskId,
++      externalId: parsed.externalId,
++      createdBy: actor.userId,
++      createdByAgentId: actorAgentId(actor) ?? null,
++      updatedAt: now,
++    })
++    .onConflictDoNothing()
++    .returning({
++      id: taskExternalLink.id,
++      createdAt: taskExternalLink.createdAt,
++    });
++  if (inserted.length === 0) {
++    // A parallel request added the same url first: that row is the link.
++    const [winner] = await db
++      .select(externalColumns)
++      .from(taskExternalLink)
++      .where(
++        and(
++          eq(taskExternalLink.taskId, taskId),
++          eq(taskExternalLink.url, parsed.url)
++        )
++      )
++      .limit(1);
++    return winner
++      ? { ok: true, created: false, link: externalView(winner) }
++      : { error: EXTERNAL_LINK_NOT_FOUND };
++  }
++
++  await writeActivityLog(
++    taskId,
++    actor.userId,
++    "external_link_added",
++    externalMeta(actor, row)
++  );
++  refreshTasks(ctx);
++  return {
++    ok: true,
++    created: true,
++    link: externalView({ ...row, createdAt: inserted[0].createdAt ?? now }),
++  };
++}
++
++// The fields of `existing` that `input` would change, or null for none. A
++// kind that leaves pull_request drops the state, since the database allows a
++// state on pull requests only.
++function changedFields(
++  existing: ExternalRow,
++  newKind: ExternalLinkKind,
++  input: {
++    title?: string | null;
++    state?: PrState | null;
++  }
++): { set: Partial<Pick<ExternalRow, "kind" | "title" | "state">> } | null {
++  const set: Partial<Pick<ExternalRow, "kind" | "title" | "state">> = {};
++  if (newKind !== existing.kind) {
++    set.kind = newKind;
++  }
++  if (input.title !== undefined) {
++    const title = cleanTitle(input.title);
++    if (title !== existing.title) {
++      set.title = title;
++    }
++  }
++  let newState: PrState | null = null;
++  if (input.state === undefined) {
++    newState = newKind === "pull_request" ? existing.state : null;
++  } else {
++    newState = input.state;
++  }
++  if (newState !== existing.state) {
++    set.state = newState;
++  }
++  return Object.keys(set).length === 0 ? null : { set };
++}
++
++export async function updateExternalLink(
++  actor: Actor,
++  linkId: string,
++  patch: { title?: string | null; state?: PrState | null }
++): Promise<{ ok: true; link: ExternalLinkView } | TaskServiceError> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  const [row] = await db
++    .select({ ...externalColumns, taskId: taskExternalLink.taskId })
++    .from(taskExternalLink)
++    .where(eq(taskExternalLink.id, linkId))
++    .limit(1);
++  if (!row) {
++    return { error: EXTERNAL_LINK_NOT_FOUND };
++  }
++  // A link on a task the actor can't reach is not found, not forbidden.
++  const ctx = await resolveTaskContext(row.taskId, actor);
++  if (!ctx) {
++    return { error: EXTERNAL_LINK_NOT_FOUND };
++  }
++  const err = await actorRequireEditAccess(actor, ctx.workspaceId, ctx.spaceId);
++  if (err) {
++    return err;
++  }
++  if (patch.state && row.kind !== "pull_request") {
++    return { error: PR_STATE_KIND_ERROR };
++  }
++
++  const changes = changedFields(row, row.kind, patch);
++  if (changes === null) {
++    return { ok: true, link: externalView(row) };
++  }
++  await db
++    .update(taskExternalLink)
++    .set({ ...changes.set, updatedAt: new Date() })
++    .where(eq(taskExternalLink.id, linkId));
++  const link = { ...row, ...changes.set };
++  await writeActivityLog(
++    row.taskId,
++    actor.userId,
++    "external_link_updated",
++    externalMeta(actor, link)
++  );
++  refreshTasks(ctx);
++  return { ok: true, link: externalView(link) };
++}
++
++export async function removeExternalLink(
++  actor: Actor,
++  taskId: string,
++  ref: { linkId?: string; url?: string }
++): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
++  if (actor.scope === "read") {
++    return { error: READ_ONLY_ERROR };
++  }
++  if ((ref.linkId === undefined) === (ref.url === undefined)) {
++    return { error: EXTERNAL_LINK_REF_ERROR };
++  }
++  // Any spelling of a pull request url finds the one stored link.
++  let which =
++    ref.linkId === undefined ? null : eq(taskExternalLink.id, ref.linkId);
++  if (ref.url !== undefined) {
++    const parsed = parseExternalUrl(ref.url);
++    if (!parsed) {
++      return { error: EXTERNAL_URL_ERROR };
++    }
++    which = eq(taskExternalLink.url, parsed.url);
++  }
++
++  const source = await editableTask(actor, taskId);
++  if ("error" in source) {
++    return source;
++  }
++  const { ctx } = source;
++
++  // Only this task's own rows can match.
++  const deleted = await db
++    .delete(taskExternalLink)
++    .where(and(eq(taskExternalLink.taskId, taskId), which ?? undefined))
++    .returning({
++      id: taskExternalLink.id,
++      kind: taskExternalLink.kind,
++      url: taskExternalLink.url,
++    });
++  if (deleted.length === 0) {
++    return { ok: true, changed: false };
++  }
++  await Promise.all(
++    deleted.map((row) =>
++      writeActivityLog(
++        taskId,
++        actor.userId,
++        "external_link_removed",
++        externalMeta(actor, row)
++      )
++    )
++  );
++  refreshTasks(ctx);
++  return { ok: true, changed: true };
++}
++
++// ─── Reading ──────────────────────────────────────────────────────────────────
++
++type PlacedRow = {
++  taskId: string;
++  seqNumber: number;
++  title: string;
++  statusName: string | null;
++  statusColor: string | null;
++  statusType: string | null;
++  projectId: string | null;
++  projectName: string | null;
++};
++
++function toRef(row: PlacedRow): TaskLinkRef {
++  return {
++    taskId: row.taskId,
++    seqNumber: row.seqNumber,
++    title: row.title,
++    status:
++      row.statusName && row.statusColor && row.statusType
++        ? {
++            name: row.statusName,
++            color: row.statusColor,
++            type: row.statusType,
++          }
++        : null,
++    projectId: row.projectId ?? "",
++    projectName: row.projectName ?? "",
++  };
++}
++
++const bySeq = (a: TaskLinkRef, b: TaskLinkRef) => a.seqNumber - b.seqNumber;
++
++// The columns every "other end of a link" read shares: the task, its status
++// and the project it really lives in.
++const placedColumns = {
++  taskId: task.id,
++  seqNumber: task.seqNumber,
++  title: task.title,
++  statusName: listStatus.name,
++  statusColor: listStatus.color,
++  statusType: listStatus.type,
++  projectId: effectiveTaskSpaceId,
++  projectName: space.name,
++};
++
++// Blockers and blocked tasks for a task whose detail has not loaded them.
++function loadBlockers(taskId: string, side: "blockedBy" | "blocks") {
++  const own =
++    side === "blockedBy"
++      ? taskDependency.taskId
++      : taskDependency.dependsOnTaskId;
++  const other =
++    side === "blockedBy"
++      ? taskDependency.dependsOnTaskId
++      : taskDependency.taskId;
++  return db
++    .select(placedColumns)
++    .from(taskDependency)
++    .innerJoin(task, eq(other, task.id))
++    .leftJoin(list, eq(list.id, task.listId))
++    .leftJoin(listStatus, eq(listStatus.id, task.statusId))
++    .leftJoin(space, eq(space.id, effectiveTaskSpaceId))
++    .where(and(eq(own, taskId), notDeleted()));
++}
++
++// The links of one task as the viewer may see them. Linked tasks in projects
++// the viewer can't open are left out and counted in `hiddenCount`.
++//
++// `loaded` is the blocker and blocked rows `loadTaskDetail` already read: they
++// are reused instead of selected again, and only their real project is looked
++// up (one select, skipped when there are none). Without it the blockers are
++// read here, so the function also works on its own.
++export async function loadTaskLinks(
++  actor: Actor,
++  ctx: TaskContext,
++  loaded?: { blockedBy: LoadedBlocker[]; blocks: LoadedBlocker[] }
++): Promise<{ links: TaskLinksView; externalLinks: ExternalLinkView[] }> {
++  const accessible = new Set(
++    await actorAccessibleSpaceIds(actor, ctx.workspaceId)
++  );
++
++  let blockedByRows: PlacedRow[];
++  let blocksRows: PlacedRow[];
++  if (loaded) {
++    // `task.spaceId` on the loaded rows can be null (subtasks) or stale, so
++    // the project comes from the same rule every access check uses.
++    const ids = [
++      ...new Set([...loaded.blockedBy, ...loaded.blocks].map((r) => r.taskId)),
++    ];
++    const places =
++      ids.length === 0
++        ? []
++        : await db
++            .select({
++              id: task.id,
++              projectId: effectiveTaskSpaceId,
++              projectName: space.name,
++            })
++            .from(task)
++            .leftJoin(list, eq(list.id, task.listId))
++            .leftJoin(space, eq(space.id, effectiveTaskSpaceId))
++            .where(and(inArray(task.id, ids), notDeleted()));
++    const placeOf = new Map(places.map((p) => [p.id, p]));
++    const place = (r: LoadedBlocker): PlacedRow => ({
++      ...r,
++      projectId: placeOf.get(r.taskId)?.projectId ?? null,
++      projectName: placeOf.get(r.taskId)?.projectName ?? null,
++    });
++    blockedByRows = loaded.blockedBy.map(place);
++    blocksRows = loaded.blocks.map(place);
++  } else {
++    blockedByRows = await loadBlockers(ctx.taskId, "blockedBy");
++    blocksRows = await loadBlockers(ctx.taskId, "blocks");
++  }
++
++  // task_link rows in either direction. The other end is whichever side is
++  // not this task.
++  const linkRows = await db
++    .select({
++      ...placedColumns,
++      kind: taskLink.kind,
++      sourceId: taskLink.taskId,
++    })
++    .from(taskLink)
++    .innerJoin(
++      task,
++      eq(
++        task.id,
++        sql`case when ${taskLink.taskId} = ${ctx.taskId} then ${taskLink.targetTaskId} else ${taskLink.taskId} end`
++      )
++    )
++    .leftJoin(list, eq(list.id, task.listId))
++    .leftJoin(listStatus, eq(listStatus.id, task.statusId))
++    .leftJoin(space, eq(space.id, effectiveTaskSpaceId))
++    .where(
++      and(
++        or(
++          eq(taskLink.taskId, ctx.taskId),
++          eq(taskLink.targetTaskId, ctx.taskId)
++        ),
++        notDeleted()
++      )
++    )
++    .orderBy(asc(task.seqNumber));
++
++  const externalRows = await db
++    .select(externalColumns)
++    .from(taskExternalLink)
++    .where(eq(taskExternalLink.taskId, ctx.taskId))
++    .orderBy(asc(taskExternalLink.createdAt), asc(taskExternalLink.id));
++
++  let hiddenCount = 0;
++  const visibleRefs = (rows: PlacedRow[]): TaskLinkRef[] => {
++    const shown: TaskLinkRef[] = [];
++    for (const row of rows) {
++      if (row.projectId !== null && accessible.has(row.projectId)) {
++        shown.push(toRef(row));
++      } else {
++        hiddenCount += 1;
++      }
++    }
++    return shown.sort(bySeq);
++  };
++
++  // `duplicate_of` rows whose source is this task name its original; the
++  // others are copies of this task.
++  const blockedBy = visibleRefs(blockedByRows);
++  const blocks = visibleRefs(blocksRows);
++  const relatesTo = visibleRefs(
++    linkRows.filter((r) => r.kind === "relates_to")
++  );
++  const duplicateOf =
++    visibleRefs(
++      linkRows.filter(
++        (r) => r.kind === "duplicate_of" && r.sourceId === ctx.taskId
++      )
++    )[0] ?? null;
++  const duplicates = visibleRefs(
++    linkRows.filter(
++      (r) => r.kind === "duplicate_of" && r.sourceId !== ctx.taskId
++    )
++  );
++
++  return {
++    links: {
++      blockedBy,
++      blocks,
++      relatesTo,
++      duplicateOf,
++      duplicates,
++      hiddenCount,
++    },
++    externalLinks: externalRows.map(externalView),
++  };
++}
++
++// The best state first: an open pull request outranks a merged one.
++const PR_STATE_RANK: PrState[] = ["open", "draft", "merged", "closed"];
++
++// Link indicators for a page of cards, in three selects whatever the page
++// size. Only live tasks (not in the Trash) in projects the viewer can open
++// are counted, so a count or a task number never reveals a hidden task.
++// `accessibleSpaceIds` is the viewer's own list (the page already has it).
++export async function loadLinkSummaries(
++  taskIds: string[],
++  accessibleSpaceIds: readonly string[]
++): Promise<Map<string, LinkSummary>> {
++  const summaries = new Map<string, LinkSummary>();
++  if (taskIds.length === 0) {
++    return summaries;
++  }
++  const accessible = new Set(accessibleSpaceIds);
++  const summaryOf = (id: string): LinkSummary => {
++    let s = summaries.get(id);
++    if (!s) {
++      s = {
++        pullRequests: 0,
++        prState: null,
++        linkedTasks: 0,
++        isDuplicate: false,
++        duplicateOfNumber: null,
++      };
++      summaries.set(id, s);
++    }
++    return s;
++  };
++
++  const prRows = await db
++    .select({
++      taskId: taskExternalLink.taskId,
++      state: taskExternalLink.state,
++      n: count(),
++    })
++    .from(taskExternalLink)
++    .where(
++      and(
++        inArray(taskExternalLink.taskId, taskIds),
++        eq(taskExternalLink.kind, "pull_request")
++      )
++    )
++    .groupBy(taskExternalLink.taskId, taskExternalLink.state);
++  for (const row of prRows) {
++    const s = summaryOf(row.taskId);
++    s.pullRequests += row.n;
++    if (
++      row.state &&
++      (s.prState === null ||
++        PR_STATE_RANK.indexOf(row.state) < PR_STATE_RANK.indexOf(s.prState))
++    ) {
++      s.prState = row.state;
++    }
++  }
++
++  // Links where the card is the source, then where it is the target. Each
++  // joins the other end's task row, so the Trash filter and the real project
++  // apply to it.
++  const asSource = await db
++    .select({
++      owner: taskLink.taskId,
++      kind: taskLink.kind,
++      seqNumber: task.seqNumber,
++      projectId: effectiveTaskSpaceId,
++    })
++    .from(taskLink)
++    .innerJoin(task, eq(task.id, taskLink.targetTaskId))
++    .leftJoin(list, eq(list.id, task.listId))
++    .where(and(inArray(taskLink.taskId, taskIds), notDeleted()));
++  const asTarget = await db
++    .select({
++      owner: taskLink.targetTaskId,
++      kind: taskLink.kind,
++      seqNumber: task.seqNumber,
++      projectId: effectiveTaskSpaceId,
++    })
++    .from(taskLink)
++    .innerJoin(task, eq(task.id, taskLink.taskId))
++    .leftJoin(list, eq(list.id, task.listId))
++    .where(and(inArray(taskLink.targetTaskId, taskIds), notDeleted()));
++
++  for (const row of asSource) {
++    const canSee = row.projectId !== null && accessible.has(row.projectId);
++    const s = summaryOf(row.owner);
++    if (canSee) {
++      s.linkedTasks += 1;
++    }
++    if (row.kind === "duplicate_of") {
++      s.isDuplicate = true;
++      s.duplicateOfNumber = canSee ? row.seqNumber : null;
++    }
++  }
++  for (const row of asTarget) {
++    if (row.projectId !== null && accessible.has(row.projectId)) {
++      summaryOf(row.owner).linkedTasks += 1;
++    }
++  }
++
++  // A card whose only links are hidden has nothing to show.
++  for (const [id, s] of summaries) {
++    if (s.pullRequests === 0 && s.linkedTasks === 0 && !s.isDuplicate) {
++      summaries.delete(id);
++    }
++  }
++  return summaries;
++}
+diff --git a/lib/services/task-service.test.ts b/lib/services/task-service.test.ts
+index 85908a3..8653b02 100644
+--- a/lib/services/task-service.test.ts
++++ b/lib/services/task-service.test.ts
+@@ -401,21 +401,23 @@ describe("getTask", () => {
+       [{ id: "t1", listId: null, parentTaskId: null, title: "Task" }], // task row
+       [],
+       [],
+       [],
+       [],
+       [],
+       [],
+       [],
+       [],
+       [], // 9 detail queries (listless: no statuses)
+-      [], // agent assignees (the last select of loadTaskDetail)
++      [], // agent assignees
++      [], // task_link rows
++      [], // external links (the last selects of loadTaskDetail)
+       [], // comments
+       [{ id: "a1", fileName: "shot.png", mimeType: "image/png", size: 10 }]
+     );
+ 
+     const res = await getTask(actor(), { workspaceId: "ws-1", number: 42 });
+ 
+     expect(res).toMatchObject({
+       ok: true,
+       task: { id: "t1" },
+       comments: [],
+@@ -490,23 +492,24 @@ describe("loadTaskDetail reporter agent", () => {
+       ok: true,
+       reporterAgent: {
+         id: "ag1",
+         name: "Release Bot",
+         image: "avatars/agents/ag1/a.webp",
+       },
+     });
+   });
+ 
+   it("loadTaskDetail makes no agent query when reporterAgentId is null", async () => {
+-    // The one select after the detail queries is the agent assignees; the
+-    // sentinel behind it would be the reporter lookup.
+-    h.selectQueue.push(taskRow(null), ...detailQueries(), [], [
++    // After the detail queries come the agent assignees, then the task_link
++    // rows and the external links; the sentinel behind them would be the
++    // reporter lookup.
++    h.selectQueue.push(taskRow(null), ...detailQueries(), [], [], [], [
+       { id: "unused" },
+     ]);
+     const res = await loadTaskDetail(actor(), "t1");
+     expect(res).toMatchObject({ ok: true, reporterAgent: null });
+     // The sentinel row was never consumed: no reporter query ran.
+     expect(h.selectQueue).toHaveLength(1);
+   });
+ 
+   it("loadTaskDetail names a deleted reporter agent", async () => {
+     h.selectQueue.push(taskRow("ag9"), ...detailQueries(), []);
+@@ -689,20 +692,177 @@ describe("loadTaskDetail agent assignees", () => {
+   it("makes no assignee query for a task the actor cannot see", async () => {
+     h.resolveTaskContext.mockResolvedValue(null);
+     h.selectQueue.push([{ id: "unused" }]);
+     expect(await loadTaskDetail(actor(), "t1")).toEqual({
+       error: "Task not found",
+     });
+     expect(h.selectQueue).toHaveLength(1);
+   });
+ });
+ 
++describe("loadTaskDetail links", () => {
++  const taskRow = [
++    { id: "t1", listId: null, parentTaskId: null, title: "Task" },
++  ];
++  const blockerRow = {
++    id: "dep1",
++    taskId: "b1",
++    seqNumber: 3,
++    title: "Blocker",
++    statusName: "Open",
++    statusColor: "#fff",
++    statusType: "OPEN",
++    // The detail's own selects read task.spaceId, which can be null or stale
++    // (a subtask); the link view uses the real project instead.
++    spaceId: null,
++    spaceName: null,
++    listId: null,
++    listName: null,
++  };
++  const linkRow = {
++    kind: "relates_to",
++    sourceId: "t1",
++    taskId: "r1",
++    seqNumber: 8,
++    title: "Related",
++    statusName: null,
++    statusColor: null,
++    statusType: null,
++    projectId: "sp-1",
++    projectName: "Alpha",
++  };
++  const externalRow = {
++    id: "e1",
++    kind: "pull_request",
++    url: "https://github.com/o/r/pull/12",
++    title: null,
++    state: "open",
++    provider: "github",
++    createdAt: new Date("2026-12-01T10:00:00Z"),
++  };
++
++  beforeEach(() => {
++    h.resolveTaskContext.mockResolvedValue(
++      ctx({ listId: null, statusId: null })
++    );
++    h.accessibleSpaces = { "ws-1": ["sp-1"] };
++  });
++
++  it("loadTaskDetail returns links and externalLinks from selects after all existing ones", async () => {
++    h.selectQueue.push(
++      taskRow,
++      [], // assignees
++      [], // watchers
++      [], // tags
++      [], // checklists
++      [blockerRow], // blockedBy: reused for links.blockedBy, not selected again
++      [], // blocks
++      [], // time entries
++      [], // description snapshot
++      [], // subtasks
++      [], // agent assignees (the last of the existing selects)
++      [{ id: "b1", projectId: "sp-1", projectName: "Alpha" }], // where the blocker lives
++      [linkRow], // task_link rows
++      [externalRow] // external links
++    );
++
++    const res = await loadTaskDetail(actor(), "t1");
++
++    expect(res).toMatchObject({
++      ok: true,
++      // The existing web data is as it was.
++      blockedBy: [expect.objectContaining({ id: "dep1", taskId: "b1" })],
++      links: {
++        blockedBy: [
++          {
++            taskId: "b1",
++            seqNumber: 3,
++            title: "Blocker",
++            status: { name: "Open", color: "#fff", type: "OPEN" },
++            projectId: "sp-1",
++            projectName: "Alpha",
++          },
++        ],
++        blocks: [],
++        relatesTo: [expect.objectContaining({ taskId: "r1", seqNumber: 8 })],
++        duplicateOf: null,
++        duplicates: [],
++        hiddenCount: 0,
++      },
++      externalLinks: [
++        {
++          id: "e1",
++          kind: "pull_request",
++          url: "https://github.com/o/r/pull/12",
++          state: "open",
++          label: "o/r#12",
++          createdAt: "2026-12-01T10:00:00.000Z",
++        },
++      ],
++    });
++    expect(h.selectQueue).toHaveLength(0);
++  });
++
++  it("makes no blocker query of its own and skips the project lookup without blockers", async () => {
++    h.selectQueue.push(
++      taskRow,
++      ...Array.from({ length: 9 }, () => [] as unknown[]),
++      [], // agent assignees
++      [linkRow], // task_link rows come straight after
++      [] // external links
++    );
++
++    const res = await loadTaskDetail(actor(), "t1");
++
++    expect(res).toMatchObject({
++      links: { relatesTo: [expect.objectContaining({ taskId: "r1" })] },
++    });
++    expect(h.selectQueue).toHaveLength(0);
++  });
++
++  it("counts a blocker in a project the viewer can't open instead of naming it", async () => {
++    h.selectQueue.push(
++      taskRow,
++      [],
++      [],
++      [],
++      [],
++      [],
++      [{ ...blockerRow, id: "dep2", taskId: "b2", spaceId: "sp-1" }], // blocks
++      [],
++      [],
++      [],
++      [],
++      [{ id: "b2", projectId: "sp-private", projectName: "Secret" }],
++      [],
++      []
++    );
++
++    const res = await loadTaskDetail(actor(), "t1");
++
++    expect(res).toMatchObject({
++      links: { blocks: [], hiddenCount: 1 },
++      // The web's own blocks list is unchanged and still carries it.
++      blocks: [expect.objectContaining({ taskId: "b2" })],
++    });
++  });
++
++  it("a task the actor can't view makes no link query", async () => {
++    h.perm = null;
++    h.selectQueue.push([{ id: "unused" }]);
++    expect(await loadTaskDetail(actor(), "t1")).toEqual({
++      error: "Task not found",
++    });
++    expect(h.selectQueue).toHaveLength(1);
++  });
++});
++
+ describe("listWorkspaces", () => {
+   const rows = [
+     { id: "ws-1", name: "Alpha", role: "MEMBER" },
+     { id: "ws-2", name: "Beta", role: "GUEST" },
+     { id: "ws-3", name: "Gamma", role: "OWNER" },
+   ];
+ 
+   it("leaves out workspaces where an MCP actor is a guest", async () => {
+     h.selectQueue.push(rows);
+     expect(await listWorkspaces(actor())).toEqual({
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index a2ded21..3646d71 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -72,20 +72,21 @@ import {
+   actorAccessibleSpaceIds,
+   actorRequireEditAccess,
+   actorRequireViewAccess,
+   actorSpacePermission,
+ } from "@/lib/services/actor-access";
+ import {
+   type CommentPageKey,
+   type CommentWithReplies,
+   loadCommentsPage,
+ } from "@/lib/services/comment-service";
++import { loadTaskLinks } from "@/lib/services/task-link-service";
+ import {
+   encodeCursor,
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+ } from "@/lib/services/cursor";
+ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+   type TaskContext,
+@@ -902,36 +903,47 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
+         name: a.name,
+         email: a.email,
+         image: a.image,
+       })),
+   }));
+ 
+   // Agents assigned to the task. Runs after every other select above.
+   const agentAssignees =
+     (await loadAgentAssigneesByTask([taskId])).get(taskId) ?? [];
+ 
++  // Card links as the viewer may see them. Runs after every select above, and
++  // reuses the blocker rows read above instead of selecting them again (so a
++  // detail load costs the task_link and external link selects, plus one project
++  // lookup when there are blockers).
++  const { links, externalLinks } = await loadTaskLinks(actor, ctx, {
++    blockedBy,
++    blocks,
++  });
++
+   return {
+     ok: true as const,
+     task: t,
+     assignees,
+     watchers,
+     tags,
+     checklists,
+     blockedBy,
+     blocks,
+     timeEntries,
+     statuses,
+     snapshot,
+     subtasks: subtasksWithAssignees,
+     parentTask: parentTaskInfo,
+     reporterAgent,
+     agentAssignees,
++    links,
++    externalLinks,
+     canEdit,
+   };
+ }
+ 
+ export type TaskAttachmentSummary = {
+   id: string;
+   fileName: string;
+   mimeType: string;
+   size: number;
+   isImage: boolean;
+diff --git a/lib/status-landing.test.ts b/lib/status-landing.test.ts
+index 876beae..2900b25 100644
+--- a/lib/status-landing.test.ts
++++ b/lib/status-landing.test.ts
+@@ -55,21 +55,21 @@ describe("landingStatusId", () => {
+   it("orders the todo role first, then OPEN, then board order, in one select", async () => {
+     const { database, calls } = fakeDb([{ id: "st-todo" }]);
+ 
+     const id = await landingStatusId(database, "list-1");
+ 
+     expect(id).toBe("st-todo");
+     expect(calls.select).toHaveBeenCalledTimes(1);
+     expect(renderedOrder(calls)).toEqual([
+       `case when "list_status"."role" = 'todo' then 0 when "list_status"."type" = 'OPEN' then 1 else 2 end`,
+       `"list_status"."order_index" asc`,
+-      `"list_status"."id" asc`,
++      `"list_status"."id" collate "C"`,
+     ]);
+     expect(calls.limit).toHaveBeenCalledWith(1);
+   });
+ 
+   it("is bound to the list and takes no other filter", async () => {
+     const { database, calls } = fakeDb([]);
+ 
+     await landingStatusId(database, "list-1");
+ 
+     const where = render(calls.where.mock.calls[0][0] as SQL);
+@@ -87,21 +87,21 @@ describe("doneStatusId", () => {
+   it("orders the done role first among CLOSED statuses, in one select", async () => {
+     const { database, calls } = fakeDb([{ id: "st-done" }]);
+ 
+     const id = await doneStatusId(database, "list-1");
+ 
+     expect(id).toBe("st-done");
+     expect(calls.select).toHaveBeenCalledTimes(1);
+     expect(renderedOrder(calls)).toEqual([
+       `case when "list_status"."role" = 'done' then 0 else 1 end`,
+       `"list_status"."order_index" asc`,
+-      `"list_status"."id" asc`,
++      `"list_status"."id" collate "C"`,
+     ]);
+     expect(calls.limit).toHaveBeenCalledWith(1);
+   });
+ 
+   it("only looks at CLOSED statuses of the list", async () => {
+     const { database, calls } = fakeDb([]);
+ 
+     await doneStatusId(database, "list-1");
+ 
+     const where = render(calls.where.mock.calls[0][0] as SQL);
+diff --git a/lib/status-landing.ts b/lib/status-landing.ts
+index 46ea0c3..38ae5a8 100644
+--- a/lib/status-landing.ts
++++ b/lib/status-landing.ts
+@@ -1,49 +1,53 @@
+ import { and, asc, eq, sql } from "drizzle-orm";
+ import { listStatus } from "@/db/schema";
+ import type { db } from "@/lib/db";
+ 
+ // Server-side twins of `pickLandingStatus` / `pickDoneStatus`
+ // (lib/status-templates.ts): the same order, as one query, for callers that do
+ // not already hold the list's statuses. Use the pure pickers where the rows are
+ // loaded; use these in a service that has only a list id.
++//
++// Ties on `order_index` break by id with COLLATE "C" (code-unit order), the
++// same as `<` on a string in the pure pickers. The database's default
++// collation would order ids such as `a-b` and `ab` differently.
+ type StatusDb = Pick<typeof db, "select">;
+ 
+ // The status a task created without one lands in: the first with role `todo`
+ // (board order), else the first OPEN, else the first. Null when the list has no
+ // statuses.
+ export async function landingStatusId(
+   database: StatusDb,
+   listId: string
+ ): Promise<string | null> {
+   const [row] = await database
+     .select({ id: listStatus.id })
+     .from(listStatus)
+     .where(eq(listStatus.listId, listId))
+     .orderBy(
+       sql`case when ${listStatus.role} = 'todo' then 0 when ${listStatus.type} = 'OPEN' then 1 else 2 end`,
+       asc(listStatus.orderIndex),
+-      asc(listStatus.id)
++      sql`${listStatus.id} collate "C"`
+     )
+     .limit(1);
+   return row?.id ?? null;
+ }
+ 
+ // The status a finished task moves to: the first CLOSED status with role `done`
+ // (board order), else the first CLOSED status. Null when the list has no CLOSED
+ // status.
+ export async function doneStatusId(
+   database: StatusDb,
+   listId: string
+ ): Promise<string | null> {
+   const [row] = await database
+     .select({ id: listStatus.id })
+     .from(listStatus)
+     .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "CLOSED")))
+     .orderBy(
+       sql`case when ${listStatus.role} = 'done' then 0 else 1 end`,
+       asc(listStatus.orderIndex),
+-      asc(listStatus.id)
++      sql`${listStatus.id} collate "C"`
+     )
+     .limit(1);
+   return row?.id ?? null;
+ }
+diff --git a/lib/status-templates.test.ts b/lib/status-templates.test.ts
+index 0cc48f4..a55bfb4 100644
+--- a/lib/status-templates.test.ts
++++ b/lib/status-templates.test.ts
+@@ -285,20 +285,33 @@ describe("pickLandingStatus", () => {
+       row("wip", "ACTIVE", null, 1000),
+     ];
+     expect(pickLandingStatus(rows)?.id).toBe("wip");
+   });
+ 
+   it("breaks an order index tie by id and ignores input order", () => {
+     const rows = [row("y", "OPEN", null, 1000), row("x", "OPEN", null, 1000)];
+     expect(pickLandingStatus(rows)?.id).toBe("x");
+   });
+ 
++  // The SQL twin orders ids with COLLATE "C" (lib/status-landing.ts), which is
++  // code-unit order: the same as `<` on an ASCII string in JavaScript.
++  it("breaks an order index tie by code-unit id order, like COLLATE C", () => {
++    const tie = (a: string, b: string) =>
++      pickLandingStatus([
++        row(b, "OPEN", null, 1000),
++        row(a, "OPEN", null, 1000),
++      ])?.id;
++    expect(tie("B", "a")).toBe("B");
++    expect(tie("9", "a")).toBe("9");
++    expect(tie("a-b", "ab")).toBe("a-b");
++  });
++
+   it("treats a missing role like null and returns the row itself", () => {
+     const legacy = { id: "t", type: "OPEN" as const, orderIndex: 1 };
+     expect(pickLandingStatus([legacy])).toBe(legacy);
+   });
+ 
+   it("returns null for no statuses", () => {
+     expect(pickLandingStatus([])).toBeNull();
+   });
+ });
+ 
+diff --git a/lib/status-templates.ts b/lib/status-templates.ts
+index cd787bb..530f27e 100644
+--- a/lib/status-templates.ts
++++ b/lib/status-templates.ts
+@@ -225,20 +225,22 @@ export const TEMPLATE_AND_COPY_ERROR =
+ 
+ // The fields the pickers read. `role` may be missing on a row loaded before
+ // roles were selected; it counts as null.
+ export type StatusPickRow = {
+   id: string;
+   type: StatusType;
+   role?: StatusRole | null;
+   orderIndex: number;
+ };
+ 
++// Rank, then `orderIndex`, then id. `<` on strings is code-unit order, which is
++// what the SQL twins (lib/status-landing.ts) get with `id COLLATE "C"`.
+ function firstByRank<T extends StatusPickRow>(
+   rows: readonly T[],
+   rank: (row: T) => number
+ ): T | null {
+   let best: T | null = null;
+   let bestRank = 0;
+   for (const row of rows) {
+     const r = rank(row);
+     if (
+       best === null ||
+diff --git a/lib/task-dependency-cycle.test.ts b/lib/task-dependency-cycle.test.ts
+new file mode 100644
+index 0000000..2461d05
+--- /dev/null
++++ b/lib/task-dependency-cycle.test.ts
+@@ -0,0 +1,57 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// Each select answers with the dependsOn rows of one task, in the order the
++// walk visits tasks.
++const h = vi.hoisted(() => ({ queue: [] as { dependsOnTaskId: string }[][] }));
++
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: vi.fn(() => ({
++      from: () => ({
++        where: () => Promise.resolve(h.queue.shift() ?? []),
++      }),
++    })),
++  },
++}));
++
++import { db } from "@/lib/db";
++import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
++
++const deps = (...ids: string[]) =>
++  ids.map((dependsOnTaskId) => ({ dependsOnTaskId }));
++
++beforeEach(() => {
++  h.queue.length = 0;
++  vi.clearAllMocks();
++});
++
++describe("wouldCreateCycle", () => {
++  it("is true when the new dependency points straight back", async () => {
++    // Adding A -> B: walk from B; B depends on A.
++    h.queue.push(deps("A"));
++    expect(await wouldCreateCycle("A", "B")).toBe(true);
++  });
++
++  it("is true for a longer chain back to the task", async () => {
++    // B -> C -> A
++    h.queue.push(deps("C"), deps("A"));
++    expect(await wouldCreateCycle("A", "B")).toBe(true);
++  });
++
++  it("is false when the walk never reaches the task", async () => {
++    h.queue.push(deps("C"), deps(), []);
++    expect(await wouldCreateCycle("A", "B")).toBe(false);
++  });
++
++  it("visits a shared dependency once", async () => {
++    // B -> C and B -> D, both -> E: E is read once.
++    h.queue.push(deps("C", "D"), deps("E"), deps("E"), deps());
++    expect(await wouldCreateCycle("A", "B")).toBe(false);
++    expect(vi.mocked(db.select)).toHaveBeenCalledTimes(4);
++  });
++
++  it("is true for a task that depends on itself", async () => {
++    expect(await wouldCreateCycle("A", "A")).toBe(true);
++    expect(vi.mocked(db.select)).not.toHaveBeenCalled();
++  });
++});
+diff --git a/lib/task-dependency-cycle.ts b/lib/task-dependency-cycle.ts
+new file mode 100644
+index 0000000..64d9330
+--- /dev/null
++++ b/lib/task-dependency-cycle.ts
+@@ -0,0 +1,34 @@
++import { eq } from "drizzle-orm";
++import { taskDependency } from "@/db/schema";
++import { db } from "@/lib/db";
++
++// Kept in its own small module so the dependency action and the link service
++// both use it without one importing the other's graph.
++
++// DFS cycle detection: returns true if adding taskId -> dependsOnTaskId would create a cycle
++export async function wouldCreateCycle(
++  taskId: string,
++  dependsOnTaskId: string
++): Promise<boolean> {
++  const visited = new Set<string>();
++  const queue = [dependsOnTaskId];
++
++  while (queue.length > 0) {
++    const current = queue.shift()!;
++    if (current === taskId) {
++      return true;
++    }
++    if (visited.has(current)) {
++      continue;
++    }
++    visited.add(current);
++
++    const deps = await db
++      .select({ dependsOnTaskId: taskDependency.dependsOnTaskId })
++      .from(taskDependency)
++      .where(eq(taskDependency.taskId, current));
++
++    queue.push(...deps.map((d) => d.dependsOnTaskId));
++  }
++  return false;
++}
+diff --git a/lib/task-links.test.ts b/lib/task-links.test.ts
+index 9e41f3f..855fa5b 100644
+--- a/lib/task-links.test.ts
++++ b/lib/task-links.test.ts
+@@ -227,20 +227,61 @@ describe("parseExternalUrl", () => {
+ 
+   it("canonicalizes a commit and a branch url by dropping query, fragment and trailing slash", () => {
+     expect(
+       parseExternalUrl("https://github.com/o/r/commit/abc1234/?w=1#diff")?.url
+     ).toBe("https://github.com/o/r/commit/abc1234");
+     expect(
+       parseExternalUrl("https://github.com/o/r/tree/feat/x/?q=1#readme")?.url
+     ).toBe("https://github.com/o/r/tree/feat/x");
+   });
+ 
++  it("lowercases the repo path and the sha in externalId, and keeps the typed case in url and label", () => {
++    expect(parseExternalUrl("https://github.com/Acme/Web/pull/12")).toEqual({
++      url: "https://github.com/Acme/Web/pull/12",
++      kind: "pull_request",
++      provider: "github",
++      label: "Acme/Web#12",
++      externalId: "acme/web#12",
++    });
++    expect(
++      parseExternalUrl("https://github.com/Acme/Web/commit/ABC1234DEF")
++    ).toMatchObject({
++      label: "Acme/Web@ABC1234",
++      externalId: "acme/web@abc1234def",
++    });
++    expect(
++      parseExternalUrl("https://gitlab.com/Group/Proj/-/merge_requests/7")
++    ).toMatchObject({
++      url: "https://gitlab.com/Group/Proj/-/merge_requests/7",
++      label: "Group/Proj!7",
++      externalId: "group/proj!7",
++    });
++    expect(
++      parseExternalUrl("https://gitlab.com/Group/Proj/-/commit/ABC1234DEF")
++    ).toMatchObject({ externalId: "group/proj@abc1234def" });
++  });
++
++  it("gives two case variants of one repo the same externalId", () => {
++    expect(
++      parseExternalUrl("https://github.com/Acme/Web/pull/12")?.externalId
++    ).toBe(parseExternalUrl("https://github.com/acme/web/pull/12")?.externalId);
++  });
++
++  it("keeps the case of a branch name in externalId, since branch names are case-sensitive", () => {
++    expect(
++      parseExternalUrl("https://github.com/Acme/Web/tree/Feat/X")
++    ).toMatchObject({ externalId: "acme/web:Feat/X" });
++    expect(
++      parseExternalUrl("https://gitlab.com/Group/Proj/-/tree/Feat/X")
++    ).toMatchObject({ externalId: "group/proj:Feat/X" });
++  });
++
+   it("does not read a malformed pull request path as one", () => {
+     expect(parseExternalUrl("https://github.com/o/r/pull/abc")).toMatchObject({
+       kind: "url",
+     });
+     expect(parseExternalUrl("https://github.com/o/pull/12")).toMatchObject({
+       kind: "url",
+     });
+   });
+ 
+   it("refuses anything that is not a plain http or https address", () => {
+diff --git a/lib/task-links.ts b/lib/task-links.ts
+index 0f31710..0ad1d9a 100644
+--- a/lib/task-links.ts
++++ b/lib/task-links.ts
+@@ -67,21 +67,25 @@ export type ParsedExternalUrl = {
+   // Canonical for a recognized pull request, commit or branch; otherwise
+   // `new URL(raw).toString()`.
+   url: string;
+   kind: ExternalLinkKind;
+   provider: "github" | "gitlab" | null;
+   // Shown on the card, derived from the url: `owner/repo#12`,
+   // `owner/repo@abc1234`, `owner/repo:branch`, `group/proj!7`, or host + path.
+   label: string;
+   // The provider's own key for the object (`owner/repo#12`,
+   // `owner/repo@<full sha>`, `owner/repo:branch`, `group/proj!7`), the same
+-  // value a webhook carries. Null for a plain url.
++  // value a webhook carries. The repo or project path and the sha are
++  // lowercased (both providers match them case-insensitively, and webhooks
++  // send the canonical case), so one object is one key whatever case was typed;
++  // a branch name keeps its case. `url` and `label` keep the case as typed.
++  // Null for a plain url.
+   externalId: string | null;
+ };
+ 
+ type Recognized = {
+   provider: "github" | "gitlab";
+   kind: Exclude<ExternalLinkKind, "url">;
+   url: string;
+   label: string;
+   externalId: string;
+ };
+@@ -113,81 +117,82 @@ function recognizeGithub(path: string): Recognized | null {
+   const base = "https://github.com";
+   const pr = GITHUB_PR.exec(path);
+   if (pr && GITHUB_PR_TAIL.test(pr[4] ?? "")) {
+     const [, owner, repo, n] = pr;
+     const key = `${owner}/${repo}#${n}`;
+     return {
+       provider: "github",
+       kind: "pull_request",
+       url: `${base}/${owner}/${repo}/pull/${n}`,
+       label: key,
+-      externalId: key,
++      externalId: key.toLowerCase(),
+     };
+   }
+   const commit = GITHUB_COMMIT.exec(path);
+   if (commit) {
+     const [, owner, repo, sha] = commit;
+     return {
+       provider: "github",
+       kind: "commit",
+       url: `${base}/${owner}/${repo}/commit/${sha}`,
+       label: `${owner}/${repo}@${sha.slice(0, 7)}`,
+-      externalId: `${owner}/${repo}@${sha}`,
++      externalId: `${owner}/${repo}@${sha}`.toLowerCase(),
+     };
+   }
+   const branch = GITHUB_BRANCH.exec(path);
+   if (branch) {
+     const [, owner, repo, name] = branch;
+     return {
+       provider: "github",
+       kind: "branch",
+       url: `${base}/${owner}/${repo}/tree/${name}`,
+       label: `${owner}/${repo}:${name}`,
+-      externalId: `${owner}/${repo}:${name}`,
++      // The repo path is case-insensitive; a branch name is not.
++      externalId: `${owner}/${repo}`.toLowerCase() + `:${name}`,
+     };
+   }
+   return null;
+ }
+ 
+ function recognizeGitlab(path: string): Recognized | null {
+   const base = "https://gitlab.com";
+   const mr = GITLAB_MR.exec(path);
+   if (mr && GITLAB_MR_TAIL.test(mr[3] ?? "")) {
+     const [, project, n] = mr;
+     return {
+       provider: "gitlab",
+       kind: "pull_request",
+       url: `${base}/${project}/-/merge_requests/${n}`,
+       label: `${project}!${n}`,
+-      externalId: `${project}!${n}`,
++      externalId: `${project}!${n}`.toLowerCase(),
+     };
+   }
+   const commit = GITLAB_COMMIT.exec(path);
+   if (commit) {
+     const [, project, sha] = commit;
+     return {
+       provider: "gitlab",
+       kind: "commit",
+       url: `${base}/${project}/-/commit/${sha}`,
+       label: `${project}@${sha.slice(0, 7)}`,
+-      externalId: `${project}@${sha}`,
++      externalId: `${project}@${sha}`.toLowerCase(),
+     };
+   }
+   const branch = GITLAB_BRANCH.exec(path);
+   if (branch) {
+     const [, project, name] = branch;
+     return {
+       provider: "gitlab",
+       kind: "branch",
+       url: `${base}/${project}/-/tree/${name}`,
+       label: `${project}:${name}`,
+-      externalId: `${project}:${name}`,
++      externalId: project.toLowerCase() + `:${name}`,
+     };
+   }
+   return null;
+ }
+ 
+ function recognize(parsed: URL): Recognized | null {
+   const host = parsed.hostname.toLowerCase();
+   if (GITHUB_HOSTS.has(host)) {
+     return recognizeGithub(parsed.pathname);
+   }

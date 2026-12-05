@@ -1018,10 +1018,15 @@ export async function getTaskActivity(
     .orderBy(desc(activityLog.createdAt))
     .limit(50);
 
-  // Both redactions need the viewer's projects; look them up at most once.
+  // Both redactions need the viewer's projects; look them up at most once. The
+  // lookup leaves out archived projects, so the task's own project is added:
+  // its links and epics count as open to its reader.
   let accessible: Promise<string[]> | undefined;
   const accessibleSpaceIds = () => {
-    accessible ??= actorAccessibleSpaceIds(webActor(session), workspaceId);
+    accessible ??= actorAccessibleSpaceIds(
+      webActor(session),
+      workspaceId
+    ).then((ids) => (ids.includes(spaceId) ? ids : [...ids, spaceId]));
     return accessible;
   };
 

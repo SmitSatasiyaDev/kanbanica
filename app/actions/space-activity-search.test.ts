@@ -23,6 +23,7 @@ vi.mock("@/lib/permissions", async () =>
 vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
 
 import { getSpaceActivity } from "@/app/actions/space-activity";
+import { canAccessSpace } from "@/lib/permissions";
 
 const renderedWhere = () =>
   new PgDialect().sqlToQuery(h.and.mock.results.at(-1)?.value);
@@ -68,6 +69,20 @@ describe("getSpaceActivity search", () => {
     expect(where.sql).toContain(`"meta"::jsonb->>'from'`);
     expect(where.sql).toContain(`"meta"::jsonb->>'to'`);
     expect(where.sql).toContain(`"epic_row"."type" = 'epic'`);
+  });
+
+  it("counts the project being read as open even when it is archived", async () => {
+    // getAccessibleSpaceIds leaves archived projects out; the search must
+    // still match the epic titles of the reader's own project.
+    authz.archived = ["sp-1"];
+    vi.mocked(canAccessSpace).mockResolvedValue(true);
+
+    await getSpaceActivity("ws-1", "sp-1", { search: "Secret epic" });
+
+    // With no open project the epic titles drop out of the searched text.
+    const where = renderedWhere();
+    expect(where.sql).toContain(`"epic_row"."type" = 'epic'`);
+    expect(where.sql).not.toContain("case when false then");
   });
 
   it("still matches a link row on what the viewer always sees", async () => {

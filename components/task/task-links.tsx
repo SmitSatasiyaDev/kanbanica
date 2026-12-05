@@ -663,24 +663,29 @@ function AddTaskLinkForm({
   const debouncedQuery = useDebouncedValue(query, 200);
   const kindId = React.useId();
 
-  // Tasks already linked are never offered again. Keyed on the ids' content,
-  // not the array: the parent builds a new array on every render, and a new
-  // identity would run the search again.
+  // Tasks already linked are never offered again. The search leaves them out
+  // in SQL, before its limit, so ten linked matches can't empty the list.
+  // Keyed on the ids' content, not the array: the parent builds a new array on
+  // every render, and a new identity would run the search again.
   const existingKey = existingTaskIds.join(",");
   const excluded = React.useMemo(
-    () => new Set([taskId, ...existingKey.split(",").filter(Boolean)]),
-    [taskId, existingKey]
+    () => existingKey.split(",").filter(Boolean),
+    [existingKey]
   );
 
   React.useEffect(() => {
     let active = true;
-    searchTasksForDependency(workspaceId, spaceId, debouncedQuery, taskId).then(
-      (res) => {
-        if (active && "tasks" in res) {
-          setResults((res.tasks ?? []).filter((t) => !excluded.has(t.id)));
-        }
+    searchTasksForDependency(
+      workspaceId,
+      spaceId,
+      debouncedQuery,
+      taskId,
+      excluded
+    ).then((res) => {
+      if (active && "tasks" in res) {
+        setResults(res.tasks ?? []);
       }
-    );
+    });
     return () => {
       active = false;
     };

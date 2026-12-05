@@ -42,7 +42,7 @@ frees capacity.
 - `permanentlyDeleteTasks` / `emptyTrash` — `purgeTasks()` deletes storage
   files first (`deleteStorageForTasks`), then rows (FK cascade). Only rows with
   `deletedAt` set can be purged. Writes an `audit_logs` entry.
-- **Automatic 30-day purge:** pg-boss job `trash.auto-purge` (daily 02:30, plus one catch-up run whenever the worker boots) permanently deletes every task with `deletedAt <= now − 30 days` (`TRASH_RETENTION_DAYS`, `lib/trash-retention.ts`) — `deletedAt` is the only clock. Handler: `lib/worker/handlers/trash-auto-purge.ts`. It is stateless (re-queries each run, so downtime is caught up without relying on pg-boss backfill), batched (100 ids per query, keyset by id, 10-minute budget per run) and one failing task never stops the rest. No user notification is sent; the record is an `audit_logs` entry `trash.auto_purged`.
+- **Automatic 30-day purge:** pg-boss job `trash.auto-purge` (daily 02:30, plus one catch-up run whenever the worker boots) permanently deletes every task with `deletedAt <= now − 30 days` (`TRASH_RETENTION_DAYS`, `lib/trash-retention.ts`) — `deletedAt` is the only clock. Handler: `lib/worker/handlers/trash-auto-purge.ts`. It is stateless (re-queries each run, so downtime is caught up without relying on pg-boss backfill), batched (100 ids per query, keyset by id, 10-minute budget per run) and one failing task never stops the rest. No user notification is sent; the record is an `audit_logs` entry `trash.auto_purged`. The same daily run also retries the files of deleted comments: when a comment is deleted and a file could not be removed from storage, its attachment row is kept (and hidden), and `sweepDeletedCommentAttachments` (`lib/deleted-comment-attachments.ts`) selects up to 500 such rows on live tasks per run, deletes each file first through `deleteAttachmentFiles` (`lib/storage-cleanup.ts`), and deletes only the rows whose file is gone. The sweep logs only counts (`found`, `removed`, `kept`), and the shared delete helper logs each failed file (the attachment id and the storage error). A sweep failure is logged and never fails the job. Kept files of trashed tasks go with the task's own permanent delete.
 - **One shared safe purge** (`purgeTrashedTask` / `purgeTasks` in `lib/trash.ts`) is used by the job, *Delete forever* and *Empty trash*. Per top-level task, one transaction: lock the row + its trashed subtasks `FOR UPDATE SKIP LOCKED` and re-check it is still trashed (and still past the cutoff for retention) → delete all attachment files from storage → delete the rows (FK cascade). A task restored, purged or locked by someone else meanwhile is skipped, so restore/manual/auto never race. If any file fails to delete (a missing file counts as done) the transaction rolls back: the task stays in the Trash with its metadata and is retried next run.
 - Audit entries: `trash.auto_purged` (retention, no actor) and `trash.purged` (manual, with actor), each with workspace id, task id/title, deletedAt/deletedBy, reason and subtask ids. Task activity rows cascade away with the task, so `audit_logs` is the durable record.
 - The Trash page shows "Purges in Nd" (whole days left) or "Pending purge" once a task is past 30 days but not yet processed.
@@ -72,8 +72,10 @@ back. It returns `{ restored, clearedRefs }` instead of a bare id list.
   second conflict happens on the retry, nothing is restored and
   `restoreDeletedTasks` returns this error:
   "Some tasks changed while restoring. Try again." Trying again works.
-- The id list does not add one bind parameter per task, so a very large
-  restore stays under the Postgres limit of 65,535 parameters per statement.
+- The conflict check binds the selected ids once, as a single JSON parameter,
+  and the updates that follow run in batches of 5,000 ids inside the same
+  transaction. A restore of any size therefore stays under the Postgres limit
+  of 65,535 parameters per statement.
 
 Archiving doesn't free a ref. An archived task keeps it.
 

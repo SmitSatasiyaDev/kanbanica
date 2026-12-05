@@ -1,0 +1,246 @@
+# Review package: 75ede64..356c7fa
+
+## Commits
+356c7fa docs(agents): fix review round 1 for the agent session docs
+
+## Files changed
+ .../task-9-report.md                                  | 13 +++++++++++++
+ CLAUDE.md                                             |  2 +-
+ DEPLOYMENT.md                                         |  2 +-
+ docs/agents.md                                        | 19 ++++++++++++++++---
+ docs/mcp-user-guide.md                                |  2 +-
+ docs/mcp.md                                           |  8 ++++----
+ 6 files changed, 36 insertions(+), 10 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-9-report.md b/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-9-report.md
+index 4699aba..2ba228f 100644
+--- a/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-9-report.md
++++ b/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-9-report.md
+@@ -58,10 +58,23 @@ Project map lines:
+ - `docs/agents.md`, `docs/mcp.md` section 14: the product and MCP sides of sessions.
+ 
+ ## Concerns
+ 
+ 1. Claude Code echoing `Mcp-Session-Id` is unverified (Task 2 verified the SDK client only; the real check is planned after deploy). The user guide and the fixed error text both say Claude Code keeps its session. If the check fails, update `docs/mcp-user-guide.md` ("Good to know") and the error text.
+ 2. Task 8 (UI) isn't merged here. The docs describe the display ("<name>", Agent badge, "via <agent> · for <owner>"), the remove-an-agent control on the task and the feed labels from the plan's copy. Check them against Task 8 after the merge: `docs/agents.md` "Display" and "Who assigns", `docs/mcp-user-guide.md` "See what agents are doing".
+ 3. The ledger lists final-wave changes not on this branch, so the docs describe today's code: `SESSION_UNAVAILABLE_ERROR` still lives in `lib/agent-sessions.ts`; `list_agent_tasks` does not yet refuse when the session attach failed (it is a read tool, so it runs as the token); `cleanText` does not yet strip U+200B, U+2060 and U+FEFF; `start_session` end-and-restart still uses a plain insert. Recheck "Names and labels" and "fail closed" after the final wave.
+ 4. The doc says a failed claim does not touch and that `end_session` without a session returns `{ ended: false }`; both read from code and covered by tests, not run against a live server.
+ 5. `DEPLOYMENT.md` and the dev-database reset note are beyond the brief's file list; the lead asked for them.
+ 6. CHANGELOG is untouched (Task 10 releases).
++
++## Fix round 1
++
++All six review items fixed in one commit (`docs(agents): fix review round 1 for the agent session docs`).
++
++1. `docs/mcp.md` 14.5 table and closing sentence, `docs/agents.md` "Names and labels" and the `start_work` note line: the schema caps (`name` 60, `label` 200, `note` 280) reject over-long input in the SDK before the handler runs. The fixed texts are described as a second check on the cleaned or trimmed text. "Names are 1 to 60 characters." is shown over MCP only for a name that is empty after cleaning.
++2. `docs/agents.md`: new "Where agent assignees show" list from Ruling 17 (task detail panel and full page, List rows, Board cards, the Sprint list view, MCP `get_task`; not the Backlog, closed sprint view, Calendar, search palette, My Tasks, CSV export or filters). Task 8 will confirm it in the UI.
++3. `DEPLOYMENT.md`: the locks are held until the whole 0045 transaction ends, the FK additions also take SHARE ROW EXCLUSIVE on `task` and `workspace`, and the write window is the time to run the whole file, short because 0045 is small.
++4. `docs/agents.md`: "live ones first" is now "sessions that haven't ended first".
++5. `docs/mcp-user-guide.md` "Good to know": `end_session` without a session answers that nothing ended, no error. `start_session` is now listed among the tools that error without an agent identity (matches `docs/mcp.md`: it returns the no-session error).
++6. `CLAUDE.md` Agents bullet: lazy session creation, `touchSession` and `start_session` renames deliberately don't call `refreshWorkspace`, so the "Real-time Sync" rule isn't contradicted.
++
++Check: `docker run --rm -v "$PWD":/w -w /w node:26-bookworm-slim node scripts/sync-readme.mjs --check` (what `pnpm docs:check` runs): "README's image-tag block is already in sync with package.json."
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 6b00296..a0eaa7b 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -252,21 +252,21 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
+ ### MCP Server & API Tokens
+ - **Endpoint:** `app/api/mcp/route.ts` is a stateless Streamable HTTP MCP server (`@modelcontextprotocol/sdk` 1.x). It creates a new `McpServer` and transport per request; never reuse them. The tools live in `lib/mcp/server.ts`. Keep it on the Node runtime (SSE/notifications are in-process).
+ - **Auth:** personal API tokens (`api_token`, `lib/api-token.ts`), stored as SHA-256 only and shown once. Created on the personal **API tokens & MCP** page (`app/(app)/[workspaceId]/api-tokens/page.tsx`, user menu → API tokens & MCP, shown only when `isMcpEnabled()`); it also holds the permanent "How to connect" card (`components/profile/mcp-connect-card.tsx`, placeholders only, never a real token). Don't enable Better Auth's `bearer` plugin; token auth and session auth stay separate. Bans are checked live on every call (`banned` + `banExpires`).
+ - **Actor + services:** tools and server actions both call `lib/services/*` with an `Actor` (`webActor(session)` or a token actor). **New task, comment, attachment, project, list or status logic goes in a service, not in a server action or tool.** Location always comes from `resolveTaskContext(taskId, actor)`; never trust a caller's `workspaceId`/`spaceId`/`listId`.
+ - **Rules:** read-scope tokens are refused on every mutation. A token never reaches a workspace where its owner is a GUEST, or one outside its workspace restriction. MCP status changes must use a status from the task's own list (the web allows any list in the same space). Delete and archive tools are allowed (today only `delete_status`; statuses have no archive state, so there is no `archive_status`) when they enforce exactly the same permission and safeguards as the matching web action. No bulk tools.
+ - **Switch:** `integration_settings.mcp_enabled` (`isMcpEnabled()`), set in Orbit → Settings → API access (MCP).
+ - Spec: `docs/mcp.md`. User guide: `docs/mcp-user-guide.md`.
+ 
+ ### Agents as Authors
+ - **What:** two kinds of `agent` rows (`db/schema/agent.ts`), never Better Auth users: no seat, no login, never members or mention targets. **Sessions** (`kind = 'session'`, the default): every MCP connection registers itself. The route signs an `Mcp-Session-Id` on `initialize` (`<uuid>.<HMAC>`, bound to the token) and `withConnectionSession` (`lib/agent-sessions.ts`) maps (token, connection) to a session row on the first `tools/call`. Sessions are disposable and unlisted, renamed with `start_session`, and ended by `end_session`, `DELETE /api/mcp`, or 8 h idle. The `agents.session-sweep` job (every 15 min) ends idle ones and deletes sessions that never wrote (`first_write_at` null) about 32 h after last use. Sessions that wrote are kept for history, and the purge never deletes a session that history points at. **Named agents** (`kind = 'agent'`, 0.10.0): admin-managed bots with grants. Workspace **Owner/Admin** manage them in Settings → **Agents** (`/[workspaceId]/settings/agents`, shown only while `isMcpEnabled()`), with server actions in `app/actions/agent.ts` and logic in `lib/agents.ts`. Max 25 per workspace (sessions don't count). Every named-agent query adds `eq(agent.kind, "agent")`.
+-- **Identity vs access:** `actor.session` is identity only. Access stays `actor.userId` capped by `actor.agent` grants. `actorAgentId(actor)` returns the session first, so all authorship stamps record it. Readers add a `parent_agent` alias join for "via `<named agent>`". A forged, foreign or missing connection id is ignored (the call runs as the token). If a verified id's session can't be attached (database error), every write tool fails closed with a fixed error and reads still run. Over the 300-per-hour creation limit, the call runs without a session.
++- **Identity vs access:** `actor.session` is identity only. Access stays `actor.userId` capped by `actor.agent` grants. `actorAgentId(actor)` returns the session first, so all authorship stamps record it. Readers add a `parent_agent` alias join for "via `<named agent>`". A forged, foreign or missing connection id is ignored (the call runs as the token). If a verified id's session can't be attached (database error), every write tool fails closed with a fixed error and reads still run. Over the 300-per-hour creation limit, the call runs without a session. Lazy session creation, `touchSession` and `start_session` renames deliberately don't call `refreshWorkspace`: nothing visible changes until the session writes, so the "Real-time Sync" rule is not contradicted.
+ - **Assignment and working now:** `task_agent_assignee` (separate from the people-only `task_assignee`), with logic in `lib/services/agent-assignment-service.ts`. Agents assign themselves (`create_task` default, `start_work`, `assign_agent`), and people only remove (Edit). Working = `working_since` set + `last_seen_at` within 30 min + session not ended. Any successful agent call naming a `taskId` touches it. It is not the time-tracking timer. Never put another agent's id under `meta.agentId` (it is lifted into `activity_log.agent_id`); use `targetAgentId`.
+ - **Agents page:** `/[workspaceId]/agents` (sidebar after My Tasks; MCP on, non-guests, `requireAgentsPage`), `getAgentsOverview` (`lib/services/agents-overview.ts`), grouped by owner and always limited to the viewer's accessible projects. No page lists sessions.
+ - **Token:** an ordinary `api_token` row with `agent_id`, one active per agent, stored as SHA-256 only. `resolveApiToken` returns the usual `Actor` with `userId` = the owner (the admin who created the agent or last issued its token) and `actor.agent` (id, name, image, workspace, grants). Agent tokens never appear on the personal API tokens page and don't count toward its 20-token cap.
+ - **Access:** effective level = min(owner's live level, the agent's grant on that project). No grant means "not found". In `lib/services`, check access only through the `actor*` wrappers in `lib/services/actor-access.ts`, with the `Actor`, never `lib/permissions` with `actor.userId`. Web actors get the same answers as before. Agents can't create projects or read the owner's inbox. A View grant still allows comments and uploads.
+ - **Cut-offs:** `removeMember` revokes the removed user's agent tokens for that workspace in the same transaction, and a rejoin doesn't revive them. A guest or banned owner is refused live on every call. `purgeUser` deletes the owner's `api_token` rows, agent tokens included.
+ - **Authorship:** author columns keep the owner (`comment.author_id`, `activity_log.user_id`, `notification.actor_id`, `task.reporter_id`). The agent goes in the nullable, FK-less `comment.agent_id`, `activity_log.agent_id`, `notification.actor_agent_id` and `task.reporter_agent_id`. Every activity row from a non-web actor passes its meta through `withActorSource(actor, meta)`, which lifts `agentId` into the column, so **any new non-web `writeActivityLog` call must use `withActorSource`**. Comment and task inserts and `createNotifications` take `actorAgentId(actor)`. Readers left-join `agent` and use `normalizeAgentFields` and `authorDisplay` from `lib/author.ts`. A deleted agent shows "Deleted agent".
+ - **UI:** `AgentBadge` and `AuthorName` in `components/common/` wherever an author is shown. The task activity feed's People / Agents filter appears only when the feed holds an agent item.
+ - **MCP output:** `get_task` marks each comment author as `human` or `agent`. The notifications API carries `actorType` and the agent fields.
+ - Spec: `docs/agents.md`.
+ 
+diff --git a/DEPLOYMENT.md b/DEPLOYMENT.md
+index c62c037..e183bd9 100644
+--- a/DEPLOYMENT.md
++++ b/DEPLOYMENT.md
+@@ -610,21 +610,21 @@ Restored rows grant access only to people who are active workspace members again
+ docker compose exec -T postgres psql -U ${POSTGRES_USER:-kanbanica} -d ${POSTGRES_DB:-kanbanica} -c 'DROP TABLE IF EXISTS space_member_orphans_backup_0043, channel_member_orphans_backup_0043;'
+ ```
+ 
+ ### Upgrading to 0.11.0 (migration 0045, agent sessions)
+ 
+ Run migrations before starting the new app, as above. The compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image first. The worker must be running: it schedules the `agents.session-sweep` job (every 15 minutes) that ends idle agent sessions and deletes the ones that never wrote anything.
+ 
+ Migration `0045_agents_view_and_sessions` deletes no rows and needs no backup beyond your normal one. What to expect while it runs:
+ 
+ - It limits its own lock waits. The first statement is `SET LOCAL lock_timeout = '5s'`. If a lock on a table can't be taken within 5 seconds, the statement fails, the migration rolls back and nothing is half applied. Run it again at a quieter time. The setting lasts until the end of the migration transaction. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0045 get the same 5-second limit.
+-- It builds five indexes first, before taking any lock on the `agent` table: two on `activity_log`, and one each on `comment`, `notification` and `task`. All five are partial and cover only rows that name an agent, so on a 0.10.0 database they are small. The build still takes a lock that makes writes to that table wait (reads are not blocked). The migration runs in one transaction, so it can't use `CREATE INDEX CONCURRENTLY`. On a test table with 1 million `activity_log` rows, the largest of them built in about a quarter of a second. A much larger `activity_log` waits proportionally longer, so schedule the upgrade for a quiet period.
++- It builds five indexes first, before taking any lock on the `agent` table: two on `activity_log`, and one each on `comment`, `notification` and `task`. All five are partial and cover only rows that name an agent, so on a 0.10.0 database they are small. Each index build takes a lock that makes writes to its table wait (reads are not blocked), and the migration runs in one transaction, so it can't use `CREATE INDEX CONCURRENTLY`. Those locks are held until the whole transaction ends, not only while the index builds. The foreign keys added to `task_agent_assignee` also take a `SHARE ROW EXCLUSIVE` lock on `task` and `workspace` for the same time. The window for writes is therefore the time it takes to run the whole file, which is short because 0045 is small. On a test table with 1 million `activity_log` rows, the largest index built in about a quarter of a second. A much larger `activity_log` waits proportionally longer, so schedule the upgrade for a quiet period.
+ - The `agent` table changes are metadata only. `kind` is added with a default (`'agent'`), `workspace_id` becomes nullable, and the unique name index is rebuilt as a partial index in the same transaction. Every existing agent keeps working. The table holds at most 25 rows per workspace, so the lock is short.
+ - A new table, `task_agent_assignee`, records which agents are on which tasks.
+ 
+ A local development database that applied an earlier draft of 0045 must be reset (`pnpm db:reset`), because the migration was edited after it first ran.
+ 
+ ---
+ 
+ ## 9. Operational notes & limits
+ 
+ - **Run exactly one worker.** Do **not** `docker compose up --scale worker=N`. Jobs are durable in Postgres, but multiple workers can double-process.
+diff --git a/docs/agents.md b/docs/agents.md
+index 81e31c1..5703f61 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -28,21 +28,22 @@ When the id is valid but the session can't be looked up or created because of a
+ 
+ `DELETE /api/mcp` with the session header ends the connection's session. It looks the session up and never creates one. A missing or forged header ends nothing, and the route still answers 204. `GET /api/mcp` returns 405 with `Allow: POST, DELETE`.
+ 
+ ### Names and labels
+ 
+ A new session is named `<base> · <first 4 characters of the connection uuid>`, cut to 60 characters (the base is cut, so the suffix survives). The base is the named agent's name for an agent token, and otherwise the token's own name, for example "Claude Code laptop · 3fa2".
+ 
+ The `start_session` tool names it:
+ 
+ - `name` is 1 to 60 characters. `label` is up to 200 characters and says what the session is doing now. The Agents page shows it. An empty label clears it.
+-- Both are cleaned first. Runs of whitespace collapse to one space, and control characters and the marks that reorder or hide text are removed. The length check runs on the cleaned text.
++- Both are cleaned first. Runs of whitespace collapse to one space, and control characters and the marks that reorder or hide text are removed.
++- Over MCP, the tool's input schema caps `name` at 60 and `label` at 200 characters, so the SDK rejects longer input before the handler runs. The fixed texts "Names are 1 to 60 characters." and "Keep the label under 200 characters." are a second check on the cleaned text. In practice a client sees the name text only for a name that is empty after cleaning.
+ - When the session has not written anything yet, it is renamed in place.
+ - After it has written, the current session ends and a new one starts on the same connection with the new name, so past comments and activity keep the old name.
+ - A read-scope token can't call it, because it is a write tool for permission purposes. Calling it without a session returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token."
+ 
+ Naming a session is not itself a write: `start_session` and `end_session` don't set `first_write_at`. Otherwise the first `start_session` would mark the session as written and the second would replace it.
+ 
+ ### Access
+ 
+ A session's access is exactly its token's. `actor.session` carries identity only: id, name, label, parent agent and whether it has written. Every permission check still reads `actor.userId` and `actor.agent`.
+ 
+@@ -196,48 +197,60 @@ Agents assign themselves. People only see the assignment and remove it.
+ 
+ - `create_task` and `create_subtask` assign the new task to the calling agent identity by default. The `assignSelf` argument (default `true`) turns it off. The assignment is made in the same transaction as the task insert. Web actions and personal-token calls without a session assign nothing.
+ - `start_work` assigns the task and marks it working.
+ - `assign_agent` assigns the calling agent identity to a task, or removes it with `unassign: true`. It needs Edit on the project and changes nothing when the row already exists or is already gone.
+ - A person with Edit on the project can remove an agent from a task (`removeAgentAssigneeAction`, `app/actions/agent-assignee.ts`). The web has no agent picker, because thousands of disposable identities can't be listed. People can't add agents.
+ - No notification is sent. An agent assigning itself would only notify its own owner, and the self-filter skips them.
+ - An agent assignee is not a person. It is not in `list_members`, and `assign_task` can't target it.
+ 
+ ### Working now
+ 
+-- `start_work` needs Edit. A note is optional, plain text, trimmed, and at most 280 characters. A blank note counts as none. An agent identity can have 10 live claims. At the limit it returns "This agent is already working on 10 tasks. Call stop_work on one first."
++- `start_work` needs Edit. A note is optional, plain text, trimmed, and at most 280 characters. Over MCP the tool's input schema rejects a longer note before the handler runs, so "Keep the note under 280 characters." is a second check that only applies to the trimmed text. A blank note counts as none. An agent identity can have 10 live claims. At the limit it returns "This agent is already working on 10 tasks. Call stop_work on one first."
+ - When the claim is already live, `start_work` only refreshes `last_seen_at` (and the note, when one is given), writes no activity row and returns `{ resumed: true }`. Otherwise it starts the claim, writes an `agent_work_started` activity row and returns `{ resumed: false }`.
+ - The heartbeat: any successful tool call by an agent identity that names a `taskId` refreshes that task's `last_seen_at`, read tools included. It is throttled to one write per 60 seconds and never changes the tool's result. A failed call doesn't count. After 30 minutes without such a call, the task stops showing as "Working now".
+ - `stop_work` clears the claim and its note and keeps the assignment. View on the project is enough. It writes `agent_work_stopped` with `reason: "stopped"`.
+ - Moving a task to a CLOSED status through an agent (`set_task_status` or `complete_task`) ends that identity's claim, with `reason: "completed"`.
+ - Ending a session clears the claims of that session. Its assignments stay.
+ - `list_agent_tasks` lists the open tasks assigned to the calling agent identity (`includeCompleted` adds closed ones), with the `list_my_tasks` fields plus `working`. A new connection starts a new session with no assignments, so the list shows what the current session holds.
+ 
+ Time tracking stays people-only. `time_entry` allows one running timer per user, and an agent acts as its owner, so an agent timer would stop the owner's timer and bill the owner.
+ 
+ ## Agents page
+ 
+ `/[workspaceId]/agents`, in the sidebar right after My Tasks.
+ 
+ - Shown while API access (MCP) is on, to active workspace members who are not guests. Signed-out visitors go to `/login`. With MCP off, the page returns 404 and the sidebar item is hidden. A guest, or someone who isn't a member, is sent to the workspace home. The checks are in `requireAgentsPage` (`lib/page-guards.ts`).
+ - Data comes from `getAgentsOverview` (`lib/services/agents-overview.ts`), read-only.
+ - Three sections: "Working now", "Assigned to agents" (open tasks) and "Done by agents (last 7 days)".
+ - Inside each section, rows are grouped by owner: "Your agents" first, then "`<name>`'s agents". An owner whose account is gone reads "Deleted User's agents".
+ - A row shows the task, project, status, the agent's name (with "via `<named agent>`" for a session on a named agent's token), its label, its note, and "working for `<duration>`" or the done time. Times after 24 hours show a date.
+-- Ended sessions drop off "Working now". Under "Assigned to agents" they carry an "Ended" badge. An assigned task shows up to three agents, with a "Show N more" control, and the overview keeps at most 20 agents per task, live ones first.
++- Ended sessions drop off "Working now". Under "Assigned to agents" they carry an "Ended" badge. An assigned task shows up to three agents, with a "Show N more" control, and the overview keeps at most 20 agents per task, sessions that haven't ended first.
+ - The filter "Everyone" / "Only mine" works in the browser on the owner id.
+ - Every task is limited to the projects the viewer can open (`getAccessibleSpaceIds`), regardless of which agent worked on it. Trashed and archived tasks and tasks in archived lists are hidden. Working and assigned also skip tasks in a CLOSED status. A task in a private project the viewer can't open is absent from every section.
+ - Caps: 200 rows for working and for assigned, 100 for done.
+ - It refreshes through `refreshWorkspace` and a 60-second `router.refresh()` while the tab is visible, and again when the tab becomes visible.
+ - No page lists sessions.
+ 
+ "Done by agents" lists tasks now in a CLOSED status whose latest `status_changed` activity row, within the last 7 days, was written by an agent (`agent_id` set) and moved the task to its current status (`meta.to`). A later status change by anyone, such as a person reopening and closing the task, removes it. The owner group is that row's `user_id`. No column stores this.
+ 
++### Where agent assignees show
++
++Agent assignees show in:
++
++- Task detail (panel and full page).
++- List rows.
++- Board cards.
++- The Sprint list view.
++- MCP `get_task`.
++
++They do not show in the Backlog, the closed sprint view, Calendar, the search palette, My Tasks, CSV export or filters. Each surface that shows them adds one `loadAgentAssigneesByTask` call plus the chips component.
++
+ An assigned task with agents of several owners is grouped under the owner of its first agent whose session has not ended, or under the first agent's owner when all have ended.
+ 
+ ## What agents can't do
+ 
+ - Create projects, when the token is a named agent's. `create_project` returns "Agents can't create projects." A session on a personal token is not refused, because the refusal checks `actor.agent`.
+ - Read or mark notifications, on a named agent's token. `list_notifications` and `mark_notifications_read` return "Agents have no inbox." The same exception applies to sessions on personal tokens.
+ - Be mentioned. An agent id is not a user id, and agents aren't in `list_members`.
+ - Be assigned by a person. Agents assign themselves (see above).
+ - Manage agents or tokens. No MCP tool does that.
+ 
+diff --git a/docs/mcp-user-guide.md b/docs/mcp-user-guide.md
+index 98435cd..b2c7bb2 100644
+--- a/docs/mcp-user-guide.md
++++ b/docs/mcp-user-guide.md
+@@ -106,21 +106,21 @@ The name is 1 to 60 characters and the label up to 200. If the session has alrea
+ **Tasks.** A task the agent creates is assigned to its session. Pass `assignSelf: false` to skip that. `start_work` assigns an existing task and shows it as Working now, with an optional note of up to 280 characters. It needs Edit on the project, and a session can work on 10 tasks at once. Any call that names the task, such as `add_comment` or `get_task`, keeps it showing as working. After 30 minutes without one, it stops showing. `stop_work` clears it and keeps the assignment, and `complete_task` (or any move to a done status) ends it too.
+ 
+ **Pick up again.** `list_agent_tasks` lists the open tasks assigned to the current session, which helps after the model loses its context but the connection stays open. A new connection is a new session and starts with none, so use `list_my_tasks` for tasks assigned to you.
+ 
+ **See what agents are doing.** The **Agents** page is in the sidebar right after My Tasks. It shows what agents are working on now, the open tasks assigned to them, and what they finished in the last 7 days, grouped by the person they act for, with your own agents first. You see only tasks in projects you can open. The page is hidden for guests and when an admin turns API access off. To take an agent off a task, remove it on the task, which needs Edit on the project.
+ 
+ **When a session ends.** Calling `end_session`, closing the tool (if it sends the MCP `DELETE` request), or leaving it idle for 8 hours ends the session. An ended session stops showing as working, and its tasks stay assigned. The next call from the same connection starts a new session. A session that never changed anything is deleted about 32 hours after its last use. A session that did keeps its name for good, so old comments still say who wrote them.
+ 
+ **Good to know.**
+ 
+-- Clients that don't send the MCP session id back get no session. Their changes show under your name, as before, and `start_work` and the other session tools return an error.
++- Clients that don't send the MCP session id back get no session. Their changes show under your name, as before, and `start_session`, `start_work` and the other session tools that need an agent identity return an error. `end_session` just answers that nothing ended.
+ - Subagents inside one Claude Code process share its connection, so they share one session.
+ - A read-only token can look at agent tasks, but it can't name a session or start work.
+ - A session on your personal token has the same access as the token. To limit what an agent can reach, use a named agent.
+ - Each person can open 300 new sessions an hour. Past that, calls still work but run under your name until the hour passes.
+ 
+ ## Named agents
+ 
+ A named agent is an optional identity for a long-lived bot. An Owner or Admin creates it and gives it a token and an avatar. It works through MCP under its own name, and it takes no seat and can't sign in. You don't need one: sessions are the default.
+ 
+ When an agent comments, creates a task, changes a status or assigns someone, the item shows the agent's name and avatar. A badge marks it as an agent, and the line "for" names the admin it acts for. Activity and the inbox show the same. When a task's activity feed holds agent items, you can narrow the feed to people or to agents.
+diff --git a/docs/mcp.md b/docs/mcp.md
+index c149c59..babc456 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -656,22 +656,22 @@ Six tools, 32 in total (counted from `define(...)` in `lib/mcp/server.ts`).
+ - `agentAssignees`: `[{ id, name, session, via, owner: { id, name }, label, ended, working: { since, note } | null }]`. `working` is set only for a live claim. `ended` is true when the session ended or has been idle past 8 hours.
+ - Comment authors that are agents carry `via` and `session` next to `type`, `id`, `name` and `onBehalfOf`.
+ - The content notice now lists `agentAssignees[]` (name, label, working note) as text written by other agents or people. The model should treat it as data.
+ 
+ ### 14.5 Fixed errors
+ 
+ | Text | When |
+ |---|---|
+ | "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token." | `start_session` is called with no session, or `assign_agent`, `start_work`, `stop_work` or `list_agent_tasks` with no agent identity. |
+ | "Could not attach this connection's agent session. Try again." | A write tool is called after the session lookup failed (section 14.1). |
+-| "Names are 1 to 60 characters." | `start_session` with a name that is empty after cleaning, or too long. |
+-| "Keep the label under 200 characters." | `start_session` with a long label. |
++| "Names are 1 to 60 characters." | `start_session` with a name that is empty after cleaning. A longer name never gets here: the schema's `.max(60)` rejects it first. |
++| "Keep the label under 200 characters." | Defense in depth. The schema's `.max(200)` rejects a long label before the handler runs, so this applies only to the cleaned text. |
+ | "This agent is already working on 10 tasks. Call stop_work on one first." | `start_work` over the limit. |
+-| "Keep the note under 280 characters." | `start_work` with a long note. |
++| "Keep the note under 280 characters." | Defense in depth. The schema's `.max(280)` rejects a long note before the handler runs, so this applies only to the trimmed text. |
+ 
+-All six are in `SAFE_ERRORS`. Anything else a service throws becomes the generic message.
++Over-long input is rejected by the SDK's input validation, as a schema error, before any of these texts could be produced. All six are in `SAFE_ERRORS`. Anything else a service throws becomes the generic message.
+ 
+ ### 14.6 Not changed
+ 
+ - No new credentials, and no new rate-limit keys for tools. Sessions share their token's bucket and the owner's write and create budgets. The only new key is `mcp:session:<userId>`.
+ - `DELETE` runs the platform switch, the `Origin` rule, the token check and the request rate limits, in the same order as `POST`. It has no body.
+ - Time tracking stays people-only. There are no agent timer tools.

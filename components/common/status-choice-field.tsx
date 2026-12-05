@@ -77,6 +77,7 @@ export function StatusChoiceField({
   value,
 }: StatusChoiceFieldProps) {
   const hintId = `${id}-hint`;
+  const labelId = `${id}-label`;
   const current = normalizeStatusChoice(
     value,
     copySources.map((s) => s.id)
@@ -93,10 +94,13 @@ export function StatusChoiceField({
 
   return (
     <div className="min-w-0 space-y-1.5">
-      <Label htmlFor={id}>Statuses</Label>
+      <Label htmlFor={id} id={labelId}>
+        Statuses
+      </Label>
       <Select onValueChange={onValueChange} value={current}>
         <SelectTrigger
           aria-describedby={hintId}
+          aria-labelledby={labelId}
           className="w-full min-w-0"
           id={id}
           title={triggerTitle}

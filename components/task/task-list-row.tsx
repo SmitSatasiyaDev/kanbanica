@@ -1481,7 +1481,9 @@ export function TaskListRow({
           </button>
         </div>
         <div className="@container flex flex-1 items-center gap-2.5 min-w-0 overflow-hidden py-1.5 pr-4 pl-1">
-          <span className="text-2xs text-gray-400 font-mono shrink-0 select-none flex items-center gap-1.5">
+          {/* A floor on the width (the pin and up to three digits), so titles
+              start at the same place whatever the number. */}
+          <span className="text-2xs text-gray-400 font-mono min-w-11 shrink-0 select-none flex items-center gap-1.5">
             <PushPinIcon
               className={cn(
                 "size-2.5 shrink-0",

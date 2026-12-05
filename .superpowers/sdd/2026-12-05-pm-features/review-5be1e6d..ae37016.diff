@@ -1,0 +1,823 @@
+# Review package: 5be1e6d..ae37016
+
+## Commits
+ae37016 fix(tasks): Sprint create lands in Todo, narrow ref chip, pinned and No Status floors
+
+## Files changed
+ .../sdd/2026-12-05-pm-features/task-7-report.md    | 29 ++++++-
+ .../list/[listId]/_components/list-view.tsx        |  6 +-
+ .../task/[taskId]/_components/task-detail-page.tsx | 12 +--
+ app/actions/sprint.ts                              |  9 ++
+ components/sprint/sprint-list-view.tsx             | 98 ++++++++++++----------
+ components/task/create-task-modal.tsx              | 11 ++-
+ components/task/task-detail-panel.tsx              |  3 +-
+ components/task/task-list-row.tsx                  |  6 +-
+ components/task/task-type-badge.tsx                |  7 +-
+ lib/status-ui-picks.test.ts                        | 48 +++++++++++
+ lib/status-ui-picks.ts                             | 17 +++-
+ 11 files changed, 181 insertions(+), 65 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features/task-7-report.md b/.superpowers/sdd/2026-12-05-pm-features/task-7-report.md
+index 6919f3a..061d207 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features/task-7-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features/task-7-report.md
+@@ -12,21 +12,21 @@ Base: e8e3640. Branch: wt-pm-task7. No migration (0046 stays the only one).
+ - Search matches the external ref on List and Board.
+ - Landing status: every web create default (create-task modal, List quick-add, group quick-add) uses `pickLandingStatus`, so a new task lands in Todo on the Full workflow template, not Plans. The board reopen target uses the same pick (Todo), unless it is CLOSED, then the first ACTIVE.
+ - Board done target now uses `pickDoneStatus` (a change from "the first CLOSED status").
+ - Sprint list layout fix: the wrapper floor went from `min-w-160` to `min-w-224`, so the list scrolls horizontally inside its card instead of squeezing the name column. At 1024 with the sidebar open the name column is about 261px (it was about 5px), with Assignee, Due date and Priority visible and Actions scrolled in.
+ - The List scroller uses the same 896px floor at `md` and up (name column about 261px at 1024 and 768).
+ 
+ ## Exported interfaces
+ 
+ `lib/filters/task-filter.ts`
+ - `TaskFilterState.typeFilter?: string[]` (empty or missing means no filter; a task with no `type` counts as `task`).
+-- `FilterableTask.type?: string | null`, `FilterableTask.externalRef?: string | null`. Search also matches `externalRef`.
++- `FilterableTask.type?: string`, `FilterableTask.externalRef?: string | null`. Search also matches `externalRef`.
+ 
+ `lib/status-ui-picks.ts`
+ - `type UiPickStatus = { id: string; type: StatusType; role?: StatusRole | null; orderIndex?: number }`
+ - `landingStatusOf<T extends UiPickStatus>(statuses: readonly T[]): T | undefined`
+ - `doneStatusOf<T extends UiPickStatus>(statuses: readonly T[]): T | undefined`
+ - `reopenStatusOf<T extends UiPickStatus>(statuses: readonly T[]): T | undefined`
+ 
+ `components/task/task-type-badge.tsx`
+ - `TASK_TYPE_ICONS: Record<TaskType, PhosphorIcon>`
+ - `TASK_TYPE_COLOR: Record<TaskType, string>` (daisyUI text color classes)
+@@ -62,10 +62,37 @@ Base: e8e3640. Branch: wt-pm-task7. No migration (0046 stays the only one).
+ ## Notes and concerns
+ 
+ - The remote build host offered mid-task was not used; all Docker work ran locally.
+ - The Board's done target changed from "first CLOSED" to `pickDoneStatus` (Done, not Cancelled, on the Full template). Behavior on lists without roles is unchanged.
+ - Epic (a muted green) is close to Feature in color, and the Epic option reads dim in dark mode; the icon differs, so it is distinguishable, but it is worth a look from Task 8 or a later pass.
+ - The ref chip is hidden in List rows whose name cell is under 28rem, to keep the title readable; the full value shows in the panel and on the task page. On the mobile card it stays visible.
+ - The task page shows the type badge only in the footer (the header has the Type select).
+ - Sprint rows have no type badge: out of scope for this task. The Sprint create path inherits the landing status through the modal; whether role data reaches Sprint's status list was not checked (the pick falls back to the first OPEN status without roles).
+ - The seeded user passwords were not recoverable in the session, so two extra seed users were added by sign-up for the render checks; they lived only in the removed stack.
+ - `.claude/memory/reference-project-map.md` could not be read: the folder `.claude/memory` is missing from this worktree. Proposed map line for the lead: "Card type and external ref UI: `components/task/task-type-badge.tsx`, `task-type-select.tsx`, `external-ref-chip.tsx`, `task-external-ref.tsx`; UI status picks in `lib/status-ui-picks.ts` (wraps `pickLandingStatus` / `pickDoneStatus`); Type filter lives in `lib/filters/task-filter.ts`."
++
++## Fix round 1
++
++Review ruling items, in the order they were sent. These replace the matching notes above (Epic color, the hidden ref chip, the unchecked Sprint status roles).
++
++1. **Sprint create landed in Plans on a Full workflow list.** `getActiveSprintView` (`app/actions/sprint.ts`) now selects `listStatus.role` and `listStatus.listId` in all three status selects, and the Sprint `Status` interface (`components/sprint/sprint-list-view.tsx`) has `listId?: string | null` and `role?: StatusRole | null`. `CreateTaskModal` passes its `listId` to `landingStatusOf(statuses, listId)`, which now takes an optional second argument: only that list's statuses are considered; with no list id, no status carrying a list id, or no status in that list, every status is considered (the old behavior). The modal's form-reset effect does not depend on `listId`, so a list change can't wipe a half-typed title. New exported shape: `UiPickStatus.listId?: string | null` and `landingStatusOf<T>(statuses, listId?: string | null)`. Five new tests in `lib/status-ui-picks.test.ts` cover the pick (own list, no borrowing of another list's Todo role, no list ids, no list id given, list id with no match). The tests were written before the code but I did not run them red first.
++2. **Ref chip at all widths.** `ExternalRefChip` is now `max-w-24` (truncated, full ref in the tooltip) below the 28rem name cell and `@md:max-w-full` above it, instead of hidden.
++3. **896px floor on two more groups.** The List `PinnedSection` card now scrolls sideways (`overflow-x-auto overflow-y-hidden` in place of `overflow-hidden`) and its rows wrapper has `md:min-w-224`. The Sprint "No Status" rows sit in an `overflow-x-auto` wrapper with an inner `md:min-w-224` div (the rows are re-indented one level).
++4. **Epic color (lead ruling, replaces the plan-mandated value).** Epic uses the fixed token `text-warning` (accent `var(--color-warning)`) instead of the accent-dependent `text-primary`; no other type uses warning (Feature is success, Bug error, Spike info). Measured from the rendered icon against the page background: dark 12.11:1 (`#fcd34d` on `#161a20`), light 3.19:1 (`#d97706` on `#ffffff`), both at least 3:1.
++5. **Formatting and report.** `task-detail-page.tsx` is formatted with `biome format --write` (it only changed the lines I had touched). `FilterableTask.type` is `string`, corrected in the interface list above.
++6. **No old ref flash.** `handleExternalRefSave` in `task-detail-panel.tsx` and `task-detail-page.tsx` now does `await load()` before returning, so the editor stays open until the refetch lands. Sampled every 30ms after Enter on the task page: `[editor]` then `EPIC-9`, never the old `EPIC-3`.
++
++### Verification
++
++- Typecheck clean; `pnpm lint:tokens` clean; `pnpm test` (once, at the end): 190 test files passed.
++- Rendered with BrowserOS Neo on a fresh local Docker stack (compose project kanbanica-pm7f, port 3971, SQL seed with a Roadmap list on the Full workflow and a Support list whose Todo sorts first, both in an active sprint). The remote host was not used. Stack, volume, network, temp files and tab group are removed.
++  - Sprint create (toolbar Create Task, Full workflow list): the modal's status pill reads "Todo", and the task is stored in list `l1` with status `l1-todo` (not Plans, and not Support's Todo). It appears in the Todo group.
++  - Narrow ref chip at 1280 with the sidebar open: 96px for long refs (`LAUNCH-2026-Q4-T…`, `ops/runbook/2026…`), 48 to 60px for short ones; titles keep 97 to 145px.
++  - Pinned rows at 1024 with the sidebar open: name cell 261px, the card scrolls 896 in 692.
++  - Sprint "No Status" rows at 1024: name cell 261px, scrolls 896 in 734.
++  - Epic on the Board in dark and light, next to a green Feature card.
++- Not re-rendered: Sprint at 768 and 390, and light mode on List and Sprint (unchanged by this round).
++
++### Concerns
++
++- Light-mode Epic is 3.19:1, just over the 3:1 line; a darker light-theme warning token would give more margin but changes a shared token.
++- Pinned titles are heavily truncated at 1024 when the ref is long (for example "Pinned: l…" with a 96px chip). That follows from the narrow-chip ruling plus the 261px name cell.
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+index bb0ade7..83d8279 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+@@ -356,21 +356,23 @@ function PinnedSection({
+     0
+   );
+   const allSelected = tasks.length > 0 && selectedCount === tasks.length;
+   const someSelected = selectedCount > 0 && !allSelected;
+ 
+   if (tasks.length === 0) {
+     return null;
+   }
+ 
+   return (
+-    <div className="flex flex-col border border-primary/20 rounded-xl overflow-hidden bg-primary/2 mb-2">
++    // The card scrolls sideways (rows keep a 896px floor, like the status
++    // groups) so the Name column isn't squeezed at 1024px with the sidebar open.
++    <div className="flex flex-col border border-primary/20 rounded-xl overflow-x-auto overflow-y-hidden bg-primary/2 mb-2">
+       {/* Header */}
+       {/* biome-ignore lint/a11y/useSemanticElements: wraps a nested interactive "select all" button, so it can't literally be a <button>; kept keyboard-accessible via role+tabIndex+onKeyDown */}
+       <div
+         className="flex items-center gap-2 px-3 py-1.5 cursor-pointer select-none hover:bg-primary/5 transition-colors"
+         onClick={() => setCollapsed((v) => !v)}
+         onKeyDown={(e) => {
+           if (e.target !== e.currentTarget) {
+             return;
+           }
+           if (e.key === "Enter" || e.key === " ") {
+@@ -419,21 +421,21 @@ function PinnedSection({
+         <PushPinIcon className="size-3.5 text-primary" weight="fill" />
+         <span className="text-2xs font-bold uppercase tracking-wider text-primary">
+           Pinned
+         </span>
+         <span className="text-xs text-primary/60 font-semibold tabular-nums">
+           {tasks.length}
+         </span>
+       </div>
+ 
+       {!collapsed && (
+-        <div className="flex flex-col overflow-x-auto border-t border-primary/15">
++        <div className="flex flex-col border-t border-primary/15 md:min-w-224">
+           {tasks.map((t) => {
+             const statusColor =
+               statuses.find((s) => s.id === t.statusId)?.color ?? "#6B7280";
+             return (
+               <TaskListRow
+                 canEdit={canEdit}
+                 canPinToList={canPinToList}
+                 customFields={visibleCustomFields}
+                 isAdmin={isAdmin}
+                 isPersonallyPinned={personallyPinnedIds?.has(t.id)}
+diff --git a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+index 39e1acc..3c30404 100644
+--- a/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
++++ b/app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx
+@@ -85,24 +85,21 @@ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import { SubtaskRow } from "@/components/task/subtask-row";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
+ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+ import { TaskExternalRef } from "@/components/task/task-external-ref";
+ import { TaskTimeTracking } from "@/components/task/task-time-tracking";
+-import {
+-  TaskTypeBadge,
+-  TaskTypeIcon,
+-} from "@/components/task/task-type-badge";
++import { TaskTypeBadge, TaskTypeIcon } from "@/components/task/task-type-badge";
+ import { TaskTypeSelect } from "@/components/task/task-type-select";
+ import {
+   Accordion,
+   AccordionContent,
+   AccordionItem,
+   AccordionTrigger,
+ } from "@/components/ui/accordion";
+ import {
+   AlertDialog,
+   AlertDialogAction,
+@@ -1120,21 +1117,22 @@ export function TaskDetailPage({
+ 
+   async function handleExternalRefSave(
+     next: string | null
+   ): Promise<{ error?: string }> {
+     const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+       externalRef: next,
+     });
+     if ("error" in res) {
+       return { error: res.error };
+     }
+-    load();
++    // Wait for the refetch so the old ref doesn't flash after the editor closes.
++    await load();
+     return {};
+   }
+ 
+   async function handleDueDateChange(
+     field: "start" | "end",
+     date: Date | null
+   ) {
+     if (field === "start") {
+       // Keep end >= start: if the new start is after the current end, move end too.
+       const day = date ? dateToDay(date) : null;
+@@ -2371,21 +2369,23 @@ export function TaskDetailPage({
+                           setPriorityPopoverOpen(false);
+                           handlePriorityChange(p);
+                         }}
+                       />
+                     </PopoverContent>
+                   </Popover>
+                 </FieldRow>
+ 
+                 {/* Type */}
+                 <FieldRow
+-                  icon={<TaskTypeIcon type={isTaskType(t.type) ? t.type : "task"} />}
++                  icon={
++                    <TaskTypeIcon type={isTaskType(t.type) ? t.type : "task"} />
++                  }
+                   label="Type"
+                 >
+                   <TaskTypeSelect
+                     className="border"
+                     disabled={!canEditNow}
+                     epicDisabled={!!t.parentTaskId}
+                     onChange={(next) => void handleTypeChange(next)}
+                     value={t.type}
+                   />
+                 </FieldRow>
+diff --git a/app/actions/sprint.ts b/app/actions/sprint.ts
+index 5c28661..f89f328 100644
+--- a/app/actions/sprint.ts
++++ b/app/actions/sprint.ts
+@@ -41,20 +41,21 @@ import {
+   authorizeSprint,
+   authorizeTask,
+   deniedError,
+   isDenied,
+   resolveListContext,
+   resolveSprintContext,
+   taskIdsInSpace,
+ } from "@/lib/services/resource-context";
+ import { effectiveTaskSpaceId } from "@/lib/services/task-context";
+ import { closeSprintAndRollover } from "@/lib/sprint/rollover";
++import type { StatusRole } from "@/lib/status-templates";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { getUserToday } from "@/lib/user-timezone";
+ 
+ // ─── Helpers ──────────────────────────────────────────────────────────────────
+ 
+ async function requireAccess(
+   userId: string,
+   workspaceId: string,
+   spaceId: string
+ ) {
+@@ -1029,23 +1030,25 @@ export async function getActiveSprintView(
+       .select({ id: list.id })
+       .from(list)
+       .where(and(eq(list.spaceId, spaceId), eq(list.isArchived, false)))
+       .orderBy(asc(list.createdAt))
+       .limit(1);
+ 
+     const statuses = firstList
+       ? await db
+           .select({
+             id: listStatus.id,
++            listId: listStatus.listId,
+             name: listStatus.name,
+             color: listStatus.color,
+             type: listStatus.type,
++            role: listStatus.role,
+             orderIndex: listStatus.orderIndex,
+           })
+           .from(listStatus)
+           .where(eq(listStatus.listId, firstList.id))
+           .orderBy(asc(listStatus.orderIndex))
+       : [];
+ 
+     return {
+       sprint: activeSprint,
+       tasks: [],
+@@ -1108,58 +1111,64 @@ export async function getActiveSprintView(
+ 
+   // Fetch statuses from every list that has tasks in this sprint.
+   // Fall back to the first non-archived list in the space so the Create Task
+   // modal always has a status set even when the sprint has no list-backed tasks.
+   const listIds = [
+     ...new Set(sprintTasks.filter((t) => t.listId).map((t) => t.listId!)),
+   ];
+ 
+   let allStatuses: {
+     id: string;
++    listId: string;
+     name: string;
+     color: string;
+     type: "OPEN" | "ACTIVE" | "CLOSED";
++    role: StatusRole | null;
+     orderIndex: number;
+   }[] = [];
+   // List new tasks should be created in (first list among the sprint's tasks,
+   // else the space's first non-archived list).
+   let defaultListId: string | null = listIds[0] ?? null;
+ 
+   if (listIds.length > 0) {
+     allStatuses = await db
+       .select({
+         id: listStatus.id,
++        listId: listStatus.listId,
+         name: listStatus.name,
+         color: listStatus.color,
+         type: listStatus.type,
++        role: listStatus.role,
+         orderIndex: listStatus.orderIndex,
+       })
+       .from(listStatus)
+       .where(inArray(listStatus.listId, listIds))
+       .orderBy(asc(listStatus.orderIndex));
+   } else {
+     // No list-backed tasks — use the first list in this space as a fallback
+     const [firstList] = await db
+       .select({ id: list.id })
+       .from(list)
+       .where(and(eq(list.spaceId, spaceId), eq(list.isArchived, false)))
+       .orderBy(asc(list.createdAt))
+       .limit(1);
+ 
+     if (firstList) {
+       defaultListId = firstList.id;
+       allStatuses = await db
+         .select({
+           id: listStatus.id,
++          listId: listStatus.listId,
+           name: listStatus.name,
+           color: listStatus.color,
+           type: listStatus.type,
++          role: listStatus.role,
+           orderIndex: listStatus.orderIndex,
+         })
+         .from(listStatus)
+         .where(eq(listStatus.listId, firstList.id))
+         .orderBy(asc(listStatus.orderIndex));
+     }
+   }
+ 
+   // Loaded last, after every existing select, so those keep their order.
+   const agentsByTask = await loadAgentAssigneesByTask(taskIds);
+diff --git a/components/sprint/sprint-list-view.tsx b/components/sprint/sprint-list-view.tsx
+index 47f0fb6..180beb7 100644
+--- a/components/sprint/sprint-list-view.tsx
++++ b/components/sprint/sprint-list-view.tsx
+@@ -94,31 +94,35 @@ import {
+ import { SearchInput } from "@/components/ui/search-input";
+ import { Skeleton } from "@/components/ui/skeleton";
+ import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
+ import type { AgentChipData } from "@/lib/agent-chips";
+ import {
+   avatarSrc,
+   PRIORITY_CONFIG,
+   userInitials,
+ } from "@/lib/priority-config";
+ import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
++import type { StatusRole } from "@/lib/status-templates";
+ import { setTaskNavContext } from "@/lib/task-nav-context";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ interface Status {
+   color: string;
+   id: string;
++  /** The list the status belongs to (statuses of several lists are merged). */
++  listId?: string | null;
+   name: string;
+   orderIndex: number;
++  role?: StatusRole | null;
+   type: "OPEN" | "ACTIVE" | "CLOSED";
+ }
+ 
+ interface SprintTask {
+   agentAssignees: AgentChipData[];
+   assignees: { userId: string; name: string; image: string | null }[];
+   dueDateEnd: string | null;
+   dueDateStart: string | null;
+   id: string;
+   listId: string | null;
+@@ -2215,63 +2219,71 @@ export function SprintListView({
+                   <div className="border-b border-base-300 px-3 py-1.5 flex items-center gap-2">
+                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border bg-base-200 text-base-content/60 border-base-300">
+                       <span className="size-1.5 rounded-full bg-base-content/40 shrink-0" />
+                       No Status
+                     </span>
+                     <span className="text-xs text-base-content/60 font-semibold tabular-nums">
+                       {noStatusListTasks.length}{" "}
+                       {noStatusListTasks.length === 1 ? "task" : "tasks"}
+                     </span>
+                   </div>
+-                  {noStatusListTasks.map((t) => (
+-                    <TaskListRow
+-                      canEdit={canEdit}
+-                      excludeSprintId={sprintInfo.id}
+-                      isAdmin={isAdmin}
+-                      key={t.id}
+-                      onAfterDuplicate={async (newTaskId) => {
+-                        await addTaskToSprint(
+-                          workspaceId,
+-                          spaceId,
+-                          sprintInfo.id,
+-                          newTaskId
+-                        );
+-                      }}
+-                      onMoveToBacklog={async () => {
+-                        const res = await bulkRemoveTasksFromSprint(
+-                          workspaceId,
+-                          spaceId,
+-                          sprintInfo.id,
+-                          [t.id]
+-                        );
+-                        if ("error" in res) {
+-                          toast.error(res.error);
+-                          return;
+-                        }
+-                        fetchData();
+-                      }}
+-                      onOpen={() => {
+-                        setTaskNavContext({ taskIds: visibleOrderedTaskIds });
+-                        router.push(
+-                          `/${workspaceId}/task/${t.id}?from=sprint&sid=${sprintInfo.id}`
+-                        );
+-                      }}
+-                      onRefresh={fetchData}
+-                      onSelect={handleSelect}
+-                      selected={selectedIds.has(t.id)}
+-                      spaceId={spaceId}
+-                      statusColor="#94a3b8"
+-                      statuses={effectiveStatuses}
+-                      task={t}
+-                      workspaceId={workspaceId}
+-                    />
+-                  ))}
++                  {/* Same 896px floor as the status groups, so the Name
++                      column isn't squeezed at 1024px with the sidebar open. */}
++                  <div className="overflow-x-auto">
++                    <div className="md:min-w-224">
++                      {noStatusListTasks.map((t) => (
++                        <TaskListRow
++                          canEdit={canEdit}
++                          excludeSprintId={sprintInfo.id}
++                          isAdmin={isAdmin}
++                          key={t.id}
++                          onAfterDuplicate={async (newTaskId) => {
++                            await addTaskToSprint(
++                              workspaceId,
++                              spaceId,
++                              sprintInfo.id,
++                              newTaskId
++                            );
++                          }}
++                          onMoveToBacklog={async () => {
++                            const res = await bulkRemoveTasksFromSprint(
++                              workspaceId,
++                              spaceId,
++                              sprintInfo.id,
++                              [t.id]
++                            );
++                            if ("error" in res) {
++                              toast.error(res.error);
++                              return;
++                            }
++                            fetchData();
++                          }}
++                          onOpen={() => {
++                            setTaskNavContext({
++                              taskIds: visibleOrderedTaskIds,
++                            });
++                            router.push(
++                              `/${workspaceId}/task/${t.id}?from=sprint&sid=${sprintInfo.id}`
++                            );
++                          }}
++                          onRefresh={fetchData}
++                          onSelect={handleSelect}
++                          selected={selectedIds.has(t.id)}
++                          spaceId={spaceId}
++                          statusColor="#94a3b8"
++                          statuses={effectiveStatuses}
++                          task={t}
++                          workspaceId={workspaceId}
++                        />
++                      ))}
++                    </div>
++                  </div>
+                 </div>
+               )}
+ 
+               {/* Archived tasks section */}
+               {showArchived && (
+                 <div className="mt-6 border border-base-300 rounded-xl overflow-hidden bg-base-200/20">
+                   <div className="flex items-center gap-2 px-4 py-2 bg-base-200/50 text-xs font-bold text-base-content/60 uppercase tracking-wide border-b border-base-300 select-none">
+                     <ArchiveIcon className="size-4" />
+                     Archived ({archivedTasks.length})
+                   </div>
+diff --git a/components/task/create-task-modal.tsx b/components/task/create-task-modal.tsx
+index 7e99053..2e3c32e 100644
+--- a/components/task/create-task-modal.tsx
++++ b/components/task/create-task-modal.tsx
+@@ -53,20 +53,21 @@ import { tiptapHasContent } from "@/lib/notes";
+ import type { StatusRole } from "@/lib/status-templates";
+ import { landingStatusOf } from "@/lib/status-ui-picks";
+ import type { TaskType } from "@/lib/task-types";
+ import { cn } from "@/lib/utils";
+ 
+ type Priority = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+ 
+ interface Status {
+   color: string;
+   id: string;
++  listId?: string | null;
+   name: string;
+   orderIndex?: number;
+   role?: StatusRole | null;
+   type: "OPEN" | "ACTIVE" | "CLOSED";
+ }
+ 
+ interface CreateTaskModalProps {
+   canManage?: boolean;
+   /** Preselect a due date when opening (e.g. the day clicked in Calendar view). */
+   defaultDueDate?: Date | null;
+@@ -115,21 +116,21 @@ export function CreateTaskModal({
+   const today = useToday();
+   const [title, setTitle] = React.useState("");
+   const [descriptionJson, setDescriptionJson] = React.useState("");
+   const descImages = useNoteImageUpload({
+     deferred: true,
+     acceptAllFiles: true,
+   });
+   // A new task lands where the list says new work starts (the Todo role),
+   // not on whichever status happens to come first.
+   const [statusId, setStatusId] = React.useState(
+-    defaultStatusId ?? landingStatusOf(initialStatuses)?.id ?? ""
++    defaultStatusId ?? landingStatusOf(initialStatuses, listId)?.id ?? ""
+   );
+ 
+   React.useEffect(() => {
+     setLocalStatuses(initialStatuses);
+   }, [initialStatuses]);
+   const [priority, setPriority] = React.useState<Priority>("NONE");
+   const [taskType, setTaskType] = React.useState<TaskType>("task");
+   const [dueDate, setDueDate] = React.useState<Date | null>(null);
+   const [assigneeIds, setAssigneeIds] = React.useState<string[]>([]);
+   const [tagIds, setTagIds] = React.useState<string[]>([]);
+@@ -145,21 +146,23 @@ export function CreateTaskModal({
+     { userId: string; name: string; image: string | null }[]
+   >([]);
+   const [allTags, setAllTags] = React.useState<
+     { id: string; name: string; color: string }[]
+   >([]);
+   const [tagSearch, setTagSearch] = React.useState("");
+   const [memberSearch, setMemberSearch] = React.useState("");
+ 
+   React.useEffect(() => {
+     if (open) {
+-      setStatusId(defaultStatusId ?? landingStatusOf(localStatuses)?.id ?? "");
++      setStatusId(
++        defaultStatusId ?? landingStatusOf(localStatuses, listId)?.id ?? ""
++      );
+       setTitle("");
+       setDescriptionJson("");
+       descImages.reset();
+       setPriority("NONE");
+       setTaskType("task");
+       setDueDate(defaultDueDate ?? null);
+       setAssigneeIds([]);
+       setTagIds([]);
+       setError("");
+ 
+@@ -194,24 +197,24 @@ export function CreateTaskModal({
+   // available, make sure a valid status is selected so the task is never
+   // created without one (otherwise it lands in "No Status").
+   React.useEffect(() => {
+     if (!open || localStatuses.length === 0) {
+       return;
+     }
+     setStatusId((prev) =>
+       prev && localStatuses.some((s) => s.id === prev)
+         ? prev
+         : (defaultStatusId ??
+-          landingStatusOf(localStatuses)?.id ??
++          landingStatusOf(localStatuses, listId)?.id ??
+           localStatuses[0].id)
+     );
+-  }, [open, localStatuses, defaultStatusId]);
++  }, [open, localStatuses, defaultStatusId, listId]);
+ 
+   async function handleSubmit() {
+     if (!title.trim()) {
+       setError("Task name is required");
+       return;
+     }
+     setLoading(true);
+     setError("");
+ 
+     let doc: unknown;
+diff --git a/components/task/task-detail-panel.tsx b/components/task/task-detail-panel.tsx
+index 5b5ba5f..0d75111 100644
+--- a/components/task/task-detail-panel.tsx
++++ b/components/task/task-detail-panel.tsx
+@@ -506,21 +506,22 @@ export function TaskDetailPanel({
+ 
+   async function handleExternalRefSave(
+     next: string | null
+   ): Promise<{ error?: string }> {
+     const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+       externalRef: next,
+     });
+     if ("error" in res) {
+       return { error: res.error };
+     }
+-    load();
++    // Wait for the refetch so the old ref doesn't flash after the editor closes.
++    await load();
+     return {};
+   }
+ 
+   async function handleDueDateChange(
+     field: "start" | "end",
+     date: Date | null
+   ) {
+     if (field === "start") {
+       // Keep end >= start: if the new start is after the current end, move end too.
+       const day = date ? dateToDay(date) : null;
+diff --git a/components/task/task-list-row.tsx b/components/task/task-list-row.tsx
+index eb53732..a3e5113 100644
+--- a/components/task/task-list-row.tsx
++++ b/components/task/task-list-row.tsx
+@@ -1543,25 +1543,25 @@ export function TaskListRow({
+             <TaskDependencyBadge
+               className="shrink-0"
+               incomplete={task.dependencyInfo.incomplete}
+               total={task.dependencyInfo.total}
+             />
+           )}
+           <TrackedTimeBadge
+             className="shrink-0"
+             seconds={task.trackedSeconds}
+           />
+-          {/* Only when the name cell is wide enough (28rem) that the chip
+-              doesn't crowd the title; the ref stays on the task page. */}
++          {/* Narrow (max-w-24, truncated) until the name cell is 28rem wide;
++              the whole ref is in the tooltip. */}
+           {task.externalRef && (
+             <ExternalRefChip
+-              className="hidden @md:inline-block"
++              className="max-w-24 @md:max-w-full"
+               value={task.externalRef}
+             />
+           )}
+         </div>
+         {assigneeCell}
+         {dueDateCell}
+         {priorityCell}
+         {customFieldCells}
+         {actionsCell}
+       </div>
+diff --git a/components/task/task-type-badge.tsx b/components/task/task-type-badge.tsx
+index 0a7ac9f..d93d33d 100644
+--- a/components/task/task-type-badge.tsx
++++ b/components/task/task-type-badge.tsx
+@@ -31,32 +31,35 @@ export const TASK_TYPE_ICONS: Record<TaskType, PhosphorIcon> = {
+   epic: LightningIcon,
+ };
+ 
+ // Text color per type, from the theme tokens so it follows light and dark.
+ export const TASK_TYPE_COLOR: Record<TaskType, string> = {
+   task: "text-base-content/60",
+   feature: "text-success",
+   bug: "text-error",
+   chore: "text-base-content/60",
+   spike: "text-info",
+-  epic: "text-primary",
++  // A fixed semantic token, so Epic doesn't change with the workspace accent
++  // and stays apart from Feature (success). Warning is 3:1 or more on
++  // base-100 in both themes.
++  epic: "text-warning",
+ };
+ 
+ // The same hues as a CSS value, for places that paint with `style` (a row's
+ // accent bar). `task` and `chore` stay a soft neutral.
+ export const TASK_TYPE_ACCENT: Record<TaskType, string> = {
+   task: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
+   feature: "var(--color-success)",
+   bug: "var(--color-error)",
+   chore: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
+   spike: "var(--color-info)",
+-  epic: "var(--color-primary)",
++  epic: "var(--color-warning)",
+ };
+ 
+ // One option per type, with its icon, for the Type facet on List and Board.
+ export const TASK_TYPE_FILTER_OPTIONS = TASK_TYPES.map((type) => {
+   const TypeIcon = TASK_TYPE_ICONS[type];
+   return {
+     value: type,
+     label: TASK_TYPE_LABELS[type],
+     icon: <TypeIcon className={cn("size-3.5", TASK_TYPE_COLOR[type])} />,
+   };
+diff --git a/lib/status-ui-picks.test.ts b/lib/status-ui-picks.test.ts
+index 2c5e5aa..9ce2778 100644
+--- a/lib/status-ui-picks.test.ts
++++ b/lib/status-ui-picks.test.ts
+@@ -40,20 +40,68 @@ describe("landingStatusOf", () => {
+   it("returns the original row, so extra fields survive", () => {
+     const rows = [{ id: "x", type: "OPEN", name: "Backlog" }] as const;
+     expect(landingStatusOf(rows)?.name).toBe("Backlog");
+   });
+ 
+   it("returns undefined for an empty list", () => {
+     expect(landingStatusOf([])).toBeUndefined();
+   });
+ });
+ 
++describe("landingStatusOf with a list id", () => {
++  // The Sprint view merges the statuses of every list that has a task in the
++  // sprint, but a new task is created in just one of those lists.
++  const merged = [
++    { id: "a-open", listId: "list-a", type: "OPEN", orderIndex: 1000 },
++    { id: "a-done", listId: "list-a", type: "CLOSED", orderIndex: 2000 },
++    {
++      id: "b-plans",
++      listId: "list-b",
++      type: "OPEN",
++      role: "backlog",
++      orderIndex: 1000,
++    },
++    {
++      id: "b-todo",
++      listId: "list-b",
++      type: "OPEN",
++      role: "todo",
++      orderIndex: 2000,
++    },
++  ] as const;
++
++  it("picks Todo from the create list's own statuses", () => {
++    expect(landingStatusOf(merged, "list-b")?.id).toBe("b-todo");
++  });
++
++  it("does not borrow another list's todo role", () => {
++    expect(landingStatusOf(merged, "list-a")?.id).toBe("a-open");
++  });
++
++  it("looks at every status when none carries a list id", () => {
++    const noListIds = [
++      { id: "plans", type: "OPEN", role: "backlog", orderIndex: 1000 },
++      { id: "todo", type: "OPEN", role: "todo", orderIndex: 2000 },
++    ] as const;
++    expect(landingStatusOf(noListIds, "list-b")?.id).toBe("todo");
++  });
++
++  it("looks at every status when no list id is given", () => {
++    expect(landingStatusOf(merged)?.id).toBe("b-todo");
++    expect(landingStatusOf(merged, "")?.id).toBe("b-todo");
++  });
++
++  it("looks at every status when none belongs to the given list", () => {
++    expect(landingStatusOf(merged, "list-gone")?.id).toBe("b-todo");
++  });
++});
++
+ describe("doneStatusOf", () => {
+   it("completes into the done role, even when Cancelled sorts first", () => {
+     const cancelledFirst = [
+       { id: "todo", type: "OPEN", role: "todo", orderIndex: 1 },
+       { id: "cancelled", type: "CLOSED", role: "cancelled", orderIndex: 2 },
+       { id: "done", type: "CLOSED", role: "done", orderIndex: 3 },
+     ] as const;
+     expect(doneStatusOf(cancelledFirst)?.id).toBe("done");
+   });
+ 
+diff --git a/lib/status-ui-picks.ts b/lib/status-ui-picks.ts
+index 6651f65..bbd70a4 100644
+--- a/lib/status-ui-picks.ts
++++ b/lib/status-ui-picks.ts
+@@ -5,39 +5,50 @@
+ 
+ import {
+   pickDoneStatus,
+   pickLandingStatus,
+   type StatusRole,
+   type StatusType,
+ } from "@/lib/status-templates";
+ 
+ export type UiPickStatus = {
+   id: string;
++  /** The list the status belongs to, when the caller merged several lists. */
++  listId?: string | null;
+   type: StatusType;
+   role?: StatusRole | null;
+   orderIndex?: number;
+ };
+ 
+ // Statuses reach the client in board order. A caller that dropped
+ // `orderIndex` still gets that order from the array position.
+ function ranked<T extends UiPickStatus>(statuses: readonly T[]) {
+   return statuses.map((s, index) => ({
+     ...s,
+     orderIndex: s.orderIndex ?? index,
+   }));
+ }
+ 
+-/** Where a task created without a chosen status lands. */
++/**
++ * Where a task created without a chosen status lands. Pass `listId` when the
++ * statuses of several lists were merged (the Sprint view does): only that
++ * list's statuses are considered, so another list's Todo role is never
++ * borrowed. Without a list id, or when no status carries one or belongs to
++ * that list, every status is considered.
++ */
+ export function landingStatusOf<T extends UiPickStatus>(
+-  statuses: readonly T[]
++  statuses: readonly T[],
++  listId?: string | null
+ ): T | undefined {
+-  const picked = pickLandingStatus(ranked(statuses));
++  const own = listId ? statuses.filter((s) => s.listId === listId) : [];
++  const pool = own.length > 0 ? own : statuses;
++  const picked = pickLandingStatus(ranked(pool));
+   return picked ? statuses.find((s) => s.id === picked.id) : undefined;
+ }
+ 
+ /** Where a task goes when someone marks it done: Done, never Cancelled. */
+ export function doneStatusOf<T extends UiPickStatus>(
+   statuses: readonly T[]
+ ): T | undefined {
+   const picked = pickDoneStatus(ranked(statuses));
+   return picked ? statuses.find((s) => s.id === picked.id) : undefined;
+ }

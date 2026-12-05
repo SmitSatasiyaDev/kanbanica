@@ -2,11 +2,11 @@
 
 ## What changed
 
-Write side: `link_added`, `link_removed`, `dependency_added` and `dependency_removed` write `target_title` and `target_number` only when the target task is in the same project as the task. Otherwise both keys are left out. This is in `lib/services/task-link-service.ts` and `app/actions/task-dependency.ts`.
+Write side: `link_added` and `link_removed` write `target_title` and `target_number`, and `dependency_added` and `dependency_removed` write `depends_on_task_title`, only when the other task is in the same project as the task. Otherwise the keys are left out. This is in `lib/services/task-link-service.ts` and `app/actions/task-dependency.ts`.
 
-Read side: rows already stored before this change can still hold the keys. `redactHiddenActivityTargets` (`lib/activity-redaction.ts`) strips `target_title` and `target_number` from `link_*` and `dependency_*` rows when the viewer can't open the target's project. It looks up all the target ids of a page in one query, not one per row. A target in the Trash reads "another task" until it is restored. The task feed, the project activity and the workspace overview all call it.
+Read side: rows already stored before this change can still hold the keys. `redactHiddenActivityTargets` (`lib/activity-redaction.ts`) strips `target_title` and `target_number` from `link_*` rows and `depends_on_task_title` from `dependency_*` rows when the viewer can't open the target's project. It looks up all the target ids of a page in one query, not one per row. A target in the Trash reads "another task" until it is restored. The task feed, the project activity and the workspace overview all call it.
 
-The project activity search (`app/actions/space-activity.ts`) no longer matches these two keys, so a hidden title can't be found by searching.
+The project activity search (`app/actions/space-activity.ts`) no longer matches these three keys on `link_*` and `dependency_*` rows (other events are still searched whole), so a hidden title can't be found by searching.
 
 ## Files touched
 
