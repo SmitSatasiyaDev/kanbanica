@@ -166,6 +166,7 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - **Storage cleanup**: delete the avatar file from storage (`storage.delete(user.image)`) before the DB transaction. Non-fatal — proceed even if it fails.
 - **Full transaction order**: `notification` → `userNotificationPreference` / `userEmailPreference` / `mutedEntity` / `pushSubscription` / `apiToken` → `userSearchHistory` / `savedFilter` / `userOnboardingProgress` → `taskAssignee` / `taskWatcher` / `timeEntry` / `commentReaction` / `checklistTask` → `spaceMember` / `workspaceMember` / `channelMember` → `session` / `account` / `user`.
 - **Comments & activity logs are NOT deleted** — `comment.authorId` and `activityLog.userId` are plain `text` columns with no FK constraint, so orphaned values are safe. Queries use `.leftJoin(user, ...)` which returns `null` for deleted users. Fallback: `authorName ?? "Deleted User"` and `name ?? "Deleted User"` in the mapping layer.
+- **Agents:** agent tokens are `api_token` rows owned by the user, so the existing `apiToken` delete removes them. `agent` rows are workspace data and stay, with the owner shown as "Deleted User" until an admin issues a new token or deletes the agent. See "Agents as Authors".
 - **Removing a member** (`removeMember`, `app/actions/workspace.ts`) also deletes that user's `space_member` rows for the workspace's projects and `channel_member` rows for its channels, in the same transaction as the `workspace_member` delete. Otherwise the old project access would return if they rejoin. Migration `0043` cleaned up rows left by earlier removals and copied them to `space_member_orphans_backup_0043` / `channel_member_orphans_backup_0043`; those two tables are not in the Drizzle schema, keep user ids, and are not cleared by account deletion. See `DEPLOYMENT.md` § 8, "Upgrading to the hardening release".
 
 ### Task Descriptions
@@ -256,6 +257,16 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - **Switch:** `integration_settings.mcp_enabled` (`isMcpEnabled()`), set in Orbit → Settings → API access (MCP).
 - Spec: `docs/mcp.md`. User guide: `docs/mcp-user-guide.md`.
 
+### Agents as Authors
+- **What:** named, workspace-owned identities for MCP clients (`agent` table, `db/schema/agent.ts`), not Better Auth users: no seat, no login, never members, never assignees or mention targets. Workspace **Owner/Admin** manage them in Settings → **Agents** (`/[workspaceId]/settings/agents`, shown only while `isMcpEnabled()`). Server actions are in `app/actions/agent.ts`, logic in `lib/agents.ts`. Max 25 per workspace.
+- **Token:** an ordinary `api_token` row with `agent_id`, one active per agent, stored as SHA-256 only. `resolveApiToken` returns the usual `Actor` with `userId` = the owner (the admin who created the agent or last issued its token) and `actor.agent` (id, name, image, workspace, grants). Agent tokens never appear on the personal API tokens page and don't count toward its 20-token cap.
+- **Access:** effective level = min(owner's live level, the agent's grant on that project). No grant means "not found". In `lib/services`, check access only through the `actor*` wrappers in `lib/services/actor-access.ts`, with the `Actor`, never `lib/permissions` with `actor.userId`. Web actors get the same answers as before. Agents can't create projects or read the owner's inbox. A View grant still allows comments and uploads.
+- **Cut-offs:** `removeMember` revokes the removed user's agent tokens for that workspace in the same transaction, and a rejoin doesn't revive them. A guest or banned owner is refused live on every call. `purgeUser` deletes the owner's `api_token` rows, agent tokens included.
+- **Authorship:** author columns keep the owner (`comment.author_id`, `activity_log.user_id`, `notification.actor_id`, `task.reporter_id`). The agent goes in the nullable, FK-less `comment.agent_id`, `activity_log.agent_id`, `notification.actor_agent_id` and `task.reporter_agent_id`. Every activity row from a non-web actor passes its meta through `withActorSource(actor, meta)`, which lifts `agentId` into the column, so **any new non-web `writeActivityLog` call must use `withActorSource`**. Comment and task inserts and `createNotifications` take `actorAgentId(actor)`. Readers left-join `agent` and use `normalizeAgentFields` and `authorDisplay` from `lib/author.ts`. A deleted agent shows "Deleted agent".
+- **UI:** `AgentBadge` and `AuthorName` in `components/common/` wherever an author is shown. The task activity feed's People / Agents filter appears only when the feed holds an agent item.
+- **MCP output:** `get_task` marks each comment author as `human` or `agent`. The notifications API carries `actorType` and the agent fields.
+- Spec: `docs/agents.md`.
+
 ### Bug Fix Documentation
 - **Whenever a bug is fixed, record it as two Markdown files in `docs/bugs/`** (create the folder if missing):
   1. `{YYYY-MM-DD}-bug-{bug-title}.md` — describes the bug: symptom, where it happened, root cause.
@@ -272,6 +283,7 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 | Auth | `docs/authentication.md` |
 | Task Import/Export | `docs/import-export.md` |
 | MCP Server & API Tokens | `docs/mcp.md`, `docs/mcp-user-guide.md` |
+| Agents | `docs/agents.md` |
 | Trash (Deleted Tasks) | `docs/trash.md` |
 | Permissions | `docs/permission-model.md` |
 | Integrations | `docs/integrations.md` |
