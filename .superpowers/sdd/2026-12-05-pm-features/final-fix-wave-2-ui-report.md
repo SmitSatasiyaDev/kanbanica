@@ -27,6 +27,22 @@ Render checks ran on a throwaway stack (postgres:16 and a Next dev server in `no
 9. **Number column.** `components/task/task-list-row.tsx`: `min-w-11` on the number cell. Measured at 1440: the number cell is 44px for #7, #9, #10, #11, #12, #13, #14 and #100, and every title starts at x=426.
 10. **Long ref in the properties card.** In the `row` layout the value is `truncate` with `title={value}`; under a title it still wraps. A 46-character ref at 1440 fits (470px); at 1024 it is 118px with an ellipsis, at 390 124px with an ellipsis, one line (24 to 26px high), `title` holds all 46 characters. Copy ref still copies the stored value.
 
+## Follow-up: remaining status pills
+
+The colored-text status pill in `components/my-tasks/my-tasks-view.tsx`, `components/agents/agent-task-row.tsx` and `components/sprint/closed-sprint-view.tsx` now sets its text in `text-base-content` on the same tinted background; the colored dot stays. Rendered on a fresh throwaway stack (My Tasks, the Agents page with a named agent holding open tasks, a closed sprint with all seven statuses), 1440, text against the composited background, "before" being the old status-colored text on the same pill:
+
+| Pill (status) | before dark | after dark | before light | after light |
+|---|---|---|---|---|
+| Todo (gray) | 4.86 | 10.99 | 2.35 | 17.47 |
+| In Progress | 3.50 | 11.49 | 3.30 | 16.95 |
+| In Review | 5.70 | 10.91 | 2.00 | 17.57 |
+| Waiting on You | 3.30 | 11.66 | 3.53 | 16.83 |
+| Blocked | 3.55 | 11.91 | 3.32 | 16.64 |
+| Done (closed sprint) | 5.37 | 10.91 | 2.11 | 17.46 |
+| Cancelled (closed sprint) | 2.71 | 11.68 | 4.31 | 16.84 |
+
+The Agents page shows Todo, In Progress, In Review and Blocked, My Tasks the five open statuses; every shown pill is listed above with the same values on all three pages. At 1024 and 390 none of the three pages has horizontal overflow and no pill text is clipped. A few "Waiting on You" pills wrap to two lines in the narrowest cells at 1024 and 390; that wrapping is unchanged by this fix. Not changed: the closed Sprint tag pills (`tag.color` text on a tint), which are tags, not status or count pills.
+
 ## Files outside `components/**`
 
 Items 7 and 10 needed `app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx` and `app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx` (class changes only). Item 3 touched `app/actions/task-dependency.ts` and its test as the brief allows.
