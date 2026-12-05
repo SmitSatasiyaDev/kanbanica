@@ -38,7 +38,10 @@ export const TASK_TYPE_COLOR: Record<TaskType, string> = {
   bug: "text-error",
   chore: "text-base-content/60",
   spike: "text-info",
-  epic: "text-primary",
+  // A fixed semantic token, so Epic doesn't change with the workspace accent
+  // and stays apart from Feature (success). Warning is 3:1 or more on
+  // base-100 in both themes.
+  epic: "text-warning",
 };
 
 // The same hues as a CSS value, for places that paint with `style` (a row's
@@ -49,7 +52,7 @@ export const TASK_TYPE_ACCENT: Record<TaskType, string> = {
   bug: "var(--color-error)",
   chore: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
   spike: "var(--color-info)",
-  epic: "var(--color-primary)",
+  epic: "var(--color-warning)",
 };
 
 // One option per type, with its icon, for the Type facet on List and Board.

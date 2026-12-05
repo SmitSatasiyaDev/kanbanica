@@ -92,10 +92,7 @@ import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskExternalRef } from "@/components/task/task-external-ref";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
-import {
-  TaskTypeBadge,
-  TaskTypeIcon,
-} from "@/components/task/task-type-badge";
+import { TaskTypeBadge, TaskTypeIcon } from "@/components/task/task-type-badge";
 import { TaskTypeSelect } from "@/components/task/task-type-select";
 import {
   Accordion,
@@ -1127,7 +1124,8 @@ export function TaskDetailPage({
     if ("error" in res) {
       return { error: res.error };
     }
-    load();
+    // Wait for the refetch so the old ref doesn't flash after the editor closes.
+    await load();
     return {};
   }
 
@@ -2378,7 +2376,9 @@ export function TaskDetailPage({
 
                 {/* Type */}
                 <FieldRow
-                  icon={<TaskTypeIcon type={isTaskType(t.type) ? t.type : "task"} />}
+                  icon={
+                    <TaskTypeIcon type={isTaskType(t.type) ? t.type : "task"} />
+                  }
                   label="Type"
                 >
                   <TaskTypeSelect
