@@ -1135,6 +1135,7 @@ export async function changeMemberRole(data: {
   // Moving between buckets (members <-> guests) takes a seat in the destination
   // bucket, so gate it. Same-bucket changes (e.g. MEMBER -> ADMIN) don't.
   const movesBucket = memberBucket(target[0].role) !== memberBucket(data.role);
+  let endedClaims = false;
   const roleBlocked = await db.transaction(async (tx) => {
     if (movesBucket) {
       const capacity = await requireMemberCapacity(
@@ -1150,10 +1151,24 @@ export async function changeMemberRole(data: {
       .update(workspaceMember)
       .set({ role: data.role, updatedAt: new Date() })
       .where(eq(workspaceMember.id, data.memberId));
+    // A guest can no longer open what an agent of theirs was working on, so end
+    // those "Working now" claims here instead of letting them expire.
+    if (movesBucket && data.role === "GUEST" && target[0].userId) {
+      await clearOwnedAgentClaims(
+        tx,
+        target[0].userId,
+        new Date(),
+        data.workspaceId
+      );
+      endedClaims = true;
+    }
     return null;
   });
   if (roleBlocked) {
     return roleBlocked;
+  }
+  if (endedClaims) {
+    void refreshWorkspace(data.workspaceId);
   }
 
   if (target[0].userId) {

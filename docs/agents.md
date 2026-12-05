@@ -143,7 +143,7 @@ Services check access only through `lib/services/actor-access.ts`. For a web act
 #### Cut-off events
 
 - The owner is removed from the workspace: `removeMember` revokes the agent tokens for that workspace in the same transaction. Rejoining doesn't revive them. An admin has to issue a new token. The same transaction clears the working-now claims (`working_since` and `note`) on the task assignments of every agent the owner has in that workspace, sessions included. A session on a personal token can still work in the owner's other workspaces, but here it stops showing under "Working now" for someone who can no longer open it. The assignments stay.
-- The owner becomes a guest: the agent's tools answer "not found" in that workspace. Nothing is revoked, so the agent works again once the owner is a member again.
+- The owner becomes a guest: the agent's tools answer "not found" in that workspace. Nothing is revoked, so the agent works again once the owner is a member again. `changeMemberRole` clears the working-now claims of the owner's agents in that workspace in the same transaction (`clearOwnedAgentClaims`, workspace-scoped, the same call `removeMember` makes) and refreshes the workspace, so they stop showing under "Working now" at once instead of after the 30-minute window. The assignments stay. Other role changes touch nothing here.
 - The owner is banned: the agent's token is refused on every call until the ban ends.
 - The owner's account is deleted: `purgeUser` deletes the owner's `api_token` rows, agent tokens included. See Deletion below.
 - A project is deleted: its grants are removed with it.
@@ -184,6 +184,7 @@ Deleting the owner's account (`purgeUser` in `lib/user-deletion.ts`):
 - Deletes every `api_token` row for the owner, agent tokens included. Named agents stop working, and a session can no longer be created from those tokens.
 - Keeps the agent rows, sessions included. They show the owner as "Deleted User" until an admin issues a new token or deletes the agent.
 - Ends the owner's active sessions (`ended_at`) and clears the working-now claims on the task assignments of every agent the owner has (sessions and named agents), in the same transaction. The tokens are gone, so nothing would ever clear them. The assignments stay.
+- After the transaction commits, calls `refreshWorkspace` once for each workspace where a claim was cleared (`clearOwnedAgentClaims` returns those ids), so other viewers stop seeing "Working now".
 
 Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage. A failed delete there doesn't stop the workspace delete.
 
@@ -442,7 +443,7 @@ The four author columns have no FK because deleting an agent must not delete wha
 | Agent management and tokens | `lib/agents.test.ts`, `lib/api-token.test.ts`, `app/actions/agent.test.ts`, `app/actions/workspace-remove-member.test.ts` |
 | Access cap | `lib/services/actor-access.test.ts`, `lib/services/task-context.test.ts`, `lib/services/project-create-service.test.ts` |
 | Connection sessions | `lib/agent-sessions.test.ts`, `app/api/mcp/route.test.ts` |
-| Owner cut-offs (member removed, account deleted) | `lib/agent-owner-cleanup.test.ts`, `lib/user-deletion.test.ts`, `app/actions/workspace-remove-member.test.ts` |
+| Owner cut-offs (member removed, demoted to guest, account deleted) | `lib/agent-owner-cleanup.test.ts`, `lib/user-deletion.test.ts`, `app/actions/workspace-remove-member.test.ts`, `app/actions/workspace-member-limits.test.ts` |
 | Assignment and working now | `lib/services/agent-assignment-service.test.ts`, `app/actions/agent-assignee.test.ts`, `lib/services/task-service-write.test.ts` |
 | Session sweep | `lib/agent-session-sweep.test.ts`, `lib/worker/handlers/agent-session-sweep.test.ts`, `lib/worker/job-types.test.ts` |
 | Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts`, `components/common/agent-assignee-chips.test.ts` |

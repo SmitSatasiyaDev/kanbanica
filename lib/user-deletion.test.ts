@@ -31,6 +31,9 @@ const {
   storageDeleteMock,
   deleteCallOrder,
   updateCalls,
+  refreshMock,
+  events,
+  claimRows,
 } = vi.hoisted(() => ({
   selectMock: vi.fn(),
   transactionMock: vi.fn(),
@@ -38,12 +41,18 @@ const {
   deleteCallOrder: [] as unknown[],
   // `order` = how many deletes had run when the update happened.
   updateCalls: [] as { table: unknown; order: number; set?: unknown }[],
+  refreshMock: vi.fn(),
+  // "commit" when the transaction callback resolves, "refresh:<id>" per refresh.
+  events: [] as string[],
+  // What the claim clear's `.returning()` hands back.
+  claimRows: [] as { workspaceId: string }[],
 }));
 
 vi.mock("@/lib/db", () => ({
   db: { select: selectMock, transaction: transactionMock },
 }));
 vi.mock("@/lib/storage", () => ({ storage: { delete: storageDeleteMock } }));
+vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: refreshMock }));
 
 interface QueryChain extends PromiseLike<unknown[]> {
   from: () => QueryChain;
@@ -74,7 +83,7 @@ function queueSelectResults(...batches: unknown[][]) {
 
 function stubTransaction() {
   transactionMock.mockImplementation(
-    async (callback: (tx: unknown) => Promise<void>) => {
+    async (callback: (tx: unknown) => Promise<unknown>) => {
       const tx = {
         delete: (table: unknown) => {
           deleteCallOrder.push(table);
@@ -88,12 +97,17 @@ function stubTransaction() {
               call.set = values;
               return chain;
             },
-            where: () => Promise.resolve(undefined),
+            where: () =>
+              Object.assign(Promise.resolve(undefined), {
+                returning: () => Promise.resolve(claimRows),
+              }),
           };
           return chain;
         },
       };
-      await callback(tx);
+      const result = await callback(tx);
+      events.push("commit");
+      return result;
     }
   );
 }
@@ -102,8 +116,13 @@ beforeEach(() => {
   selectMock.mockReset();
   transactionMock.mockReset();
   storageDeleteMock.mockReset();
+  refreshMock.mockReset().mockImplementation(async (id: string) => {
+    events.push(`refresh:${id}`);
+  });
   deleteCallOrder.length = 0;
   updateCalls.length = 0;
+  events.length = 0;
+  claimRows.length = 0;
 });
 
 describe("soleOwnedWorkspaces", () => {
@@ -190,6 +209,46 @@ describe("purgeUser", () => {
     // The assignment rows themselves are never deleted.
     expect(deleteCallOrder).not.toContain(taskAgentAssignee);
     expect(deleteCallOrder).not.toContain(agent);
+  });
+
+  it("refreshes each workspace whose 'working now' claims it cleared, once, after the transaction commits", async () => {
+    stubTransaction();
+    claimRows.push(
+      { workspaceId: "ws-1" },
+      { workspaceId: "ws-2" },
+      { workspaceId: "ws-1" }
+    );
+    await purgeUser("u1", null);
+    expect(events).toEqual(["commit", "refresh:ws-1", "refresh:ws-2"]);
+  });
+
+  it("refreshes nothing when the user had no live claims", async () => {
+    stubTransaction();
+    await purgeUser("u1", null);
+    expect(refreshMock).not.toHaveBeenCalled();
+  });
+
+  it("refreshes nothing when the transaction fails", async () => {
+    stubTransaction();
+    claimRows.push({ workspaceId: "ws-1" });
+    transactionMock.mockImplementation(
+      async (callback: (tx: unknown) => Promise<void>) => {
+        await callback({
+          delete: () => ({ where: () => Promise.resolve(undefined) }),
+          update: () => ({
+            set: () => ({
+              where: () =>
+                Object.assign(Promise.resolve(undefined), {
+                  returning: () => Promise.resolve(claimRows),
+                }),
+            }),
+          }),
+        });
+        throw new Error("rolled back");
+      }
+    );
+    await expect(purgeUser("u1", null)).rejects.toThrow("rolled back");
+    expect(refreshMock).not.toHaveBeenCalled();
   });
 
   it("deletes the avatar from storage before the transaction when an imageKey is given", async () => {

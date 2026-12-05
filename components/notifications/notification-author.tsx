@@ -60,14 +60,19 @@ export function notificationTitle(
   const session = `${author.name} (agent for `;
   if (title.startsWith(session)) {
     // The owner is the row's actor name when it has one (it may contain
-    // parentheses); an owner shown by email ends at the first ")".
+    // parentheses).
     const owner = n.actorName;
     if (owner && title.startsWith(`${owner})`, session.length)) {
       return `${author.name}${title.slice(session.length + owner.length + 1)}`;
     }
-    const close = title.indexOf(")", session.length);
-    if (close !== -1) {
-      return `${author.name}${title.slice(close + 1)}`;
+    // The owner may have renamed themselves since the title was stored, or be
+    // shown by email, and the stored name may contain ")" too. What follows the
+    // suffix is always a lowercase verb ("commented on", "created", ...), so the
+    // suffix ends at the first ")" that a space and a lowercase letter follow.
+    const rest = title.slice(session.length);
+    const end = /\)(?= [a-z])/u.exec(rest);
+    if (end) {
+      return `${author.name}${rest.slice(end.index + 1)}`;
     }
   }
   return title;

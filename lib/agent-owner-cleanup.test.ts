@@ -7,10 +7,16 @@ import {
   endOwnedSessions,
 } from "@/lib/agent-owner-cleanup";
 
-type Update = { table: Table; set?: Record<string, unknown>; where?: SQL };
+type Update = {
+  table: Table;
+  set?: Record<string, unknown>;
+  where?: SQL;
+  returning?: Record<string, unknown>;
+};
 
 // A transaction that records what was updated; nothing is evaluated.
-function recorder() {
+// `returned` is what `.returning()` hands back for every update.
+function recorder(returned: unknown[] = []) {
   const updates: Update[] = [];
   const tx = {
     update: (table: Table) => {
@@ -23,7 +29,12 @@ function recorder() {
         },
         where: (w: SQL) => {
           call.where = w;
-          return Promise.resolve();
+          return Object.assign(Promise.resolve(), {
+            returning: (cols: Record<string, unknown>) => {
+              call.returning = cols;
+              return Promise.resolve(returned);
+            },
+          });
         },
       };
       return chain;
@@ -69,6 +80,25 @@ describe("clearOwnedAgentClaims", () => {
     const q = render(updates[0].where);
     expect(q.sql).toContain('"task_agent_assignee"."workspace_id" = $');
     expect(q.params).toEqual(["ws-1", "u1"]);
+  });
+
+  it("returns each workspace whose claims it cleared, once", async () => {
+    const { tx, updates } = recorder([
+      { workspaceId: "ws-1" },
+      { workspaceId: "ws-2" },
+      { workspaceId: "ws-1" },
+    ]);
+    const ids = await clearOwnedAgentClaims(tx, "u1", NOW);
+
+    expect(ids).toEqual(["ws-1", "ws-2"]);
+    expect(updates[0].returning).toEqual({
+      workspaceId: taskAgentAssignee.workspaceId,
+    });
+  });
+
+  it("returns nothing when no claim was live", async () => {
+    const { tx } = recorder([]);
+    expect(await clearOwnedAgentClaims(tx, "u1", NOW)).toEqual([]);
   });
 });
 

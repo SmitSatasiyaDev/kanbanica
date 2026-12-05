@@ -4,11 +4,12 @@ import { QueryBuilder } from "drizzle-orm/pg-core";
 import { agent, taskAgentAssignee } from "@/db/schema";
 import type { db } from "@/lib/db";
 
-// Cut-offs for the agents (sessions and named agents) a user owns, for the two
-// places that take a person's access away: removing them from a workspace and
-// deleting their account. An agent identity keeps working on its token's
-// authority, so when that authority goes its "Working now" claims must go too.
-// The assignment rows stay, as they do for any ended session.
+// Cut-offs for the agents (sessions and named agents) a user owns, for the
+// places that take a person's access away: removing them from a workspace,
+// demoting them to guest and deleting their account. An agent identity keeps
+// working on its token's authority, so when that authority goes its "Working
+// now" claims must go too. The assignment rows stay, as they do for any ended
+// session.
 
 type Tx = Pick<typeof db, "update">;
 
@@ -16,14 +17,15 @@ type Tx = Pick<typeof db, "update">;
  * Clears the "working now" state (`working_since`, `note`) on the task
  * assignments of every agent the user owns, in one workspace when `workspaceId`
  * is given, everywhere otherwise. Call it inside the transaction that takes the
- * access away; the caller refreshes the workspace.
+ * access away. Returns the ids of the workspaces where a claim was cleared; the
+ * caller refreshes them once the transaction has committed.
  */
 export async function clearOwnedAgentClaims(
   tx: Tx,
   userId: string,
   now: Date,
   workspaceId?: string
-): Promise<void> {
+): Promise<string[]> {
   // Built without a connection, so it can sit inside the UPDATE as a subquery.
   const owned = new QueryBuilder()
     .select({ id: agent.id })
@@ -37,10 +39,12 @@ export async function clearOwnedAgentClaims(
     isNotNull(taskAgentAssignee.workingSince),
     inArray(taskAgentAssignee.agentId, owned)
   );
-  await tx
+  const cleared = await tx
     .update(taskAgentAssignee)
     .set({ workingSince: null, note: null, updatedAt: now })
-    .where(and(...conditions));
+    .where(and(...conditions))
+    .returning({ workspaceId: taskAgentAssignee.workspaceId });
+  return [...new Set(cleared.map((row) => row.workspaceId))];
 }
 
 /**
