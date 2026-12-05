@@ -49,9 +49,22 @@ import {
   SlashCommandMenu,
   useSlashCommands,
 } from "@/components/task/slash-command-menu";
+import { AuthorName } from "@/components/common/author-name";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
 import { describeEvent } from "@/lib/activity-descriptions";
+import {
+  type AuthorFilter,
+  authorDisplay,
+  matchesAuthorFilter,
+} from "@/lib/author";
 import {
   browserClipboardEnv,
   buildCommentClipboardContent,
@@ -197,6 +210,11 @@ import {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface ActivityEntry {
+  // `name` / `image` are the user of record (the owner, for an agent's
+  // action). The agent fields are optional so an older payload reads as human.
+  agentId?: string | null;
+  agentImage?: string | null;
+  agentName?: string | null;
   createdAt: Date;
   email: string | null;
   eventType: string;
@@ -253,6 +271,10 @@ function initials(name: string | null, email: string | null) {
 
 function avatarSrc(key: string | null | undefined): string | undefined {
   return key ? `/api/files/${key}` : undefined;
+}
+
+function feedItemAgentId(item: FeedItem): string | null | undefined {
+  return item.comment?.agentId ?? item.activity?.agentId;
 }
 
 // ─── Comment editor ───────────────────────────────────────────────────────────
@@ -842,8 +864,14 @@ function CommentItem({
   const isAuthor = comment.authorId === currentUserId;
   const canDelete = isAuthor || isAdmin;
   const canResolve = isAuthor || isAdmin;
-  const displayName =
-    comment.authorName?.trim() || comment.authorEmail || "Unknown";
+  const author = authorDisplay({
+    agentId: comment.agentId ?? null,
+    agentName: comment.agentName ?? null,
+    agentImage: comment.agentImage ?? null,
+    userName: comment.authorName?.trim() || null,
+    userEmail: comment.authorEmail,
+    userImage: comment.authorImage,
+  });
 
   async function handleDelete() {
     await deleteComment(workspaceId, spaceId, listId, taskId, comment.id);
@@ -943,17 +971,19 @@ function CommentItem({
         {/* Header */}
         <div className="flex items-center gap-2 px-3 pt-3 pb-2">
           <Avatar className="size-7 shrink-0">
-            {comment.authorImage && (
-              <AvatarImage src={avatarSrc(comment.authorImage)} />
-            )}
+            {author.image && <AvatarImage src={avatarSrc(author.image)} />}
             <AvatarFallback className="text-2xs bg-primary/10 text-primary font-semibold">
-              {initials(comment.authorName, comment.authorEmail)}
+              {initials(
+                author.name,
+                author.type === "agent" ? null : comment.authorEmail
+              )}
             </AvatarFallback>
           </Avatar>
-          <div className="flex items-center gap-2 flex-1 min-w-0">
-            <span className="text-sm font-semibold leading-none">
-              {displayName}
-            </span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 flex-1 min-w-0">
+            <AuthorName
+              className="text-sm font-semibold leading-none"
+              display={author}
+            />
             <span
               className="text-2xs text-base-content/60"
               title={format(new Date(comment.createdAt), "PPpp")}
@@ -1275,20 +1305,32 @@ function ActivityRow({ entry }: { entry: ActivityEntry }) {
     entry.eventType === "time_logged"
       ? (meta.note as string | null | undefined)
       : null;
+  const author = authorDisplay({
+    agentId: entry.agentId ?? null,
+    agentName: entry.agentName ?? null,
+    agentImage: entry.agentImage ?? null,
+    userName: entry.name,
+    userEmail: entry.email,
+    userImage: entry.image ?? null,
+  });
 
   return (
     <div className="flex items-center gap-2 py-1 px-1">
       <Avatar className="size-6 shrink-0 md:size-5">
-        {entry.image && <AvatarImage src={avatarSrc(entry.image)} />}
+        {author.image && <AvatarImage src={avatarSrc(author.image)} />}
         <AvatarFallback className="text-[9px] bg-base-200">
-          {initials(entry.name, entry.email)}
+          {initials(
+            author.name,
+            author.type === "agent" ? null : entry.email
+          )}
         </AvatarFallback>
       </Avatar>
       <div className="flex-1 min-w-0 text-xs text-base-content/60">
         <div>
-          <span className="font-medium text-base-content">
-            {entry.name ?? entry.email ?? "System"}
-          </span>{" "}
+          <AuthorName
+            className="font-medium text-base-content"
+            display={author}
+          />{" "}
           {describeEvent(entry.eventType, meta)}
           {/* Own line below `md:` for a clearer User/Action/Timestamp split
             on narrow phones; inline (unchanged) at `md:`+. */}
@@ -1330,6 +1372,7 @@ export const TaskActivityFeed = function TaskActivityFeed({
   const [activityLogs, setActivityLogs] = React.useState<ActivityEntry[]>([]);
   const [members, setMembers] = React.useState<MentionMember[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [authorFilter, setAuthorFilter] = React.useState<AuthorFilter>("all");
 
   const load = React.useCallback(async () => {
     const [commentsRes, activityRes, membersRes] = await Promise.all([
@@ -1397,6 +1440,21 @@ export const TaskActivityFeed = function TaskActivityFeed({
     return items;
   }, [comments, activityLogs]);
 
+  // The filter only means something once an agent has written here, so the
+  // control stays hidden (and the filter is ignored) until then.
+  const hasAgentItems = React.useMemo(
+    () => feed.some((item) => feedItemAgentId(item)),
+    [feed]
+  );
+  const activeFilter: AuthorFilter = hasAgentItems ? authorFilter : "all";
+  const visibleFeed = React.useMemo(
+    () =>
+      feed.filter((item) =>
+        matchesAuthorFilter(feedItemAgentId(item), activeFilter)
+      ),
+    [feed, activeFilter]
+  );
+
   async function handleNewComment(body: unknown, files: File[]) {
     const res = await createComment(workspaceId, spaceId, listId, taskId, body);
     if (files.length > 0 && "commentId" in res) {
@@ -1432,7 +1490,32 @@ export const TaskActivityFeed = function TaskActivityFeed({
     </div>
   ) : (
     <div className="space-y-2">
-      {feed.map((item) =>
+      {hasAgentItems && (
+        <Select
+          onValueChange={(v) => setAuthorFilter(v as AuthorFilter)}
+          value={activeFilter}
+        >
+          <SelectTrigger
+            aria-label="Filter activity by author"
+            className="w-40 cursor-pointer"
+            size="sm"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="p-1.5">
+            <SelectItem className="cursor-pointer" value="all">
+              All activity
+            </SelectItem>
+            <SelectItem className="cursor-pointer" value="human">
+              People
+            </SelectItem>
+            <SelectItem className="cursor-pointer" value="agent">
+              Agents
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      )}
+      {visibleFeed.map((item) =>
         item.type === "comment" && item.comment ? (
           <CommentItem
             comment={item.comment}
@@ -1453,6 +1536,13 @@ export const TaskActivityFeed = function TaskActivityFeed({
       )}
       {feed.length === 0 && (
         <p className="text-xs text-base-content/60 py-2">No activity yet.</p>
+      )}
+      {feed.length > 0 && visibleFeed.length === 0 && (
+        <p className="text-xs text-base-content/60 py-2">
+          {activeFilter === "agent"
+            ? "Nothing from agents yet."
+            : "Nothing from people yet."}
+        </p>
       )}
     </div>
   );

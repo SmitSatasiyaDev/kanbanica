@@ -28,6 +28,11 @@ import {
   type SpaceActivityCursor,
   type SpaceActivityEntry,
 } from "@/app/actions/space-activity";
+import {
+  AuthorName,
+  actorAuthor,
+  actorAvatarProps,
+} from "@/components/common/author-name";
 import { useTimezone, useToday } from "@/components/common/timezone-provider";
 import { UserAvatar } from "@/components/common/user-avatar";
 import { Button } from "@/components/ui/button";
@@ -225,7 +230,7 @@ function ActivityRow({
   const visual = eventVisual(entry);
   const TypeIcon = visual.icon;
   const createdAt = new Date(entry.createdAt);
-  const actor = entry.actorName ?? entry.actorEmail ?? "Deleted User";
+  const author = actorAuthor(entry);
 
   const time = (
     <Tooltip>
@@ -246,12 +251,7 @@ function ActivityRow({
   return (
     <li className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-base-200/40 sm:px-5">
       <div className="relative mt-0.5 shrink-0">
-        <UserAvatar
-          email={entry.actorEmail}
-          image={entry.actorImage}
-          name={entry.actorName}
-          size="md"
-        />
+        <UserAvatar {...actorAvatarProps(entry, author)} size="md" />
         <span
           className={cn(
             "absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full ring-2 ring-elevated",
@@ -265,7 +265,10 @@ function ActivityRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-3">
           <p className="min-w-0 flex-1 text-sm leading-snug break-words">
-            <span className="font-medium text-base-content">{actor}</span>{" "}
+            <AuthorName
+              className="font-medium text-base-content"
+              display={author}
+            />{" "}
             <EventDescription entry={entry} />
           </p>
           <span className="hidden shrink-0 sm:block">{time}</span>

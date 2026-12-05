@@ -8,6 +8,11 @@ import { toast } from "sonner";
 import useSWR, { mutate } from "swr";
 import { UserAvatar } from "@/components/common/user-avatar";
 import {
+  NotificationAgentNote,
+  notificationAuthor,
+  notificationAvatar,
+} from "@/components/notifications/notification-author";
+import {
   Sheet,
   SheetContent,
   SheetHeader,
@@ -18,6 +23,11 @@ import { getNotificationTarget } from "@/lib/notifications/target";
 import { cn } from "@/lib/utils";
 
 interface Notification {
+  // Agent fields are optional: an older payload has none and reads as human.
+  // `actorId` / `actorName` stay the agent's owner.
+  actorAgentId?: string | null;
+  actorAgentImage?: string | null;
+  actorAgentName?: string | null;
   actorId: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -234,8 +244,8 @@ export function NotificationPanel({ open, onClose }: NotificationPanelProps) {
               {/* Actor avatar */}
               <UserAvatar
                 className="mt-0.5 shrink-0"
-                image={n.actorImage}
-                name={n.actorName}
+                image={notificationAvatar(n).image}
+                name={notificationAvatar(n).name}
                 size="sm"
               />
 
@@ -246,7 +256,8 @@ export function NotificationPanel({ open, onClose }: NotificationPanelProps) {
                     {n.body}
                   </p>
                 )}
-                <p className="mt-1 flex items-center gap-1 text-xs text-base-content/60">
+                <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-base-content/60">
+                  <NotificationAgentNote author={notificationAuthor(n)} />
                   {n.workspaceName && (
                     <>
                       <span className="flex min-w-0 items-center gap-1 font-medium">
