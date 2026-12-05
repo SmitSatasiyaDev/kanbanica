@@ -69,6 +69,19 @@ describe("createMyApiToken", () => {
     expect(createMock).toHaveBeenCalledWith({ userId: "u1", ...input });
   });
 
+  it.each(["read", "comment", "tasks", "write"] as const)(
+    "accepts the %s scope",
+    async (scope) => {
+      const result = await createMyApiToken({ ...input, scope });
+      expect(result).not.toHaveProperty("error");
+      expect(createMock).toHaveBeenCalledWith({
+        userId: "u1",
+        ...input,
+        scope,
+      });
+    }
+  );
+
   it("writes an audit entry that never contains the token", async () => {
     await createMyApiToken(input);
     expect(auditMock).toHaveBeenCalledTimes(1);

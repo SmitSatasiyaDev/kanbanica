@@ -76,6 +76,19 @@ export function loadStatusCopySources(userId: string, workspaceId: string): Prom
 // ManageStatusesDialog / ListStatusesSettings: Status gains role: StatusRole | null
 ```
 
+## Fix round 1
+
+Review minors, all fixed on top of e09df7b.
+
+1. **Stale role pick after a type round trip.** `shownRole` now keeps an explicit None, shows a pick that fits the type, and otherwise falls back to the saved role when it fits (None only when nothing fits). New pure helper `roleClearsOnSave(picked, saved, type)` (true only when the save leaves the role out and the saved role does not fit); `EditRow` uses it for the hint instead of its own expression. Tests added, including the exact sequence (saved `done` on CLOSED, type to OPEN, pick Backlog, type back to CLOSED: shows Done, no hint, the save carries no role, so the server keeps `done`). RED first: the fallback test and four `roleClearsOnSave` tests failed against the old file.
+2. **List dialog color dots.** The palette is now `{ hex, name }` (Gray, Red, Orange, Yellow, Green, Teal, Blue, Violet, Pink, Rose); `aria-label` reads "Color: Blue". The selected state is classes (`scale-110 border-base-content`, as in the project dialog) instead of inline `boxShadow`; the focus style is `focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100`. Rendered at 1440 dark: Tab onto a dot gives a 1px offset plus a 2px `base-content` ring (`:focus-visible` true), the selected dot shows the border and `aria-pressed` true on exactly one dot, a mouse click shows no ring.
+3. **First list per project.** New `lib/list-order.ts` (`firstListOrder()`: order index, creation time, id) used by `statusSeedsFromProject`, `loadStatusCopySources` and `app/actions/workspace-overview.ts`, so the three readers cannot drift. `lib/list-order.test.ts` renders the order with the Postgres dialect; `lib/status-copy-sources.test.ts` pins that the loader passes exactly that order to its list query, takes the first list per project, keeps project order, drops projects with no list, and runs no query when the user can open no project. The sidebar `spaceListMap` in the layout orders by order index and creation time only (no id tie-break) and is left alone. RED first: both new files failed to load without the helper.
+4. **`create-space-modal.tsx`:** removed the unused `export type { CopyStatusSource }` (nothing imports it from the modal).
+
+Verification (Docker `node:26-bookworm-slim`, own `node_modules` volume, removed afterwards; the remote host was not used): `pnpm typecheck` no errors; `pnpm lint:tokens` clean; `pnpm test` `Test Files 193 passed (193)`, `Tests 3217 passed (3217)`. Biome on the new files shows only `useImportsFirst` in the two tests that put `vi.mock` before imports (the repo's pattern). The throwaway stack (`kanbanica-pm9`, port 3962) was rebuilt for the dot check and torn down with `down -v`.
+
+Not re-rendered: the Edit-row round-trip sequence in the browser (covered by the unit test of the three helpers the row calls).
+
 ## Worth remembering (project map)
 
 Suggested line: "The Statuses field of the create project and create list dialogs is `components/common/status-choice-field.tsx` (values and the action input in `lib/status-choice.ts`); copy sources come from the sidebar's `spaces` (`workspace-shell.tsx`) or, on the empty-project page, from `lib/status-copy-sources.ts`. Role rules for the status settings form are in `lib/status-role-options.ts`."

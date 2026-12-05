@@ -587,7 +587,12 @@ function StatusGroup({
         {/* Expanded: column headers + tasks */}
         {!collapsed && (
           <div className="overflow-x-auto">
-            <div className="min-w-160">
+            {/* min-w-224 (896px) leaves the Name column about 260px beside the
+                fixed Assignee, Due date, Priority and Actions cells. The old
+                min-w-160 left it about 5px, so at 1024px with the sidebar
+                open the task names collapsed. The wrapper above scrolls
+                sideways when the sprint is narrower. */}
+            <div className="min-w-224">
               {/* Column headers with select-all */}
               <div className="flex items-center">
                 <div className="w-0.75 self-stretch shrink-0" />

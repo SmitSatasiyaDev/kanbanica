@@ -16,19 +16,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { STATUS_CHOICE_DEFAULT, statusChoiceInput } from "@/lib/status-choice";
+import { cn } from "@/lib/utils";
 
 const COLOR_PALETTE = [
-  "#6B7280",
-  "#EF4444",
-  "#F97316",
-  "#EAB308",
-  "#22C55E",
-  "#14B8A6",
-  "#3B82F6",
-  "#8B5CF6",
-  "#EC4899",
-  "#F43F5E",
+  { hex: "#6B7280", name: "Gray" },
+  { hex: "#EF4444", name: "Red" },
+  { hex: "#F97316", name: "Orange" },
+  { hex: "#EAB308", name: "Yellow" },
+  { hex: "#22C55E", name: "Green" },
+  { hex: "#14B8A6", name: "Teal" },
+  { hex: "#3B82F6", name: "Blue" },
+  { hex: "#8B5CF6", name: "Violet" },
+  { hex: "#EC4899", name: "Pink" },
+  { hex: "#F43F5E", name: "Rose" },
 ];
+const DEFAULT_COLOR = COLOR_PALETTE[5].hex;
 
 interface CreateListModalProps {
   /** Projects whose statuses can be copied, next to the two templates. */
@@ -48,14 +50,14 @@ export function CreateListModal({
 }: CreateListModalProps) {
   const router = useRouter();
   const [name, setName] = React.useState("");
-  const [color, setColor] = React.useState(COLOR_PALETTE[5]);
+  const [color, setColor] = React.useState(DEFAULT_COLOR);
   const [statusChoice, setStatusChoice] = React.useState(STATUS_CHOICE_DEFAULT);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
 
   function reset() {
     setName("");
-    setColor(COLOR_PALETTE[5]);
+    setColor(DEFAULT_COLOR);
     setStatusChoice(STATUS_CHOICE_DEFAULT);
     setError("");
   }
@@ -121,18 +123,17 @@ export function CreateListModal({
             <div className="flex flex-wrap gap-1.5">
               {COLOR_PALETTE.map((c) => (
                 <button
-                  aria-label={`Color ${c}`}
-                  aria-pressed={color === c}
-                  className="h-6 w-6 rounded-full transition-all focus-visible:outline-2 focus-visible:outline-base-content focus-visible:outline-offset-2"
-                  key={c}
-                  onClick={() => setColor(c)}
-                  style={{
-                    backgroundColor: c,
-                    boxShadow:
-                      color === c
-                        ? `0 0 0 2px white, 0 0 0 4px ${c}`
-                        : undefined,
-                  }}
+                  aria-label={`Color: ${c.name}`}
+                  aria-pressed={color === c.hex}
+                  className={cn(
+                    "h-6 w-6 rounded-full border-2 transition-transform outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
+                    color === c.hex
+                      ? "scale-110 border-base-content"
+                      : "border-transparent"
+                  )}
+                  key={c.hex}
+                  onClick={() => setColor(c.hex)}
+                  style={{ backgroundColor: c.hex }}
                   type="button"
                 />
               ))}
