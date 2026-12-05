@@ -122,3 +122,30 @@ On the F1 "Changed" line: `notify` is new in 0.13.0, so "`notify: false` now als
 
 - Suggested line: "The waiting queue is `lib/services/waiting-queue.ts` (derived from `status_changed` rows with `meta.to` and `task_assignee`; feeds `list_my_tasks` `waitingOnMe`, the My Tasks group and `GET /api/me/waiting-on-me`). Partial description edits are `lib/services/task-description-service.ts` with pure rules in `lib/description-sections.ts`. Comment markers are `commentMarkers` in `lib/author.ts`; comment edits go through `editComment` in `lib/services/comment-service.ts`."
 - The project map file is missing in this worktree: Read of `.claude/memory/reference-project-map.md` failed with "File does not exist." Map lines go here.
+
+## Fix round 1
+
+Review items, applied in a new commit. Nothing was run on the host, and no code changed.
+
+Docs edited (`docs/mcp.md`, `docs/mcp-user-guide.md`):
+- `docs/mcp.md` §5.1 note (about line 278): `set_task_tags` with `createMissing: true` counts against `mcp:create` and `mcp:create-hour`.
+- `docs/mcp.md` §13 Refusals (about line 624): a refused agent call consumes none of the `mcp:write`, `mcp:create` and `mcp:create-hour` budgets.
+- `docs/mcp.md` §15.6 (about line 829): the `createMissing` call also counts against `mcp:create-hour` (300 an hour, since 0.13.0).
+- `docs/mcp.md` §16 intro: "changes to five existing tools": new parameters on `list_my_tasks`, `create_task` and `create_subtask`, new output fields on `get_task`, and a new sentence in the `update_task` description.
+- `docs/mcp-user-guide.md` "Working with your owner": "A client that keeps no session acts as you, so `isMe` also covers comments you wrote by hand, and it can edit them."
+
+CLAUDE.md block changes for the lead (these replace or extend the matching text above):
+
+1. "### Agents as Authors", the existing Notifications bullet: change "with one exception: an agent that addresses its owner directly (...)" to "with two exceptions: an agent that addresses its owner directly (...) (`DIRECT_ADDRESS_TRIGGERS`), and `waiting_on_you` (`includeActorUser`, see Notifications)".
+2. "Comment identity" bullet, final text:
+
+```markdown
+- **Comment identity:** `commentMarkers` (`lib/author.ts`) decides `isMe` / `isOwner` / `sameOwner` for `get_task` comment authors (`whoami` says who the connection is). Over MCP only `isMe` comments can be edited (`update_comment`, `editComment` in `comment-service.ts`); on the web a person edits comments whose author column is theirs, including their agents'. A client that keeps no session acts as the person, so `isMe` also covers comments they wrote by hand, and it can edit them. An agent's edit writes no activity row: the web "edited" mark is the only trace.
+```
+
+CHANGELOG changes (replace the matching lines above):
+
+- Added, `edit_task_description`: "`edit_task_description` adds to a description or replaces or extends one section under a heading, without sending the rest. Two partial edits made at the same time never overwrite each other. A full `update_task` takes no lock, so it can still overwrite a concurrent edit."
+- Changed, waiting notice: "A person who is both an assignee and a watcher gets 'Waiting on you' instead of 'status changed' for that move."
+
+Ruling confirmed by the lead: the F1 `notify` text stays under Added; no Changed line for it.
