@@ -28,6 +28,7 @@ import {
   PlusIcon,
   PushPinIcon,
   PushPinSlashIcon,
+  RobotIcon,
   ShieldCheckIcon,
   SignOutIcon,
   TrashIcon,
@@ -601,6 +602,18 @@ function WorkspaceShellInner({
                 ),
                 badge: null,
               },
+              ...(mcpEnabled && role !== "GUEST"
+                ? [
+                    {
+                      href: `/${workspace.id}/agents`,
+                      label: "Agents",
+                      icon: (
+                        <RobotIcon className="size-4 shrink-0" weight="fill" />
+                      ),
+                      badge: null,
+                    },
+                  ]
+                : []),
               {
                 href: `/${workspace.id}/daily-checklist`,
                 label: "Daily Checklist",
