@@ -66,6 +66,7 @@ import {
   updateTaskStatus,
 } from "@/app/actions/task";
 import { addAssignee, removeAssignee } from "@/app/actions/task-assignee";
+import { AgentAssigneeChips } from "@/components/common/agent-assignee-chips";
 import { ManageFieldsIcon } from "@/components/common/manage-fields-icon";
 import { useToday } from "@/components/common/timezone-provider";
 import { CustomFieldFilterControl } from "@/components/filters/custom-field-filter";
@@ -136,6 +137,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
 import { useListColumnPreferences } from "@/hooks/use-list-column-preferences";
+import type { AgentChipData } from "@/lib/agent-chips";
 import { taskUrl } from "@/lib/app-url";
 import { describeCustomFieldValue } from "@/lib/custom-fields/column-display";
 import {
@@ -196,6 +198,7 @@ interface Status {
 }
 
 interface Task {
+  agentAssignees?: AgentChipData[];
   assignees: { userId: string; name: string; image: string | null }[];
   customFieldValues?: Record<string, unknown>;
   dependencyInfo?: TaskDependencyIndicator;
@@ -1203,6 +1206,15 @@ function CardContent({
                 </div>
               )
             )}
+            {task.agentAssignees && task.agentAssignees.length > 0 ? (
+              <AgentAssigneeChips
+                agents={task.agentAssignees}
+                className={
+                  canEdit || localAssignees.length > 0 ? "ml-1.5" : "ml-auto"
+                }
+                size="md"
+              />
+            ) : null}
           </div>
         </div>
         {resolvedCustomFieldNodes.length > 0 && (

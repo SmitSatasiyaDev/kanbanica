@@ -11,6 +11,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   agent,
   checklist,
@@ -56,6 +57,11 @@ import {
   READ_ONLY_ERROR,
   withActorSource,
 } from "@/lib/services/actor";
+import {
+  endWorkOnClose,
+  insertSelfAssignment,
+  loadAgentAssigneesByTask,
+} from "@/lib/services/agent-assignment-service";
 import {
   actorAccessibleSpaceIds,
   actorRequireEditAccess,
@@ -586,6 +592,9 @@ export async function searchTasks(
 
 // ─── Task detail ──────────────────────────────────────────────────────────────
 
+// A session's named agent, for the `via` of a reporter agent.
+const parentAgent = alias(agent, "parent_agent");
+
 // Everything the task page needs, for one task the actor can view. Used by
 // `getTaskDetail` (web) and, with comments and attachments added, by `getTask`.
 export async function loadTaskDetail(actor: Actor, taskId: string) {
@@ -797,13 +806,15 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
   ]);
 
   // The agent that created the task, only when there is one, with the name of
-  // the person it acted for (the task's reporter). Both are left joins from the
+  // the person it acted for (the task's reporter). All are left joins from the
   // task row, so a deleted agent keeps its id and gets the "Deleted agent"
-  // label, and a deleted owner leaves the owner name null.
+  // label, and a deleted owner leaves the owner name null. `via` is the named
+  // agent a session ran under.
   let reporterAgent: {
     id: string;
     name: string;
     image: string | null;
+    via: string | null;
     ownerName: string | null;
   } | null = null;
   if (t.reporterAgentId) {
@@ -812,10 +823,13 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
         id: agent.id,
         name: agent.name,
         image: agent.image,
+        parentAgentId: agent.parentAgentId,
+        parentName: parentAgent.name,
         ownerName: user.name,
       })
       .from(task)
       .leftJoin(agent, eq(agent.id, task.reporterAgentId))
+      .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
       .leftJoin(user, eq(user.id, task.reporterId))
       .where(eq(task.id, t.id))
       .limit(1);
@@ -825,12 +839,16 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
             id: found.id,
             name: found.name,
             image: found.image,
+            via: found.parentAgentId
+              ? (found.parentName ?? DELETED_AGENT_LABEL)
+              : null,
             ownerName: found.ownerName ?? null,
           }
         : {
             id: t.reporterAgentId,
             name: DELETED_AGENT_LABEL,
             image: null,
+            via: null,
             ownerName: found?.ownerName ?? null,
           };
   }
@@ -864,6 +882,10 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
       })),
   }));
 
+  // Agents assigned to the task. Runs after every other select above.
+  const agentAssignees =
+    (await loadAgentAssigneesByTask([taskId])).get(taskId) ?? [];
+
   return {
     ok: true as const,
     task: t,
@@ -879,6 +901,7 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     subtasks: subtasksWithAssignees,
     parentTask: parentTaskInfo,
     reporterAgent,
+    agentAssignees,
     canEdit,
   };
 }
@@ -1162,6 +1185,18 @@ export async function setTaskStatus(
             : `${actorName} changed status of "${ctx.title}" to "${newStatus.name}"`,
         muteCheckEntityIds: [taskId],
       });
+    }
+  }
+
+  // Closing the task ends the closing agent's own claim on it, whether this
+  // call moved the status or found it already closed. Web actors write nothing.
+  // The status is already committed, so a failure here is logged and must not
+  // skip the refresh below or turn a done change into an error.
+  if (newStatus.type === "CLOSED") {
+    try {
+      await endWorkOnClose(actor, taskId);
+    } catch (error) {
+      console.error("[agent-work] close hook failed", error);
     }
   }
 
@@ -1520,6 +1555,9 @@ export type CreateTaskInput = {
   dueDateEnd?: string | null;
   assigneeIds?: string[];
   tagIds?: string[];
+  // An agent actor (a session or a named agent) is assigned to what it creates
+  // unless this is false. Web actors are never agents; the field does nothing.
+  assignSelf?: boolean;
 };
 
 export type CreateResult =
@@ -1641,6 +1679,8 @@ export async function createTask(
   }
 
   const taskId = createId();
+  const selfAssign =
+    data.assignSelf !== false && actorAgentId(actor) !== undefined;
 
   const created = await db.transaction(async (tx) => {
     // Workspace task-limit gate + seq reservation (locks the workspace row).
@@ -1666,6 +1706,9 @@ export async function createTask(
       reporterAgentId: actorAgentId(actor),
       orderIndex: taskSeq * 1000,
     });
+    if (selfAssign) {
+      await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
+    }
     // Auto-watch: creator + assignees
     const watcherIds = [...new Set([actor.userId, ...assigneeIds])];
     await tx
@@ -1758,12 +1801,13 @@ export async function createTask(
     });
   }
 
-  if (data.listId) {
-    void refreshWorkspace(
-      workspaceId,
-      [`/${workspaceId}/${spaceId}/list/${data.listId}`],
-      { taskId }
-    );
+  // The Agents page shows a task the creating agent was assigned to.
+  const refreshPaths = [
+    ...(data.listId ? [`/${workspaceId}/${spaceId}/list/${data.listId}`] : []),
+    ...(selfAssign ? [`/${workspaceId}/agents`] : []),
+  ];
+  if (refreshPaths.length > 0) {
+    void refreshWorkspace(workspaceId, refreshPaths, { taskId });
   }
   return { taskId };
 }
@@ -1781,6 +1825,8 @@ export type CreateSubtaskInput = {
   dueDateStart?: string | null;
   dueDateEnd?: string | null;
   assigneeIds?: string[];
+  // See CreateTaskInput.assignSelf.
+  assignSelf?: boolean;
 };
 
 // Creates a subtask one level under a task. Needs Edit on the parent's project.
@@ -1868,6 +1914,8 @@ export async function createSubtask(
   }
 
   const taskId = createId();
+  const selfAssign =
+    data.assignSelf !== false && actorAgentId(actor) !== undefined;
 
   const created = await db.transaction(async (tx) => {
     // Workspace task-limit gate + seq reservation (locks the workspace row).
@@ -1897,6 +1945,9 @@ export async function createSubtask(
       parentTaskId,
       orderIndex: taskSeq * 1000,
     });
+    if (selfAssign) {
+      await insertSelfAssignment(tx, actor, taskId, workspaceId, new Date());
+    }
 
     if (assigneeIds.length > 0) {
       await tx
@@ -1953,9 +2004,13 @@ export async function createSubtask(
     });
   }
 
+  const refreshPaths = [
+    ...(listId ? [`/${workspaceId}/${spaceId}/list/${listId}`] : []),
+    ...(selfAssign ? [`/${workspaceId}/agents`] : []),
+  ];
   void refreshWorkspace(
     workspaceId,
-    listId ? [`/${workspaceId}/${spaceId}/list/${listId}`] : undefined
+    refreshPaths.length > 0 ? refreshPaths : undefined
   );
   return { taskId };
 }

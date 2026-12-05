@@ -80,6 +80,7 @@ interface ActivityRun {
   actorAgentId: string | null;
   actorAgentImage: string | null;
   actorAgentName: string | null;
+  actorAgentVia: string | null;
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -115,6 +116,7 @@ function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
       actorAgentId: entry.actorAgentId ?? null,
       actorAgentName: entry.actorAgentName ?? null,
       actorAgentImage: entry.actorAgentImage ?? null,
+      actorAgentVia: entry.actorAgentVia ?? null,
       eventType: entry.eventType,
       entries: [entry],
     });

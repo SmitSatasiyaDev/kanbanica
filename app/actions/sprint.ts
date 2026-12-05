@@ -25,6 +25,8 @@ import {
   user,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
+import type { AgentChipData } from "@/lib/agent-chips";
+import { toAgentChips } from "@/lib/agent-chips";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { addDays, isValidDateStr, weekdayOf } from "@/lib/due-date";
@@ -34,6 +36,7 @@ import {
   hasPermissionLevel,
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
 import {
   authorizeSprint,
   authorizeTask,
@@ -947,6 +950,8 @@ export async function getActiveSprintView(
         statusType: string | null;
         tags: { id: string; name: string; color: string }[];
         assignees: { userId: string; name: string; image: string | null }[];
+        // Agents on the task, empty when none.
+        agentAssignees: AgentChipData[];
       }[];
       statuses: {
         id: string;
@@ -1156,7 +1161,19 @@ export async function getActiveSprintView(
     }
   }
 
-  return { sprint: activeSprint, tasks, statuses: allStatuses, defaultListId };
+  // Loaded last, after every existing select, so those keep their order.
+  const agentsByTask = await loadAgentAssigneesByTask(taskIds);
+  const tasksWithAgents = tasks.map((t) => ({
+    ...t,
+    agentAssignees: toAgentChips(agentsByTask.get(t.id)),
+  }));
+
+  return {
+    sprint: activeSprint,
+    tasks: tasksWithAgents,
+    statuses: allStatuses,
+    defaultListId,
+  };
 }
 
 // ─── getArchivedTasksForSprint ────────────────────────────────────────────────

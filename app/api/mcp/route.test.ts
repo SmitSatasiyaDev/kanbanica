@@ -1,7 +1,13 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/lib/services/actor";
 
 const mocks = vi.hoisted(() => ({
+  withConnectionSession: vi.fn(),
+  findConnectionSession: vi.fn(),
+  endConnectionSession: vi.fn(),
+  createComment: vi.fn(),
   isMcpEnabled: vi.fn(),
   resolveApiToken: vi.fn(),
   rateLimit: vi.fn(),
@@ -9,7 +15,21 @@ const mocks = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
 }));
 
-vi.mock("@/lib/env", () => ({ env: { APP_URL: "https://app.example.com" } }));
+vi.mock("@/lib/env", () => ({
+  env: {
+    APP_URL: "https://app.example.com",
+    APP_SECRET: "test-app-secret-0123456789abcdef0123",
+  },
+}));
+vi.mock("@/lib/db", () => ({ db: {} }));
+vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+// The real signing functions; the session registry itself is mocked.
+vi.mock("@/lib/agent-sessions", async (orig) => ({
+  ...(await orig<typeof import("@/lib/agent-sessions")>()),
+  withConnectionSession: mocks.withConnectionSession,
+  findConnectionSession: mocks.findConnectionSession,
+  endConnectionSession: mocks.endConnectionSession,
+}));
 vi.mock("@/lib/integration-settings", () => ({
   isMcpEnabled: mocks.isMcpEnabled,
 }));
@@ -47,7 +67,9 @@ vi.mock("@/lib/services/status-service", async (orig) => ({
 }));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
 vi.mock("@/lib/services/task-context", () => ({ resolveTaskContext: vi.fn() }));
-vi.mock("@/lib/services/comment-service", () => ({ createComment: vi.fn() }));
+vi.mock("@/lib/services/comment-service", () => ({
+  createComment: mocks.createComment,
+}));
 vi.mock("@/lib/services/attachment-service", () => ({
   checkUploadAccess: vi.fn(),
   storeUploadedBytes: vi.fn(),
@@ -68,6 +90,7 @@ vi.mock("@/lib/services/task-service", () => ({
 }));
 
 import { DELETE, GET, POST } from "@/app/api/mcp/route";
+import { newConnectionId, verifyConnectionId } from "@/lib/agent-sessions";
 
 const actor: Actor = {
   userId: "u1",
@@ -77,6 +100,17 @@ const actor: Actor = {
   tokenId: "tok1",
   scope: "write",
   workspaceId: null,
+};
+
+const sessionActor: Actor = {
+  ...actor,
+  session: {
+    id: "se1",
+    name: "Dana laptop · 3fa2",
+    label: null,
+    parentAgentId: null,
+    hasWritten: false,
+  },
 };
 
 const MCP_HEADERS = {
@@ -99,6 +133,18 @@ function post(
   );
 }
 
+function del(headers: Record<string, string> = {}, withToken = true) {
+  return DELETE(
+    new Request("https://app.example.com/api/mcp", {
+      method: "DELETE",
+      headers: {
+        ...(withToken ? { Authorization: "Bearer kbn_validtoken" } : {}),
+        ...headers,
+      },
+    })
+  );
+}
+
 const INITIALIZE = {
   jsonrpc: "2.0",
   id: 1,
@@ -115,6 +161,9 @@ beforeEach(() => {
   vi.spyOn(console, "info").mockImplementation(() => undefined);
   mocks.isMcpEnabled.mockResolvedValue(true);
   mocks.resolveApiToken.mockResolvedValue(actor);
+  mocks.withConnectionSession.mockResolvedValue(sessionActor);
+  mocks.findConnectionSession.mockResolvedValue(sessionActor);
+  mocks.endConnectionSession.mockResolvedValue({ ok: true, ended: true });
   mocks.rateLimit.mockReturnValue({ ok: true, retryAfter: 0 });
   mocks.consumeRateLimits.mockImplementation(
     async (checks: { key: string }[]) =>
@@ -239,15 +288,16 @@ describe("/api/mcp checks", () => {
     expect(res.status).toBe(400);
   });
 
-  it("returns 405 on GET and DELETE", async () => {
-    expect(GET().status).toBe(405);
-    expect(DELETE().status).toBe(405);
+  it("returns 405 on GET", async () => {
+    const res = GET();
+    expect(res.status).toBe(405);
+    expect(res.headers.get("Allow")).toBe("POST, DELETE");
     expect(((await GET().json()) as { error: string }).error).toBeTruthy();
   });
 });
 
 describe("/api/mcp protocol", () => {
-  it("answers initialize and then lists the twenty-seven tools", async () => {
+  it("answers initialize and then lists the thirty-three tools", async () => {
     const init = await post(INITIALIZE);
     expect(init.status).toBe(200);
     expect(init.headers.get("Content-Type")).toContain("application/json");
@@ -260,8 +310,8 @@ describe("/api/mcp protocol", () => {
     expect(initBody.result.serverInfo.name).toBe("kanbanica");
     expect(initBody.result.capabilities.tools).toBeDefined();
 
-    // No session id is issued: every request stands alone.
-    expect(init.headers.get("mcp-session-id")).toBeNull();
+    // The stateless transport issues no id of its own; the route adds one.
+    expect(init.headers.get("mcp-session-id")).not.toBeNull();
 
     const notified = await post({
       jsonrpc: "2.0",
@@ -277,7 +327,7 @@ describe("/api/mcp protocol", () => {
     const listBody = (await list.json()) as {
       result: { tools: { name: string }[] };
     };
-    expect(listBody.result.tools).toHaveLength(27);
+    expect(listBody.result.tools).toHaveLength(33);
     expect(listBody.result.tools.map((t) => t.name)).toContain("add_comment");
   });
 
@@ -305,5 +355,256 @@ describe("/api/mcp protocol", () => {
   it("requires the client to accept JSON and event streams", async () => {
     const res = await post(INITIALIZE, { Accept: "application/json" });
     expect(res.status).toBe(406);
+  });
+});
+
+const TOOLS_LIST = { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} };
+const CALL_LIST_WORKSPACES = {
+  jsonrpc: "2.0",
+  id: 3,
+  method: "tools/call",
+  params: { name: "list_workspaces", arguments: {} },
+};
+
+describe("/api/mcp connection sessions", () => {
+  beforeEach(() => {
+    mocks.listWorkspaces.mockResolvedValue({
+      ok: true,
+      workspaces: [{ id: "w1", name: "Acme" }],
+    });
+  });
+
+  it("initialize returns a signed Mcp-Session-Id and writes nothing", async () => {
+    const res = await post(INITIALIZE);
+    expect(res.status).toBe(200);
+    const header = res.headers.get("mcp-session-id");
+    expect(header).toMatch(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{22}$/);
+    expect(verifyConnectionId(header, "tok1")).toBe(header?.split(".")[0]);
+    // Bound to this token.
+    expect(verifyConnectionId(header, "tok2")).toBeNull();
+    // The body is the transport's own answer, unchanged.
+    const body = (await res.json()) as {
+      result: { serverInfo: { name: string } };
+    };
+    expect(body.result.serverInfo.name).toBe("kanbanica");
+    expect(res.headers.get("Content-Type")).toContain("application/json");
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+    expect(mocks.endConnectionSession).not.toHaveBeenCalled();
+  });
+
+  it("gives every initialize its own connection id", async () => {
+    const a = await post(INITIALIZE);
+    const b = await post(INITIALIZE);
+    expect(a.headers.get("mcp-session-id")).not.toBe(
+      b.headers.get("mcp-session-id")
+    );
+  });
+
+  it("does not hand out an id when initialize fails", async () => {
+    const res = await post(INITIALIZE, { Accept: "application/json" });
+    expect(res.status).toBe(406);
+    expect(res.headers.get("mcp-session-id")).toBeNull();
+  });
+
+  it("tools/list with the session header succeeds on the stateless transport", async () => {
+    const id = newConnectionId("tok1");
+    const res = await post(TOOLS_LIST, {
+      "Mcp-Session-Id": id,
+      "Mcp-Protocol-Version": "2025-03-26",
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { result: { tools: unknown[] } };
+    expect(body.result.tools).toHaveLength(33);
+    // Listing tools never creates a session.
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+    // An id the transport knows nothing about is passed through, not refused.
+    const unknown = await post(TOOLS_LIST, {
+      "Mcp-Session-Id": "whatever",
+      "Mcp-Protocol-Version": "2025-03-26",
+    });
+    expect(unknown.status).toBe(200);
+  });
+
+  it("a tools/call with a valid header runs with the connection session", async () => {
+    const id = newConnectionId("tok1");
+    const res = await post(CALL_LIST_WORKSPACES, { "Mcp-Session-Id": id });
+    expect(res.status).toBe(200);
+    expect(mocks.withConnectionSession).toHaveBeenCalledTimes(1);
+    expect(mocks.withConnectionSession).toHaveBeenCalledWith(
+      actor,
+      id.split(".")[0]
+    );
+    expect(mocks.listWorkspaces).toHaveBeenCalledWith(sessionActor);
+  });
+
+  it("finds the tools/call inside a JSON-RPC batch", async () => {
+    const id = newConnectionId("tok1");
+    await post([TOOLS_LIST, CALL_LIST_WORKSPACES], { "Mcp-Session-Id": id });
+    expect(mocks.withConnectionSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("a tools/call without a header runs as the token, with no session", async () => {
+    const res = await post(CALL_LIST_WORKSPACES);
+    expect(res.status).toBe(200);
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaces).toHaveBeenCalledWith(actor);
+  });
+
+  it("a forged session header runs without a session", async () => {
+    const real = newConnectionId("tok1");
+    const [uuid, sig] = real.split(".");
+    const forged = [
+      `${uuid}.${"A".repeat(22)}`,
+      `${crypto.randomUUID()}.${sig}`,
+      newConnectionId("someone-elses-token"),
+      "garbage",
+      `${real}${"x".repeat(100)}`,
+    ];
+    for (const header of forged) {
+      mocks.listWorkspaces.mockClear();
+      const res = await post(CALL_LIST_WORKSPACES, {
+        "Mcp-Session-Id": header,
+      });
+      expect(res.status).toBe(200);
+      expect(mocks.listWorkspaces).toHaveBeenCalledWith(actor);
+    }
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+  });
+
+  it("the SDK client keeps the id from initialize and sends it on every later request", async () => {
+    const seen: { method: string; id: string | null }[] = [];
+    const route = async (input: string | URL | Request, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seen.push({ method: req.method, id: req.headers.get("mcp-session-id") });
+      if (req.method === "POST") {
+        return POST(req);
+      }
+      if (req.method === "DELETE") {
+        return DELETE(req);
+      }
+      return GET();
+    };
+    const transport = new StreamableHTTPClientTransport(
+      new URL("https://app.example.com/api/mcp"),
+      {
+        fetch: route as typeof fetch,
+        requestInit: { headers: { Authorization: "Bearer kbn_validtoken" } },
+      }
+    );
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(transport);
+    const result = await client.callTool({
+      name: "list_workspaces",
+      arguments: {},
+    });
+    expect(result.isError).not.toBe(true);
+    await transport.terminateSession();
+    await client.close();
+
+    // The first request is initialize and carries no id; every request after
+    // it (the notification, the tool call, the DELETE) sends the issued one.
+    expect(seen[0]).toEqual({ method: "POST", id: null });
+    const issued = transport.sessionId;
+    expect(issued).toBeUndefined(); // cleared by terminateSession
+    const later = seen.slice(1).filter((r) => r.method !== "GET");
+    expect(later.length).toBeGreaterThanOrEqual(3);
+    const ids = new Set(later.map((r) => r.id));
+    expect(ids.size).toBe(1);
+    const id = [...ids][0];
+    expect(verifyConnectionId(id, "tok1")).not.toBeNull();
+    expect(later.at(-1)?.method).toBe("DELETE");
+    const uuid = (id as string).split(".")[0];
+    expect(mocks.withConnectionSession).toHaveBeenCalledWith(actor, uuid);
+    expect(mocks.findConnectionSession).toHaveBeenCalledWith(actor, uuid);
+    expect(mocks.endConnectionSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("DELETE ends the connection session and returns 204", async () => {
+    const id = newConnectionId("tok1");
+    const res = await del({ "Mcp-Session-Id": id });
+    expect(res.status).toBe(204);
+    expect(mocks.findConnectionSession).toHaveBeenCalledWith(
+      actor,
+      id.split(".")[0]
+    );
+    expect(mocks.endConnectionSession).toHaveBeenCalledWith(sessionActor);
+  });
+
+  it("DELETE never creates a session: it only looks one up", async () => {
+    mocks.findConnectionSession.mockResolvedValue(actor);
+    const res = await del({ "Mcp-Session-Id": newConnectionId("tok1") });
+    expect(res.status).toBe(204);
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+    // Nothing to end, and no session budget spent (only the request limit).
+    expect(mocks.endConnectionSession).toHaveBeenCalledWith(actor);
+    const keys = (
+      mocks.consumeRateLimits.mock.calls as { key: string }[][][]
+    ).flatMap(([checks]) => checks.map((c) => c.key));
+    expect(keys.some((k) => k.startsWith("mcp:session:"))).toBe(false);
+  });
+
+  describe("when the session cannot be attached", () => {
+    const callTool = (name: string, args: Record<string, unknown>) => ({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      mocks.withConnectionSession.mockRejectedValue(new Error("db down"));
+    });
+
+    it("refuses write tools with a fixed message, and runs nothing", async () => {
+      const res = await post(callTool("add_comment", { taskId: "t1", text: "hi" }), {
+        "Mcp-Session-Id": newConnectionId("tok1"),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        result: { isError: boolean; content: { text: string }[] };
+      };
+      expect(body.result.isError).toBe(true);
+      expect(body.result.content[0].text).toBe(
+        "Could not attach this connection's agent session. Try again."
+      );
+      expect(mocks.createComment).not.toHaveBeenCalled();
+    });
+
+    it("still runs read tools, as the token without a session", async () => {
+      const res = await post(callTool("list_workspaces", {}), {
+        "Mcp-Session-Id": newConnectionId("tok1"),
+      });
+      expect(res.status).toBe(200);
+      expect(mocks.listWorkspaces).toHaveBeenCalledWith(actor);
+    });
+  });
+
+  it("DELETE with a missing or forged header returns 204 and ends nothing", async () => {
+    expect((await del()).status).toBe(204);
+    expect(
+      (await del({ "Mcp-Session-Id": newConnectionId("other") })).status
+    ).toBe(204);
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+    expect(mocks.endConnectionSession).not.toHaveBeenCalled();
+  });
+
+  it("DELETE without a token returns 401", async () => {
+    const res = await del({ "Mcp-Session-Id": newConnectionId("tok1") }, false);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe("Bearer");
+    expect(mocks.endConnectionSession).not.toHaveBeenCalled();
+  });
+
+  it("DELETE checks the switch, the origin and the token in that order", async () => {
+    mocks.isMcpEnabled.mockResolvedValue(false);
+    expect((await del()).status).toBe(404);
+    mocks.isMcpEnabled.mockResolvedValue(true);
+    expect((await del({ Origin: "https://evil.example.com" })).status).toBe(
+      403
+    );
+    expect(mocks.resolveApiToken).not.toHaveBeenCalled();
+    mocks.resolveApiToken.mockResolvedValue(null);
+    expect((await del()).status).toBe(401);
   });
 });

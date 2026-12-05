@@ -12,6 +12,7 @@ export const JOB_NAMES = {
   SUPPORT_TICKET_AUTO_CLOSE: "support.ticket-auto-close",
   TRASH_AUTO_PURGE: "trash.auto-purge",
   RATE_LIMIT_CLEANUP: "rate-limit.cleanup",
+  AGENT_SESSION_SWEEP: "agents.session-sweep",
 } as const;
 
 // Sprint auto-close is idempotent (it only touches ACTIVE sprints past their end
@@ -52,4 +53,5 @@ export type JobPayloads = {
   [JOB_NAMES.SUPPORT_TICKET_AUTO_CLOSE]: { dryRun?: boolean };
   [JOB_NAMES.TRASH_AUTO_PURGE]: Record<string, never>;
   [JOB_NAMES.RATE_LIMIT_CLEANUP]: Record<string, never>;
+  [JOB_NAMES.AGENT_SESSION_SWEEP]: Record<string, never>;
 };

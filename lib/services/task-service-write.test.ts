@@ -116,6 +116,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { task, taskAgentAssignee } from "@/db/schema";
 import { db } from "@/lib/db";
 import {
   getAccessibleSpaceIds,
@@ -904,6 +905,289 @@ describe("agent authorship", () => {
     const sent = h.createNotifications.mock.calls[0][0];
     expect(sent.actorAgentId).toBe("ag-1");
     expect(sent.title).toBe('Release Bot (agent) completed "Task"');
+  });
+});
+
+describe("closing a task ends the closing agent's work", () => {
+  const sessionActor = () =>
+    actor({
+      session: {
+        id: "se-1",
+        name: "Claude Code laptop · 3fa2",
+        label: null,
+        parentAgentId: null,
+        hasWritten: true,
+      },
+    });
+  // A write chain whose `.returning()` yields the given rows.
+  const returning = (rows: unknown[]) => {
+    const chain: Record<string, unknown> = {};
+    for (const m of ["set", "where"]) {
+      chain[m] = () => chain;
+    }
+    chain.returning = () => Promise.resolve(rows);
+    return chain as never;
+  };
+  const updatedTables = () =>
+    vi.mocked(db.update).mock.calls.map(([table]) => table);
+
+  it("a session moving a task to a CLOSED status ends its work", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update)
+      .mockReturnValueOnce(returning([{ id: "t1" }]))
+      .mockReturnValueOnce(returning([{ id: "row1", workspaceId: "ws-1" }]));
+
+    const res = await setTaskStatus(sessionActor(), "t1", "s2", {
+      sameListOnly: true,
+    });
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(updatedTables()).toEqual([task, taskAgentAssignee]);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "agent_work_stopped",
+      { source: "mcp", agentId: "se-1", reason: "completed" }
+    );
+  });
+
+  it("a session closing an already-closed task (changed: false) clears its claim", async () => {
+    // The task already sits in this CLOSED status, so no status_changed row,
+    // no watcher query: only the claim is cleared.
+    h.selectQueue.push([{ id: "s1", name: "Done", type: "CLOSED" }]);
+    vi.mocked(db.update)
+      .mockReturnValueOnce(returning([{ id: "t1" }]))
+      .mockReturnValueOnce(returning([{ id: "row1", workspaceId: "ws-1" }]));
+
+    const res = await setTaskStatus(sessionActor(), "t1", "s1", {
+      sameListOnly: true,
+    });
+
+    expect(res).toMatchObject({ ok: true, changed: false });
+    expect(updatedTables()).toEqual([task, taskAgentAssignee]);
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "agent_work_stopped",
+      { source: "mcp", agentId: "se-1", reason: "completed" }
+    );
+  });
+
+  it("a failing close hook is logged and the task still refreshes", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update)
+      .mockReturnValueOnce(returning([{ id: "t1" }]))
+      .mockImplementationOnce((() => {
+        throw new Error("db down");
+      }) as never);
+
+    const res = await setTaskStatus(sessionActor(), "t1", "s2", {
+      sameListOnly: true,
+    });
+
+    // The status is committed, so the call succeeds and clients are told.
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(log).toHaveBeenCalledWith(
+      "[agent-work] close hook failed",
+      expect.any(Error)
+    );
+    expect(h.refreshWorkspace).toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  it("a session moving a task to an open status keeps its work", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Review", type: "ACTIVE" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update).mockReturnValueOnce(returning([{ id: "t1" }]));
+
+    await setTaskStatus(sessionActor(), "t1", "s2", { sameListOnly: true });
+
+    expect(updatedTables()).toEqual([task]);
+    expect(h.writeActivityLog).not.toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "agent_work_stopped",
+      expect.anything()
+    );
+  });
+
+  it("a web actor closing a task makes no task_agent_assignee write", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update).mockReturnValueOnce(returning([{ id: "t1" }]));
+
+    const res = await setTaskStatus(web(), "t1", "s2", { sameListOnly: false });
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(updatedTables()).toEqual([task]);
+    for (const call of [
+      ...vi.mocked(db.insert).mock.calls,
+      ...vi.mocked(db.delete).mock.calls,
+    ]) {
+      expect(call[0]).not.toBe(taskAgentAssignee);
+    }
+  });
+});
+
+describe("agent self-assignment on create", () => {
+  const sessionActor = () =>
+    actor({
+      session: {
+        id: "se-1",
+        name: "Claude Code laptop · 3fa2",
+        label: null,
+        parentAgentId: null,
+        hasWritten: true,
+      },
+    });
+  const namedAgent = () =>
+    actor({
+      agent: {
+        id: "ag-1",
+        name: "Release Bot",
+        image: null,
+        workspaceId: "ws-1",
+        grants: { "sp-1": "full_access" },
+      },
+    });
+  const parentRow = () => [
+    {
+      id: "p1",
+      listId: null,
+      spaceId: "sp-1",
+      workspaceId: "ws-1",
+      parentTaskId: null,
+    },
+  ];
+  const assignInserts = () =>
+    h.txInserts.filter((i) => i.table === taskAgentAssignee);
+
+  // The cap needs the real level ladder and a readable owner level.
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions"
+      );
+    vi.mocked(hasPermissionLevel).mockImplementation(actual.hasPermissionLevel);
+    vi.mocked(getSpacePermission).mockResolvedValue("full_access");
+  });
+  afterEach(() => {
+    vi.mocked(hasPermissionLevel).mockReset();
+    vi.mocked(getSpacePermission).mockReset();
+  });
+
+  it("createTask by a session assigns the task to it in the same transaction", async () => {
+    const res = await createTask(sessionActor(), base);
+    expect(res).toHaveProperty("taskId");
+    const inserts = assignInserts();
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].values).toMatchObject({
+      taskId: (res as { taskId: string }).taskId,
+      agentId: "se-1",
+      workspaceId: "ws-1",
+      assignedByUserId: "u1",
+    });
+    expect(typeof (inserts[0].values as { id: unknown }).id).toBe("string");
+    // After the task row, inside the transaction, never on the plain client.
+    expect(h.txInserts[0].values).toMatchObject({ reporterAgentId: "se-1" });
+    expect(h.txInserts.indexOf(inserts[0])).toBeGreaterThan(0);
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("createTask by a named agent assigns the agent", async () => {
+    await createTask(namedAgent(), base);
+    expect(assignInserts()[0].values).toMatchObject({ agentId: "ag-1" });
+  });
+
+  it("assignSelf false skips it", async () => {
+    await createTask(sessionActor(), { ...base, assignSelf: false });
+    expect(assignInserts()).toHaveLength(0);
+    await createSubtask(sessionActor(), {
+      parentTaskId: "p1",
+      title: "Sub",
+      assignSelf: false,
+    });
+    expect(assignInserts()).toHaveLength(0);
+  });
+
+  it("createSubtask by a named agent assigns the agent", async () => {
+    h.selectQueue.push(parentRow());
+    const res = await createSubtask(namedAgent(), {
+      parentTaskId: "p1",
+      title: "Sub",
+    });
+    expect(res).toHaveProperty("taskId");
+    expect(assignInserts()).toHaveLength(1);
+    expect(assignInserts()[0].values).toMatchObject({
+      agentId: "ag-1",
+      workspaceId: "ws-1",
+      assignedByUserId: "u1",
+    });
+  });
+
+  it("createSubtask by a session assigns the session", async () => {
+    h.selectQueue.push(parentRow());
+    await createSubtask(sessionActor(), { parentTaskId: "p1", title: "Sub" });
+    expect(assignInserts()[0].values).toMatchObject({ agentId: "se-1" });
+  });
+
+  it("a web createTask records no agent assignee write", async () => {
+    await createTask(web(), base);
+    expect(assignInserts()).toHaveLength(0);
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("a personal token without a session records no agent assignee write", async () => {
+    await createTask(actor(), base);
+    h.selectQueue.push(parentRow());
+    await createSubtask(actor(), { parentTaskId: "p1", title: "Sub" });
+    expect(assignInserts()).toHaveLength(0);
+  });
+
+  it("a rejected create writes no assignment", async () => {
+    h.requireTaskCapacity.mockResolvedValue(LIMIT_ERROR);
+    await createTask(sessionActor(), base);
+    expect(assignInserts()).toHaveLength(0);
+  });
+
+  it("refreshes the agents page when it assigned, and only then", async () => {
+    await createTask(sessionActor(), base);
+    expect(h.refreshWorkspace).toHaveBeenCalledWith(
+      "ws-1",
+      ["/ws-1/agents"],
+      { taskId: expect.any(String) }
+    );
+    h.refreshWorkspace.mockClear();
+    await createTask(web(), base);
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+    await createTask(sessionActor(), { ...base, assignSelf: false });
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a subtask refresh adds the agents page next to the list page", async () => {
+    h.selectQueue.push([{ ...parentRow()[0], listId: "l1" }]);
+    h.selectQueue.push([{ id: "s-open" }]);
+    await createSubtask(sessionActor(), { parentTaskId: "p1", title: "Sub" });
+    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", [
+      "/ws-1/sp-1/list/l1",
+      "/ws-1/agents",
+    ]);
   });
 });
 

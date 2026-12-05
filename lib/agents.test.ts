@@ -732,6 +732,75 @@ describe("image, delete and list", () => {
   });
 });
 
+describe("named agents are filtered by kind", () => {
+  // Sessions share the agent table. Every query that means "named agent" must
+  // say kind = 'agent', or sessions would count toward the cap, collide with
+  // names and show up in Settings. The db mock never evaluates WHERE, so this
+  // asserts on the conditions the lib builds.
+  const kindEqCalls = () =>
+    h.eq.mock.calls.filter(
+      (c: unknown[]) => c[0] === agent.kind && c[1] === "agent"
+    ).length;
+
+  it("loadAgent filters kind = agent", async () => {
+    dbState.selectQueue.push([agentRow()]);
+    await getAgentImage("ws-1", "ag1");
+    expect(kindEqCalls()).toBe(1);
+  });
+
+  it("listAgents filters kind = agent", async () => {
+    dbState.selectQueue.push([]);
+    await listAgents("ws-1");
+    expect(kindEqCalls()).toBe(1);
+  });
+
+  it("createAgent filters the name check and the cap count by kind", async () => {
+    queueCreate();
+    await createAgent(createInput);
+    // assertNameFree + the count inside the transaction.
+    expect(kindEqCalls()).toBe(2);
+  });
+
+  it("updateAgent filters load, name check and update by kind", async () => {
+    dbState.selectQueue.push([agentRow()], [], [{ n: 0 }]);
+    await updateAgent({ workspaceId: "ws-1", agentId: "ag1", name: "Triage" });
+    // loadAgent + assertNameFree + the update's WHERE.
+    expect(kindEqCalls()).toBe(3);
+  });
+
+  it("deleteAgent filters the load and the delete by kind", async () => {
+    dbState.selectQueue.push([agentRow()], [{ n: 0 }]);
+    await deleteAgent("ws-1", "ag1");
+    expect(kindEqCalls()).toBe(2);
+  });
+
+  it("setAgentImage filters the load and the update by kind", async () => {
+    dbState.selectQueue.push([agentRow()]);
+    await setAgentImage("ws-1", "ag1", null);
+    expect(kindEqCalls()).toBe(2);
+  });
+
+  it("issueAgentToken filters the load, the row lock and the owner update by kind", async () => {
+    // The load, the row lock, then the grant count of the audit info.
+    dbState.selectQueue.push([agentRow()], [agentRow()], [{ n: 0 }]);
+    await issueAgentToken({
+      workspaceId: "ws-1",
+      agentId: "ag1",
+      ownerUserId: "owner2",
+      expiresInDays: null,
+    });
+    expect(kindEqCalls()).toBe(3);
+  });
+
+  it("createAgent inserts kind agent", async () => {
+    queueCreate();
+    await createAgent(createInput);
+    expect(valuesOf(writesTo("insert", agent)[0])).toMatchObject({
+      kind: "agent",
+    });
+  });
+});
+
 describe("NOT_FOUND for an agent of another workspace", () => {
   const calls: [string, () => Promise<unknown>][] = [
     [

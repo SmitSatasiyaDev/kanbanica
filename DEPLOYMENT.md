@@ -610,6 +610,19 @@ Restored rows grant access only to people who are active workspace members again
 docker compose exec -T postgres psql -U ${POSTGRES_USER:-kanbanica} -d ${POSTGRES_DB:-kanbanica} -c 'DROP TABLE IF EXISTS space_member_orphans_backup_0043, channel_member_orphans_backup_0043;'
 ```
 
+### Upgrading to 0.11.0 (migration 0045, agent sessions)
+
+Run migrations before starting the new app, as above. The compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image first. The worker must be running: it schedules the `agents.session-sweep` job (every 15 minutes) that ends idle agent sessions and deletes the ones that never wrote anything.
+
+Migration `0045_agents_view_and_sessions` deletes no rows and needs no backup beyond your normal one. What to expect while it runs:
+
+- It limits its own lock waits. The first statement is `SET LOCAL lock_timeout = '5s'`. If a lock on a table can't be taken within 5 seconds, the statement fails, the migration rolls back and nothing is half applied. Run it again at a quieter time. The setting lasts until the end of the migration transaction. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0045 get the same 5-second limit.
+- It builds five indexes first, before taking any lock on the `agent` table: two on `activity_log`, and one each on `comment`, `notification` and `task`. All five are partial and cover only rows that name an agent, so on a 0.10.0 database they are small. Each index build takes a lock that makes writes to its table wait (reads are not blocked), and the migration runs in one transaction, so it can't use `CREATE INDEX CONCURRENTLY`. Those locks are held until the whole transaction ends, not only while the index builds. The foreign keys added to `task_agent_assignee` also take a `SHARE ROW EXCLUSIVE` lock on `task` and `workspace` for the same time. The window for writes is therefore the time it takes to run the whole file, which is short because 0045 is small. On a test table with 1 million `activity_log` rows, the largest index built in about a quarter of a second. A much larger `activity_log` waits proportionally longer, so schedule the upgrade for a quiet period.
+- The `agent` table changes are metadata only. `kind` is added with a default (`'agent'`), `workspace_id` becomes nullable, and the unique name index is rebuilt as a partial index in the same transaction. Every existing agent keeps working. The table holds at most 25 rows per workspace, so the lock is short.
+- A new table, `task_agent_assignee`, records which agents are on which tasks.
+
+A local development database that applied an earlier draft of 0045 must be reset (`pnpm db:reset`), because the migration was edited after it first ran.
+
 ---
 
 ## 9. Operational notes & limits

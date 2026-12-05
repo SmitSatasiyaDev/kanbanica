@@ -444,7 +444,67 @@ describe("listComments", () => {
     );
     const res = await listComments(actor(), "t1");
     expect(res).toMatchObject({
-      comments: [{ agentId: null, agentName: null, agentImage: null }],
+      comments: [
+        {
+          agentId: null,
+          agentName: null,
+          agentImage: null,
+          agentKind: null,
+          agentParentId: null,
+          agentParentName: null,
+        },
+      ],
+    });
+  });
+
+  it("session comments carry kind and the parent agent's name", async () => {
+    h.selectQueue.push(
+      [
+        {
+          ...row("c1"),
+          agentId: "se1",
+          agentName: "Release Bot · 3fa2",
+          agentImage: null,
+          agentKind: "session",
+          agentParentId: "ag1",
+          agentParentName: "Release Bot",
+        },
+      ],
+      [],
+      []
+    );
+    const res = await listComments(actor(), "t1");
+    expect(res).toMatchObject({
+      comments: [
+        {
+          agentId: "se1",
+          agentKind: "session",
+          agentParentId: "ag1",
+          agentParentName: "Release Bot",
+        },
+      ],
+    });
+  });
+
+  it("a session whose named agent was deleted keeps the parent id and a null name", async () => {
+    h.selectQueue.push(
+      [
+        {
+          ...row("c1"),
+          agentId: "se1",
+          agentName: "Old · 3fa2",
+          agentImage: null,
+          agentKind: "session",
+          agentParentId: "ag9",
+          agentParentName: null,
+        },
+      ],
+      [],
+      []
+    );
+    const res = await listComments(actor(), "t1");
+    expect(res).toMatchObject({
+      comments: [{ agentParentId: "ag9", agentParentName: null }],
     });
   });
 });

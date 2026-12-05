@@ -3,6 +3,7 @@
 import { createId } from "@paralleldrive/cuid2";
 import { subDays } from "date-fns";
 import { and, asc, desc, eq, gte, inArray, isNull, ne } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { unstable_cache } from "next/cache";
 import { headers } from "next/headers";
 import {
@@ -20,7 +21,7 @@ import {
   workspaceOverviewSnapshot,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
-import { normalizeAgentFields } from "@/lib/author";
+import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
 import { addDays, daysBetween, todayInTz } from "@/lib/due-date";
@@ -29,6 +30,9 @@ import type { Priority } from "@/lib/priority-config";
 import { workspaceOverviewCacheTag } from "@/lib/realtime/cache-tags";
 import { notDeleted } from "@/lib/task-visibility";
 import { getUserTimezone } from "@/lib/user-timezone";
+
+// The named agent a session ran under, for "via <agent>" in Recent Activity.
+const parentAgent = alias(agent, "parent_agent");
 
 // Analytics-only classification, independent of `listStatus.type` (which
 // drives Board/List column grouping) and independent of status *name* — set
@@ -116,6 +120,8 @@ export interface WorkspaceOverviewData {
     actorAgentId: string | null;
     actorAgentName: string | null;
     actorAgentImage: string | null;
+    /** The named agent a session ran under ("via <agent>"); null otherwise. */
+    actorAgentVia: string | null;
   }[];
   statusBreakdown: { type: DashboardCategory; label: string; count: number }[];
   summary: {
@@ -723,6 +729,8 @@ async function buildWorkspaceOverview(
       actorAgentId: activityLog.agentId,
       actorAgentName: agent.name,
       actorAgentImage: agent.image,
+      actorAgentParentId: agent.parentAgentId,
+      actorAgentParentName: parentAgent.name,
     })
     .from(activityLog)
     .innerJoin(task, eq(activityLog.taskId, task.id))
@@ -730,6 +738,7 @@ async function buildWorkspaceOverview(
     .innerJoin(space, eq(list.spaceId, space.id))
     .leftJoin(user, eq(activityLog.userId, user.id))
     .leftJoin(agent, eq(activityLog.agentId, agent.id))
+    .leftJoin(parentAgent, eq(agent.parentAgentId, parentAgent.id))
     .where(
       and(
         inArray(space.id, accessibleSpaceIds),
@@ -765,7 +774,8 @@ async function buildWorkspaceOverview(
   const activityToCategoryById = new Map(
     activityToStatusRows.map((s) => [s.id, s.dashboardCategory])
   );
-  const recentActivity = activityRows.map((r) => {
+  const recentActivity = activityRows.map((row) => {
+    const { actorAgentParentId, actorAgentParentName, ...r } = row;
     const a = normalizeAgentFields({
       agentId: r.actorAgentId,
       agentName: r.actorAgentName,
@@ -776,6 +786,13 @@ async function buildWorkspaceOverview(
       actorAgentId: a.agentId,
       actorAgentName: a.agentName,
       actorAgentImage: a.agentImage,
+      actorAgentVia: authorDisplay({
+        ...a,
+        userName: null,
+        userImage: null,
+        agentParentId: actorAgentParentId,
+        agentParentName: actorAgentParentName,
+      }).via,
       toDashboardCategory:
         r.eventType === "status_changed"
           ? (activityToCategoryById.get(

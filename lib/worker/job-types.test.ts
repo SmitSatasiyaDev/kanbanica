@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { SESSION_SWEEP_CRON } from "@/lib/agent-limits";
 import { QUEUE_OPTIONS } from "@/lib/worker/ensure-queues";
+import { JOB_DESCRIPTIONS } from "@/lib/worker/job-descriptions";
 import {
   JOB_NAMES,
   RATE_LIMIT_CLEANUP_CRON,
@@ -65,5 +67,32 @@ describe("rate-limit cleanup job registration", () => {
     expect(src).toMatch(
       /boss\.schedule\(\s*JOB_NAMES\.RATE_LIMIT_CLEANUP,\s*RATE_LIMIT_CLEANUP_CRON/
     );
+  });
+});
+
+describe("agent session sweep job registration", () => {
+  it("has a queue, a description and the agreed name", () => {
+    expect(JOB_NAMES.AGENT_SESSION_SWEEP).toBe("agents.session-sweep");
+    expect(QUEUE_OPTIONS[JOB_NAMES.AGENT_SESSION_SWEEP]).toBeDefined();
+    expect(QUEUE_OPTIONS[JOB_NAMES.AGENT_SESSION_SWEEP]?.policy).toBe(
+      "exclusive"
+    );
+    expect(JOB_DESCRIPTIONS[JOB_NAMES.AGENT_SESSION_SWEEP]).toBeTruthy();
+  });
+
+  it("registers agents.session-sweep on SESSION_SWEEP_CRON", () => {
+    expect(SESSION_SWEEP_CRON).toBe("*/15 * * * *");
+    const src = readFileSync(join(import.meta.dirname, "boss.ts"), "utf8");
+    expect(src).toContain(
+      "work(JOB_NAMES.AGENT_SESSION_SWEEP, handleAgentSessionSweep)"
+    );
+    expect(src).toMatch(
+      /boss\.schedule\(\s*JOB_NAMES\.AGENT_SESSION_SWEEP,\s*SESSION_SWEEP_CRON,\s*\{\}/
+    );
+  });
+
+  it("also runs once on worker boot", () => {
+    const src = readFileSync(join(import.meta.dirname, "boss.ts"), "utf8");
+    expect(src).toContain("boss.send(JOB_NAMES.AGENT_SESSION_SWEEP");
   });
 });

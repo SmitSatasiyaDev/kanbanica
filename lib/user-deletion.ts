@@ -21,7 +21,12 @@ import {
   userSearchHistory,
   workspaceMember,
 } from "@/db/schema";
+import {
+  clearOwnedAgentClaims,
+  endOwnedSessions,
+} from "@/lib/agent-owner-cleanup";
 import { db } from "@/lib/db";
+import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { storage } from "@/lib/storage";
 
 /**
@@ -83,7 +88,7 @@ export async function purgeUser(
     }
   }
 
-  await db.transaction(async (tx) => {
+  const clearedWorkspaceIds = await db.transaction(async (tx) => {
     // Notification & preferences
     await tx.delete(notification).where(eq(notification.recipientId, userId));
     await tx
@@ -98,6 +103,12 @@ export async function purgeUser(
       .where(eq(pushSubscription.userId, userId));
     // Personal API tokens (no FK on user_id, so removed by hand)
     await tx.delete(apiToken).where(eq(apiToken.userId, userId));
+    // Their agent sessions end and their agents stop showing as "Working now"
+    // (the tokens are gone, so nothing would ever clear them). The agent rows
+    // and the task assignments stay; only the live state goes.
+    const now = new Date();
+    await endOwnedSessions(tx, userId, now);
+    const clearedIds = await clearOwnedAgentClaims(tx, userId, now);
     // Search & filters
     await tx
       .delete(userSearchHistory)
@@ -121,5 +132,11 @@ export async function purgeUser(
     await tx.delete(sessionTable).where(eq(sessionTable.userId, userId));
     await tx.delete(account).where(eq(account.userId, userId));
     await tx.delete(user).where(eq(user.id, userId));
+    return clearedIds;
   });
+
+  // Other viewers of those workspaces still show "Working now" until told.
+  for (const workspaceId of clearedWorkspaceIds) {
+    void refreshWorkspace(workspaceId);
+  }
 }

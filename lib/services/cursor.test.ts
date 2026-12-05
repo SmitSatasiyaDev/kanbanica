@@ -28,6 +28,26 @@ describe("cursors", () => {
     });
   });
 
+  it("agent_tasks cursors have the my_tasks shape but a kind of their own", () => {
+    const raw = encodeCursor("agent_tasks", {
+      e: "2026-11-05",
+      s: null,
+      id: "t1",
+    });
+    expect(readCursor("agent_tasks", raw)).toEqual({
+      e: "2026-11-05",
+      s: null,
+      id: "t1",
+    });
+    expect(readCursor("my_tasks", raw)).toBeNull();
+    expect(
+      readCursor(
+        "agent_tasks",
+        encodeCursor("my_tasks", { e: null, s: null, id: "t1" })
+      )
+    ).toBeNull();
+  });
+
   it("refuses a cursor made for another list", () => {
     const raw = encodeCursor("lists", { o: 3, i: "l1" });
     expect(readCursor("projects", raw)).toBeNull();

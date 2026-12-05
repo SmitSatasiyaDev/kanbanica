@@ -205,6 +205,13 @@ describe("resolveApiToken", () => {
     });
   });
 
+  it("the resolved actor carries tokenName and makes no extra query", async () => {
+    queueSelects([row({ tokenName: "Claude Code laptop" })]);
+    const actor = await resolveApiToken("kbn_valid");
+    expect(actor?.tokenName).toBe("Claude Code laptop");
+    expect(selectMock).toHaveBeenCalledTimes(1);
+  });
+
   it("looks up by the hash of the presented token", async () => {
     queueSelects([]);
     expect(await resolveApiToken("kbn_unknown")).toBeNull();

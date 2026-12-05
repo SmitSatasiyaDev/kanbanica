@@ -1,0 +1,763 @@
+# Review package: 88d3059..87348c4
+
+## Commits
+87348c4 fix(agents): task surfaces review round 2
+
+## Files changed
+ .../task-8-report.md                               |  17 ++
+ app/(app)/[workspaceId]/layout.tsx                 |   3 +
+ components/common/agent-assignee-chips.tsx         | 176 ++++++++++++++-------
+ components/task/task-agents-block.tsx              |   2 +-
+ components/task/task-list-row.tsx                  |   8 +-
+ hooks/use-minute-tick.ts                           |  41 +++--
+ lib/agent-chips.test.ts                            |  18 +++
+ lib/agent-chips.ts                                 |  18 ++-
+ lib/services/agent-assignment-service.test.ts      |  11 ++
+ lib/services/agent-assignment-service.ts           |   5 +-
+ 10 files changed, 223 insertions(+), 76 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md b/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md
+index e12b3f7..c2811de 100644
+--- a/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md
++++ b/.superpowers/sdd/2026-12-05-agents-view-and-sessions/task-8-report.md
+@@ -48,10 +48,27 @@ Merged 3d0c8b6 first (fast-forward; it already held my first commit).
+ 5. One shared interval (see 1) replaces the per-block interval, so the double mount in the panel costs nothing extra.
+ 6. Non-color cue: a live agent gets a green ring around the avatar (replacing its border) as well as the dot; the tooltip and `aria-label` say "working"; the detail block keeps the words "Working now". An ended agent is dimmed and labeled "ended" in the tooltip.
+ 7. `docs/agents.md`: "The Sprint view (list rows and board cards)."
+ 8. `getActiveSprintView`: `agentAssignees` is non-optional in the action's task type and in `SprintTask`. The early returns (no active sprint, empty sprint) have `tasks: []`, so there is no task element to carry the field; every real task gets `toAgentChips(...)`.
+ 
+ Checks (Docker): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 172 files / 2681 tests passed. Biome: new and changed files clean (the three Biome findings in touched older files, `noJsxPropsBind`, `noUnnecessaryConditions`, `noShadow`, `noLabelWithoutControl`, are on lines I did not touch).
+ 
+ Rendered (BrowserOS Neo, fresh stack kanbanica-t8 on 3940, seeded by SQL, torn down): list rows at 1440, 1024, 768, 390; board at 1440 and 390; task page at all four widths (no horizontal overflow, headings checked); the inbox drawer at 768 (sidebar block with "CA"/"CD") and 390 (sidebar hidden, no gap). Lapse check: a claim last seen 29 minutes 15 seconds before page load turned off "Working now" on its own at the next minute tick, with no reload; a seeded claim 2 hours stale shows no ring or dot.
+ 
+ Not rendered: the Sprint list and board after this round (only typecheck and the shared component), light mode.
++
++## Fix round 2
++
++Merged 88d3059 (fast-forward from 9bdb28b) and ran the full check on the merged result.
++
++1. Corner marks hidden by the next chip: each avatar in a chip row gets a descending z-index (`stack`), so earlier chips sit on top and their robot mark (bottom right) and live dot (top right) are never painted over. Rendered by eye (zoomed clone of a Board card with two live chips and "+1") in dark and light: robot mark and dot visible on both chips.
++2. Enter, Space and click on a chip are swallowed (`stopPropagation`), so it only opens its tooltip. Verified by keyboard on the Backlog board and the Sprint board: the path stays put, the tooltip opens; click does nothing either.
++3. Screen readers: the button is labelled "Agents on this task" and `aria-describedby` points to an `sr-only` span inside it listing each agent and its state ("Claude Code (api), working; Claude Code (docs), working; Codex session"). I did not point at the tooltip itself because its content is not mounted while closed. The button stays a button (Biome).
++4. Hydration: `ServerNowProvider` (in `hooks/use-minute-tick.ts`, mounted in the workspace layout with the server's `Date.now()`) feeds `getServerSnapshot`, so the server render and the hydrating client render read the same clock instead of the client's own; after hydration the live clock takes over. The provider is a `createElement` call because the file is `.ts`. Not exercised: I did not watch the console for a hydration warning at the 30-minute edge.
++5. Fallback to `workingSince`: `isAgentLive` had none, but the loader did: `loadAgentAssigneesByTask` set `lastSeenAt: row.lastSeenAt ?? row.workingSince`, which made a never-seen claim look live to the client. The loader now keeps `lastSeenAt` as `Date | null`, `AgentAssigneeView`, `AgentChipData` and `TaskAgentRow` accept null, and `isAgentLive` returns false without it. Tests: a loader test (never-seen claim has `lastSeenAt: null`, `live: false`) and `isAgentLive` / `toAgentChips` with null.
++6. A fresh claim reads "Working now for less than a minute" (date-fns `formatDistance` through `formatWorkingFor`, the same helper as Task 7's "working for <duration>"); seen as "for 1 minute" on a rendered task. Left as is.
++7. The "+N" is its own focusable bubble with its own tooltip and label listing the hidden people, then the hidden agents ("agent", plus "working" or "ended"). `AgentAssigneeChips` takes `hiddenPeople: string[]` instead of `moreCount`; the list row passes the names. The bubble sits `ml-1.5` so the chip row does not cover the "+".
++
++Checks (Docker, merged): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 178 files / 2839 tests passed. Biome: new and changed lines clean (older findings in `task-list-row.tsx`, `agent-assignment-service.ts` and its test remain, none on lines I touched).
++
++Rendered (BrowserOS Neo, stack kanbanica-t8 on 3940, seeded by SQL, torn down): Backlog board dark and light (zoomed card), Sprint list light 1440, Sprint board light 1440 (chips right edge inside the card, no page overflow), keyboard on board cards (Backlog and Sprint), task page at 390 (no overflow).
++Not rendered: 768 and 1024 this round (unchanged layout from round 1), dark Sprint view.
+diff --git a/app/(app)/[workspaceId]/layout.tsx b/app/(app)/[workspaceId]/layout.tsx
+index d669e1e..69df807 100644
+--- a/app/(app)/[workspaceId]/layout.tsx
++++ b/app/(app)/[workspaceId]/layout.tsx
+@@ -10,20 +10,21 @@ import { ADMIN_ROLE } from "@/config/platform";
+ import {
+   list,
+   space,
+   spaceMember,
+   sprint,
+   task,
+   user,
+   workspace,
+   workspaceMember,
+ } from "@/db/schema";
++import { ServerNowProvider } from "@/hooks/use-minute-tick";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { isMcpEnabled } from "@/lib/integration-settings";
+ import {
+   getAccessibleSpaceIds,
+   getWorkspaceMembership,
+ } from "@/lib/permissions";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { getWorkspaceCapacity } from "@/lib/workspace-limits";
+ 
+@@ -339,20 +340,21 @@ export default async function WorkspaceLayout({
+       initialTheme={ws.theme}
+       workspaceId={workspaceId}
+     >
+       {session.session.impersonatedBy ? (
+         <ImpersonationBanner name={session.user.name || session.user.email} />
+       ) : null}
+       <TimezoneProvider
+         autoDetect={(currentUserRow?.timezone ?? "UTC") === "UTC"}
+         timezone={currentUserRow?.timezone ?? "UTC"}
+       >
++        <ServerNowProvider nowMs={Date.now()}>
+         <RealtimeProvider workspaceId={workspaceId}>
+           <WorkspaceShell
+             archivedSpaces={archivedSpaces.map((s) => ({
+               ...s,
+               lists: [],
+               archivedLists: [],
+               sprints: [],
+               canManageList: isAdminOrOwner,
+               sprintDateFormat: s.sprintDateFormat ?? "MM/DD",
+             }))}
+@@ -378,14 +380,15 @@ export default async function WorkspaceLayout({
+             workspace={ws}
+             workspaces={allMemberships.map((m) => ({
+               id: m.workspaceId,
+               name: m.name,
+               logoEmoji: m.logoEmoji,
+             }))}
+           >
+             {children}
+           </WorkspaceShell>
+         </RealtimeProvider>
++        </ServerNowProvider>
+       </TimezoneProvider>
+     </ThemeProvider>
+   );
+ }
+diff --git a/components/common/agent-assignee-chips.tsx b/components/common/agent-assignee-chips.tsx
+index 295e78c..85ecda2 100644
+--- a/components/common/agent-assignee-chips.tsx
++++ b/components/common/agent-assignee-chips.tsx
+@@ -1,13 +1,14 @@
+ "use client";
+ 
+ import { RobotIcon } from "@phosphor-icons/react";
++import * as React from "react";
+ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+ import {
+   Tooltip,
+   TooltipContent,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import { useMinuteTick } from "@/hooks/use-minute-tick";
+ import type { AgentChipData } from "@/lib/agent-chips";
+ import { agentInitials, isAgentLive } from "@/lib/agent-chips";
+ import { cn } from "@/lib/utils";
+@@ -21,36 +22,43 @@ const SIZES = {
+   md: {
+     avatar: "size-7",
+     text: "text-2xs",
+     more: "size-7 text-xs",
+   },
+ } as const;
+ 
+ // An agent's initials with a robot mark in the corner, so it never reads as a
+ // person. Live work is shown three ways: a green ring around the avatar, a
+ // green dot, and (in the tooltip and the detail block) the word "working".
++// `stack` is the avatar's z-index: in an overlapping row earlier avatars sit on
++// top, so the next avatar never paints over their corner marks.
+ export function AgentAvatar({
+   name,
+   initials,
+   ended = false,
+   live = false,
+   size = "sm",
++  stack,
+ }: {
+   name: string;
+   initials?: string;
+   ended?: boolean;
+   live?: boolean;
+   size?: keyof typeof SIZES;
++  stack?: number;
+ }) {
+   const s = SIZES[size];
+   return (
+-    <span className="relative flex shrink-0">
++    <span
++      className="relative flex shrink-0"
++      style={stack === undefined ? undefined : { zIndex: stack }}
++    >
+       <Avatar
+         className={cn(
+           s.avatar,
+           live ? "ring-2 ring-success" : "border-2 border-base-100",
+           ended && "opacity-50"
+         )}
+       >
+         <AvatarFallback
+           className={cn(s.text, "bg-base-300 font-semibold text-base-content")}
+         >
+@@ -69,106 +77,160 @@ export function AgentAvatar({
+       {live ? (
+         <span
+           aria-hidden="true"
+           className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-success ring-2 ring-base-100"
+         />
+       ) : null}
+     </span>
+   );
+ }
+ 
++const FOCUS_RING =
++  "outline-none transition-[box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
++
++// Pressing a chip only opens its tooltip. The row, card or cell around it
++// opens something on click or Enter/Space, so neither may reach it.
++function swallowClick(e: React.MouseEvent) {
++  e.stopPropagation();
++}
++function swallowKey(e: React.KeyboardEvent) {
++  if (e.key === "Enter" || e.key === " ") {
++    e.stopPropagation();
++  }
++}
++
+ // Agents on a task, shown after the people avatars. Active agents come first;
+ // ended ones are dimmed. The names live in a tooltip that opens on hover and on
+-// keyboard focus, and in an accessible label. `moreCount` adds people the cell
+-// had no room for, so one "+N" covers everything left out.
++// keyboard focus, and in text a screen reader reads with the button.
++// `hiddenPeople` are people the cell had no room for: one "+N" bubble, with its
++// own tooltip, covers them and the agents that were left out.
+ export function AgentAssigneeChips({
+   agents,
+   max = 2,
+-  moreCount = 0,
++  hiddenPeople = [],
+   size = "sm",
+   className,
+ }: {
+   agents: AgentChipData[];
+   max?: number;
+-  moreCount?: number;
++  hiddenPeople?: string[];
+   size?: keyof typeof SIZES;
+   className?: string;
+ }) {
+   const nowMs = useMinuteTick();
++  const descId = React.useId();
+   if (agents.length === 0) {
+     return null;
+   }
+ 
+   const ordered = [
+     ...agents.filter((a) => !a.ended),
+     ...agents.filter((a) => a.ended),
+   ];
+   const initials = agentInitials(ordered.map((a) => a.name));
+   const shown = ordered.slice(0, max);
+-  const hidden = ordered.length - shown.length + moreCount;
++  const hiddenAgents = ordered.slice(max);
++  const hidden = hiddenAgents.length + hiddenPeople.length;
+   const s = SIZES[size];
+   const stateOf = (a: AgentChipData): "working" | "ended" | null => {
+     if (a.ended) {
+       return "ended";
+     }
+     return isAgentLive(a, nowMs) ? "working" : null;
+   };
+-
+-  const label = `Agents: ${ordered
+-    .map((a) => {
+-      const state = stateOf(a);
+-      return state ? `${a.name} (${state})` : a.name;
+-    })
+-    .join(", ")}`;
++  const describe = (a: AgentChipData) => {
++    const state = stateOf(a);
++    return state ? `${a.name}, ${state}` : a.name;
++  };
+ 
+   return (
+-    <Tooltip>
+-      <TooltipTrigger asChild>
+-        <button
+-          aria-label={label}
+-          className={cn(
+-            "flex shrink-0 cursor-default items-center -space-x-1.5 rounded-full outline-none transition-[box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
+-            className
+-          )}
+-          type="button"
+-        >
+-          {shown.map((a, i) => (
+-            <AgentAvatar
+-              ended={a.ended}
+-              initials={initials[i]}
+-              key={a.agentId}
+-              live={stateOf(a) === "working"}
+-              name={a.name}
+-              size={size}
+-            />
+-          ))}
+-          {hidden > 0 ? (
+-            <span
+-              aria-hidden="true"
++    <span className={cn("flex shrink-0 items-center -space-x-1.5", className)}>
++      <Tooltip>
++        <TooltipTrigger asChild>
++          <button
++            aria-describedby={descId}
++            aria-label="Agents on this task"
++            className={cn(
++              "relative z-10 flex cursor-default items-center -space-x-1.5 rounded-full",
++              FOCUS_RING
++            )}
++            onClick={swallowClick}
++            onKeyDown={swallowKey}
++            type="button"
++          >
++            {shown.map((a, i) => (
++              <AgentAvatar
++                ended={a.ended}
++                initials={initials[i]}
++                key={a.agentId}
++                live={stateOf(a) === "working"}
++                name={a.name}
++                size={size}
++                stack={shown.length - i}
++              />
++            ))}
++            <span className="sr-only" id={descId}>
++              {ordered.map(describe).join("; ")}
++            </span>
++          </button>
++        </TooltipTrigger>
++        <TooltipContent className="px-2 py-1 text-2xs" side="top">
++          <div className="space-y-0.5">
++            {ordered.map((a) => {
++              const state = stateOf(a);
++              return (
++                <p className="max-w-56 truncate" key={a.agentId}>
++                  {a.name}
++                  {state ? (
++                    <span className="ml-1.5 opacity-70">{state}</span>
++                  ) : null}
++                </p>
++              );
++            })}
++          </div>
++        </TooltipContent>
++      </Tooltip>
++      {hidden > 0 ? (
++        <Tooltip>
++          <TooltipTrigger asChild>
++            <button
++              aria-label={`${hidden} more: ${[
++                ...hiddenPeople,
++                ...hiddenAgents.map(describe),
++              ].join("; ")}`}
+               className={cn(
+                 s.more,
+-                "flex items-center justify-center rounded-full border-2 border-base-100 bg-base-200 font-medium text-base-content/60"
++                "flex cursor-default items-center justify-center rounded-full border-2 border-base-100 bg-base-200 ml-1.5 font-medium text-base-content/60",
++                FOCUS_RING
+               )}
++              onClick={swallowClick}
++              onKeyDown={swallowKey}
++              type="button"
+             >
+               +{hidden}
+-            </span>
+-          ) : null}
+-        </button>
+-      </TooltipTrigger>
+-      <TooltipContent className="px-2 py-1 text-2xs" side="top">
+-        <div className="space-y-0.5">
+-          {ordered.map((a) => {
+-            const state = stateOf(a);
+-            return (
+-              <p className="max-w-56 truncate" key={a.agentId}>
+-                {a.name}
+-                {state ? (
+-                  <span className="ml-1.5 opacity-70">{state}</span>
+-                ) : null}
+-              </p>
+-            );
+-          })}
+-        </div>
+-      </TooltipContent>
+-    </Tooltip>
++            </button>
++          </TooltipTrigger>
++          <TooltipContent className="px-2 py-1 text-2xs" side="top">
++            <div className="space-y-0.5">
++              {hiddenPeople.map((name) => (
++                <p className="max-w-56 truncate" key={`p-${name}`}>
++                  {name}
++                </p>
++              ))}
++              {hiddenAgents.map((a) => {
++                const state = stateOf(a);
++                return (
++                  <p className="max-w-56 truncate" key={a.agentId}>
++                    {a.name}
++                    <span className="ml-1.5 opacity-70">
++                      {state ? `agent, ${state}` : "agent"}
++                    </span>
++                  </p>
++                );
++              })}
++            </div>
++          </TooltipContent>
++        </Tooltip>
++      ) : null}
++    </span>
+   );
+ }
+diff --git a/components/task/task-agents-block.tsx b/components/task/task-agents-block.tsx
+index 8bdde85..f5c5aa8 100644
+--- a/components/task/task-agents-block.tsx
++++ b/components/task/task-agents-block.tsx
+@@ -28,21 +28,21 @@ import { cn } from "@/lib/utils";
+ export type TaskAgentRow = {
+   agentId: string;
+   ended: boolean;
+   label: string | null;
+   name: string;
+   ownerName: string | null;
+   via: string | null;
+   // `live` is not read: whether a claim still counts as live depends on the
+   // clock, so it is worked out here from `lastSeenAt`.
+   working: {
+-    lastSeenAt: Date | string;
++    lastSeenAt: Date | string | null;
+     note: string | null;
+     since: Date | string;
+   } | null;
+ };
+ 
+ // The Agents block of a task: who is on it, what each is doing, and a way for
+ // a person with Edit to take an agent off. Live work comes only from the claim
+ // the server sends, never from the activity feed.
+ export function TaskAgentsBlock({
+   agents,
+diff --git a/components/task/task-list-row.tsx b/components/task/task-list-row.tsx
+index 74fb9b8..85c9b17 100644
+--- a/components/task/task-list-row.tsx
++++ b/components/task/task-list-row.tsx
+@@ -798,22 +798,24 @@ export function TaskListRow({
+               )}
+             </div>
+           ) : (
+             <UserIcon className="size-4 text-gray-300" weight="bold" />
+           )}
+         </div>
+       )}
+       {agentChips.length > 0 ? (
+         <AgentAssigneeChips
+           agents={agentChips}
++          hiddenPeople={task.assignees
++            .slice(bubbles.people)
++            .map((a) => a.name)}
+           max={bubbles.agents}
+-          moreCount={task.assignees.length - bubbles.people}
+         />
+       ) : null}
+     </div>
+   );
+ 
+   const dueDateCell = (
+     // biome-ignore lint/a11y/noStaticElementInteractions: cell only swallows clicks so they don't bubble to the row; keyboard access via tabIndex+onKeyDown below, ARIA role would be invalid with nested interactive children
+     // biome-ignore lint/a11y/noNoninteractiveElementInteractions: cell only swallows clicks so they don't bubble to the row; keyboard access via tabIndex+onKeyDown below, ARIA role would be invalid with nested interactive children
+     <div
+       className="w-28 shrink-0 self-stretch flex items-center px-2"
+@@ -1818,19 +1820,21 @@ export function TaskListRow({
+                   <div className="flex size-5.5 items-center justify-center rounded-full border border-base-100 bg-base-200 text-[8px] font-bold text-base-content/60">
+                     +{task.assignees.length - 3}
+                   </div>
+                 )}
+               </div>
+             )}
+           </button>
+           {agentChips.length > 0 ? (
+             <AgentAssigneeChips
+               agents={agentChips}
++              hiddenPeople={task.assignees
++                .slice(cardBubbles.people)
++                .map((a) => a.name)}
+               max={cardBubbles.agents}
+-              moreCount={task.assignees.length - cardBubbles.people}
+             />
+           ) : null}
+         </div>
+       </div>
+     </>
+   );
+ }
+diff --git a/hooks/use-minute-tick.ts b/hooks/use-minute-tick.ts
+index 61952f1..5cb2ec3 100644
+--- a/hooks/use-minute-tick.ts
++++ b/hooks/use-minute-tick.ts
+@@ -1,46 +1,69 @@
+ "use client";
+ 
+ import * as React from "react";
+ 
+ const TICK_MS = 60_000;
+ 
+ // One interval for the whole page, however many chips or blocks listen: it
+ // starts with the first subscriber and stops with the last. The value is the
+-// current time rounded down to the minute, so the server render and the first
+-// client render agree.
++// current time rounded down to the minute.
+ const listeners = new Set<() => void>();
+ let timer: ReturnType<typeof setInterval> | null = null;
+-let current = minuteNow();
++let current = minuteOf(Date.now());
+ 
+-function minuteNow(): number {
+-  return Math.floor(Date.now() / TICK_MS) * TICK_MS;
++function minuteOf(ms: number): number {
++  return Math.floor(ms / TICK_MS) * TICK_MS;
+ }
+ 
+ function subscribe(listener: () => void): () => void {
+   listeners.add(listener);
+   if (timer === null) {
+-    current = minuteNow();
++    current = minuteOf(Date.now());
+     timer = setInterval(() => {
+-      current = minuteNow();
++      current = minuteOf(Date.now());
+       for (const l of listeners) {
+         l();
+       }
+     }, TICK_MS);
+   }
+   return () => {
+     listeners.delete(listener);
+     if (listeners.size === 0 && timer !== null) {
+       clearInterval(timer);
+       timer = null;
+     }
+   };
+ }
+ 
+ // With nobody listening the stored value goes stale, so read the clock.
+-const getSnapshot = () => (timer === null ? minuteNow() : current);
+-const getServerSnapshot = () => minuteNow();
++const getSnapshot = () => (timer === null ? minuteOf(Date.now()) : current);
++
++// The server's clock when it rendered the page. The server render and the
++// hydrating client render both read this instead of their own clock, so a
++// claim at the 30-minute edge cannot print differently on the two sides. After
++// hydration the live clock takes over.
++const ServerNowContext = React.createContext<number | null>(null);
++
++export function ServerNowProvider({
++  nowMs,
++  children,
++}: {
++  nowMs: number;
++  children: React.ReactNode;
++}) {
++  return React.createElement(
++    ServerNowContext.Provider,
++    { value: nowMs },
++    children
++  );
++}
+ 
+ /** The current time in ms, re-rendering the caller once a minute. */
+ export function useMinuteTick(): number {
++  const serverNow = React.useContext(ServerNowContext);
++  const getServerSnapshot = React.useCallback(
++    () => minuteOf(serverNow ?? Date.now()),
++    [serverNow]
++  );
+   return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+ }
+diff --git a/lib/agent-chips.test.ts b/lib/agent-chips.test.ts
+index f8fd325..e5a3742 100644
+--- a/lib/agent-chips.test.ts
++++ b/lib/agent-chips.test.ts
+@@ -78,20 +78,38 @@ describe("isAgentLive", () => {
+     expect(isAgentLive(agent, opened + 3 * 60 * 60_000)).toBe(false);
+   });
+ 
+   it("is not live without a claim or when the session ended", () => {
+     expect(isAgentLive({ ended: false, working: null }, seen.getTime())).toBe(
+       false
+     );
+     expect(isAgentLive({ ...agent, ended: true }, seen.getTime())).toBe(false);
+   });
+ 
++  it("is not live when the claim was never seen, like the server", () => {
++    expect(
++      isAgentLive({ ended: false, working: { lastSeenAt: null } }, 0)
++    ).toBe(false);
++    expect(
++      toAgentChips([
++        {
++          agentId: "a",
++          name: "A",
++          ended: false,
++          working: { lastSeenAt: null },
++        },
++      ])
++    ).toEqual([
++      { agentId: "a", name: "A", ended: false, working: { lastSeenAt: null } },
++    ]);
++  });
++
+   it("reads an ISO string and rejects a bad date", () => {
+     expect(
+       isAgentLive(
+         { ended: false, working: { lastSeenAt: seen.toISOString() } },
+         seen.getTime()
+       )
+     ).toBe(true);
+     expect(
+       isAgentLive({ ended: false, working: { lastSeenAt: "nope" } }, 0)
+     ).toBe(false);
+diff --git a/lib/agent-chips.ts b/lib/agent-chips.ts
+index 50f416f..7967264 100644
+--- a/lib/agent-chips.ts
++++ b/lib/agent-chips.ts
+@@ -5,56 +5,64 @@
+ import { WORK_LIVE_MS } from "@/lib/agent-limits";
+ import { userInitials } from "@/lib/priority-config";
+ 
+ export type AgentChipData = {
+   agentId: string;
+   ended: boolean;
+   name: string;
+   // A claim on the task, or null. `lastSeenAt` is an ISO string: whether the
+   // claim still counts as live depends on the clock of whoever is looking, so
+   // the client works it out (see `isAgentLive`), not the server.
+-  working: { lastSeenAt: string } | null;
++  working: { lastSeenAt: string | null } | null;
+ };
+ 
+ // What the loader gives us: an agent assignee, or anything with the same
+ // fields. Dates are accepted as Date or ISO string.
+ type ChipSource = {
+   agentId: string;
+   ended: boolean;
+   name: string;
+-  working: { lastSeenAt: Date | string } | null;
++  working: { lastSeenAt: Date | string | null } | null;
+ };
+ 
+ export function toAgentChips(
+   agents: readonly ChipSource[] | undefined
+ ): AgentChipData[] {
+   return (agents ?? []).map((a) => ({
+     agentId: a.agentId,
+     name: a.name,
+     ended: a.ended,
+     working: a.working
+-      ? { lastSeenAt: new Date(a.working.lastSeenAt).toISOString() }
++      ? {
++          lastSeenAt: a.working.lastSeenAt
++            ? new Date(a.working.lastSeenAt).toISOString()
++            : null,
++        }
+       : null,
+   }));
+ }
+ 
+ /**
+  * True while an agent counts as "working now" at `nowMs`: it has a claim, the
+  * session has not ended, and the claim was seen within WORK_LIVE_MS
+  * (inclusive, the same rule as the server's `isWorkLive`). A claim that lapses
+  * while a page stays open turns off on the next tick.
+  */
+ export function isAgentLive(
+-  agent: { ended: boolean; working: { lastSeenAt: Date | string } | null },
++  agent: {
++    ended: boolean;
++    working: { lastSeenAt: Date | string | null } | null;
++  },
+   nowMs: number
+ ): boolean {
+-  if (agent.ended || !agent.working) {
++  // Like the server's `isWorkLive`: a claim that was never seen is not live.
++  if (agent.ended || !agent.working?.lastSeenAt) {
+     return false;
+   }
+   const seen = new Date(agent.working.lastSeenAt).getTime();
+   return Number.isFinite(seen) && nowMs - seen <= WORK_LIVE_MS;
+ }
+ 
+ /**
+  * Initials for a group of agent names, two characters each. Sessions often
+  * share a prefix ("Claude Code (api)", "Claude Code (docs)"), so names whose
+  * initials collide use the first letter of the first word plus the first
+diff --git a/lib/services/agent-assignment-service.test.ts b/lib/services/agent-assignment-service.test.ts
+index 3606b16..cc39af7 100644
+--- a/lib/services/agent-assignment-service.test.ts
++++ b/lib/services/agent-assignment-service.test.ts
+@@ -481,20 +481,31 @@ describe("loadAgentAssigneesByTask", () => {
+   });
+ 
+   it("work last seen more than 30 minutes ago is not live", async () => {
+     dbState.selectQueue.push([
+       assigneeRow({ workingSince: minutesAgo(90), lastSeenAt: minutesAgo(31) }),
+     ]);
+     const res = await loadAgentAssigneesByTask(["t1"], NOW);
+     expect(res.get("t1")?.[0].working).toMatchObject({ live: false });
+   });
+ 
++  it("a claim that was never seen has no last-seen time and is not live", async () => {
++    dbState.selectQueue.push([
++      assigneeRow({ workingSince: minutesAgo(5), lastSeenAt: null }),
++    ]);
++    const res = await loadAgentAssigneesByTask(["t1"], NOW);
++    expect(res.get("t1")?.[0].working).toMatchObject({
++      lastSeenAt: null,
++      live: false,
++    });
++  });
++
+   it("orders live work first, then other work, then by creation time", async () => {
+     const live = { workingSince: minutesAgo(5), lastSeenAt: minutesAgo(1) };
+     const stale = { workingSince: minutesAgo(90), lastSeenAt: minutesAgo(80) };
+     dbState.selectQueue.push([
+       assigneeRow({ agentId: "late-idle", createdAt: minutesAgo(10) }),
+       assigneeRow({ agentId: "early-idle", createdAt: minutesAgo(50) }),
+       assigneeRow({ agentId: "stale", createdAt: minutesAgo(40), ...stale }),
+       assigneeRow({ agentId: "live", createdAt: minutesAgo(30), ...live }),
+     ]);
+     const res = await loadAgentAssigneesByTask(["t1"], NOW);
+diff --git a/lib/services/agent-assignment-service.ts b/lib/services/agent-assignment-service.ts
+index d48de3a..7b035ae 100644
+--- a/lib/services/agent-assignment-service.ts
++++ b/lib/services/agent-assignment-service.ts
+@@ -75,21 +75,22 @@ export type AgentAssigneeView = {
+   kind: "agent" | "session";
+   // The named agent a session runs under; "Deleted agent" when that agent is gone.
+   via: string | null;
+   ownerUserId: string;
+   ownerName: string | null;
+   label: string | null;
+   // The session ended, or sat idle past SESSION_IDLE_END_MS.
+   ended: boolean;
+   working: {
+     since: Date;
+-    lastSeenAt: Date;
++    // Null when the claim was never seen, which is never live.
++    lastSeenAt: Date | null;
+     note: string | null;
+     // Seen recently enough, on a session that has not ended.
+     live: boolean;
+   } | null;
+ };
+ 
+ // The client or a transaction: both can insert.
+ type DbOrTx = Pick<typeof db, "insert">;
+ 
+ const DEFAULT_AGENT_TASKS_LIMIT = 50;
+@@ -589,21 +590,21 @@ export async function loadAgentAssigneesByTask(
+       name: row.name,
+       kind: isSession ? "session" : "agent",
+       via: row.parentAgentId ? (row.parentName ?? DELETED_AGENT_LABEL) : null,
+       ownerUserId: row.ownerUserId,
+       ownerName: row.ownerName,
+       label: row.label,
+       ended,
+       working: row.workingSince
+         ? {
+             since: row.workingSince,
+-            lastSeenAt: row.lastSeenAt ?? row.workingSince,
++            lastSeenAt: row.lastSeenAt,
+             note: row.note,
+             live: !ended && isWorkLive(row.lastSeenAt, row.workingSince, now),
+           }
+         : null,
+     };
+     return { taskId: row.taskId, createdAt: row.createdAt, view };
+   });
+   entries.sort(
+     (a, b) =>
+       groupOf(a.view) - groupOf(b.view) ||

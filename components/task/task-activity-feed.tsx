@@ -59,11 +59,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
-import { describeEvent } from "@/lib/activity-descriptions";
+import { activityNote, describeEvent } from "@/lib/activity-descriptions";
 import {
   type AuthorFilter,
   authorDisplay,
   matchesAuthorFilter,
+  withVia,
 } from "@/lib/author";
 import {
   browserClipboardEnv,
@@ -215,6 +216,8 @@ interface ActivityEntry {
   agentId?: string | null;
   agentImage?: string | null;
   agentName?: string | null;
+  // The named agent a session ran under ("via <agent>").
+  agentVia?: string | null;
   createdAt: Date;
   email: string | null;
   eventType: string;
@@ -868,6 +871,8 @@ function CommentItem({
     agentId: comment.agentId ?? null,
     agentName: comment.agentName ?? null,
     agentImage: comment.agentImage ?? null,
+    agentParentId: comment.agentParentId ?? null,
+    agentParentName: comment.agentParentName ?? null,
     userName: comment.authorName?.trim() || null,
     userEmail: comment.authorEmail,
     userImage: comment.authorImage,
@@ -1301,18 +1306,18 @@ function CommentItem({
 
 function ActivityRow({ entry }: { entry: ActivityEntry }) {
   const meta = entry.meta as Record<string, unknown>;
-  const timeNote =
-    entry.eventType === "time_logged"
-      ? (meta.note as string | null | undefined)
-      : null;
-  const author = authorDisplay({
-    agentId: entry.agentId ?? null,
-    agentName: entry.agentName ?? null,
-    agentImage: entry.agentImage ?? null,
-    userName: entry.name,
-    userEmail: entry.email,
-    userImage: entry.image ?? null,
-  });
+  const timeNote = activityNote(entry.eventType, meta);
+  const author = withVia(
+    authorDisplay({
+      agentId: entry.agentId ?? null,
+      agentName: entry.agentName ?? null,
+      agentImage: entry.agentImage ?? null,
+      userName: entry.name,
+      userEmail: entry.email,
+      userImage: entry.image ?? null,
+    }),
+    entry.agentVia
+  );
 
   return (
     <div className="flex items-center gap-2 py-1 px-1">

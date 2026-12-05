@@ -11,6 +11,18 @@ export type ActorAgent = {
   grants: Readonly<Record<string, SpaceLevel>>;
 };
 
+// The disposable identity of one MCP connection (an `agent` row with
+// kind = 'session'). It carries identity only: access always comes from
+// `Actor.agent` (the named agent's grants) and `Actor.userId`.
+export type ActorSession = {
+  id: string;
+  name: string;
+  label: string | null;
+  parentAgentId: string | null;
+  // True once the session has run a non-read-only tool.
+  hasWritten: boolean;
+};
+
 // Who is performing an action. Web actions build one from the session; the MCP
 // endpoint builds one from a personal API token (see lib/api-token.ts).
 export type Actor = {
@@ -19,12 +31,15 @@ export type Actor = {
   email: string;
   source: "web" | "mcp";
   tokenId?: string;
+  // The token's own name, the base of a default session name.
+  tokenName?: string;
   // Web actors are always "write".
   scope: "read" | "write";
   // Token restriction to one workspace; null for web actors and for tokens that
   // cover all of the user's workspaces.
   workspaceId: string | null;
   agent?: ActorAgent;
+  session?: ActorSession;
 };
 
 // Fixed message returned when a read-only token tries to change something.
@@ -45,13 +60,22 @@ export function webActor(session: {
   };
 }
 
-// The agent's id for agent actors; undefined for web and personal-token actors.
+// The identity to stamp on what the actor writes: the connection's session when
+// there is one, else the named agent. Undefined for web actors and for
+// personal-token actors without a session.
 export function actorAgentId(actor: Actor): string | undefined {
-  return actor.agent?.id;
+  return actor.session?.id ?? actor.agent?.id;
 }
 
-// Name used in notification titles. Agents read "<name> (agent)".
+// Name used in notification titles. A named agent reads "<name> (agent)". A
+// session reads "<session name> (agent for <owner>)": anyone with a write token
+// picks the session name, and the title is all that email, push and the digest
+// show, so it must say whose agent this is.
 export function actorDisplayName(actor: Actor): string {
+  if (actor.session) {
+    const owner = actor.name?.trim() || actor.email || "someone";
+    return `${actor.session.name} (agent for ${owner})`;
+  }
   if (actor.agent) {
     return `${actor.agent.name} (agent)`;
   }
@@ -60,7 +84,8 @@ export function actorDisplayName(actor: Actor): string {
 
 // Adds `source` to activity-log meta for non-web actors only. Web rows keep the
 // exact meta they had before this field existed. Agent actors also carry
-// `agentId`, which writeActivityLog lifts into the activity_log.agent_id column.
+// `agentId` (the session's id when there is one), which writeActivityLog lifts
+// into the activity_log.agent_id column.
 export function withActorSource(
   actor: Actor,
   meta: Record<string, unknown>
@@ -68,8 +93,9 @@ export function withActorSource(
   if (actor.source === "web") {
     return meta;
   }
-  if (actor.agent) {
-    return { ...meta, source: actor.source, agentId: actor.agent.id };
+  const agentId = actorAgentId(actor);
+  if (agentId) {
+    return { ...meta, source: actor.source, agentId };
   }
   return { ...meta, source: actor.source };
 }

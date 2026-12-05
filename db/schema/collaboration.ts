@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, text, timestamp, boolean, json, integer, index, unique } from "drizzle-orm/pg-core";
 import { task } from "./task";
 
@@ -22,7 +23,13 @@ export const comment = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("comment_task_id_idx").on(t.taskId)],
+  (t) => [
+    index("comment_task_id_idx").on(t.taskId),
+    // Lets the session sweep check that no comment was written by a session.
+    index("comment_agent_id_idx")
+      .on(t.agentId)
+      .where(sql`${t.agentId} is not null`),
+  ],
 );
 
 export const commentReaction = pgTable("comment_reaction", {
@@ -50,7 +57,17 @@ export const activityLog = pgTable(
     meta: json("meta").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("activity_log_task_id_idx").on(t.taskId)],
+  (t) => [
+    index("activity_log_task_id_idx").on(t.taskId),
+    // Lets the session sweep check that no activity row names a session.
+    index("activity_log_agent_id_idx")
+      .on(t.agentId)
+      .where(sql`${t.agentId} is not null`),
+    // The Agents page "done by agents" read: status changes made by an agent.
+    index("activity_log_agent_status_idx")
+      .on(t.createdAt)
+      .where(sql`${t.agentId} is not null and ${t.eventType} = 'status_changed'`),
+  ],
 );
 
 export const taskAttachment = pgTable(

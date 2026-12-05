@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // removeMember must drop the user's project and channel memberships in this
@@ -60,6 +61,7 @@ import {
   channelMember,
   space,
   spaceMember,
+  taskAgentAssignee,
 } from "@/db/schema";
 import { removeMember } from "@/app/actions/workspace";
 import { db } from "@/lib/db";
@@ -132,6 +134,7 @@ describe("removeMember", () => {
       ["delete", "space_member"],
       ["delete", "channel_member"],
       ["update", "api_token"],
+      ["update", "task_agent_assignee"],
     ]);
     expect(eqCalled(space.workspaceId, "ws-1")).toBe(true);
     expect(eqCalled(channel.workspaceId, "ws-1")).toBe(true);
@@ -167,7 +170,43 @@ describe("removeMember", () => {
     expect(dbState.writes.map((w) => [w.op, getTableName(w.table as Table)])).toEqual([
       ["delete", "workspace_member"],
       ["update", "api_token"],
+      ["update", "task_agent_assignee"],
     ]);
+  });
+
+  it("ends the 'working now' claims of the removed user's agents in this workspace, in the same transaction", async () => {
+    dbState.selectQueue.push(
+      [{ role: "MEMBER", userId: "u-T" }],
+      [{ id: "s1" }],
+      [{ id: "c1" }],
+      [{ name: "W1" }]
+    );
+
+    expect(await removeMember(input)).toEqual({ ok: true });
+
+    const clear = dbState.writes.find((w) => w.table === taskAgentAssignee);
+    expect(clear?.op).toBe("update");
+    // The assignment rows stay: only the working state goes.
+    expect(clear?.args[clear.args.indexOf("set") + 1]).toMatchObject({
+      workingSince: null,
+      note: null,
+      updatedAt: expect.any(Date),
+    });
+    const where = clear?.args[clear.args.indexOf("where") + 1];
+    const q = new PgDialect().sqlToQuery(
+      where as Parameters<PgDialect["sqlToQuery"]>[0]
+    );
+    // Only this workspace's claims, only ones that are working, only agents the
+    // removed user owns (sessions and named agents alike).
+    expect(q.sql).toContain('"task_agent_assignee"."workspace_id" = $');
+    expect(q.sql).toContain('"working_since" is not null');
+    expect(q.sql).toContain(
+      '"agent_id" in (select "id" from "agent" where "agent"."owner_user_id" = $'
+    );
+    expect(q.params).toEqual(["ws-1", "u-T"]);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    // The refresh after the transaction reaches open Agents pages.
+    expect(h.refresh).toHaveBeenCalledWith("ws-1");
   });
 
   it("revokes the removed user's agent tokens for this workspace in the same transaction", async () => {
@@ -220,6 +259,7 @@ describe("removeMember", () => {
       "delete",
       "delete",
       "delete",
+      "update",
       "update",
     ]);
   });

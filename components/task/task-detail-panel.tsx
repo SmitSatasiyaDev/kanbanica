@@ -65,6 +65,7 @@ import {
   TaskActivityFeed,
   type TaskActivityFeedHandle,
 } from "@/components/task/task-activity-feed";
+import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
@@ -110,7 +111,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
-import { authorDisplay } from "@/lib/author";
+import { reporterDisplay } from "@/lib/author";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
@@ -437,6 +438,7 @@ export function TaskDetailPanel({
     statuses,
     currentUserId,
     reporterAgent,
+    agentAssignees,
   } = data;
   const isWatching = watchers.some((w) => w.userId === currentUserId);
   const priority =
@@ -688,17 +690,11 @@ export function TaskDetailPanel({
   // The server sends the owner's name with the agent, so it shows even when
   // the owner is not in the members list (a guest, or one who has since left).
   // The members lookup stays as the fallback for a payload without it.
-  const reporterOwnerName =
-    reporterAgent?.ownerName ??
-    members.find((m) => m.userId === t.reporterId)?.name ??
-    null;
-  const reporter = authorDisplay({
-    agentId: reporterAgent?.id ?? null,
-    agentName: reporterAgent?.name ?? null,
-    agentImage: reporterAgent?.image ?? null,
-    userName: reporterOwnerName ?? (reporterAgent ? null : "Unknown"),
-    userImage: null,
-  });
+  // A session under a named agent also carries "via <agent>".
+  const reporter = reporterDisplay(
+    reporterAgent,
+    members.find((m) => m.userId === t.reporterId)?.name ?? null
+  );
 
   const panelContent = (
     <>
@@ -991,6 +987,24 @@ export function TaskDetailPanel({
                 </PopoverContent>
               </Popover>
             </div>
+            {agentAssignees.length > 0 ? (
+              <>
+                <Separator />
+                <div className="flex items-start gap-3">
+                  <span className="w-16 shrink-0 pt-0.5 text-xs text-base-content/60">
+                    Agents
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <TaskAgentsBlock
+                      agents={agentAssignees}
+                      canEdit={canEdit}
+                      onChanged={load}
+                      taskId={taskId}
+                    />
+                  </div>
+                </div>
+              </>
+            ) : null}
             <Separator />
             <div className="flex items-center gap-3">
               <span className="w-16 shrink-0 text-xs text-base-content/60">
@@ -1272,7 +1286,8 @@ export function TaskDetailPanel({
         <div className="w-full border-t px-4 py-4 space-y-5 sm:w-56 sm:shrink-0 sm:overflow-y-auto sm:border-t-0 sm:border-l">
           {/* Assignees + Due date — hidden below `sm` (a compact version
             already sits near the top of the main column on mobile; see
-            above). Unchanged at `sm`+. */}
+            above). Unchanged at `sm`+. The Agents block sits between them
+            and (below `sm`) sits in that compact block instead. */}
           <div className="hidden sm:block space-y-5">
             {/* Assignees */}
             <div>
@@ -1328,6 +1343,24 @@ export function TaskDetailPanel({
                 <p className="text-xs text-base-content/60">None</p>
               )}
             </div>
+
+            {/* Agents: shown only when an agent is on the task */}
+            {agentAssignees.length > 0 ? (
+              <>
+                <Separator />
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-base-content/60">
+                    Agents
+                  </span>
+                  <TaskAgentsBlock
+                    agents={agentAssignees}
+                    canEdit={canEdit}
+                    onChanged={load}
+                    taskId={taskId}
+                  />
+                </div>
+              </>
+            ) : null}
 
             <Separator />
 

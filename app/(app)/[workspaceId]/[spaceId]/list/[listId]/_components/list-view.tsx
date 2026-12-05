@@ -160,6 +160,7 @@ import {
 } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { useListColumnPreferences } from "@/hooks/use-list-column-preferences";
+import type { AgentChipData } from "@/lib/agent-chips";
 import {
   CUSTOM_FIELD_COLUMN_WIDTH_CLASS,
   toTitleCase,
@@ -207,6 +208,7 @@ type WorkspaceMemberOption = {
 };
 
 interface Task {
+  agentAssignees?: AgentChipData[];
   assignees: { userId: string; name: string; image: string | null }[];
   customFieldValues?: Record<string, unknown>;
   dependencyInfo?: TaskDependencyIndicator;

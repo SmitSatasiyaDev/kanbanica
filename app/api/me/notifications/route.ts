@@ -10,16 +10,24 @@ import {
   or,
   type SQL,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { agent, notification, user, workspace } from "@/db/schema";
 import { auth } from "@/lib/auth";
-import { authorTypeOf, normalizeAgentFields } from "@/lib/author";
+import {
+  authorDisplay,
+  authorTypeOf,
+  normalizeAgentFields,
+} from "@/lib/author";
 import { db } from "@/lib/db";
 import {
   EVENT_TRIGGERS,
   NOTIFICATIONS_PAGE_SIZE,
 } from "@/lib/notifications/filters";
+
+// The named agent a session ran under, for "via <agent>".
+const parentAgent = alias(agent, "parent_agent");
 
 export async function DELETE(req: NextRequest) {
   void req;
@@ -136,12 +144,15 @@ export async function GET(req: NextRequest) {
           actorAgentId: notification.actorAgentId,
           actorAgentName: agent.name,
           actorAgentImage: agent.image,
+          actorAgentParentId: agent.parentAgentId,
+          actorAgentParentName: parentAgent.name,
           workspaceName: workspace.name,
           workspaceIcon: workspace.logoEmoji,
         })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
         .leftJoin(agent, eq(agent.id, notification.actorAgentId))
+        .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...conditions))
         .orderBy(desc(notification.createdAt))
@@ -171,7 +182,8 @@ export async function GET(req: NextRequest) {
 
   // actorId / actorName stay the owner's; the agent fields say which agent
   // acted for them. A deleted agent reads "Deleted agent".
-  const items = notifications.map((n) => {
+  const items = notifications.map((row) => {
+    const { actorAgentParentId, actorAgentParentName, ...n } = row;
     const a = normalizeAgentFields({
       agentId: n.actorAgentId,
       agentName: n.actorAgentName,
@@ -183,6 +195,13 @@ export async function GET(req: NextRequest) {
       actorAgentId: a.agentId,
       actorAgentName: a.agentName,
       actorAgentImage: a.agentImage,
+      actorAgentVia: authorDisplay({
+        ...a,
+        userName: null,
+        userImage: null,
+        agentParentId: actorAgentParentId,
+        agentParentName: actorAgentParentName,
+      }).via,
     };
   });
 

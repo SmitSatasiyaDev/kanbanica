@@ -43,6 +43,9 @@ export type AuthorDisplay = {
   image: string | null;
   // Owner's name for agent authors ("for <owner>"); null for humans.
   onBehalfOf: string | null;
+  // The named agent a session ran under ("via <agent>"). Null for humans and
+  // for agents without a parent.
+  via: string | null;
 };
 
 export function authorDisplay(
@@ -50,6 +53,9 @@ export function authorDisplay(
     userName: string | null;
     userEmail?: string | null;
     userImage: string | null;
+    // A session's named agent. A parent id whose row is gone reads "Deleted agent".
+    agentParentId?: string | null;
+    agentParentName?: string | null;
   }
 ): AuthorDisplay {
   if (!f.agentId) {
@@ -58,6 +64,7 @@ export function authorDisplay(
       name: f.userName ?? f.userEmail ?? DELETED_USER_LABEL,
       image: f.userImage,
       onBehalfOf: null,
+      via: null,
     };
   }
   return {
@@ -65,7 +72,64 @@ export function authorDisplay(
     name: f.agentName ?? DELETED_AGENT_LABEL,
     image: f.agentName ? f.agentImage : null,
     onBehalfOf: f.userName ?? f.userEmail ?? DELETED_USER_LABEL,
+    via: f.agentParentId ? (f.agentParentName ?? DELETED_AGENT_LABEL) : null,
   };
+}
+
+// The muted line after an agent's name: "via <agent> · for <owner>" for a
+// session under a named agent, "for <owner>" otherwise, null for neither.
+export function agentByline(
+  display: Pick<AuthorDisplay, "via" | "onBehalfOf">
+): string | null {
+  const parts: string[] = [];
+  if (display.via) {
+    parts.push(`via ${display.via}`);
+  }
+  if (display.onBehalfOf) {
+    parts.push(`for ${display.onBehalfOf}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+// A reader already resolved a session's parent name (or "Deleted agent") into
+// a `via` string. Apply it to an agent author; a person never has one.
+export function withVia(
+  display: AuthorDisplay,
+  via: string | null | undefined
+): AuthorDisplay {
+  return display.type === "agent" && via ? { ...display, via } : display;
+}
+
+/**
+ * The reporter shown on a task. `reporterAgent` is the agent that created it
+ * (with `via`, the named agent a session ran under, and the owner's name);
+ * `memberName` is the reporter's name from the members list, the fallback for
+ * the owner's name. A human reporter who left the workspace stays "Unknown".
+ */
+export function reporterDisplay(
+  reporterAgent:
+    | {
+        id: string;
+        name: string;
+        image: string | null;
+        via: string | null;
+        ownerName: string | null;
+      }
+    | null
+    | undefined,
+  memberName: string | null
+): AuthorDisplay {
+  const ownerName = reporterAgent?.ownerName ?? memberName ?? null;
+  return withVia(
+    authorDisplay({
+      agentId: reporterAgent?.id ?? null,
+      agentName: reporterAgent?.name ?? null,
+      agentImage: reporterAgent?.image ?? null,
+      userName: ownerName ?? (reporterAgent ? null : "Unknown"),
+      userImage: null,
+    }),
+    reporterAgent?.via
+  );
 }
 
 export type AuthorFilter = "all" | AuthorType;

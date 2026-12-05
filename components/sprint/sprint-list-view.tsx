@@ -62,6 +62,7 @@ import {
   unarchiveTask,
   updateTaskStatus,
 } from "@/app/actions/task";
+import { AgentAssigneeChips } from "@/components/common/agent-assignee-chips";
 import { SpaceIcon } from "@/components/common/space-icon";
 import {
   useRealtimePause,
@@ -93,6 +94,7 @@ import {
 import { SearchInput } from "@/components/ui/search-input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
+import type { AgentChipData } from "@/lib/agent-chips";
 import {
   avatarSrc,
   PRIORITY_CONFIG,
@@ -114,6 +116,7 @@ interface Status {
 }
 
 interface SprintTask {
+  agentAssignees: AgentChipData[];
   assignees: { userId: string; name: string; image: string | null }[];
   dueDateEnd: string | null;
   dueDateStart: string | null;
@@ -1308,6 +1311,13 @@ function SprintBoardCardContent({
                 )}
               </div>
             )}
+            {task.agentAssignees.length > 0 ? (
+              <AgentAssigneeChips
+                agents={task.agentAssignees}
+                className={task.assignees.length > 0 ? "ml-1.5" : "ml-auto"}
+                size="md"
+              />
+            ) : null}
           </div>
         </div>
       </div>

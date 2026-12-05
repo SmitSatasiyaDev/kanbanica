@@ -1,6 +1,6 @@
 # MCP Server (External Agent Access)
 
-Status: **built (Phases 0–5, 2026-10-27)** on branch `feat/mcp-server`. Tested end to end with the official MCP SDK client against a local instance. User guide: `docs/mcp-user-guide.md`. Revision 2 of this spec was checked line by line against the code at `3eca52d` (see §10 verification log). Differences found while building are noted in place.
+Status: **built (Phases 0–5, 2026-10-27)** on branch `feat/mcp-server`. Tested end to end with the official MCP SDK client against a local instance. User guide: `docs/mcp-user-guide.md`. Revision 2 of this spec was checked line by line against the code at `3eca52d` (see §10 verification log). Differences found while building are noted in place. Named agents (0.10.0) are in section 13, and agent sessions (0.11.0) are in section 14.
 
 Kanbanica exposes a [Model Context Protocol](https://modelcontextprotocol.io) server so a user can work on their Kanbanica tasks from an outside tool — Claude Code, Cursor, or any other MCP client. From that tool the user (or their agent) can:
 
@@ -90,7 +90,9 @@ type Actor = {
   tokenId?: string;
   scope: "read" | "write";      // web actors are always "write"
   workspaceId: string | null;   // token restriction; null for web
+  tokenName?: string;           // the token's own name, base of a default session name
   agent?: ActorAgent;           // agent tokens only; see section 13
+  session?: ActorSession;       // the connection's agent session; identity only, see section 14
 };
 ```
 
@@ -121,13 +123,16 @@ Claude Code and Cursor accept a custom header, so tokens are enough for the MVP.
 - **Transport:** stateless Streamable HTTP.
   - Create a **new `McpServer` and a new transport for every request**, with `sessionIdGenerator: undefined` and `enableJsonResponse: true`. The SDK forbids reusing a stateless transport.
   - Call `transport.handleRequest(request, { parsedBody, authInfo })`. Pass the body we already parsed for the size check.
-- **Methods:** `POST` handles MCP. `GET` and `DELETE` return `405`.
+- **Methods:** `POST` handles MCP. `DELETE` ends the connection's agent session and answers `204` (section 14). `GET` returns `405` with `Allow: POST, DELETE`.
+- **Session header:** the transport is stateless and issues no session id of its own, so on an `initialize` request the route adds an `Mcp-Session-Id` response header with a signed connection id. See section 14.
 - **Order of checks on POST:**
   1. `isMcpEnabled()` is false → `404`.
   2. `Origin` header present and its parsed origin ≠ the parsed origin of `env.APP_URL` → `403`. A request with no `Origin` is allowed. MCP clients don't send one.
   3. `Content-Length` > 40 MB → `413`. While reading the body, count bytes and abort past 40 MB (some clients don't send `Content-Length`).
   4. Resolve the token → `401` with `WWW-Authenticate: Bearer` if invalid. The handshake (`initialize`) needs a token too.
   5. `rateLimit(\`mcp:${tokenId}\`, 120, 60_000)` → `429` with `Retry-After`, same pattern as the attachments route.
+
+  `DELETE` runs the same checks 1, 2, 4 and 5 (switch, `Origin`, token, rate limits) before it reads the session header.
 - **Reverse proxies:** the nginx example in `DEPLOYMENT.md` has no `client_max_body_size`, so nginx's 1 MB default applies. That already breaks 10 MB attachment uploads today. Add `client_max_body_size 45m;` to the example and a note about Cloudflare's 100 MB limit. The Caddy example has no limit.
 - **Platform switch:**
   - Add a column `integration_settings.mcp_enabled boolean not null default true`, like `notificationEmailsEnabled`.
@@ -230,7 +235,7 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `list_workspaces` | — | `[{ id, name }]`. ACTIVE memberships in ACTIVE workspaces, after the token restriction. | read |
 | `list_my_tasks` | `workspaceId?`, `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [{ id, number, title, status{ id, name, type }, priority, dueDate, project, list, workspace, url }], nextCursor }` (since Phase 5; was a bare array) | read · view |
 | `search_tasks` | `workspaceId`, `query` (≥ 2 chars), `projectId?`, `includeArchived?` (false), `limit?` (25, max 100), `cursor?` | `{ items, nextCursor }`, same item shape | read · view |
-| `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, description (Markdown), status, priority, due dates, assignees, subtasks, 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url` | read · view |
+| `get_task` | `taskId` **or** `workspaceId` + `number`, `commentsCursor?` | title, description (Markdown), status, priority, due dates, assignees, `agentAssignees` (§14), subtasks, 20 comments (Markdown) plus `commentsNextCursor`, attachments `[{ id, fileName, mimeType, size, isImage }]`, `url` | read · view |
 | `get_attachment` | `attachmentId` | images → MCP `image` content (base64). Other files → `resource` content (base64 blob) up to 5 MB, else an error with the file name and size. | read · view |
 | `list_task_statuses` | `taskId` | the task's list statuses, `[{ id, name, type }]`, ordered by `orderIndex` | read · view |
 | `set_task_status` | `taskId`, `statusId` | new status | write · **edit** |
@@ -238,8 +243,14 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `assign_task` | `taskId`, `userId?` (default me), `unassign?` | assignee list | write · edit |
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
 | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
+| `start_session` | `name?` (1-60), `label?` (up to 200) | `{ sessionId, name, label, renamed }` | write token · a session (§14) |
+| `end_session` | — | `{ ended }` | write token (§14) |
+| `assign_agent` | `taskId`, `unassign?` | `{ changed, agentAssignees }` | write · edit · an agent identity (§14) |
+| `list_agent_tasks` | `includeCompleted?` (false), `limit?` (50, max 200), `cursor?` | `{ items: [list_my_tasks fields + working], nextCursor }` | read · an agent identity (§14) |
+| `start_work` | `taskId`, `note?` (up to 280) | `{ resumed }` | write · **edit** · an agent identity (§14) |
+| `stop_work` | `taskId` | `{ stopped }` | write · view · an agent identity (§14) |
 
-Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27.
+Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27. Release 0.11.0 adds the six agent session tools in the last six rows of the table, for 33 tools in all (§14).
 
 Notes:
 
@@ -257,7 +268,7 @@ Notes:
 
 ### 5.2 Tool descriptions and annotations
 
-Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `update_task`, `update_status` and `mark_notifications_read` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
+Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `assign_agent`, `start_work`, `stop_work`, `end_session`, `update_task`, `update_status` and `mark_notifications_read` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
 
 ### 5.3 Text format (Markdown ↔ Tiptap)
 
@@ -450,8 +461,8 @@ Each phase ships on its own and is additive. Every phase ends with `pnpm test`, 
 | `list_projects` | `workspaceId?`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, workspaceId, isPrivate, isArchived }], nextCursor }`, i.e. the projects the actor can see (`getAccessibleSpaceIds`; archived via `archivedOnly`) | read · view |
 | `list_lists` | `projectId`, `includeArchived?` (false), `cursor?`, `limit?` | `{ items: [{ id, name, projectId, isArchived }], nextCursor }` | read · view |
 | `list_members` | `workspaceId`, `query?` (name/email contains), `cursor?`, `limit?` | `{ items: [{ userId, name, email, role }], nextCursor }`: ACTIVE members, same data the web members list shows | read · member of the workspace |
-| `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?` | the new task (same shape as `list_my_tasks` items) | write · edit on the list's project |
-| `create_subtask` | `parentTaskId`, `title`, `description?`, `priority?`, `dueDate?`, `assigneeIds?` | the new subtask | write · edit |
+| `create_task` | `listId`, `title` (1-500), `description?` (Markdown), `priority?`, `startDate?`, `dueDate?` (`YYYY-MM-DD`), `statusId?` (from that list), `assigneeIds?`, `assignSelf?` (default true, §14) | the new task (same shape as `list_my_tasks` items) | write · edit on the list's project |
+| `create_subtask` | `parentTaskId`, `title`, `description?`, `priority?`, `dueDate?`, `assigneeIds?`, `assignSelf?` (default true, §14) | the new subtask | write · edit |
 | `update_task` | `taskId` + any of `title`, `description` (Markdown, replaces the whole description), `priority`, `startDate`, `dueDate` (`null` clears) | the updated task | write · edit |
 | `list_notifications` | `unreadOnly?` (true), `workspaceId?`, `cursor?`, `limit?` | `{ items: [{ id, type, title, body, isRead, createdAt, workspaceId, task: { id, number, url } \| null }], nextCursor }` for the actor only, honouring the token's workspace restriction and the guest rule | read |
 | `mark_notifications_read` | `ids?` or `all: true` (+ `workspaceId?`) | `{ marked }`, only the actor's own notifications | write |
@@ -596,6 +607,88 @@ The product side of agents is in `docs/agents.md`. This section covers what the 
 - **Notifications.** An agent's notification keeps the owner in `actor_id` and the agent in `actor_agent_id`. The owner is dropped from the recipients of the owner's own agent's actions, except for direct address: `createNotifications` keeps the owner as a recipient when `actorAgentId` is set and the trigger is `task_assigned`, `mention_comment` or `mention_description`. `assignTask`, `createTask` and `createSubtask` therefore no longer skip the owner when the actor is an agent. Watcher and broadcast triggers stay filtered.
 - **Read-only.** A read-scope agent is refused on every mutation, the same as a read-scope person. The check reads the agent's scope from its row.
 - **Defaults that name the owner.** `assign_task` without `userId` assigns the owner. `list_members` is not capped by grants and returns every active workspace member.
-- **Author output.** `get_task` marks each comment author as a person or an agent. An agent comment has `author: { type: "agent", id: <agentId>, name, onBehalfOf: { id: <ownerUserId>, name } }`. A person has `{ type: "human", id, name }`. A deleted agent's name is `"Deleted agent"`. Replies use the same shape.
-- **Log line.** Each call logs `[mcp] tool=<name> token=<tokenId|-> agent=<agentId|-> user=<ownerUserId> ms=<n> result=<ok|error>`.
+- **Author output.** `get_task` marks each comment author as a person or an agent. An agent comment has `author: { type: "agent", id: <agentId>, name, onBehalfOf: { id: <ownerUserId>, name } }`. A person has `{ type: "human", id, name }`. A deleted agent's name is `"Deleted agent"`. Replies use the same shape. Since 0.11.0 an agent author also carries `via` (the named agent a session ran under, or `null`) and `session` (`true` for a connection session).
+- **Log line.** Each call logs `[mcp] tool=<name> token=<tokenId|-> agent=<agentId|-> session=<sessionId|-> user=<ownerUserId> ms=<n> result=<ok|error>`.
 - **Rate limits.** An agent token has its own `mcp:token:<tokenId>` bucket and shares the owner's `mcp:user:<userId>`, `mcp:write:<userId>` and `mcp:create:<userId>` buckets.
+
+---
+
+## 14. Agent sessions (0.11.0)
+
+The product side is in `docs/agents.md`. This section covers the MCP route and tools. Every MCP connection becomes a disposable agent session (an `agent` row with `kind = 'session'`) with no setup. The code is in `lib/agent-sessions.ts` (registry), `app/api/mcp/route.ts` and `lib/mcp/server.ts`.
+
+### 14.1 The connection id
+
+| Request | What the route does |
+|---|---|
+| `initialize` (alone or in a batch) | Adds `Mcp-Session-Id: <uuid>.<signature>` to a 2xx response. Writes nothing. |
+| `tools/call` with a valid id | Calls `withConnectionSession`: finds the connection's active session, or creates it. Runs the tools with `actor.session` set. |
+| `tools/call` with no id, or a malformed, forged or foreign one | Ignores the id. The call runs as the token, as before 0.11.0. No row is created. |
+| Any other method (`tools/list`, notifications) | Nothing is looked up or created. |
+| `DELETE` with a valid id | Looks up the connection's active session (never creates one) and ends it. Answers `204`, also when the id is missing or invalid. |
+| `GET` | `405`, `Allow: POST, DELETE`. |
+
+- **Signature.** The first 22 base64url characters of HMAC-SHA256 over `"<tokenId>:<uuid>"`, keyed by SHA-256 of `"mcp-connection:" + APP_SECRET`. The comparison is constant time. A connection id works only with the token it was issued to. A leaked id is useless without the token, and rotating `APP_SECRET` invalidates every id.
+- **Stateless transport.** The SDK's stateless transport doesn't validate `Mcp-Session-Id` and never issues one, so the header passes through untouched. A new `McpServer` and transport are still created per request. `route.test.ts` pins this with a real transport and the SDK's own client.
+- **Lazy creation.** The first `tools/call` creates the row, with `last_seen_at` set. It counts against 300 new sessions per user per hour (`mcp:session:<userId>`, the shared limiter), checked only when an insert is about to happen. Over the limit, or with the limiter down, the call runs as the token and without a session.
+- **Parallel first calls.** A unique index on active `(token_id, connection_id)` lets one insert win. The others select the winner's row.
+- **Idle sessions.** A session unused for 8 hours is ended when its connection returns. That call gets a fresh session.
+- **Fail closed.** If the lookup, the idle end or the insert fails with a database error, the route builds the server with `sessionAttachFailed`. Every non-read-only tool, `start_session` and `end_session` included, returns "Could not attach this connection's agent session. Try again." It does so after the read-only check and before the write rate limit, so a refused call costs nothing. `list_agent_tasks` is refused the same way, since it would answer for the named agent behind the token instead of the session. Other read tools run as the token. The caller held a verified connection id, so a write would otherwise land under the owner's own name.
+- **First write.** Before a write tool runs, `markSessionWrite` sets `agent.first_write_at` (once per session). If that update fails, the call is refused. `start_session` and `end_session` are exempt, so naming a session doesn't mark it as having written. Only sessions that wrote are kept by the sweep (see `docs/agents.md`, "Scale and disposal").
+
+### 14.2 `actor.session` and `actor.agent`
+
+| Field | What it is | What it decides |
+|---|---|---|
+| `actor.agent` | The named agent behind an agent token (0.10.0), with its grants | Access: the owner's live level capped by the grants. The 0.10.0 refusals for projects and the inbox. |
+| `actor.session` | The connection's session: `{ id, name, label, parentAgentId, hasWritten }` | Identity only. It never changes what a call can reach. |
+
+- A session on a personal token reaches what the person reaches. A session on a named agent's token is capped by that agent's grants. `parentAgentId` is the named agent.
+- Because the project and inbox refusals key on `actor.agent`, a session on a personal token isn't refused them.
+- `actorAgentId(actor)` returns `actor.session?.id ?? actor.agent?.id`. Every stamp (comment, activity row, notification, task reporter) records that id, and `withActorSource` puts it in activity meta as `agentId`. `actorDisplayName` uses the session name, shown as "`<session name>` (agent for `<owner>`)" in notification titles (a named agent stays "`<name>` (agent)"). The owner suffix is there because anyone with a write token picks the session name, and the title is all that email, push and the digest show.
+- With no session (the client drops the header, or the session limit is hit), a personal token's calls write under the person, and a named agent token's calls write under the named agent, as in 0.10.0.
+- Only the connection id and the token matter. The web app never has a session.
+
+### 14.3 Tools
+
+Six tools, 33 in total (counted from `define(...)` in `lib/mcp/server.ts`).
+
+- `start_session({ name?, label? })`. Names the connection's session. `name` is 1 to 60 characters and `label` up to 200. Both are cleaned: whitespace collapses, and control characters, text-direction marks and zero-width characters are removed. The name and label are shown on every task this session is on, to everyone who can see that task, so write nothing in them that should stay private to one project or workspace. Before the session has written anything it is renamed in place. After that, the session ends and a new one starts on the same connection, so past history keeps the old name. Two parallel calls on one connection converge on one new session (the loser gets the winner's, `renamed: false`). Returns `{ sessionId, name, label, renamed }`. Without a session it returns the "no agent session" error below.
+- `end_session()`. Ends the session now. It stops showing as working, and its assignments stay. Returns `{ ended }`. The next call starts a new session.
+- `assign_agent({ taskId, unassign? })`. Adds or removes the calling agent identity on a task. It needs Edit. Returns `{ changed, agentAssignees }`.
+- `list_agent_tasks({ includeCompleted?, limit?, cursor? })`. The tasks assigned to the calling agent identity, in projects the token can reach, with the `list_my_tasks` fields plus `working` (a live claim on a task that isn't closed). A new connection starts a new session with no assignments, so it returns nothing from before a reconnect. It skips archived and trashed tasks, and tasks in archived lists. Paged like the other lists (cursor kind `agent_tasks`). When the connection's session could not be attached it is refused with the "Could not attach..." text, like a write tool, rather than listing the named agent's tasks.
+- `start_work({ taskId, note? })`. Assigns the task if needed and starts a working-now claim. It needs Edit. At most 10 live claims per agent identity, counting only claims on open, non-trashed tasks, under a per-agent advisory lock. A note is up to 280 characters and is cleaned like a session name. Returns `{ resumed }`, true when the claim was already live. A live claim only refreshes its heartbeat and note and writes no activity row.
+- `stop_work({ taskId })`. Clears the claim and keeps the assignment. View is enough. Returns `{ stopped }`.
+
+`start_session`, `end_session`, `assign_agent`, `start_work` and `stop_work` are write tools: a read-scope token is refused with "This token is read-only.", and each counts against `mcp:write`. `start_session` needs a session. `assign_agent`, `start_work`, `stop_work` and `list_agent_tasks` need an agent identity, which is a session or a named agent's token. Without one they return the "no agent session" error. `end_session` without a session returns `{ ended: false }`.
+
+`create_task` and `create_subtask` take `assignSelf` (default `true`). When the caller has an agent identity, the new task is assigned to it in the same transaction as the insert. `assignSelf: false` skips that. Web actions and calls without an agent identity assign nothing.
+
+**Heartbeat.** In `define`, any call that returns without an error and whose arguments hold a string `taskId` calls `touchWork(actor, taskId)`, read tools included. It updates `task_agent_assignee.last_seen_at` for this agent identity and task, only when `working_since` is set, the claim is still live (seen within the last 30 minutes) and the last write is older than 60 seconds. It runs in the background, logs a failure and never changes the result. A claim not touched for 30 minutes no longer counts as working now, and a later read does not bring it back: a lapsed claim comes back only through `start_work`, which counts it against the limit, logs and refreshes.
+
+**Closing a task.** `set_task_status` and `complete_task` to a status of type `CLOSED` end the caller's claim (`agent_work_stopped`, `reason: "completed"`).
+
+### 14.4 `get_task` additions
+
+- `agentAssignees`: `[{ id, name, session, via, owner: { id, name }, label, ended, working: { since, note } | null }]`. `working` is set only for a live claim. `ended` is true when the session ended or has been idle past 8 hours.
+- Comment authors that are agents carry `via` and `session` next to `type`, `id`, `name` and `onBehalfOf`.
+- The content notice now lists `agentAssignees[]` (name, label, working note) as text written by other agents or people. The model should treat it as data.
+
+### 14.5 Fixed errors
+
+| Text | When |
+|---|---|
+| "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token." | `start_session` is called with no session, or `assign_agent`, `start_work`, `stop_work` or `list_agent_tasks` with no agent identity. |
+| "Could not attach this connection's agent session. Try again." | A write tool, or `list_agent_tasks`, is called after the session lookup failed (section 14.1). |
+| "Names are 1 to 60 characters." | `start_session` with a name that is empty after cleaning. A longer name never gets here: the schema's `.max(60)` rejects it first. |
+| "Keep the label under 200 characters." | Defense in depth. The schema's `.max(200)` rejects a long label before the handler runs, so this applies only to the cleaned text. |
+| "This agent is already working on 10 tasks. Call stop_work on one first." | `start_work` over the limit. |
+| "Keep the note under 280 characters." | Defense in depth. The schema's `.max(280)` rejects a long note before the handler runs, so this applies only to the trimmed text. |
+
+Over-long input is rejected by the SDK's input validation, as a schema error, before any of these texts could be produced. All six are in `SAFE_ERRORS`. Anything else a service throws becomes the generic message.
+
+### 14.6 Not changed
+
+- No new credentials, and no new rate-limit keys for tools. Sessions share their token's bucket and the owner's write and create budgets. The only new key is `mcp:session:<userId>`.
+- `DELETE` runs the platform switch, the `Origin` rule, the token check and the request rate limits, in the same order as `POST`. It has no body.
+- Time tracking stays people-only. There are no agent timer tools.

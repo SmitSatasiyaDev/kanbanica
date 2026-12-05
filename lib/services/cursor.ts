@@ -12,6 +12,7 @@ const MAX_CURSOR_LENGTH = 1000;
 
 export type CursorKind =
   | "my_tasks"
+  | "agent_tasks"
   | "search"
   | "projects"
   | "lists"
@@ -83,14 +84,18 @@ export function pageOf<T>(
 
 const sortInt = z.number().int().min(-2_147_483_648).max(2_147_483_647);
 
+// Due end day, due start day (null = no date, sorted last), task id.
+const dueSortPosition = z.object({
+  e: dayString.nullable(),
+  s: dayString.nullable(),
+  id: idString,
+});
+
 // One shape per list. Short keys keep the cursors small.
 export const cursorShapes = {
-  // Due end day, due start day (null = no date, sorted last), task id.
-  my_tasks: z.object({
-    e: dayString.nullable(),
-    s: dayString.nullable(),
-    id: idString,
-  }),
+  my_tasks: dueSortPosition,
+  // The tasks assigned to an agent: sorted like my_tasks, kept apart by kind.
+  agent_tasks: dueSortPosition,
   // Last update (text form), task id.
   search: z.object({ u: instantString, id: idString }),
   // Workspace id, order index, project id.
