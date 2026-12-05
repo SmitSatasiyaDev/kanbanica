@@ -65,6 +65,7 @@ import {
   resolveTaskContext,
 } from "@/lib/services/task-context";
 import {
+  archiveTask as archiveTaskCore,
   assigneeAndWatcherIds,
   createSubtask as createSubtaskCore,
   createTask as createTaskCore,
@@ -72,6 +73,7 @@ import {
   isExternalRefConflict,
   loadTaskDetail,
   setTaskStatus,
+  unarchiveTask as unarchiveTaskCore,
   updateTask as updateTaskCore,
 } from "@/lib/services/task-service";
 import { landingStatusId } from "@/lib/status-landing";
@@ -387,35 +389,9 @@ export async function archiveTask(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the task row (open panels can hold stale ids after a move).
-  const ctx = await resolveTaskContext(taskId);
-  if (!ctx) {
-    return { error: "Task not found" };
-  }
-  const { workspaceId, spaceId, listId } = ctx;
-
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
-  }
-
-  await db
-    .update(task)
-    .set({
-      isArchived: true,
-      archivedAt: new Date(),
-      isPinnedToList: false,
-      pinnedToListBy: null,
-      pinnedToListAt: null,
-      pinnedToListOrder: null,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(task.id, taskId), notDeleted()));
-
-  await writeActivityLog(taskId, session.user.id, "task_archived");
-  if (listId) {
-    revalidateList(workspaceId, spaceId, listId, taskId);
-  } else {
-    revalidateSpace(workspaceId, spaceId, taskId);
+  const res = await archiveTaskCore(webActor(session), taskId);
+  if ("error" in res) {
+    return { error: res.error };
   }
   return { ok: true };
 }
@@ -433,27 +409,9 @@ export async function unarchiveTask(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the task row (open panels can hold stale ids after a move).
-  const ctx = await resolveTaskContext(taskId);
-  if (!ctx) {
-    return { error: "Task not found" };
-  }
-  const { workspaceId, spaceId, listId } = ctx;
-
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
-  }
-
-  await db
-    .update(task)
-    .set({ isArchived: false, archivedAt: null, updatedAt: new Date() })
-    .where(and(eq(task.id, taskId), notDeleted()));
-
-  await writeActivityLog(taskId, session.user.id, "task_unarchived");
-  if (listId) {
-    revalidateList(workspaceId, spaceId, listId, taskId);
-  } else {
-    revalidateSpace(workspaceId, spaceId, taskId);
+  const res = await unarchiveTaskCore(webActor(session), taskId);
+  if ("error" in res) {
+    return { error: res.error };
   }
   return { ok: true };
 }
