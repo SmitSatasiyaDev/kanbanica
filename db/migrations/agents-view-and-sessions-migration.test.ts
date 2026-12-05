@@ -106,6 +106,25 @@ describe("agents view and sessions migration", () => {
     expect(s).not.toMatch(/DROP TABLE|DROP COLUMN/);
   });
 
+  it("fails fast on a lock wait and builds the activity_log index before locking agent", () => {
+    const statements = sql()
+      .split("--> statement-breakpoint")
+      .map((x) => x.trim());
+    expect(statements[0]).toBe("SET LOCAL lock_timeout = '5s';");
+    const activityIdx = statements.findIndex((x) =>
+      x.startsWith('CREATE INDEX "activity_log_agent_status_idx"')
+    );
+    const firstAgentLock = statements.findIndex((x) =>
+      /^(DROP INDEX|ALTER TABLE "agent"|ALTER TABLE "task_agent_assignee"|CREATE TABLE)/.test(
+        x
+      )
+    );
+    // The long non-concurrent build runs before any lock on agent, task or
+    // workspace is taken, so it never stalls requests that need those tables.
+    expect(activityIdx).toBe(1);
+    expect(activityIdx).toBeLessThan(firstAgentLock);
+  });
+
   it("schema: new agent columns and the assignee table", () => {
     const cols = getTableColumns(agent);
     expect(cols.kind.notNull).toBe(true);
