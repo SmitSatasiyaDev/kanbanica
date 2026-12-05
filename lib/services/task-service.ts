@@ -998,6 +998,8 @@ type TaskDetail = Extract<
 >;
 
 export type FullTask = TaskDetail & {
+  // The workspace's card key prefix, null when it has none.
+  cardKeyPrefix: string | null;
   comments: CommentWithReplies[];
   // Cursor for the next page of older comments, null when there are none.
   commentsNextCursor: string | null;
@@ -1077,8 +1079,17 @@ export async function getTask(
     isImage: a.mimeType.startsWith("image/"),
   }));
 
+  // The workspace's card key prefix (KAN in KAN-123), read last so no earlier
+  // select moves. Null when the workspace has none.
+  const [prefixRow] = await db
+    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
+    .from(workspace)
+    .where(eq(workspace.id, (detail as TaskDetail).task.workspaceId))
+    .limit(1);
+
   return {
     ...(detail as TaskDetail),
+    cardKeyPrefix: prefixRow?.cardKeyPrefix ?? null,
     comments: commentPage.comments,
     commentsNextCursor: commentPage.nextKey
       ? encodeCursor("comments", {
