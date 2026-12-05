@@ -10,7 +10,7 @@ export function OrbitPageHeader({
   return (
     <div className="mb-8 border-b border-base-300 pb-5">
       {eyebrow && (
-        <p className="mb-2 font-bold text-xs text-success uppercase tracking-eyebrow">
+        <p className="mb-2 font-bold text-success-strong text-xs uppercase tracking-eyebrow">
           {eyebrow}
         </p>
       )}

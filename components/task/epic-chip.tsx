@@ -27,7 +27,7 @@ const CHIP_CLASS = cn(
 // 3.19:1 on white but 2.9:1 on the chip fill in the light theme, so the icon
 // is mixed toward black there (5:1 or more). Dark keeps the type color.
 const CHIP_ICON_CLASS =
-  "size-3 text-[color-mix(in_oklab,var(--color-warning)_70%,black)] dark:text-warning";
+  "size-3 text-[color:color-mix(in_oklab,var(--color-warning)_70%,black)] dark:text-warning";
 
 /**
  * The epic a card belongs to, on a row, a card or the detail header: the

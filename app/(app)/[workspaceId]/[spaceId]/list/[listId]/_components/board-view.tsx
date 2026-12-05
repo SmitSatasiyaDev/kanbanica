@@ -90,6 +90,7 @@ import { CreateTaskModal } from "@/components/task/create-task-modal";
 import { EpicChip } from "@/components/task/epic-chip";
 import { ExternalRefChip } from "@/components/task/external-ref-chip";
 import { KeyboardShortcutsDialog } from "@/components/task/keyboard-shortcuts-dialog";
+import { SubtaskMoreOptions } from "@/components/task/subtask-more-options";
 import {
   TaskDependencyBadge,
   type TaskDependencyIndicator,
@@ -150,6 +151,7 @@ import { useCreateTaskShortcut } from "@/hooks/use-create-task-shortcut";
 import { useListColumnPreferences } from "@/hooks/use-list-column-preferences";
 import type { AgentChipData } from "@/lib/agent-chips";
 import { taskUrl } from "@/lib/app-url";
+import { isTemplateRefusal } from "@/lib/card-template-ui";
 import { describeCustomFieldValue } from "@/lib/custom-fields/column-display";
 import {
   type CustomFieldFilters,
@@ -534,6 +536,12 @@ function CardContent({
   const [subtaskOpen, setSubtaskOpen] = React.useState(false);
   const [subtaskTitle, setSubtaskTitle] = React.useState("");
   const [creatingSubtask, setCreatingSubtask] = React.useState(false);
+  // The full create form for a subtask: the "More options" link opens it, and
+  // so does a quick subtask that an enforced card template refused. It mounts
+  // on first use and stays, so closing it can animate.
+  const [subtaskFormOpen, setSubtaskFormOpen] = React.useState(false);
+  const [subtaskFormSeen, setSubtaskFormSeen] = React.useState(false);
+  const [subtaskFormTitle, setSubtaskFormTitle] = React.useState("");
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
 
@@ -787,6 +795,14 @@ function CardContent({
     onRefresh?.();
   }
 
+  function openSubtaskForm() {
+    setSubtaskFormTitle(subtaskTitle.trim());
+    setSubtaskTitle("");
+    setSubtaskOpen(false);
+    setSubtaskFormSeen(true);
+    setSubtaskFormOpen(true);
+  }
+
   async function addSubtask() {
     const trimmed = subtaskTitle.trim();
     if (!trimmed || creatingSubtask) {
@@ -797,6 +813,11 @@ function CardContent({
     setCreatingSubtask(false);
     if ("error" in res) {
       toast.error(res.error);
+      // The quick field only sets a title. When a template wants more, the
+      // full form opens with what was typed.
+      if (isTemplateRefusal(res.error)) {
+        openSubtaskForm();
+      }
       return;
     }
     setSubtaskTitle("");
@@ -1452,6 +1473,11 @@ function CardContent({
                     Add
                   </Button>
                 </div>
+                <SubtaskMoreOptions
+                  className="mt-1"
+                  disabled={creatingSubtask}
+                  onClick={openSubtaskForm}
+                />
               </PopoverContent>
             </Popover>
           )}
@@ -1552,6 +1578,24 @@ function CardContent({
             </PopoverContent>
           </Popover>
         </div>
+      )}
+
+      {interactive && canEdit && subtaskFormSeen && (
+        <CreateTaskModal
+          canManage={canEdit || isAdmin}
+          initialTitle={subtaskFormTitle}
+          listId={listId!}
+          onCreated={() => {
+            toast.success("Subtask added");
+            onRefresh?.();
+          }}
+          onOpenChange={setSubtaskFormOpen}
+          open={subtaskFormOpen}
+          spaceId={spaceId!}
+          statuses={statuses ?? []}
+          subtaskOf={{ id: task.id, title: localTitle }}
+          workspaceId={workspaceId!}
+        />
       )}
 
       {interactive && (

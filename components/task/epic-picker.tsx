@@ -101,7 +101,7 @@ export function EpicPicker({
             value ? `Epic: #${value.seqNumber} ${value.title}` : "Epic: No epic"
           }
           className={cn(
-            "select flex h-11 w-auto max-w-full items-center justify-between gap-1.5 rounded-md border border-base-300 bg-none bg-transparent px-2 py-0 text-xs outline-none transition-[color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 sm:h-7",
+            "select flex h-11 w-auto max-w-full items-center justify-between gap-1.5 rounded-md border border-base-content/50 bg-none bg-transparent px-2 py-0 text-xs outline-none transition-[color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 sm:h-7",
             className
           )}
           type="button"

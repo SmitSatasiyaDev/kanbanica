@@ -81,7 +81,7 @@ function RadioGroupItem({
       data-slot="radio-group-item"
       data-state={checked ? "checked" : "unchecked"}
       className={cn(
-        "group/radio-group-item peer relative flex aspect-square size-4.5 shrink-0 rounded-full border border-base-300 bg-transparent outline-none has-[:focus-visible]:border-ring has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[[aria-invalid]]:border-error has-[[aria-invalid]]:ring-2 has-[[aria-invalid]]:ring-error/20 data-[state=checked]:border-base-content",
+        "group/radio-group-item peer relative flex aspect-square size-4.5 shrink-0 rounded-full border border-base-content/50 bg-transparent outline-none has-[:focus-visible]:border-ring has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[[aria-invalid]]:border-error has-[[aria-invalid]]:ring-2 has-[[aria-invalid]]:ring-error/20 data-[state=checked]:border-base-content",
         className
       )}
     >

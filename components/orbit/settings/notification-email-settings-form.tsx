@@ -21,6 +21,11 @@ export function NotificationEmailSettingsForm({ initial }: Props) {
   const [saving, setSaving] = useState(false);
 
   async function handleChange(next: boolean) {
+    // Never `disabled` while saving: a disabled switch drops keyboard focus.
+    // A change during the save is ignored, and the switch says it is busy.
+    if (saving) {
+      return;
+    }
     const previous = enabled;
     setEnabled(next);
     setSaving(true);
@@ -66,9 +71,9 @@ export function NotificationEmailSettingsForm({ initial }: Props) {
           </p>
         </div>
         <Switch
+          aria-busy={saving}
           aria-label="Notification emails"
           checked={enabled}
-          disabled={saving}
           onCheckedChange={handleChange}
         />
       </div>

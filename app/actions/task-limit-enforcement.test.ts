@@ -154,6 +154,21 @@ describe("createSubtask", () => {
     });
   });
 
+  it("passes the create form's priority and due date to the subtask", async () => {
+    h.selectQueue.push(...parent());
+
+    const res = await createSubtask("ws-1", "sp-1", "p1", "Sub", {
+      priority: "HIGH",
+      dueDateEnd: "2026-12-31",
+    });
+
+    expect(res).toHaveProperty("taskId");
+    expect(h.txInsert.mock.calls[0][0]).toMatchObject({
+      priority: "HIGH",
+      dueDateEnd: "2026-12-31",
+    });
+  });
+
   it("workspace mismatch: parent from another workspace is rejected before any gate", async () => {
     h.selectQueue.push(...parent({ workspaceId: "other-ws" }));
 
