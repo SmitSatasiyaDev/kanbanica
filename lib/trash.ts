@@ -14,6 +14,7 @@ import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { isExternalRefConflict } from "@/lib/external-ref";
 import { storage } from "@/lib/storage";
+import { isMissingFileError } from "@/lib/storage-cleanup";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -108,16 +109,17 @@ async function restoreOnce(
   taskIds: string[]
 ): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
   const now = new Date();
-  // The ids are bound one by one: a postgres-js array parameter would not bind
-  // as an array inside a raw `sql` template.
-  const ids = sql.join(
-    taskIds.map((id) => sql`${id}`),
-    sql`, `
-  );
+  // The ids are bound once, as one JSON text parameter the statement unpacks.
+  // The list is used four times below, so binding each id every time would
+  // pass 4 x N parameters and hit Postgres's limit of 65,535 at about 16,000
+  // ids. (A postgres-js array parameter would not bind as an array inside a
+  // raw `sql` template either.)
+  const idList = JSON.stringify(taskIds);
   const cleared = await tx.execute<ClearedRef>(sql`
-    WITH clash AS (
+    WITH ids AS (SELECT jsonb_array_elements_text(${idList}::jsonb) AS id),
+    clash AS (
       SELECT t.id, t.external_ref AS ref FROM task t
-      WHERE (t.id IN (${ids}) OR t.deleted_with_parent_id IN (${ids}))
+      WHERE (t.id IN (SELECT id FROM ids) OR t.deleted_with_parent_id IN (SELECT id FROM ids))
         AND t.deleted_at IS NOT NULL
         AND t.external_ref IS NOT NULL
         AND EXISTS (
@@ -128,7 +130,7 @@ async function restoreOnce(
             AND (
               o.deleted_at IS NULL
               OR (
-                (o.id IN (${ids}) OR o.deleted_with_parent_id IN (${ids}))
+                (o.id IN (SELECT id FROM ids) OR o.deleted_with_parent_id IN (SELECT id FROM ids))
                 AND o.id < t.id
               )
             )
@@ -215,17 +217,6 @@ export type PurgeOutcome =
   | { error: string; rootId: string; status: "failed" };
 
 class StoragePurgeError extends Error {}
-
-// A file that is already gone counts as cleaned up; any other error is real.
-// (files-sdk's fs driver and S3 deletes don't throw for missing keys, but a
-// provider may surface FilesError code "NotFound".)
-function isMissingFileError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { code?: unknown }).code === "NotFound"
-  );
-}
 
 export async function purgeTrashedTask(
   rootId: string,

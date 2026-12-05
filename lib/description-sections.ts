@@ -195,7 +195,9 @@ export function editSection(
   }
 
   const { start, end } = found;
-  const matched = normalizeHeading(headingText(doc.content[start]));
+  // The heading as the document holds it (a leading `#` is part of its text),
+  // with whitespace collapsed.
+  const matched = headingText(doc.content[start]).replace(/\s+/gu, " ").trim();
 
   const head = doc.content.slice(0, start + 1);
   const tail = doc.content.slice(end);

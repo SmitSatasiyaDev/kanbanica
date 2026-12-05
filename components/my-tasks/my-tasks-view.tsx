@@ -820,17 +820,15 @@ export function MyTasksView(_props: MyTasksViewProps) {
               Tasks assigned to you will appear here
             </p>
           )}
-          {!showCompleted &&
-            totalCount > 0 &&
-            search && (
-              <button
-                className="text-xs text-primary hover:underline"
-                onClick={() => setSearch("")}
-                type="button"
-              >
-                Clear search
-              </button>
-            )}
+          {!showCompleted && totalCount > 0 && search && (
+            <button
+              className="text-xs text-primary hover:underline"
+              onClick={() => setSearch("")}
+              type="button"
+            >
+              Clear search
+            </button>
+          )}
         </div>
       ) : (
         <div className="rounded-xl border bg-elevated overflow-hidden">

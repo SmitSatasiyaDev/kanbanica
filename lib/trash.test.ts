@@ -204,8 +204,22 @@ describe("restoreTasks", () => {
     expect(q.sql).toContain("o.deleted_at IS NULL");
     expect(q.sql).toContain("SET external_ref = NULL");
     expect(q.sql).toContain("RETURNING clash.id, clash.ref");
-    // The ids are bound as separate parameters, never as one array.
-    expect(q.params).toEqual(["t1", "t2", "t1", "t2", "t1", "t2", "t1", "t2"]);
+    // The ids are bound once, as one JSON text parameter that the statement
+    // unpacks (a postgres-js array would not bind as an array inside a raw
+    // `sql` template, and the list is used four times).
+    expect(q.params).toEqual([JSON.stringify(["t1", "t2"])]);
+    expect(q.sql).toContain("jsonb_array_elements_text($1::jsonb)");
+  });
+
+  it("a large selection still binds one parameter", async () => {
+    const ids = Array.from({ length: 20_000 }, (_, i) => `task-${i}`);
+    const { tx, executed } = restoreTx({ restored: [] });
+
+    await restoreTasks(tx as never, ids);
+
+    // Four uses of a 20,000-id list would be 80,000 parameters, over
+    // Postgres's limit of 65,535.
+    expect(render(executed[0]).params).toHaveLength(1);
   });
 
   it("two restored tasks with one ref keep it on the smaller id", async () => {

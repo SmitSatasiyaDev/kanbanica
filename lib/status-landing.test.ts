@@ -16,7 +16,7 @@ import {
 const dialect = new PgDialect();
 const render = (value: SQL) => dialect.sqlToQuery(value);
 
-function fakeDb(rows: { id: string }[]) {
+function fakeDb(rows: { id: string; name?: string; role?: string | null }[]) {
   const calls = {
     select: vi.fn(),
     from: vi.fn(),
@@ -123,11 +123,39 @@ describe("doneStatusId", () => {
 });
 
 describe("doneStatus", () => {
-  it("returns the id with the role, so a caller can refuse a cancelled fallback", async () => {
-    const { database } = fakeDb([{ id: "st-x", role: "cancelled" } as never]);
+  it("is the same pick as doneStatusId, with the status name and role", async () => {
+    const { database, calls } = fakeDb([
+      { id: "st-done", name: "Done", role: "done" },
+    ]);
+
+    expect(await doneStatus(database, "list-1")).toEqual({
+      id: "st-done",
+      name: "Done",
+      role: "done",
+    });
+    expect(calls.select).toHaveBeenCalledTimes(1);
+    expect(renderedOrder(calls)[0]).toBe(
+      `case when "list_status"."role" = 'done' then 0 else 1 end`
+    );
+  });
+
+  it("returns the role, so a caller can refuse a cancelled fallback", async () => {
+    const { database } = fakeDb([
+      { id: "st-x", name: "Cancelled", role: "cancelled" },
+    ]);
     expect(await doneStatus(database, "list-1")).toEqual({
       id: "st-x",
+      name: "Cancelled",
       role: "cancelled",
+    });
+  });
+
+  it("gives a null role when the status has none", async () => {
+    const { database } = fakeDb([{ id: "st-y", name: "Shipped", role: null }]);
+    expect(await doneStatus(database, "list-1")).toEqual({
+      id: "st-y",
+      name: "Shipped",
+      role: null,
     });
   });
 

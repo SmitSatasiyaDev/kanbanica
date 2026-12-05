@@ -67,18 +67,32 @@ const base = {
 const visibleEpic = { id: "e2", seqNumber: 13, title: "Payments" };
 
 // Each reader runs its own selects, then the epic lookup for the page.
-const readers: {
-  name: string;
-  run: (epics: unknown[]) => Promise<Record<string, unknown>[]>;
-}[] = [
+// `withLink` adds a link row naming a task in a project the viewer cannot open
+// (the 0.12 redaction), which looks that task up before the epic lookup.
+type Run = (
+  epics: unknown[],
+  withLink?: boolean
+) => Promise<Record<string, unknown>[]>;
+const linkRow = {
+  ...base,
+  id: "a2",
+  eventType: "link_added",
+  meta: { targetTaskId: "t9", target_title: "Secret task", target_number: 5 },
+};
+const lookups = (withLink: boolean | undefined) => (withLink ? [[]] : []);
+const readers: { name: string; run: Run }[] = [
   {
     name: "getTaskActivity",
-    run: async (epics) => {
+    run: async (epics, withLink) => {
       authz.resolveTaskContext.mockResolvedValue(
         taskCtx({ taskId: "t1", workspaceId: "ws-1", spaceId: "sp-1" })
       );
       dbState.selectQueue = [
-        [{ ...base, userId: "u1", ...user, taskId: "t1" }],
+        [
+          { ...base, userId: "u1", ...user, taskId: "t1" },
+          ...(withLink ? [{ ...linkRow, userId: "u1", ...user, taskId: "t1" }] : []),
+        ],
+        ...lookups(withLink),
         epics,
       ];
       const res = await getTaskActivity("ws-1", "sp-1", "t1");
@@ -87,19 +101,21 @@ const readers: {
   },
   {
     name: "getSpaceActivity",
-    run: async (epics) => {
+    run: async (epics, withLink) => {
+      const shape = {
+        taskId: "t1",
+        taskTitle: "Fix",
+        taskSeq: 7,
+        listId: "l1",
+        listName: "Backlog",
+        ...actor,
+      };
       dbState.selectQueue = [
         [
-          {
-            ...base,
-            taskId: "t1",
-            taskTitle: "Fix",
-            taskSeq: 7,
-            listId: "l1",
-            listName: "Backlog",
-            ...actor,
-          },
+          { ...base, ...shape },
+          ...(withLink ? [{ ...linkRow, ...shape }] : []),
         ],
+        ...lookups(withLink),
         epics,
       ];
       const res = await getSpaceActivity("ws-1", "sp-1");
@@ -108,21 +124,23 @@ const readers: {
   },
   {
     name: "getWorkspaceOverview",
-    run: async (epics) => {
+    run: async (epics, withLink) => {
+      const shape = {
+        taskId: "t1",
+        taskSeq: 7,
+        taskTitle: "Fix",
+        spaceId: "sp-1",
+        spaceName: "Web",
+        ...actor,
+      };
       dbState.selectQueue = [
         // tasks, spaces, sprints, lists, status changes, members
         ...Array.from({ length: 6 }, () => []),
         [
-          {
-            ...base,
-            taskId: "t1",
-            taskSeq: 7,
-            taskTitle: "Fix",
-            spaceId: "sp-1",
-            spaceName: "Web",
-            ...actor,
-          },
+          { ...base, ...shape },
+          ...(withLink ? [{ ...linkRow, ...shape }] : []),
         ],
+        ...lookups(withLink),
         epics,
       ];
       const res = await getWorkspaceOverview("ws-1");
@@ -155,5 +173,18 @@ describe.each(readers)("$name hides epic titles", ({ run }) => {
   it("an epic that moved to a private project loses its title", async () => {
     const [row] = await run([]);
     expect(row.meta).toEqual({ from: "e1", to: "e2" });
+  });
+
+  it("also applies the 0.12 link redaction to the same page", async () => {
+    const rows = await run([visibleEpic], true);
+    const epicRow = rows.find((r) => r.eventType === "epic_changed");
+    const link = rows.find((r) => r.eventType === "link_added");
+    expect(link?.meta).toEqual({ targetTaskId: "t9" });
+    expect(epicRow?.meta).toEqual({
+      from: "e1",
+      to: "e2",
+      to_title: "Payments",
+      to_number: 13,
+    });
   });
 });

@@ -25,10 +25,10 @@ Place it after "### Custom Fields". It is the brief's block with these changes t
 ```markdown
 ### Card Type, Refs, Links and Status Roles
 - **Type:** `task.type` (`task|feature|bug|chore|spike|epic`, text + CHECK, default `task`; no badge for `task`; `epic` only top-level). Constants in `lib/task-types.ts`. Never model type as a tag or custom field.
-- **External ref:** `task.external_ref`, unique per list among non-trashed tasks (`task_list_external_ref_unique`). Create with an existing ref returns that task with `created: false` and writes nothing (a ref held by a subtask under another parent is refused instead). Moves into a list where the ref is taken are refused (`moveTask`, `bulkMoveTasks`, `bulkUpdateStatus`); Trash restore (`restoreTasks`) clears a clashing ref; copies get none. Every path that changes `task.list_id` or `deleted_at` must keep this.
+- **External ref:** `task.external_ref`, unique per list among non-trashed tasks (`task_list_external_ref_unique`). Create with an existing ref returns that task with `created: false` and writes nothing (a ref held by a task with a different parent is refused instead). Moves into a list where the ref is taken are refused (`moveTask`, `bulkMoveTasks`, `bulkUpdateStatus`); Trash restore (`restoreTasks`) clears a clashing ref; copies get none. Every path that changes `task.list_id` or `deleted_at` must keep this.
 - **Links:** blocks/blocked-by stay in `task_dependency`; relates-to and duplicate-of live in `task_link` (relates normalized with `normalizeRelatedPair`, `task_id < target_task_id`; one `duplicate_of` per task, no chains in either direction; at most 100 per task); PR/branch/commit/URL links in `task_external_link` (at most 50 per task, canonical URL plus a provider key in `external_id`). Logic in `lib/services/task-link-service.ts`, adds run under a per-task advisory lock; readers hide targets outside the viewer's projects (`hiddenCount`).
-- **Status roles:** `list_status.role` (`backlog, todo, on_hold, in_progress, in_review, waiting_on_owner, blocked, done, cancelled`) must fit the status type (DB CHECK); a type change clears an unfitting role. New tasks land on `landingStatusId` (todo role → first OPEN → first); `complete_task` uses `doneStatusId` (done role → first CLOSED). Callers that already hold the statuses use `pickLandingStatus` / `pickDoneStatus` (`lib/status-templates.ts`). Never hardcode status names. Templates (`default`, `full_workflow`) in `lib/status-templates.ts`.
-- **Tags over MCP:** `lib/services/tag-service.ts`. A named agent can attach existing tags but can't create them; a session on a personal token can.
+- **Status roles:** `list_status.role` (`backlog, todo, on_hold, in_progress, in_review, waiting_on_owner, blocked, done, cancelled`) must fit the status type (DB CHECK); a type change clears an unfitting role. New tasks land on `landingStatusId` (todo role → first OPEN → first); `complete_task` uses `doneStatusId` (done role → first CLOSED). Server callers that already hold the statuses use `pickLandingStatus` / `pickDoneStatus` (`lib/status-templates.ts`); UI code uses `lib/status-ui-picks.ts` (`landingStatusOf`, `doneStatusOf`, `reopenStatusOf`). Never hardcode status names. Templates (`default`, `full_workflow`) in `lib/status-templates.ts`.
+- **Tags over MCP:** `lib/services/tag-service.ts`. A named agent can attach existing tags but can't create them; a session on a personal token can. `set_task_tags` with `createMissing` also counts against the create limit.
 - **New value sets are text + CHECK, never a pgEnum value add** — the migrator runs all pending migrations in one transaction, and Postgres refuses a freshly added enum value inside it.
 - **`list_tasks`** (`lib/services/task-list-service.ts`) is the one filtered task query for MCP; keep its filters and the MCP params in step.
 ```
@@ -49,18 +49,17 @@ Suggested `[Unreleased]` or `0.12.0` upgrade lines, matching the 0.11.0 wording:
 
 ## Differences between the plan or brief and the code
 
-The code wins in each case. Items 1 to 7 are in `docs/task-model.md` as the code has them.
+The code wins in each case. Items 1 to 6 are in `docs/task-model.md` as the code has them.
 
 1. Ruling 19 says 0046 adds three `task` indexes. It adds one (`task_list_external_ref_unique`). The two workspace indexes were dropped (F23).
 2. Ruling 11: a create whose ref is held by a subtask under another parent is refused, not returned (lead ruling, T3). Restore retries once after a unique violation.
 3. Ruling 6: duplicate chains are refused in both directions (extra error "This task has duplicates of its own, so it can't be marked as a duplicate."). Adds take a per-task advisory lock. Only `task_link` rows count toward the 100 cap.
 4. Ruling 10 lists four backfill updates. The migration has ten (the nine template names plus the old name `Review`).
 5. Ruling 12: URLs are canonicalized and carry `external_id`, with a unique index on (`task_id`, `external_id`). Titles are capped at 200 characters. Only `github.com` and `gitlab.com` are recognized.
-6. Ruling 5: `set_task_tags` with `createMissing` does not count against `mcp:create`.
-7. Ruling 13: unlinking `relates_to`, `duplicate_of` or `blocked_by` works when the target is no longer visible; `blocks` then reads "Target task not found".
-8. `docs/mcp.md` §14.5 said `remove_external_link` of an unknown link returns "External link not found". The tool returns `{ removed: false }`. The text now says so, and "External link not found" is listed for the rare `add_external_link` race.
-9. The lead's note says to reset a dev database with `pnpm db:local`. `db:local` only starts the bundled database. The reset command is `pnpm db:reset` (`db/reset.ts`, then migrate), the same one the 0045 notes use. The docs say `pnpm db:reset`.
-10. The brief names mcp.md section 15 "Board tools". Task 6 had named it "Card model tools (0.12.0)", and other text already links to it by number. I kept the name and used "Board tools" for the user guide section, as the brief says.
+6. Ruling 13: unlinking `relates_to`, `duplicate_of` or `blocked_by` works when the target is no longer visible; `blocks` then reads "Target task not found".
+7. `docs/mcp.md` §14.5 said `remove_external_link` of an unknown link returns "External link not found". The tool returns `{ removed: false }`. The text now says so, and "External link not found" is listed for the rare `add_external_link` race.
+8. The lead's note says to reset a dev database with `pnpm db:local`. `db:local` only starts the bundled database. The reset command is `pnpm db:reset` (`db/reset.ts`, then migrate), the same one the 0045 notes use. The docs say `pnpm db:reset`.
+9. The brief names mcp.md section 15 "Board tools". Task 6 had named it "Card model tools (0.12.0)", and other text already links to it by number. I kept the name and used "Board tools" for the user guide section, as the brief says.
 
 ## Passages to recheck after Tasks 7 and 8 merge
 
@@ -93,3 +92,29 @@ The status screens (Role select, help text, "Role cleared" toast, Statuses field
 Suggested line: "Card model reference: `docs/task-model.md` (types, refs, links, status roles, migration 0046). MCP tools: `docs/mcp.md` §15 and the 'Board tools' section of `docs/mcp-user-guide.md`."
 
 The agent memory note `reference-dev-db-reset-command` (dev database reset is `pnpm db:reset`) is saved under `.claude/agent-memory/anthology-docs-writer/`.
+
+## Fix round 1
+
+Merged `934b565` (`feat/pm-card-model` with the Task 6 and Task 7 fix rounds) into `wt-pm-task10` first, then checked each change against the code. This round replaces "Passages to recheck" above: the Task 7 passages are now verified and unmarked. Only the Task 8 passages and the Trash retry have markers.
+
+1. `set_task_tags` with `createMissing: true` counts against `mcp:create` (and `mcp:write`). `docs/agents.md` (the 0.12.0 section) says so and notes that `list_tasks` with `agentAssigneeId: "me"` fails closed when the session could not be attached. `docs/mcp-user-guide.md` Limits sentence names tag creation. `docs/task-model.md` Agents section says so. Difference item 6 (the old Ruling 5 claim) is dropped, and the CLAUDE.md block above has the create-limit sentence.
+2. `docs/task-model.md` landing section now describes `lib/status-ui-picks.ts`: every create dialog (including Sprint, which passes its list id), reopen to the landing status (first ACTIVE when no open status), and done to Done, never Cancelled. The "dialog defaults to Plans" caveat and its marker are gone.
+3. The link permission table in `docs/task-model.md` now separates link and unlink: unlink of `blocked_by`, `relates_to` and `duplicate_of` needs Edit on `taskId` only, and `blocks` (link or unlink) needs View and Edit on the target. `docs/permission-model.md` matches.
+4. `docs/trash.md` and `docs/task-model.md` say a clashing ref is cleared and the restore retries once; a second conflict currently throws. Each place has a `CHECK AFTER FINAL WAVE` comment for the planned fix.
+5. The tag refusal reads precisely in `docs/agents.md`, `docs/permission-model.md`, `docs/mcp.md` §14.5 and `docs/task-model.md`: only `createMissing: true` with at least one name in `add` that doesn't exist, from an actor with `actor.agent` (a named agent's token, or a session on it) (`tag-service.ts`, mode `create`). Existing names attach as usual. Without `createMissing`, an unknown name gives the "don't exist" text.
+6. `docs/mcp.md` §15.1: the content notice names the title, label and url of each `externalLinks[]` entry.
+7. US spelling: "recognized" and "recognize" in `docs/mcp-user-guide.md` (lines 28, 120, 152). No "recognis" remains in `docs/`.
+8. `list_tasks` `externalRef` still leaves out archived tasks unless `includeArchived: true`: stated in `docs/mcp.md` §15.2 and the user guide.
+9. User guide step 5: with no roles, `complete_task` takes the first done-type status in board order.
+10. Task 7 passages rewritten from the merged code: the Status line, the "Where they show" list (Type select after Priority, Ref under the title with Copy, Edit, Clear and Add ref, View-only sees Copy only, type badge in the inbox panel header and task page footer, Epic disabled for subtasks, Epic in the warning color, the narrow ref chip, Type facet on List and Board including the mobile sheet and saved in view prefs, Group by Type with drag changing the type, ref search, create dialog Type select), and two tests rows (`lib/status-ui-picks.test.ts`, `lib/filters/task-filter.test.ts`). The Links section, indicators and Links facet keep a `CHECK AFTER TASK 8 MERGE` marker.
+11. CLAUDE.md block edits: "(a ref held by a task with a different parent is refused instead)", and UI code uses `lib/status-ui-picks.ts` (`landingStatusOf`, `doneStatusOf`, `reopenStatusOf`).
+
+Task 8 merge (`a6b7328` merged into `wt-pm-task10`). The three `CHECK AFTER TASK 8 MERGE` passages in `docs/task-model.md` are rewritten from `components/task/task-links.tsx`, `components/task/task-link-indicators.tsx`, `lib/filters/task-filter.ts` and the Task 8 report, and the marker is gone. The "Status" line and the tests row no longer say the Links views are unverified.
+
+- Links section: placement (under Dependencies; accordion item with a count on the task page), the four groups, row contents, the state select or read-only pill, "Remove link" with the "Link removed" undo toast, the Duplicates-row remove needing Edit on the duplicate's project, "Add link" (Relates to or Duplicate of, with Duplicate of disabled when an original exists) and "Add URL" (Detect default, state select for pull requests), "No links yet.", and the visibility rules for viewers without Edit.
+- Indicators: pull request count with the best state named by order (Open, Draft, Merged, Closed) and tooltip text, linked-task count, "Duplicate" badge with its two tooltips, icon below 28rem. States are described by name, not color, as ruled.
+- Links facet: options, desktop, combined popover and mobile sheet, chips, persisted, any-option match, no summary never matches.
+- Ref chip: hidden in a narrow List row (name cell under 28rem) that also has link indicators; rows without links keep the narrow chip; the panel and page show the full ref.
+- "+N in projects you can't open": described as the hidden related and duplicate links, per the ruling. The shipped code (`hiddenCount` from `loadTaskLinks`) still also counts hidden blockers, so I added a `CHECK AFTER FINAL WAVE` comment in `docs/task-model.md` to revisit that paragraph, the "Who can link, and who sees links" section and `docs/mcp.md` §15.1 once the alignment lands.
+
+Remaining markers (`grep -n "CHECK AFTER" docs/*.md`): two `CHECK AFTER FINAL WAVE` in `docs/task-model.md` (restore retry, `hiddenCount`) and one in `docs/trash.md` (restore retry). I did not run pnpm or node on the host.

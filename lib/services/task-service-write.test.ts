@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   txInserts: [] as { table: unknown; values: unknown }[],
   inserts: [] as unknown[],
   deletes: [] as unknown[],
+  deleteWheres: [] as unknown[],
   order: [] as string[],
   // Users who can see the project (everyone else cannot).
   canSee: new Set<string>(),
@@ -120,6 +121,10 @@ vi.mock("@/lib/db", () => ({
     update: vi.fn(() => writeChain([])),
     delete: vi.fn(() => {
       const chain = writeChain(h.deletes);
+      chain.where = (w: unknown) => {
+        h.deleteWheres.push(w);
+        return chain;
+      };
       return chain;
     }),
     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
@@ -193,10 +198,12 @@ beforeEach(() => {
   h.txInserts.length = 0;
   h.inserts.length = 0;
   h.deletes.length = 0;
+  h.deleteWheres.length = 0;
   h.order.length = 0;
   h.canSee = new Set(["u1", "u2", "u3"]);
   h.memberships = { "ws-1": { role: "MEMBER", status: "ACTIVE" } };
   h.requireEditAccess.mockResolvedValue(null);
+  h.storageDelete.mockResolvedValue(undefined);
   h.requireTaskCapacity.mockImplementation(async () => {
     h.order.push("capacity");
     return { seqBase: 41 };
@@ -603,6 +610,88 @@ describe("updateTask", () => {
     expect(where.sql).toContain('"comment_id" is null');
     expect(where.sql).toContain("not in");
     expect(where.params).toContain("kept");
+  });
+
+  describe("a failed storage delete on a dropped inline image", () => {
+    const kept = {
+      type: "doc",
+      content: [
+        { type: "noteImage", attrs: { attachmentId: "kept", fileKey: "k" } },
+      ],
+    };
+
+    it("keeps that row; the update still succeeds and logs", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "bad", fileUrl: "attachments/ws-1/t1/bad/a.png" },
+        { id: "ok", fileUrl: "attachments/ws-1/t1/ok/b.png" },
+      ]);
+      h.storageDelete.mockImplementation(async (key: string) => {
+        if (key.includes("/bad/")) {
+          throw new Error("storage down");
+        }
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await updateTask(actor(), "t1", {
+        description: kept,
+        title: "Renamed",
+      });
+
+      expect(res).not.toHaveProperty("error");
+      expect(errorSpy).toHaveBeenCalled();
+      expect(h.deleteWheres).toHaveLength(1);
+      const where = render(h.deleteWheres[0]);
+      expect(where.params).toContain("ok");
+      expect(where.params).not.toContain("bad");
+      expect(h.writeActivityLog).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("deletes no row when every storage delete fails", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "bad", fileUrl: "attachments/ws-1/t1/bad/a.png" },
+      ]);
+      h.storageDelete.mockRejectedValue(new Error("storage down"));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      await updateTask(actor(), "t1", { description: kept });
+
+      expect(db.delete).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("a failing row delete after the update is logged; the activity logs still run", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
+      ]);
+      vi.mocked(db.delete).mockImplementationOnce(() => {
+        throw new Error("db down");
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await updateTask(actor(), "t1", {
+        description: kept,
+        title: "Renamed",
+      });
+
+      expect(res).not.toHaveProperty("error");
+      expect(errorSpy).toHaveBeenCalled();
+      expect(h.writeActivityLog).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("treats an already-missing object as removed", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
+      ]);
+      h.storageDelete.mockRejectedValue(
+        Object.assign(new Error("nf"), { code: "NotFound" })
+      );
+
+      await updateTask(actor(), "t1", { description: kept });
+
+      expect(render(h.deleteWheres[0]).params).toContain("gone");
+    });
   });
 
   it("logs the activity with the source for MCP only", async () => {
@@ -1682,6 +1771,22 @@ describe("createTask with a type and an external ref", () => {
     expect(h.txInserts).toHaveLength(0);
   });
 
+  // A crafted web call can send any JSON value where the type says string.
+  it.each([
+    ["a number", 5],
+    ["an object", { ref: "x" }],
+    ["a boolean", true],
+  ])("a ref that is %s is refused, not thrown on", async (_n, ref) => {
+    const res = await createTask(web(), {
+      ...withList,
+      externalRef: ref as never,
+    });
+    expect(res).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+    expect(h.txInserts).toHaveLength(0);
+  });
+
   it("a ref without a list is refused", async () => {
     const res = await createTask(actor(), { ...base, externalRef: "R-1" });
     expect(res).toEqual({ error: EXTERNAL_REF_NEEDS_LIST_ERROR });
@@ -1897,6 +2002,13 @@ describe("createSubtask with a status, type and ref", () => {
     ).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
     expect(db.select).not.toHaveBeenCalled();
   });
+
+  it("a ref that is not a string is refused, not thrown on", async () => {
+    expect(
+      await createSubtask(web(), { ...sub, externalRef: 5 as never })
+    ).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+  });
 });
 
 describe("updateTask with a type and an external ref", () => {
@@ -2061,6 +2173,18 @@ describe("updateTask with a type and an external ref", () => {
       error: INVALID_TYPE_ERROR,
     });
     expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a number", 5],
+    ["an object", { ref: "x" }],
+    ["a boolean", false],
+  ])("a ref that is %s is refused, not thrown on", async (_n, ref) => {
+    expect(
+      await updateTask(web(), "t1", { externalRef: ref as never })
+    ).toEqual({ error: EXTERNAL_REF_INVALID_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
   });
 
   it("a subtask can't become an epic", async () => {
@@ -2276,6 +2400,29 @@ describe("moving a task into a waiting_on_owner status", () => {
     expect(h.selectQueue).toHaveLength(1);
     expect(waitingCall()).toBeUndefined();
     expect(statusCall().recipientIds).toEqual(["w1"]);
+  });
+
+  it("a failure while notifying is logged; the committed move still reports ok and refreshes", async () => {
+    arrange({
+      status: { id: "s2", name: "Done", type: "CLOSED", role: "done" },
+      watchers: ["w1"],
+    });
+    // Status look-up and old-status name read normally; the watcher select fails.
+    const real = vi.mocked(db.select).getMockImplementation() as never;
+    vi.mocked(db.select)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce((() => {
+        throw new Error("select failed");
+      }) as never);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await move(web());
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(errorSpy).toHaveBeenCalled();
+    expect(h.refreshWorkspace).toHaveBeenCalled();
+    errorSpy.mockRestore();
   });
 
   it("re-setting the same waiting status sends nothing", async () => {

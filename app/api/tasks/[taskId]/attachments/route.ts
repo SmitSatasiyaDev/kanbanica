@@ -1,7 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { list, task, taskAttachment } from "@/db/schema";
+import { comment, list, task, taskAttachment } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canAccessSpace } from "@/lib/permissions";
@@ -64,13 +64,21 @@ export async function GET(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  // A deleted comment can keep an attachment row when its file delete failed.
+  // Those files are not offered any more.
   const rows = await db
-    .select()
+    .select({ attachment: taskAttachment })
     .from(taskAttachment)
-    .where(eq(taskAttachment.taskId, taskId));
+    .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
+    .where(
+      and(
+        eq(taskAttachment.taskId, taskId),
+        or(isNull(taskAttachment.commentId), eq(comment.isDeleted, false))
+      )
+    );
 
   const attachments = await Promise.all(
-    rows.map(async (a) => ({
+    rows.map(async ({ attachment: a }) => ({
       id: a.id,
       taskId: a.taskId,
       commentId: a.commentId,

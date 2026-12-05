@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   // Rows for each select, in call order (tx selects and db selects share it).
   selectQueue: [] as unknown[][],
   wheres: [] as unknown[],
+  deleteWheres: [] as unknown[],
   // Events in the order they happened.
   order: [] as string[],
   txInserts: [] as { table: unknown; values: unknown }[],
@@ -117,7 +118,12 @@ vi.mock("@/lib/db", () => ({
     }),
     delete: vi.fn(() => {
       h.order.push("db:delete");
-      return writeChain();
+      const chain = writeChain();
+      chain.where = (w: unknown) => {
+        h.deleteWheres.push(w);
+        return chain;
+      };
+      return chain;
     }),
     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => {
       h.order.push("tx:begin");
@@ -194,6 +200,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.selectQueue.length = 0;
   h.wheres.length = 0;
+  h.deleteWheres.length = 0;
   h.order.length = 0;
   h.txInserts.length = 0;
   h.txUpdates.length = 0;
@@ -480,6 +487,91 @@ describe("updateTaskDescription inline attachments", () => {
     expect(query.params).toEqual(expect.arrayContaining(["t1", "att-1"]));
     // The image outside the section was never a candidate.
     expect(query.params).not.toContain("att-2");
+  });
+
+  const twoImageDoc = doc(
+    heading(2, "Plan"),
+    image("att-1"),
+    image("att-3"),
+    heading(2, "Notes"),
+    image("att-2")
+  );
+  const replacePlan = {
+    kind: "section" as const,
+    heading: "Plan",
+    blocks: [para("rewritten")],
+    mode: "replace" as const,
+  };
+
+  it("a failed storage delete keeps that row; the edit, activity row and refresh still happen", async () => {
+    stored(twoImageDoc);
+    h.selectQueue.push([
+      { id: "att-1", fileUrl: "key-att-1" },
+      { id: "att-3", fileUrl: "key-att-3" },
+    ]);
+    h.storageDelete.mockImplementation(async (key: string) => {
+      h.order.push(`storage:${key}`);
+      if (key === "key-att-1") {
+        throw new Error("storage down");
+      }
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await updateTaskDescription(actor(), "t1", replacePlan);
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    // Only the row whose storage object is gone is deleted.
+    expect(h.deleteWheres).toHaveLength(1);
+    const query = render(h.deleteWheres[0]);
+    expect(query.params).toContain("att-3");
+    expect(query.params).not.toContain("att-1");
+    expect(errorSpy).toHaveBeenCalled();
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it("no row is deleted when every storage delete fails", async () => {
+    stored(oldDoc);
+    h.selectQueue.push([{ id: "att-1", fileUrl: "key-att-1" }]);
+    h.storageDelete.mockRejectedValue(new Error("storage down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await updateTaskDescription(actor(), "t1", replacePlan);
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(h.order).not.toContain("db:delete");
+    errorSpy.mockRestore();
+  });
+
+  it("an already-missing storage object counts as removed, so the row goes", async () => {
+    stored(oldDoc);
+    h.selectQueue.push([{ id: "att-1", fileUrl: "key-att-1" }]);
+    h.storageDelete.mockRejectedValue(
+      Object.assign(new Error("nf"), { code: "NotFound" })
+    );
+
+    const res = await updateTaskDescription(actor(), "t1", replacePlan);
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(render(h.deleteWheres[0]).params).toContain("att-1");
+  });
+
+  it("a cleanup that throws does not skip the activity row or refresh, nor fail the committed edit", async () => {
+    stored(oldDoc);
+    h.selectQueue.push([{ id: "att-1", fileUrl: "key-att-1" }]);
+    vi.mocked(db.delete).mockImplementationOnce(() => {
+      throw new Error("db down");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await updateTaskDescription(actor(), "t1", replacePlan);
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(errorSpy).toHaveBeenCalled();
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
+    expect(h.refreshWorkspace).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
   });
 
   it("an image linked elsewhere in the doc is kept", async () => {

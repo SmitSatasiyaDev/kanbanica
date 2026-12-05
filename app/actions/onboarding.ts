@@ -22,45 +22,8 @@ import {
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getWorkspaceMembership } from "@/lib/permissions";
+import { DEFAULT_STATUSES } from "@/lib/status-templates";
 import { parseThemeCookie, THEME_COOKIE } from "@/lib/theme";
-
-// The roles are the same as the default template's (lib/status-templates.ts):
-// without them the workspace's first project would start with a board that
-// agents and the landing-status rule can't read.
-const DEFAULT_STATUSES = [
-  {
-    name: "Todo",
-    color: "#9CA3AF",
-    type: "OPEN" as const,
-    dashboardCategory: "OPEN" as const,
-    orderIndex: 0,
-    role: "todo" as const,
-  },
-  {
-    name: "In Progress",
-    color: "#3B82F6",
-    type: "ACTIVE" as const,
-    dashboardCategory: "WORKING" as const,
-    orderIndex: 1,
-    role: "in_progress" as const,
-  },
-  {
-    name: "Review",
-    color: "#8B5CF6",
-    type: "ACTIVE" as const,
-    dashboardCategory: "REVIEW" as const,
-    orderIndex: 2,
-    role: "in_review" as const,
-  },
-  {
-    name: "Done",
-    color: "#22C55E",
-    type: "CLOSED" as const,
-    dashboardCategory: "COMPLETED" as const,
-    orderIndex: 3,
-    role: "done" as const,
-  },
-];
 
 async function getSessionUser() {
   const session = await auth.api.getSession({ headers: await headers() });

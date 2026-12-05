@@ -30,7 +30,7 @@ export function ExternalRefChip({
       <TooltipTrigger asChild>
         <span
           className={cn(
-            "inline-block max-w-full shrink-0 truncate rounded-md bg-base-200 px-1.5 font-mono text-2xs text-base-content/60",
+            "inline-block min-w-0 max-w-full shrink truncate rounded-md bg-base-200 px-1.5 font-mono text-2xs text-base-content/60",
             className
           )}
         >

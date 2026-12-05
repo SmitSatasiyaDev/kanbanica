@@ -19,8 +19,10 @@ import {
   FlagIcon,
   GearIcon,
   GitBranchIcon,
+  HashIcon,
   type Icon,
   LinkIcon,
+  LinkSimpleIcon,
   ListChecksIcon,
   PaperclipIcon,
   PlusIcon,
@@ -90,12 +92,11 @@ import {
 import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+import { TaskDuplicateLine } from "@/components/task/task-duplicate-line";
 import { TaskExternalRef } from "@/components/task/task-external-ref";
+import { TaskLinks } from "@/components/task/task-links";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
-import {
-  TaskTypeBadge,
-  TaskTypeIcon,
-} from "@/components/task/task-type-badge";
+import { TaskTypeBadge, TaskTypeIcon } from "@/components/task/task-type-badge";
 import { TaskTypeSelect } from "@/components/task/task-type-select";
 import {
   Accordion,
@@ -145,6 +146,7 @@ import { useTaskNavigation } from "@/hooks/use-task-navigation";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
+import { countTaskLinks, hasLinksToShow } from "@/lib/task-links-ui";
 import { isTaskType, type TaskType } from "@/lib/task-types";
 import { useSetTopbar } from "@/lib/topbar-context";
 import { toastWithUndo } from "@/lib/undo-toast";
@@ -684,6 +686,9 @@ export function TaskDetailPage({
   > | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [titleEditing, setTitleEditing] = React.useState(false);
+  // The type just picked, shown until the refetch returns so the Type select
+  // doesn't snap back to the old value in between.
+  const [pendingType, setPendingType] = React.useState<TaskType | null>(null);
   const [titleDraft, setTitleDraft] = React.useState("");
   const [descDraft, setDescDraft] = React.useState("");
   const [members, setMembers] = React.useState<
@@ -786,6 +791,9 @@ export function TaskDetailPage({
     if (data.blockedBy.length + data.blocks.length > 0) {
       open.push("dependencies");
     }
+    if (countTaskLinks(data.links, data.externalLinks) > 0) {
+      open.push("links");
+    }
     if (data.checklists.length > 0) {
       open.push("checklist");
     }
@@ -811,6 +819,9 @@ export function TaskDetailPage({
       }
       if (section === "dependencies") {
         return data.blockedBy.length + data.blocks.length > 0;
+      }
+      if (section === "links") {
+        return countTaskLinks(data.links, data.externalLinks) > 0;
       }
       if (section === "checklist") {
         return data.checklists.length > 0;
@@ -1029,6 +1040,8 @@ export function TaskDetailPage({
     checklists,
     blockedBy,
     blocks,
+    links,
+    externalLinks,
     timeEntries,
     canEdit,
     statuses,
@@ -1109,13 +1122,20 @@ export function TaskDetailPage({
   }
 
   async function handleTypeChange(next: TaskType) {
-    const res = await updateTask(workspaceId, spaceId, listId, taskId, {
-      type: next,
-    });
-    if ("error" in res) {
-      toast.error(res.error);
+    setPendingType(next);
+    try {
+      const res = await updateTask(workspaceId, spaceId, listId, taskId, {
+        type: next,
+      });
+      if ("error" in res) {
+        toast.error(res.error);
+      }
+      await load();
+    } catch {
+      toast.error("Couldn't change the type. Try again.");
+    } finally {
+      setPendingType(null);
     }
-    load();
   }
 
   async function handleExternalRefSave(
@@ -1127,7 +1147,14 @@ export function TaskDetailPage({
     if ("error" in res) {
       return { error: res.error };
     }
-    load();
+    // Wait for the refetch so the old ref doesn't flash after the editor
+    // closes. The ref is saved by now, so a refetch that fails still counts
+    // as success: the next refresh brings the value in.
+    try {
+      await load();
+    } catch {
+      // Saved. Nothing to report.
+    }
     return {};
   }
 
@@ -1790,11 +1817,10 @@ export function TaskDetailPage({
                 </h1>
               )}
 
-              <TaskExternalRef
-                canEdit={canEditNow}
-                className="mb-3"
-                onSave={handleExternalRefSave}
-                value={t.externalRef}
+              <TaskDuplicateLine
+                className="-mt-2 mb-3"
+                links={links}
+                workspaceId={workspaceId}
               />
 
               <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -1868,7 +1894,7 @@ export function TaskDetailPage({
                   disabled={!canEditNow}
                   epicDisabled={!!t.parentTaskId}
                   onChange={(next) => void handleTypeChange(next)}
-                  value={t.type}
+                  value={pendingType ?? t.type}
                 />
               </div>
 
@@ -2101,6 +2127,23 @@ export function TaskDetailPage({
                         </div>
                       </div>
                     ))}
+
+                    {/* Ref */}
+                    {(t.externalRef !== null || canEditNow) && (
+                      <div className="flex w-full items-start gap-3 px-3 py-1.5 min-h-11">
+                        <span className="flex w-20 shrink-0 items-center gap-1.5 pt-2 text-xs text-base-content/60">
+                          <HashIcon className="size-3.5" /> Ref
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <TaskExternalRef
+                            canEdit={canEditNow}
+                            layout="row"
+                            onSave={handleExternalRefSave}
+                            value={t.externalRef}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2155,11 +2198,10 @@ export function TaskDetailPage({
                   </button>
                 </h1>
               )}
-              <TaskExternalRef
-                canEdit={canEditNow}
-                className="-mt-2 mb-5"
-                onSave={handleExternalRefSave}
-                value={t.externalRef}
+              <TaskDuplicateLine
+                className="-mt-3 mb-5"
+                links={links}
+                workspaceId={workspaceId}
               />
             </div>
 
@@ -2378,7 +2420,12 @@ export function TaskDetailPage({
 
                 {/* Type */}
                 <FieldRow
-                  icon={<TaskTypeIcon type={isTaskType(t.type) ? t.type : "task"} />}
+                  icon={
+                    <TaskTypeIcon
+                      className="text-current"
+                      type={isTaskType(t.type) ? t.type : "task"}
+                    />
+                  }
                   label="Type"
                 >
                   <TaskTypeSelect
@@ -2386,9 +2433,25 @@ export function TaskDetailPage({
                     disabled={!canEditNow}
                     epicDisabled={!!t.parentTaskId}
                     onChange={(next) => void handleTypeChange(next)}
-                    value={t.type}
+                    value={pendingType ?? t.type}
                   />
                 </FieldRow>
+
+                {/* Ref: the caller's own key for the task (an agent's retry
+                    key, a plan item). A viewer with no ref sees no row. */}
+                {(t.externalRef !== null || canEditNow) && (
+                  <FieldRow
+                    icon={<HashIcon className="size-3.5" />}
+                    label="Ref"
+                  >
+                    <TaskExternalRef
+                      canEdit={canEditNow}
+                      layout="row"
+                      onSave={handleExternalRefSave}
+                      value={t.externalRef}
+                    />
+                  </FieldRow>
+                )}
 
                 {/* Tags */}
                 <FieldRow icon={<TagIcon className="size-3.5" />} label="Tags">
@@ -2728,6 +2791,34 @@ export function TaskDetailPage({
                     />
                   </AccordionContent>
                 </AccordionItem>
+
+                {/* Links — related and duplicate tasks, pull requests and
+                  URLs. Hidden when there is nothing to list and the viewer
+                  can't add one. */}
+                {hasLinksToShow(links, externalLinks, canEditNow) && (
+                  <AccordionItem value="links">
+                    <AccordionTrigger className="hover:no-underline">
+                      <SectionHeader
+                        count={countTaskLinks(links, externalLinks)}
+                        description="Related tasks, duplicates, pull requests and URLs."
+                        icon={LinkSimpleIcon}
+                        title="Links"
+                      />
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <TaskLinks
+                        canEdit={canEditNow}
+                        externalLinks={externalLinks}
+                        hideHeader
+                        links={links}
+                        onChanged={load}
+                        spaceId={spaceId}
+                        taskId={taskId}
+                        workspaceId={workspaceId}
+                      />
+                    </AccordionContent>
+                  </AccordionItem>
+                )}
 
                 {/* Checklist */}
                 <AccordionItem value="checklist">

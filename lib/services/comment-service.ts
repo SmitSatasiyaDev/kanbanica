@@ -45,6 +45,7 @@ import {
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
 import { storage } from "@/lib/storage";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -375,7 +376,9 @@ async function assembleComments(
       agentParentName: row.agentId ? row.agentParentName : null,
       body: row.body,
       reactions: buildReactions(row.id),
-      attachments: attachmentMap.get(row.id) ?? [],
+      // A deleted comment keeps its row when a file delete failed; the file
+      // is then no longer listed or linked.
+      attachments: row.isDeleted ? [] : (attachmentMap.get(row.id) ?? []),
       replies: [],
     });
   }
@@ -427,6 +430,40 @@ export type CreateCommentInput = {
   // rows are inserted in one transaction with `commentId` already set.
   inlineImages?: InlineImageInput[];
 };
+
+// The mention_comment notification, shared by a new comment (every mention in
+// it) and an edited one (only the newly added mentions).
+function notifyCommentMentions(p: {
+  actor: Actor;
+  body: unknown;
+  recipientIds: string[];
+  taskId: string;
+  taskTitle: string;
+  workspaceId: string;
+}): void {
+  if (p.recipientIds.length === 0) {
+    return;
+  }
+  const actorName = actorDisplayName(p.actor);
+  const commentText = tiptapToPlainText(p.body).trim();
+  createNotifications({
+    workspaceId: p.workspaceId,
+    actorId: p.actor.userId,
+    actorAgentId: actorAgentId(p.actor),
+    recipientIds: p.recipientIds,
+    triggerType: "mention_comment",
+    entityType: "TASK",
+    entityId: p.taskId,
+    title: `${actorName} mentioned you in "${p.taskTitle}"`,
+    body: commentText ? commentText.slice(0, 160) : undefined,
+    muteCheckEntityIds: [p.taskId],
+    pushTitle: p.taskTitle,
+    pushBody: commentText
+      ? `${actorName}: ${commentText.slice(0, 120)}${commentText.length > 120 ? "…" : ""}`
+      : actorName,
+    pushUrl: `/${p.workspaceId}/task/${p.taskId}`,
+  });
+}
 
 // Adds a comment. Needs View on the task's project; with `inlineImages` the
 // upload rule also applies (ACTIVE workspace member who is not a GUEST).
@@ -621,24 +658,14 @@ async function createCommentInner(
   }
 
   // Mention notifications
-  const mentionedIds = extractMentionIds(body);
-  if (mentionedIds.length > 0) {
-    createNotifications({
-      workspaceId,
-      actorId: actor.userId,
-      actorAgentId: actorAgentId(actor),
-      recipientIds: mentionedIds,
-      triggerType: "mention_comment",
-      entityType: "TASK",
-      entityId: taskId,
-      title: `${actorName} mentioned you in "${taskTitle}"`,
-      body: commentPreview,
-      muteCheckEntityIds: [taskId],
-      pushTitle: taskTitle,
-      pushBody,
-      pushUrl,
-    });
-  }
+  notifyCommentMentions({
+    actor,
+    workspaceId,
+    taskId,
+    taskTitle,
+    body,
+    recipientIds: extractMentionIds(body),
+  });
 
   revalidateTask(ctx);
 
@@ -792,22 +819,20 @@ export async function editComment(
           : [])
       )
     );
+  // A row goes only once its storage object is gone; a failed storage delete
+  // keeps the row (the next edit of this comment sweeps it again). The edit is
+  // committed, so any failure here is logged and must not fail it.
   if (orphanRows.length > 0) {
-    await Promise.all(
-      orphanRows.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort: a missing storage file must not block the edit.
-        }
-      })
-    );
-    await db.delete(taskAttachment).where(
-      inArray(
-        taskAttachment.id,
-        orphanRows.map((a) => a.id)
-      )
-    );
+    try {
+      const removable = await deleteAttachmentFiles(orphanRows);
+      if (removable.length > 0) {
+        await db
+          .delete(taskAttachment)
+          .where(inArray(taskAttachment.id, removable));
+      }
+    } catch (error) {
+      console.error("[comment] inline image cleanup failed", error);
+    }
   }
 
   // Notify only mentions the old body did not have.
@@ -815,27 +840,14 @@ export async function editComment(
   const addedMentions = extractMentionIds(nextBody).filter(
     (id) => !before.has(id)
   );
-  if (addedMentions.length > 0) {
-    const actorName = actorDisplayName(actor);
-    const commentText = tiptapToPlainText(nextBody).trim();
-    createNotifications({
-      workspaceId,
-      actorId: actor.userId,
-      actorAgentId: actorAgentId(actor),
-      recipientIds: addedMentions,
-      triggerType: "mention_comment",
-      entityType: "TASK",
-      entityId: taskId,
-      title: `${actorName} mentioned you in "${existing.title}"`,
-      body: commentText ? commentText.slice(0, 160) : undefined,
-      muteCheckEntityIds: [taskId],
-      pushTitle: existing.title,
-      pushBody: commentText
-        ? `${actorName}: ${commentText.slice(0, 120)}${commentText.length > 120 ? "…" : ""}`
-        : actorName,
-      pushUrl: `/${workspaceId}/task/${taskId}`,
-    });
-  }
+  notifyCommentMentions({
+    actor,
+    workspaceId,
+    taskId,
+    taskTitle: existing.title,
+    body: nextBody,
+    recipientIds: addedMentions,
+  });
 
   revalidateTask(existing);
   return { ok: true, changed: true, taskId, workspaceId };

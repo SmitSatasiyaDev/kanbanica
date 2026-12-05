@@ -20,6 +20,7 @@ import {
   workspaceMember,
   workspaceOverviewSnapshot,
 } from "@/db/schema";
+import { redactHiddenActivityTargets } from "@/lib/activity-redaction";
 import { auth } from "@/lib/auth";
 import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
@@ -716,7 +717,7 @@ async function buildWorkspaceOverview(
   }
 
   // ─── Recent activity ───
-  const activityRows = await db
+  const allActivityRows = await db
     .select({
       id: activityLog.id,
       taskId: activityLog.taskId,
@@ -755,6 +756,13 @@ async function buildWorkspaceOverview(
     )
     .orderBy(desc(activityLog.createdAt))
     .limit(ACTIVITY_LIMIT);
+
+  // Rows written before 0.12.0 name a linked task even when its project is
+  // closed to the viewer.
+  const activityRows = await redactHiddenActivityTargets(
+    allActivityRows,
+    async () => accessibleSpaceIds
+  );
 
   // Resolve the target status's dashboard category for `status_changed` rows
   // in this same batch, so the feed can show ✅ for a completion instead of

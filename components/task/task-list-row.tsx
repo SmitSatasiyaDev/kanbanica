@@ -55,6 +55,7 @@ import {
   TaskDependencyBadge,
   type TaskDependencyIndicator,
 } from "@/components/task/task-dependency-badge";
+import { TaskLinkIndicators } from "@/components/task/task-link-indicators";
 import { TaskTypeBadge } from "@/components/task/task-type-badge";
 import { TrackedTimeBadge } from "@/components/task/tracked-time-badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -92,6 +93,7 @@ import {
   PRIORITY_CONFIG,
   userInitials,
 } from "@/lib/priority-config";
+import type { LinkSummary } from "@/lib/services/task-link-service";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 
@@ -107,6 +109,7 @@ export interface TaskListRowData {
   externalRef?: string | null;
   id: string;
   isPinnedToList?: boolean;
+  linkSummary?: LinkSummary;
   listId?: string | null;
   priority: string | null;
   seqNumber: number;
@@ -809,9 +812,7 @@ export function TaskListRow({
       {agentChips.length > 0 ? (
         <AgentAssigneeChips
           agents={agentChips}
-          hiddenPeople={task.assignees
-            .slice(bubbles.people)
-            .map((a) => a.name)}
+          hiddenPeople={task.assignees.slice(bubbles.people).map((a) => a.name)}
           max={bubbles.agents}
         />
       ) : null}
@@ -1474,7 +1475,7 @@ export function TaskListRow({
             </div>
           </button>
         </div>
-        <div className="@container flex flex-1 items-center gap-2.5 min-w-0 py-1.5 pr-4 pl-1">
+        <div className="@container flex flex-1 items-center gap-2.5 min-w-0 overflow-hidden py-1.5 pr-4 pl-1">
           <span className="text-2xs text-gray-400 font-mono shrink-0 select-none flex items-center gap-1.5">
             <PushPinIcon
               className={cn(
@@ -1485,7 +1486,9 @@ export function TaskListRow({
             />
             #{task.seqNumber}
           </span>
-          <TaskTypeBadge type={task.type} />
+          {/* The icon's slot is kept on a plain Task, so titles in a group
+              of mixed types start at the same place. */}
+          <TaskTypeBadge reserveSlot type={task.type} />
           {renaming ? (
             <input
               autoFocus
@@ -1507,7 +1510,9 @@ export function TaskListRow({
             />
           ) : (
             <>
-              <span className="text-[13px] font-medium text-base-content truncate group-hover/row:text-primary transition-colors">
+              {/* Keeps about 14 characters while the name cell is narrow, so
+                  the ref chip and link indicators give way before the title. */}
+              <span className="min-w-24 @md:min-w-0 text-[13px] font-medium text-base-content truncate group-hover/row:text-primary transition-colors">
                 {localTitle}
               </span>
               {canEdit && (
@@ -1546,12 +1551,19 @@ export function TaskListRow({
               total={task.dependencyInfo.total}
             />
           )}
+          <TaskLinkIndicators
+            className="shrink-0"
+            compactDuplicate
+            summary={task.linkSummary}
+          />
           <TrackedTimeBadge
             className="shrink-0"
             seconds={task.trackedSeconds}
           />
-          {/* Only when the name cell is wide enough (28rem) that the chip
-              doesn't crowd the title; the ref stays on the task page. */}
+          {/* Hidden on every row until the name cell is 28rem wide, because
+              the title would otherwise shrink to a few letters; the ref stays
+              on the task panel and page. When shown it gives way before the
+              title and ends in an ellipsis; the whole ref is in the tooltip. */}
           {task.externalRef && (
             <ExternalRefChip
               className="hidden @md:inline-block"
@@ -1617,6 +1629,7 @@ export function TaskListRow({
               </span>
               <TaskTypeBadge type={task.type} />
               {task.externalRef && <ExternalRefChip value={task.externalRef} />}
+              <TaskLinkIndicators summary={task.linkSummary} />
               {localPriority !== "NONE" && (
                 <span
                   className={cn(

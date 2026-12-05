@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { swatchLabel } from "@/lib/swatch-names";
 import { cn } from "@/lib/utils";
 
 const LOGO_EMOJIS = ["🚀", "🏢", "⭐", "🎯", "💼", "🔥", "🛠️", "📈", "🎨", "🌱"];
@@ -263,9 +264,10 @@ export function OnboardingWizard({
             <div className="flex flex-wrap gap-1.5">
               {SPACE_COLORS.map((color) => (
                 <button
+                  aria-label={swatchLabel(color)}
                   aria-pressed={spaceColor === color}
                   className={cn(
-                    "h-7 w-7 rounded-full border-2 transition-transform hover:scale-110",
+                    "h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
                     spaceColor === color
                       ? "border-base-content scale-110"
                       : "border-transparent"

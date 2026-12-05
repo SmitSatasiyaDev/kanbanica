@@ -26,7 +26,9 @@ import {
 // it on a real Postgres with the migrations applied. Off by default: set
 // WAITING_QUEUE_PG_TEST=1 and DATABASE_URL to a scratch database. It writes
 // rows under the "wqpg-" id prefix and deletes them afterwards.
-const enabled = process.env.WAITING_QUEUE_PG_TEST === "1";
+const enabled =
+  process.env.WAITING_QUEUE_PG_TEST === "1" &&
+  Boolean(process.env.DATABASE_URL);
 
 const BASE = Date.parse("2026-12-05T10:00:00.123Z");
 const at = (secs: number) => new Date(BASE + secs * 1000);

@@ -242,6 +242,8 @@ type SelectCall = {
   inTx: boolean;
   // The arguments passed to .orderBy(), for order assertions.
   orderBy?: unknown[];
+  // The row limit passed to .limit().
+  limit?: number;
 };
 
 export const dbState = {
@@ -278,9 +280,13 @@ function selectChain() {
   };
   dbState.selectLog.push(call);
   const chain: Record<string, unknown> = {};
-  for (const m of ["where", "leftJoin", "innerJoin", "groupBy", "limit"]) {
+  for (const m of ["where", "leftJoin", "innerJoin", "groupBy"]) {
     chain[m] = () => chain;
   }
+  chain.limit = (n: number) => {
+    call.limit = n;
+    return chain;
+  };
   chain.orderBy = (...args: unknown[]) => {
     call.orderBy = args;
     return chain;

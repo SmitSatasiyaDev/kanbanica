@@ -65,15 +65,20 @@ const epicList = alias(list, "epic_list");
 
 // True when the epic row behind `task.epic_id` is live and in one of these
 // projects. The same rules as loadEpicSummaries, as a correlated EXISTS for
-// queries over member cards.
-export function epicIsVisibleSql(accessibleSpaceIds: readonly string[]): SQL {
+// queries over member cards. `epicId` is the SQL for the id to test; it
+// defaults to the member card's `epic_id` and is a text expression elsewhere
+// (the epic ids an activity row's meta holds).
+export function epicIsVisibleSql(
+  accessibleSpaceIds: readonly string[],
+  epicId: SQL = sql`${task.epicId}`
+): SQL {
   if (accessibleSpaceIds.length === 0) {
     return sql`false`;
   }
   return sql`exists (
     select 1 from "task" "epic_row"
     left join "list" "epic_list" on ${epicList.id} = ${epicRow.listId}
-    where ${epicRow.id} = ${task.epicId}
+    where ${epicRow.id} = ${epicId}
       and ${epicRow.type} = 'epic'
       and ${epicRow.deletedAt} is null
       and ${epicRow.parentTaskId} is null

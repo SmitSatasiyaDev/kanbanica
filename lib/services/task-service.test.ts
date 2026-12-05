@@ -416,6 +416,39 @@ describe("listTaskStatuses", () => {
 });
 
 describe("getTask", () => {
+  it("leaves out the attachments of a deleted comment, as get_attachment does", async () => {
+    h.resolveTaskContext.mockResolvedValue(
+      ctx({ listId: null, statusId: null })
+    );
+    h.selectQueue.push(
+      [{ id: "t1", listId: null, parentTaskId: null, title: "Task" }], // task row
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [], // 9 detail queries (listless: no statuses)
+      [], // agent assignees
+      [], // task_link rows
+      [], // external links
+      [], // comments
+      [], // attachments
+      [] // card key prefix, read last
+    );
+
+    await getTask(actor(), { taskId: "t1" });
+
+    // The attachment listing is the last query before the card key prefix read.
+    const { sql, params } = render(h.wheres[h.wheres.length - 2]);
+    expect(sql).toContain('"task_attachment"."task_id" = $1');
+    expect(sql).toContain('"task_attachment"."comment_id" is null');
+    expect(sql).toContain('"comment"."is_deleted" = $2');
+    expect(params).toEqual(["t1", false]);
+  });
+
   it("finds a task by its per-workspace number", async () => {
     h.resolveTaskContext.mockResolvedValue(
       ctx({ listId: null, statusId: null })
@@ -864,6 +897,7 @@ describe("loadTaskDetail links", () => {
         duplicateOf: null,
         duplicates: [],
         hiddenCount: 0,
+        hiddenLinkCount: 0,
       },
       externalLinks: [
         {
@@ -917,7 +951,7 @@ describe("loadTaskDetail links", () => {
     const res = await loadTaskDetail(actor(), "t1");
 
     expect(res).toMatchObject({
-      links: { blocks: [], hiddenCount: 1 },
+      links: { blocks: [], hiddenCount: 1, hiddenLinkCount: 0 },
       // The web's own blocks list is unchanged and still carries it.
       blocks: [expect.objectContaining({ taskId: "b2" })],
     });

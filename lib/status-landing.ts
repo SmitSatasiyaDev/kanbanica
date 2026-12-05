@@ -59,14 +59,15 @@ export async function doneStatusId(
   return (await doneStatus(database, listId))?.id ?? null;
 }
 
-// The same pick, with the status's role: a list with no `done` status falls
-// back to its first CLOSED one, which may be `cancelled`.
+// The same pick, with the status's name (for an activity row) and role: a list
+// with no `done` status falls back to its first CLOSED one, which may be
+// `cancelled`.
 export async function doneStatus(
   database: StatusDb,
   listId: string
-): Promise<{ id: string; role: StatusRole | null } | null> {
+): Promise<{ id: string; name: string; role: StatusRole | null } | null> {
   const [row] = await database
-    .select({ id: listStatus.id, role: listStatus.role })
+    .select({ id: listStatus.id, name: listStatus.name, role: listStatus.role })
     .from(listStatus)
     .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "CLOSED")))
     .orderBy(
@@ -75,5 +76,5 @@ export async function doneStatus(
       sql`${listStatus.id} collate "C"`
     )
     .limit(1);
-  return row ? { id: row.id, role: row.role ?? null } : null;
+  return row ? { id: row.id, name: row.name, role: row.role ?? null } : null;
 }

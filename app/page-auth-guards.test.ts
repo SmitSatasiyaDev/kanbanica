@@ -89,3 +89,36 @@ describe("space settings pages guard before any data read", () => {
     expect(guard).toBeLessThan(body.indexOf(firstRead));
   });
 });
+
+// Page-level query rules that no unit test reaches (the pages render on the
+// server and have no harness), pinned by what the source says.
+describe("workspace layout and list page queries", () => {
+  const read = (file: string) =>
+    readFileSync(join(process.cwd(), file), "utf8");
+
+  it("the sidebar lists order lists by firstListOrder, so the copy-source label names the list that is copied", () => {
+    const source = read("app/(app)/[workspaceId]/layout.tsx");
+    // Active and archived lists: two reads, both with the id tie-break.
+    expect(source.match(/\.orderBy\(\.\.\.firstListOrder\(\)\)/g)).toHaveLength(
+      2
+    );
+    expect(source).not.toContain("asc(list.orderIndex)");
+  });
+
+  it("the list page loads the viewer's projects with its other queries, and the link and agent reads together", () => {
+    const source = read(
+      "app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx"
+    );
+    // Inside the Promise.all of the task-dependent reads...
+    const batch = source.slice(
+      source.indexOf("subtaskCountRows,"),
+      source.indexOf("const [agentsByTaskId, linkSummaries]")
+    );
+    expect(batch).toContain("getAccessibleSpaceIds(");
+    // ...and not awaited again on its own.
+    expect(source.match(/getAccessibleSpaceIds\(/g)).toHaveLength(1);
+    expect(source).toMatch(
+      /const \[agentsByTaskId, linkSummaries\] = await Promise\.all\(\[\s*loadAgentAssigneesByTask\(taskIds\),\s*loadLinkSummaries\(taskIds, accessibleSpaceIds, spaceId\),\s*\]\)/
+    );
+  });
+});

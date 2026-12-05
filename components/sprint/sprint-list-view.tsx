@@ -101,6 +101,7 @@ import {
   userInitials,
 } from "@/lib/priority-config";
 import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
+import type { StatusRole } from "@/lib/status-templates";
 import { setTaskNavContext } from "@/lib/task-nav-context";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
@@ -110,8 +111,11 @@ import { cn } from "@/lib/utils";
 interface Status {
   color: string;
   id: string;
+  /** The list the status belongs to (statuses of several lists are merged). */
+  listId?: string | null;
   name: string;
   orderIndex: number;
+  role?: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 
@@ -1800,6 +1804,15 @@ export function SprintListView({
     return derived;
   }, [statuses, fetchedStatuses, tasks]);
 
+  // The Create task dialog makes the task in `createListId`, so it only
+  // offers that list's statuses. Statuses derived from tasks carry no list
+  // id; when none match, every status is offered.
+  const createStatuses = React.useMemo(() => {
+    const targetListId = createListId || listId;
+    const own = effectiveStatuses.filter((s) => s.listId === targetListId);
+    return own.length > 0 ? own : effectiveStatuses;
+  }, [effectiveStatuses, createListId, listId]);
+
   const noStatusListTasks = React.useMemo(() => {
     const knownIds = new Set(effectiveStatuses.map((s) => s.id));
     return filteredTasks.filter(
@@ -1916,7 +1929,7 @@ export function SprintListView({
         onOpenChange={setCreateOpen}
         open={createOpen}
         spaceId={spaceId}
-        statuses={effectiveStatuses}
+        statuses={createStatuses}
         workspaceId={workspaceId}
       />
 
@@ -2222,49 +2235,57 @@ export function SprintListView({
                       {noStatusListTasks.length === 1 ? "task" : "tasks"}
                     </span>
                   </div>
-                  {noStatusListTasks.map((t) => (
-                    <TaskListRow
-                      canEdit={canEdit}
-                      excludeSprintId={sprintInfo.id}
-                      isAdmin={isAdmin}
-                      key={t.id}
-                      onAfterDuplicate={async (newTaskId) => {
-                        await addTaskToSprint(
-                          workspaceId,
-                          spaceId,
-                          sprintInfo.id,
-                          newTaskId
-                        );
-                      }}
-                      onMoveToBacklog={async () => {
-                        const res = await bulkRemoveTasksFromSprint(
-                          workspaceId,
-                          spaceId,
-                          sprintInfo.id,
-                          [t.id]
-                        );
-                        if ("error" in res) {
-                          toast.error(res.error);
-                          return;
-                        }
-                        fetchData();
-                      }}
-                      onOpen={() => {
-                        setTaskNavContext({ taskIds: visibleOrderedTaskIds });
-                        router.push(
-                          `/${workspaceId}/task/${t.id}?from=sprint&sid=${sprintInfo.id}`
-                        );
-                      }}
-                      onRefresh={fetchData}
-                      onSelect={handleSelect}
-                      selected={selectedIds.has(t.id)}
-                      spaceId={spaceId}
-                      statusColor="#94a3b8"
-                      statuses={effectiveStatuses}
-                      task={t}
-                      workspaceId={workspaceId}
-                    />
-                  ))}
+                  {/* Same 896px floor as the status groups, so the Name
+                      column isn't squeezed at 1024px with the sidebar open. */}
+                  <div className="overflow-x-auto">
+                    <div className="md:min-w-224">
+                      {noStatusListTasks.map((t) => (
+                        <TaskListRow
+                          canEdit={canEdit}
+                          excludeSprintId={sprintInfo.id}
+                          isAdmin={isAdmin}
+                          key={t.id}
+                          onAfterDuplicate={async (newTaskId) => {
+                            await addTaskToSprint(
+                              workspaceId,
+                              spaceId,
+                              sprintInfo.id,
+                              newTaskId
+                            );
+                          }}
+                          onMoveToBacklog={async () => {
+                            const res = await bulkRemoveTasksFromSprint(
+                              workspaceId,
+                              spaceId,
+                              sprintInfo.id,
+                              [t.id]
+                            );
+                            if ("error" in res) {
+                              toast.error(res.error);
+                              return;
+                            }
+                            fetchData();
+                          }}
+                          onOpen={() => {
+                            setTaskNavContext({
+                              taskIds: visibleOrderedTaskIds,
+                            });
+                            router.push(
+                              `/${workspaceId}/task/${t.id}?from=sprint&sid=${sprintInfo.id}`
+                            );
+                          }}
+                          onRefresh={fetchData}
+                          onSelect={handleSelect}
+                          selected={selectedIds.has(t.id)}
+                          spaceId={spaceId}
+                          statusColor="#94a3b8"
+                          statuses={effectiveStatuses}
+                          task={t}
+                          workspaceId={workspaceId}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
 

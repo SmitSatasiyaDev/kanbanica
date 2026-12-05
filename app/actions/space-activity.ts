@@ -22,6 +22,10 @@ import {
   task,
   user,
 } from "@/db/schema";
+import {
+  redactHiddenActivityTargets,
+  searchableActivityMeta,
+} from "@/lib/activity-redaction";
 import { auth } from "@/lib/auth";
 import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
@@ -114,6 +118,14 @@ export async function getSpaceActivity(
     rangeDays(query.range ?? DEFAULT_ACTIVITY_RANGE)
   );
 
+  // The search and both redactions need the viewer's projects; look them up at
+  // most once.
+  let accessibleIds: Promise<string[]> | undefined;
+  const accessibleSpaceIds = () => {
+    accessibleIds ??= actorAccessibleSpaceIds(webActor(session), workspaceId);
+    return accessibleIds;
+  };
+
   const conditions: SQL[] = [
     eq(list.spaceId, spaceId),
     eq(list.isArchived, false),
@@ -145,6 +157,7 @@ export async function getSpaceActivity(
   if (search) {
     const pattern = `%${escapeLike(search)}%`;
     const seqMatch = search.match(/^#?(\d{1,9})$/);
+    const openSpaceIds = await accessibleSpaceIds();
     conditions.push(
       or(
         ilike(task.title, pattern),
@@ -154,7 +167,9 @@ export async function getSpaceActivity(
         ilike(list.name, pattern),
         // Variable parts of the description (status names, assignee names,
         // tags, file names, …) live in meta; the verb is the event type.
-        sql`${activityLog.meta}::text ILIKE ${pattern}`,
+        // (Link and dependency rows leave out the other task's names; an epic
+        // change leaves out the titles of epics the viewer can't open.)
+        sql`${searchableActivityMeta(activityLog.meta, activityLog.eventType, openSpaceIds)} ILIKE ${pattern}`,
         sql`replace(${activityLog.eventType}, '_', ' ') ILIKE ${pattern}`,
         ...(seqMatch ? [eq(task.seqNumber, Number(seqMatch[1]))] : [])
       ) as SQL
@@ -204,7 +219,12 @@ export async function getSpaceActivity(
     .limit(PAGE_SIZE + 1);
 
   const hasMore = rows.length > PAGE_SIZE;
-  const page = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+  // Rows written before 0.12.0 name a linked task even when its project is
+  // closed to the viewer.
+  const page = await redactHiddenActivityTargets(
+    hasMore ? rows.slice(0, PAGE_SIZE) : rows,
+    accessibleSpaceIds
+  );
 
   // Resolve the target status's category for this page's `status_changed`
   // rows (same lookup as Workspace Overview's Recent Activity).
@@ -258,9 +278,7 @@ export async function getSpaceActivity(
   });
 
   // Epic titles in the feed are only for viewers who can open that epic.
-  const entries = await redactEpicActivity(pageEntries, () =>
-    actorAccessibleSpaceIds(webActor(session), workspaceId)
-  );
+  const entries = await redactEpicActivity(pageEntries, accessibleSpaceIds);
 
   const last = entries.at(-1);
   return {

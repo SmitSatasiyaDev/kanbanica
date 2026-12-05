@@ -8,6 +8,7 @@ import {
   isNull,
   ne,
   notInArray,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -16,6 +17,7 @@ import {
   agent,
   checklist,
   checklistItem,
+  comment,
   customFieldDefinition,
   customFieldValue,
   list,
@@ -119,7 +121,7 @@ import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { doneStatusId, landingStatusId } from "@/lib/status-landing";
 import type { StatusRole, StatusType } from "@/lib/status-templates";
-import { storage } from "@/lib/storage";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 import {
   DEFAULT_TASK_TYPE,
   EPIC_SUBTASK_ERROR,
@@ -420,7 +422,7 @@ export async function listMyTasks(
       name: r.statusName,
       color: r.statusColor,
       type: r.statusType as MyTask["status"]["type"],
-      role: (r.statusRole ?? null) as StatusRole | null,
+      role: r.statusRole ?? null,
     },
     list: { id: r.listId, name: r.listName },
     space: {
@@ -1073,7 +1075,15 @@ export async function getTask(
         size: taskAttachment.fileSize,
       })
       .from(taskAttachment)
-      .where(eq(taskAttachment.taskId, taskId))
+      .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
+      // Same rule as readAttachment: a deleted comment can keep an attachment
+      // row when its file delete failed, and that file is not offered.
+      .where(
+        and(
+          eq(taskAttachment.taskId, taskId),
+          or(isNull(taskAttachment.commentId), eq(comment.isDeleted, false))
+        )
+      )
       .orderBy(asc(taskAttachment.createdAt)),
   ]);
   const attachments: TaskAttachmentSummary[] = attachmentRows.map((a) => ({
@@ -1258,67 +1268,77 @@ export async function setTaskStatus(
       })
     );
 
-    // Notify watchers of status change
-    const taskWatchers = await db
-      .select({ userId: taskWatcher.userId })
-      .from(taskWatcher)
-      .where(eq(taskWatcher.taskId, taskId));
+    // The status is already committed, so a failed look-up while notifying is
+    // logged and must not skip the close hook and refresh below or turn a done
+    // change into an error.
+    try {
+      // Notify watchers of status change
+      const taskWatchers = await db
+        .select({ userId: taskWatcher.userId })
+        .from(taskWatcher)
+        .where(eq(taskWatcher.taskId, taskId));
 
-    // A move into a "waiting on owner" status asks someone to act: the human
-    // assignees, plus the owner when an agent or token made the move (the
-    // web person who moved it already knows). They get waiting_on_you and are
-    // left out of the status fan-out below, so nobody is told twice.
-    const waitingIds: string[] = [];
-    if (newStatus.role === "waiting_on_owner") {
-      const assignees = await db
-        .select({ userId: taskAssignee.userId })
-        .from(taskAssignee)
-        .where(eq(taskAssignee.taskId, taskId));
-      const fromWeb = actor.source === "web";
-      waitingIds.push(
-        ...new Set([
-          ...assignees.map((a) => a.userId),
-          ...(fromWeb ? [] : [actor.userId]),
-        ])
-      );
-      if (waitingIds.length > 0) {
+      // A move into a "waiting on owner" status asks someone to act: the human
+      // assignees, plus the owner when an agent or token made the move (the
+      // web person who moved it already knows). They get waiting_on_you and are
+      // left out of the status fan-out below, so nobody is told twice.
+      const waitingIds: string[] = [];
+      if (newStatus.role === "waiting_on_owner") {
+        const assignees = await db
+          .select({ userId: taskAssignee.userId })
+          .from(taskAssignee)
+          .where(eq(taskAssignee.taskId, taskId));
+        const fromWeb = actor.source === "web";
+        waitingIds.push(
+          ...new Set([
+            ...assignees.map((a) => a.userId),
+            ...(fromWeb ? [] : [actor.userId]),
+          ])
+        );
+        if (waitingIds.length > 0) {
+          createNotifications({
+            workspaceId,
+            actorId: actor.userId,
+            actorAgentId: actorAgentId(actor),
+            recipientIds: waitingIds,
+            includeActorUser: !fromWeb,
+            triggerType: "waiting_on_you",
+            entityType: "TASK",
+            entityId: taskId,
+            title: `${waitingActorName(actor)} is waiting on you: "${ctx.title}"`,
+            muteCheckEntityIds: [taskId],
+          });
+        }
+      }
+
+      const watcherIds = taskWatchers
+        .map((w) => w.userId)
+        .filter((id) => !waitingIds.includes(id));
+      if (watcherIds.length > 0) {
+        const actorName = actorDisplayName(actor);
         createNotifications({
           workspaceId,
           actorId: actor.userId,
           actorAgentId: actorAgentId(actor),
-          recipientIds: waitingIds,
-          includeActorUser: !fromWeb,
-          triggerType: "waiting_on_you",
+          recipientIds: watcherIds,
+          triggerType:
+            newStatus.type === "CLOSED"
+              ? "task_completed"
+              : "task_status_changed",
           entityType: "TASK",
           entityId: taskId,
-          title: `${waitingActorName(actor)} is waiting on you: "${ctx.title}"`,
+          title:
+            newStatus.type === "CLOSED"
+              ? `${actorName} completed "${ctx.title}"`
+              : `${actorName} changed status of "${ctx.title}" to "${newStatus.name}"`,
           muteCheckEntityIds: [taskId],
         });
       }
-    }
-
-    const watcherIds = taskWatchers
-      .map((w) => w.userId)
-      .filter((id) => !waitingIds.includes(id));
-    if (watcherIds.length > 0) {
-      const actorName = actorDisplayName(actor);
-      createNotifications({
-        workspaceId,
-        actorId: actor.userId,
-        actorAgentId: actorAgentId(actor),
-        recipientIds: watcherIds,
-        triggerType:
-          newStatus.type === "CLOSED"
-            ? "task_completed"
-            : "task_status_changed",
-        entityType: "TASK",
-        entityId: taskId,
-        title:
-          newStatus.type === "CLOSED"
-            ? `${actorName} completed "${ctx.title}"`
-            : `${actorName} changed status of "${ctx.title}" to "${newStatus.name}"`,
-        muteCheckEntityIds: [taskId],
-      });
+    } catch (error) {
+      console.error(
+        "[task-status] notifying about the status change failed",
+        error
+      );
     }
   }
 
@@ -1797,6 +1817,10 @@ function parseCreateRef(
 ): { ref: string | null } | { error: string } {
   if (raw === undefined || raw === null) {
     return { ref: null };
+  }
+  // A crafted web call can send any JSON value; only a string is a ref.
+  if (typeof raw !== "string") {
+    return { error: EXTERNAL_REF_INVALID_ERROR };
   }
   const ref = normalizeExternalRef(raw);
   return ref === null ? { error: EXTERNAL_REF_INVALID_ERROR } : { ref };
@@ -2668,9 +2692,13 @@ export async function updateTask(
   // undefined: leave the ref alone. null: clear it.
   let newRef: string | null | undefined;
   if (data.externalRef !== undefined) {
+    // A crafted web call can send any JSON value; only a string is a ref.
+    const raw: unknown = data.externalRef;
     newRef =
-      data.externalRef === null ? null : normalizeExternalRef(data.externalRef);
-    if (newRef === null && data.externalRef !== null) {
+      raw === null || typeof raw !== "string"
+        ? null
+        : normalizeExternalRef(raw);
+    if (newRef === null && raw !== null) {
       return { error: EXTERNAL_REF_INVALID_ERROR };
     }
   }
@@ -2880,23 +2908,21 @@ export async function updateTask(
   }
 
   // The update went through: now delete the storage object + row of each
-  // inline image the new description dropped.
+  // inline image the new description dropped. A row goes only once its storage
+  // object is gone; a failed storage delete keeps the row (the next full
+  // description save sweeps it again). The update is committed, so any failure
+  // here is logged and must not fail it or skip the activity logs below.
   if (unreferencedInline.length > 0) {
-    await Promise.all(
-      unreferencedInline.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort: a missing storage file must not block the update.
-        }
-      })
-    );
-    await db.delete(taskAttachment).where(
-      inArray(
-        taskAttachment.id,
-        unreferencedInline.map((a) => a.id)
-      )
-    );
+    try {
+      const removable = await deleteAttachmentFiles(unreferencedInline);
+      if (removable.length > 0) {
+        await db
+          .delete(taskAttachment)
+          .where(inArray(taskAttachment.id, removable));
+      }
+    } catch (error) {
+      console.error("[task] inline image cleanup failed", error);
+    }
   }
 
   await Promise.all(logs.map((fn) => fn()));

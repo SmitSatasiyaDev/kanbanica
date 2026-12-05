@@ -38,7 +38,7 @@ frees capacity.
 - `restoreDeletedTasks` — `restoreTasks()` clears the flags and restores the
   subtasks tagged with that parent. A subtask trashed on its own can't be
   restored while its parent is still trashed.
-- A restore never fails on an external ref. See "External refs and restore" below.
+- A restore clears a clashing external ref instead of refusing. If a live task takes a ref in the middle of the restore, the restore retries once. If a second conflict happens on the retry, nothing is restored and the action returns "Some tasks changed while restoring. Try again."; trying again works. See "External refs and restore" below.
 - `permanentlyDeleteTasks` / `emptyTrash` — `purgeTasks()` deletes storage
   files first (`deleteStorageForTasks`), then rows (FK cascade). Only rows with
   `deletedAt` set can be purged. Writes an `audit_logs` entry.
@@ -68,9 +68,12 @@ back. It returns `{ restored, clearedRefs }` instead of a bare id list.
   (another task uses it)".
 - A task created between the clearing step and the restore can still take a ref
   first. Each attempt runs in its own savepoint, so a unique violation on the
-  ref index undoes only that attempt, and the whole restore runs once more.
-- The ids are bound one by one with `sql.join`. A postgres-js array parameter
-  does not bind as an array inside a raw `sql` template.
+  ref index undoes only that attempt, and the whole restore retries once. If a
+  second conflict happens on the retry, nothing is restored and
+  `restoreDeletedTasks` returns this error:
+  "Some tasks changed while restoring. Try again." Trying again works.
+- The id list does not add one bind parameter per task, so a very large
+  restore stays under the Postgres limit of 65,535 parameters per statement.
 
 Archiving doesn't free a ref. An archived task keeps it.
 

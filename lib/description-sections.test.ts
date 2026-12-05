@@ -202,6 +202,13 @@ describe("editSection", () => {
     ).toBe("Risks");
   });
 
+  it("returns a matched heading as written: a leading # stays, spaces collapse", () => {
+    const source = doc(heading(2, "#1   Plan"), para("old"));
+    expect(
+      editSection(source, "1 plan", [para("n")], "replace").heading
+    ).toBe("#1 Plan");
+  });
+
   it("empty content on a missing section changes nothing", () => {
     const source = doc(heading(1, "Intro"), para("hi"));
     for (const mode of ["replace", "append"] as const) {

@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
 import { comment, commentReaction, taskAttachment } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
@@ -25,7 +25,7 @@ import {
   resolveCommentContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
-import { storage } from "@/lib/storage";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -181,22 +181,21 @@ export async function deleteComment(
     .from(taskAttachment)
     .where(eq(taskAttachment.commentId, commentId));
 
+  // Only rows whose file is gone are deleted. A row kept after a failed file
+  // delete still references the comment, so the comment turns into a tombstone
+  // below instead of being hard-deleted.
+  let keptAttachments = 0;
   if (attachments.length > 0) {
-    await Promise.all(
-      attachments.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort: a missing storage file must not block comment deletion.
-        }
-      })
-    );
-    await db
-      .delete(taskAttachment)
-      .where(eq(taskAttachment.commentId, commentId));
+    const removable = await deleteAttachmentFiles(attachments);
+    keptAttachments = attachments.length - removable.length;
+    if (removable.length > 0) {
+      await db
+        .delete(taskAttachment)
+        .where(inArray(taskAttachment.id, removable));
+    }
   }
 
-  // Check if has replies
+  // Check if has replies (a comment that still has attachment rows is kept too)
   const [replyRow] = await db
     .select({ id: comment.id })
     .from(comment)
@@ -205,7 +204,7 @@ export async function deleteComment(
     )
     .limit(1);
 
-  if (replyRow) {
+  if (replyRow || keptAttachments > 0) {
     // Soft delete — keep a tombstone row. `body` is NOT NULL, so clear it to an
     // empty doc (the UI shows "[Comment deleted]" based on isDeleted, not body).
     await db

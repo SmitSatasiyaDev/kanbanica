@@ -155,6 +155,25 @@ describe("createNotifications", () => {
     expect(rows[0].actorId).toBe("u1");
   });
 
+  it("a muted actor is dropped even with includeActorUser", async () => {
+    // u1 (the actor) muted the task: keeping the actor skips only the
+    // self-filter, never the mute check.
+    queueSelectResults([{ userId: "u1" }], []);
+    createNotifications(
+      baseParams({
+        actorId: "u1",
+        recipientIds: ["u1", "u2"],
+        triggerType: "waiting_on_you",
+        includeActorUser: true,
+      })
+    );
+    await flush();
+    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+      recipientId: string;
+    }>;
+    expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
+  });
+
   it("without includeActorUser the actor is still dropped", async () => {
     queueSelectResults([], []);
     createNotifications(

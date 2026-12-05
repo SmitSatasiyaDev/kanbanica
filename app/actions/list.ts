@@ -264,7 +264,10 @@ export async function duplicateList(
   }
   const { ctx } = access;
 
-  const [source] = await db.select().from(list).where(eq(list.id, ctx.listId));
+  const [source] = await db
+    .select()
+    .from(list)
+    .where(eq(list.id, ctx.listId));
   if (!source) {
     return { error: "List not found" };
   }
