@@ -14,6 +14,8 @@ Kanbanica has an MCP server. MCP is the protocol tools like Claude Code and Curs
 
 The agent acts **as you**. It can only see and do what you can in the web app. Task changes show in the activity feed and notify watchers, the same as when you do them yourself. Changes to projects, lists and statuses write no activity entries and send no notifications, the same as in the web app. All changes update open boards live.
 
+Your teammates can tell your agent's work from yours. Each connection works as an agent session, and its comments and changes show the session's name with an Agent badge and "for you" (see [Agent sessions](#agent-sessions)).
+
 ## 1. Create a token
 
 The **API tokens & MCP** page also keeps the setup steps for Claude Code and the Claude app (server URL, commands, connector steps) permanently, so you can come back to them after the one-time token dialog has closed.
@@ -58,8 +60,8 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `list_task_statuses` | Statuses available for a task | read |
 | `list_statuses` | The statuses of a list, with color and type | read |
 | `list_notifications` | Your own notifications (unread by default) | read |
-| `create_task` | Create a task in a list | write |
-| `create_subtask` | Create a subtask under a task | write |
+| `create_task` | Create a task in a list. It is assigned to the agent session unless `assignSelf` is false | write |
+| `create_subtask` | Create a subtask under a task. Same default as `create_task` | write |
 | `update_task` | Change title, description, priority, start or due date | write |
 | `set_task_status` | Move a task to a status | write |
 | `complete_task` | Move a task to its list's done status | write |
@@ -72,6 +74,12 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `create_status` | Add a status to a list | write |
 | `update_status` | Rename a status or change its color, type or dashboard category | write |
 | `delete_status` | Delete a status from a list | write |
+| `start_session` | Name this connection's agent session, and say what it is working on | write |
+| `end_session` | End the session when the work is done | write |
+| `start_work` | Assign a task to this session and show it as Working now | write |
+| `stop_work` | Say you stopped working on a task. The assignment stays | write |
+| `assign_agent` | Assign this session to a task, or remove it | write |
+| `list_agent_tasks` | The tasks assigned to this session | read |
 
 **Paging.** Every tool that returns a list gives `{ items, nextCursor }`. When `nextCursor` is not null, the agent calls the tool again with `cursor` set to it to get the next page. `get_task` pages older comments the same way with `commentsCursor`.
 
@@ -83,9 +91,37 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
 
-## Agents
+## Agent sessions
 
-An agent is a named identity for an AI tool. An Owner or Admin creates it and gives it a token and an avatar. It works through MCP under its own name, and it takes no seat and can't sign in.
+You have nothing to set up. Each connection your tool makes becomes an agent session the first time it calls a tool. Nobody creates a session by hand, and no page lists them. They are disposable.
+
+The agent's work shows under the session's name, with an "Agent" badge and "for you", wherever it appears: comments, a task's activity feed, the inbox and the task's reporter. Your own work still shows under your name. Changes made in the web app are always yours.
+
+**Name the session.** A new session is named after your token plus four characters, such as "Claude Code laptop · 3fa2". The agent can pick a better name with `start_session`. For example:
+
+> Call `start_session` with the name "Checkout fixes" and the label "Fixing the empty cart bug". Then take task #42 with `start_work` and a short note, fix it, and finish with `complete_task`.
+
+The name is 1 to 60 characters and the label up to 200. If the session has already commented or changed something, calling `start_session` again starts a new session with the new name, so earlier comments keep the old name.
+
+**Tasks.** A task the agent creates is assigned to its session. Pass `assignSelf: false` to skip that. `start_work` assigns an existing task and shows it as Working now, with an optional note of up to 280 characters. It needs Edit on the project, and a session can work on 10 tasks at once. Any call that names the task, such as `add_comment` or `get_task`, keeps it showing as working. After 30 minutes without one, it stops showing. `stop_work` clears it and keeps the assignment, and `complete_task` (or any move to a done status) ends it too.
+
+**Pick up again.** `list_agent_tasks` lists the open tasks assigned to the current session, which helps after the model loses its context but the connection stays open. A new connection is a new session and starts with none, so use `list_my_tasks` for tasks assigned to you.
+
+**See what agents are doing.** The **Agents** page is in the sidebar right after My Tasks. It shows what agents are working on now, the open tasks assigned to them, and what they finished in the last 7 days, grouped by the person they act for, with your own agents first. You see only tasks in projects you can open. The page is hidden for guests and when an admin turns API access off. To take an agent off a task, remove it on the task, which needs Edit on the project.
+
+**When a session ends.** Calling `end_session`, closing the tool (if it sends the MCP `DELETE` request), or leaving it idle for 8 hours ends the session. An ended session stops showing as working, and its tasks stay assigned. The next call from the same connection starts a new session. A session that never changed anything is deleted about 32 hours after its last use. A session that did keeps its name for good, so old comments still say who wrote them.
+
+**Good to know.**
+
+- Clients that don't send the MCP session id back get no session. Their changes show under your name, as before, and `start_work` and the other session tools return an error.
+- Subagents inside one Claude Code process share its connection, so they share one session.
+- A read-only token can look at agent tasks, but it can't name a session or start work.
+- A session on your personal token has the same access as the token. To limit what an agent can reach, use a named agent.
+- Each person can open 300 new sessions an hour. Past that, calls still work but run under your name until the hour passes.
+
+## Named agents
+
+A named agent is an optional identity for a long-lived bot. An Owner or Admin creates it and gives it a token and an avatar. It works through MCP under its own name, and it takes no seat and can't sign in. You don't need one: sessions are the default.
 
 When an agent comments, creates a task, changes a status or assigns someone, the item shows the agent's name and avatar. A badge marks it as an agent, and the line "for" names the admin it acts for. Activity and the inbox show the same. When a task's activity feed holds agent items, you can narrow the feed to people or to agents.
 
@@ -93,7 +129,7 @@ To create an agent, open Workspace Settings → Agents as an Owner or Admin. Set
 
 An agent never gets more access than the admin it acts for, and it sees no project it has no grant on. With View, it can comment and upload files, the same as a viewer. A View grant doesn't let it change tasks.
 
-Some things are refused for agents. They can't create projects. `list_notifications` and `mark_notifications_read` return an error, because an agent has no inbox. An agent can't be assigned to a task or mentioned, and `assign_task` without a `userId` assigns the admin the agent acts for.
+Some things are refused for agents. They can't create projects. `list_notifications` and `mark_notifications_read` return an error, because an agent has no inbox. An agent can't be mentioned, and `assign_task` without a `userId` assigns the admin the agent acts for. A person can't assign an agent either. Agents assign themselves, as described under Agent sessions, and sessions of a named agent show "via `<agent name>`".
 
 If that admin leaves the workspace, the agent's tokens stop working, and an admin has to issue a new one. Whoever issues a token becomes the agent's owner. Deleting an agent keeps its comments and activity, which then show as "Deleted agent".
 

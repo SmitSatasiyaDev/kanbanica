@@ -74,6 +74,7 @@ Workspace-level actions:
 | Create a channel | yes | yes | yes | yes |
 | Use an MCP API token | yes | yes | yes | no |
 | Create and manage agents | yes | yes | no | no |
+| See the Agents page | yes | yes | yes | no |
 
 Notes:
 
@@ -89,7 +90,7 @@ Project-level actions. "Edit" includes everything "View" allows, and "Full acces
 | Level | Can do |
 |---|---|
 | **View** | See the project, its lists, tasks, sprints and activity. Export tasks to CSV. Comment, react and edit your own comments. Delete your own comments if you hold a `space_member` row: `deleteComment` uses `getSpacePermission`, so a Member with no row in a public project can comment but can't delete their own comment. Watch a task yourself. Pin a task for yourself. Upload attachments and inline comment images, unless you are a Guest. |
-| **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Add tags, checklists, dependencies and custom field values. Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
+| **Edit** | Create, update, move, duplicate and archive tasks and subtasks. Change status. Assign people, and add other people as watchers. Remove an agent from a task. Add tags, checklists, dependencies and custom field values. Track time. Add a task to a sprint one at a time (`addTaskToSprint`; moving tasks in bulk with `bulkMoveTasksToSprint` needs Full access). Import tasks from CSV. Reorder tasks. Moving a task also needs Edit on the target project. |
 | **Full access** | Delete tasks (they go to the Trash). Create, edit, archive and duplicate lists. Manage list statuses. Create, start, close and delete sprints; remove tasks from a sprint; edit sprint settings and story points. Manage space-scoped custom fields. Delete other people's comments. Edit other people's time entries. Open the project settings pages. |
 | Owner/Admin only | Everything in the workspace table above. Owners and Admins hold `full_access` in every project without a `space_member` row. |
 
@@ -286,9 +287,20 @@ Some changes cut access off:
 - A revoked or expired token is refused, and so is the token of a deleted agent.
 - Turning API access off refuses every token, agent tokens included.
 
-Agents can't create projects or read notifications. They aren't members, so nobody can assign them or mention them.
+Named agents can't create projects or read notifications. Agents aren't members, so nobody can mention them, and people can't assign them: agents assign themselves (below).
 
 Services check access only through `lib/services/actor-access.ts`. A web actor gets the answer `lib/permissions` gives today. An agent gets the owner's answer, capped by its grant. See `docs/agents.md`.
+
+### Sessions (0.11.0)
+
+Every MCP connection runs as an agent session. A session's access is exactly its token's. `actor.session` is identity only: it decides whose name is stamped on a comment, change or notification, and never what a call can reach.
+
+- A session on a personal token gets what that person gets, with the MCP rules on top. The refusals for projects and the inbox check `actor.agent`, so a session on a personal token isn't refused them.
+- A session on a named agent's token gets the owner's level capped by that agent's grant, the same as the agent without a session. A project without a grant answers "not found".
+- A session has no grants of its own. To limit what an agent can reach, give it a named agent's token.
+- Agents assign themselves with `create_task`, `start_work` and `assign_agent`, and each needs Edit on the project, as `assign_task` does for people. `stop_work` needs only View. A read-scope token is refused on all of them.
+- A person with Edit on the project can remove an agent from a task. People can't add one.
+- The Agents page is open to active members who are not guests. It shows only tasks in projects the viewer can open, whichever agent worked on them, so an agent's reach never widens what the viewer sees. A task in a private project the viewer can't open is absent from every section.
 
 ## 10. Rules for new code
 
@@ -306,6 +318,7 @@ Services check access only through `lib/services/actor-access.ts`. A web actor g
 |---|---|
 | Project permission helpers | `lib/permissions.test.ts` |
 | Agent access cap | `lib/services/actor-access.test.ts`, `lib/agents.test.ts`, `lib/api-token.test.ts` |
+| Agent sessions, assignment and the Agents page | `lib/agent-sessions.test.ts`, `lib/services/agent-assignment-service.test.ts`, `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts` |
 | Resolvers and authorizers | `lib/services/resource-context.test.ts`, `lib/services/task-context.test.ts` |
 | Page guards and titles | `lib/page-guards.test.ts`, `lib/page-metadata.test.ts`, `app/page-auth-guards.test.ts` |
 | Per-action binding | `app/actions/*-scope.test.ts` (space, list, sprint, task, checklist, custom field, channel, tag, dependency, bulk) |
