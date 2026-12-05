@@ -136,14 +136,9 @@ export async function DELETE(
     .select({ image: agent.image })
     .from(agent)
     .where(eq(agent.workspaceId, id));
-  for (const { image } of agentImages) {
-    if (!image) {
-      continue;
-    }
-    try {
-      await storage.delete(image);
-    } catch {}
-  }
+  await Promise.allSettled(
+    agentImages.flatMap(({ image }) => (image ? [storage.delete(image)] : []))
+  );
 
   await db.delete(workspace).where(eq(workspace.id, id));
 
