@@ -1,6 +1,6 @@
 # Task 9 report: docs and CLAUDE.md block
 
-Status: DONE_WITH_CONCERNS. Docs only; no code, components or CLAUDE.md edited.
+Status: DONE_WITH_CONCERNS. Docs only; no code or components edited. CLAUDE.md: the "Proposed CLAUDE.md changes" below were applied at the coordinator's request, in a separate commit (`docs(claude): agent sessions, assignment and the Agents page`). The "What" bullet keeps the named-agent details of the old bullet (Settings → Agents path, actions, logic, cap of 25), and the "Account Deletion" Agents bullet gained the sessions sentence.
 
 ## What changed
 
