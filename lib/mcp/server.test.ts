@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/lib/services/actor";
 
 const mocks = vi.hoisted(() => ({
+  markSessionWrite: vi.fn(),
+  startNamedSession: vi.fn(),
+  endConnectionSession: vi.fn(),
   listWorkspaces: vi.fn(),
   listMyTasks: vi.fn(),
   searchTasks: vi.fn(),
@@ -44,6 +47,15 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/env", () => ({ env: { APP_URL: "https://app.example.com" } }));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
+vi.mock("@/lib/agent-sessions", () => ({
+  markSessionWrite: mocks.markSessionWrite,
+  startNamedSession: mocks.startNamedSession,
+  endConnectionSession: mocks.endConnectionSession,
+  SESSION_UNAVAILABLE_ERROR:
+    "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.",
+  SESSION_NAME_ERROR: "Names are 1 to 60 characters.",
+  SESSION_LABEL_ERROR: "Keep the label under 200 characters.",
+}));
 vi.mock("@/lib/rate-limit-db", () => ({
   consumeRateLimits: mocks.consumeRateLimits,
 }));
@@ -135,6 +147,16 @@ const agentActor: Actor = {
     grants: { s1: "edit" },
   },
 };
+const sessionActor: Actor = {
+  ...writeActor,
+  session: {
+    id: "se1",
+    name: "Claude Code laptop · 3fa2",
+    label: null,
+    parentAgentId: null,
+    hasWritten: false,
+  },
+};
 
 async function connect(actor: Actor) {
   const server = createMcpServer(actor);
@@ -190,11 +212,14 @@ beforeEach(() => {
 });
 
 describe("tool list", () => {
-  it("registers the twenty-six tools with the right annotations", async () => {
+  it("tool count is 28, with the right annotations", async () => {
     const client = await connect(writeActor);
     const { tools } = await client.listTools();
+    expect(tools).toHaveLength(28);
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "start_session",
+        "end_session",
         "add_comment",
         "assign_task",
         "complete_task",
@@ -247,6 +272,7 @@ describe("tool list", () => {
       "update_task",
       "update_status",
       "mark_notifications_read",
+      "end_session",
     ]) {
       expect(byName.get(name)?.annotations).toMatchObject({
         destructiveHint: false,
@@ -261,6 +287,7 @@ describe("tool list", () => {
       "create_project",
       "create_list",
       "create_status",
+      "start_session",
     ]) {
       expect(byName.get(name)?.annotations?.destructiveHint).toBe(false);
       expect(byName.get(name)?.annotations?.readOnlyHint).toBe(false);
@@ -297,6 +324,8 @@ describe("read-only tokens", () => {
     ],
     ["update_status", { statusId: "st1", name: "X" }],
     ["delete_status", { statusId: "st1" }],
+    ["start_session", { name: "Fix login" }],
+    ["end_session", {}],
   ];
 
   it.each(writes)("refuses %s", async (name, args) => {
@@ -319,6 +348,9 @@ describe("read-only tokens", () => {
       mocks.createStatus,
       mocks.updateStatus,
       mocks.deleteStatus,
+      mocks.markSessionWrite,
+      mocks.startNamedSession,
+      mocks.endConnectionSession,
     ]) {
       expect(mock).not.toHaveBeenCalled();
     }
@@ -404,7 +436,209 @@ describe("errors", () => {
     });
     await call(agentActor, "complete_task", { taskId: "t1" });
     const line = String(vi.mocked(console.info).mock.calls[0][0]);
-    expect(line).toContain("token=tok1 agent=ag1 user=u1");
+    expect(line).toContain("token=tok1 agent=ag1 session=- user=u1");
+  });
+
+  it("names the session in the log line, or a dash without one", async () => {
+    mocks.completeTask.mockResolvedValue({
+      ok: true,
+      status: { id: "c", name: "Done", type: "CLOSED" },
+      changed: true,
+    });
+    await call(sessionActor, "complete_task", { taskId: "t1" });
+    await call(writeActor, "complete_task", { taskId: "t1" });
+    const lines = vi.mocked(console.info).mock.calls.map((c) => String(c[0]));
+    expect(lines[0]).toContain("agent=- session=se1 user=u1");
+    expect(lines[1]).toContain("agent=- session=- user=u1");
+  });
+});
+
+describe("agent sessions", () => {
+  const complete = () =>
+    mocks.completeTask.mockResolvedValue({
+      ok: true,
+      status: { id: "c", name: "Done", type: "CLOSED" },
+      changed: true,
+    });
+
+  it("a write tool marks the session before running", async () => {
+    complete();
+    mocks.markSessionWrite.mockResolvedValue(undefined);
+    await call(sessionActor, "complete_task", { taskId: "t1" });
+    expect(mocks.markSessionWrite).toHaveBeenCalledTimes(1);
+    expect(mocks.markSessionWrite).toHaveBeenCalledWith(sessionActor);
+    expect(mocks.markSessionWrite.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.completeTask.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("marks the session after the write rate limit, so a refused write marks nothing", async () => {
+    complete();
+    mocks.consumeRateLimits.mockResolvedValue([
+      { key: "mcp:write:u1", ok: false, retryAfter: 12 },
+    ]);
+    const res = await call(sessionActor, "complete_task", { taskId: "t1" });
+    expect(res.isError).toBe(true);
+    expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+    expect(mocks.completeTask).not.toHaveBeenCalled();
+  });
+
+  // Every write path marks the session's first write, so the purge (which
+  // keeps only sessions that wrote) never deletes one that authored anything.
+  const WRITE_CALLS: [string, Record<string, unknown>][] = [
+    ["set_task_status", { taskId: "t1", statusId: "st1" }],
+    ["complete_task", { taskId: "t1" }],
+    ["assign_task", { taskId: "t1" }],
+    ["add_comment", { taskId: "t1", text: "hello" }],
+    [
+      "upload_attachment",
+      { taskId: "t1", fileName: "a.txt", dataBase64: "YQ==" },
+    ],
+    ["create_task", { listId: "l1", title: "T" }],
+    ["create_subtask", { parentTaskId: "t1", title: "T" }],
+    ["update_task", { taskId: "t1", title: "New" }],
+    ["mark_notifications_read", { all: true }],
+    ["create_project", { workspaceId: "w1", name: "P" }],
+    ["create_list", { projectId: "s1", name: "L" }],
+    [
+      "create_status",
+      { listId: "l1", name: "QA", color: "#112233", type: "OPEN" },
+    ],
+    ["update_status", { statusId: "st1", name: "X" }],
+    ["delete_status", { statusId: "st1" }],
+  ];
+
+  it("covers every registered write tool in the table below", async () => {
+    const client = await connect(sessionActor);
+    const { tools } = await client.listTools();
+    const writeTools = tools
+      .filter((t) => t.annotations?.readOnlyHint === false)
+      .map((t) => t.name)
+      .filter((n) => n !== "start_session" && n !== "end_session");
+    expect(writeTools.sort()).toEqual(WRITE_CALLS.map(([n]) => n).sort());
+  });
+
+  it.each(WRITE_CALLS)("%s marks the session before it runs", async (name, args) => {
+    await call(sessionActor, name, args);
+    expect(mocks.markSessionWrite).toHaveBeenCalledTimes(1);
+    expect(mocks.markSessionWrite).toHaveBeenCalledWith(sessionActor);
+  });
+
+  it("read tools never mark the session", async () => {
+    mocks.listWorkspaces.mockResolvedValue({ ok: true, workspaces: [] });
+    await call(sessionActor, "list_workspaces", {});
+    expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+  });
+
+  it("a failed mark refuses the call instead of running it unmarked", async () => {
+    complete();
+    mocks.markSessionWrite.mockRejectedValue(new Error("db down"));
+    const res = await call(sessionActor, "complete_task", { taskId: "t1" });
+    expect(res).toMatchObject({
+      isError: true,
+      text: "Something went wrong. Try again later.",
+    });
+    expect(mocks.completeTask).not.toHaveBeenCalled();
+  });
+
+  it("a session on an agent token keeps the agent's grant cap", async () => {
+    complete();
+    const actorWithBoth: Actor = {
+      ...agentActor,
+      session: sessionActor.session,
+    };
+    await call(actorWithBoth, "complete_task", { taskId: "t1" });
+    const passed = mocks.completeTask.mock.calls[0][0] as Actor;
+    expect(passed.agent?.grants).toEqual({ s1: "edit" });
+    expect(passed.session?.id).toBe("se1");
+    expect(passed.userId).toBe("u1");
+  });
+
+  it("start_session and end_session return their results", async () => {
+    mocks.startNamedSession.mockResolvedValue({
+      ok: true,
+      sessionId: "se2",
+      name: "Fix login",
+      label: "Repro first",
+      renamed: false,
+    });
+    const started = await call(sessionActor, "start_session", {
+      name: "Fix login",
+      label: "Repro first",
+    });
+    expect(started.isError).toBe(false);
+    expect(JSON.parse(started.text)).toEqual({
+      sessionId: "se2",
+      name: "Fix login",
+      label: "Repro first",
+      renamed: false,
+    });
+    expect(mocks.startNamedSession).toHaveBeenCalledWith(sessionActor, {
+      name: "Fix login",
+      label: "Repro first",
+    });
+
+    mocks.endConnectionSession.mockResolvedValue({ ok: true, ended: true });
+    const ended = await call(sessionActor, "end_session", {});
+    expect(ended.isError).toBe(false);
+    expect(JSON.parse(ended.text)).toEqual({ ended: true });
+    expect(mocks.endConnectionSession).toHaveBeenCalledWith(sessionActor);
+  });
+
+  it("start_session and end_session do not count as the session's first write", async () => {
+    mocks.startNamedSession.mockResolvedValue({
+      ok: true,
+      sessionId: "se1",
+      name: "Fix",
+      label: null,
+      renamed: true,
+    });
+    mocks.endConnectionSession.mockResolvedValue({ ok: true, ended: true });
+    await call(sessionActor, "start_session", { name: "Fix" });
+    await call(sessionActor, "end_session", {});
+    expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+  });
+
+  it("start_session passes the session errors through as fixed messages", async () => {
+    mocks.startNamedSession.mockResolvedValue({
+      error:
+        "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.",
+    });
+    const res = await call(writeActor, "start_session", { name: "x" });
+    expect(res).toMatchObject({
+      isError: true,
+      text: "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.",
+    });
+    mocks.startNamedSession.mockResolvedValue({
+      error: "Names are 1 to 60 characters.",
+    });
+    expect(
+      (await call(sessionActor, "start_session", { name: "  " })).text
+    ).toBe("Names are 1 to 60 characters.");
+    mocks.startNamedSession.mockResolvedValue({
+      error: "Keep the label under 200 characters.",
+    });
+    expect(
+      (await call(sessionActor, "start_session", { label: "x" })).text
+    ).toBe("Keep the label under 200 characters.");
+  });
+
+  it("start_session limits the argument sizes in its schema", async () => {
+    const client = await connect(sessionActor);
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "start_session");
+    const props = tool?.inputSchema.properties as Record<
+      string,
+      { maxLength?: number }
+    >;
+    expect(props.name.maxLength).toBe(60);
+    expect(props.label.maxLength).toBe(200);
+  });
+
+  it("end_session without a session reports nothing ended", async () => {
+    mocks.endConnectionSession.mockResolvedValue({ ok: true, ended: false });
+    const res = await call(writeActor, "end_session", {});
+    expect(JSON.parse(res.text)).toEqual({ ended: false });
   });
 });
 
@@ -568,12 +802,111 @@ describe("reads", () => {
       id: "ag1",
       name: "Release Bot",
       onBehalfOf: { id: "u1", name: "Dana" },
+      via: null,
+      session: false,
     });
     expect(data.comments[1].replies[0].author).toMatchObject({
       type: "agent",
       id: "ag9",
       name: "Deleted agent",
     });
+  });
+
+  it("get_task marks session comments with session and via", async () => {
+    const comment = (over: Record<string, unknown>) => ({
+      id: "c1",
+      authorId: "u1",
+      authorName: "Dana",
+      agentId: null,
+      agentName: null,
+      agentImage: null,
+      agentKind: null,
+      agentParentId: null,
+      agentParentName: null,
+      createdAt: new Date("2026-10-01T00:00:00Z"),
+      editedAt: null,
+      isResolved: false,
+      isDeleted: false,
+      body: { type: "doc", content: [] },
+      attachments: [],
+      replies: [],
+      ...over,
+    });
+    mocks.getTask.mockResolvedValue({
+      ok: true,
+      task: {
+        id: "t1",
+        seqNumber: 1,
+        workspaceId: "w1",
+        spaceId: "s1",
+        listId: "l1",
+        statusId: "st1",
+        isArchived: false,
+        title: "T",
+        description: null,
+        priority: "NONE",
+        dueDateStart: null,
+        dueDateEnd: null,
+      },
+      statuses: [{ id: "st1", name: "Open", type: "OPEN" }],
+      assignees: [],
+      tags: [],
+      parentTask: null,
+      subtasks: [],
+      canEdit: true,
+      comments: [
+        // A session of the personal token: no named agent.
+        comment({
+          id: "c1",
+          agentId: "se1",
+          agentName: "Claude Code laptop · 3fa2",
+          agentKind: "session",
+        }),
+        // A session of a named agent.
+        comment({
+          id: "c2",
+          agentId: "se2",
+          agentName: "Release Bot · 9c1d",
+          agentKind: "session",
+          agentParentId: "ag1",
+          agentParentName: "Release Bot",
+        }),
+        // A session whose named agent was deleted.
+        comment({
+          id: "c3",
+          agentId: "se3",
+          agentName: "Old · 77aa",
+          agentKind: "session",
+          agentParentId: "ag9",
+          agentParentName: null,
+        }),
+        // A named agent: no session mark.
+        comment({
+          id: "c4",
+          agentId: "ag1",
+          agentName: "Release Bot",
+          agentKind: "agent",
+        }),
+        comment({ id: "c5" }),
+      ],
+      attachments: [],
+    });
+    const res = await call(writeActor, "get_task", { taskId: "t1" });
+    const authors = JSON.parse(res.text).comments.map(
+      (c: { author: unknown }) => c.author
+    );
+    expect(authors[0]).toEqual({
+      type: "agent",
+      id: "se1",
+      name: "Claude Code laptop · 3fa2",
+      onBehalfOf: { id: "u1", name: "Dana" },
+      via: null,
+      session: true,
+    });
+    expect(authors[1]).toMatchObject({ via: "Release Bot", session: true });
+    expect(authors[2]).toMatchObject({ via: "Deleted agent", session: true });
+    expect(authors[3]).toMatchObject({ via: null, session: false });
+    expect(authors[4]).toEqual({ type: "human", id: "u1", name: "Dana" });
   });
 
   it("get_task by number passes workspaceId and number", async () => {

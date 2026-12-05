@@ -1,5 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   agent,
   comment,
@@ -46,7 +47,13 @@ export interface CommentWithReplies {
   // Set when an agent wrote the comment; `authorId` is then the agent's owner.
   agentId: string | null;
   agentImage: string | null;
+  // "agent" (named) or "session"; null for people and for a deleted agent.
+  agentKind: string | null;
   agentName: string | null;
+  // A session's named agent. The id with a null name means that agent was
+  // deleted ("via Deleted agent").
+  agentParentId: string | null;
+  agentParentName: string | null;
   attachments: CommentAttachment[];
   authorEmail: string | null;
   authorId: string;
@@ -137,6 +144,9 @@ type CommentRow = {
   agentId: string | null;
   agentName: string | null;
   agentImage: string | null;
+  agentKind: string | null;
+  agentParentId: string | null;
+  agentParentName: string | null;
   body: unknown;
   isDeleted: boolean;
   isResolved: boolean;
@@ -145,6 +155,9 @@ type CommentRow = {
   editedAt: Date | null;
   createdAt: Date;
 };
+
+// A session's named agent, for "via <agent>".
+const parentAgent = alias(agent, "parent_agent");
 
 const commentColumns = {
   id: comment.id,
@@ -157,6 +170,9 @@ const commentColumns = {
   agentId: comment.agentId,
   agentName: agent.name,
   agentImage: agent.image,
+  agentKind: agent.kind,
+  agentParentId: agent.parentAgentId,
+  agentParentName: parentAgent.name,
   body: comment.body,
   isDeleted: comment.isDeleted,
   isResolved: comment.isResolved,
@@ -181,6 +197,7 @@ export async function loadComments(
     .from(comment)
     .leftJoin(user, eq(comment.authorId, user.id))
     .leftJoin(agent, eq(comment.agentId, agent.id))
+    .leftJoin(parentAgent, eq(agent.parentAgentId, parentAgent.id))
     .where(eq(comment.taskId, taskId));
 
   // Fetch the comments for this task (flat)
@@ -221,6 +238,7 @@ export async function loadCommentsPage(
     .from(comment)
     .leftJoin(user, eq(comment.authorId, user.id))
     .leftJoin(agent, eq(comment.agentId, agent.id))
+    .leftJoin(parentAgent, eq(agent.parentAgentId, parentAgent.id))
     .where(and(...conditions))
     .orderBy(desc(comment.createdAt), desc(comment.id))
     .limit(opts.limit + 1);
@@ -337,6 +355,10 @@ async function assembleComments(
         agentName: row.agentName,
         agentImage: row.agentImage,
       }),
+      // Session fields only mean something for an agent author.
+      agentKind: row.agentId ? row.agentKind : null,
+      agentParentId: row.agentId ? row.agentParentId : null,
+      agentParentName: row.agentId ? row.agentParentName : null,
       body: row.body,
       reactions: buildReactions(row.id),
       attachments: attachmentMap.get(row.id) ?? [],

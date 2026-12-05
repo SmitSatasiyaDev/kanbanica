@@ -1,10 +1,17 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import {
+  endConnectionSession,
+  newConnectionId,
+  verifyConnectionId,
+  withConnectionSession,
+} from "@/lib/agent-sessions";
 import { resolveApiToken } from "@/lib/api-token";
 import { env } from "@/lib/env";
 import { isMcpEnabled } from "@/lib/integration-settings";
 import { createMcpServer } from "@/lib/mcp/server";
 import { rateLimit } from "@/lib/rate-limit";
 import { consumeRateLimits } from "@/lib/rate-limit-db";
+import type { Actor } from "@/lib/services/actor";
 
 // Never Edge: notifications and real-time broadcasts use in-process state.
 export const runtime = "nodejs";
@@ -123,11 +130,8 @@ export function GET() {
   return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
 }
 
-export function DELETE() {
-  return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
-}
-
-export async function POST(request: Request) {
+// The platform switch, then the Origin. Shared by POST and DELETE.
+async function preflight(request: Request): Promise<Response | null> {
   // 1. The platform switch.
   if (!(await isMcpEnabled())) {
     return json({ error: "Not found" }, 404);
@@ -137,20 +141,22 @@ export async function POST(request: Request) {
   if (!originAllowed(request)) {
     return json({ error: "Forbidden" }, 403);
   }
+  return null;
+}
 
-  // 3. Declared size. The body itself is counted again while it is read.
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    return json({ error: "Request too large" }, 413);
-  }
-
+// The token, then the rate limits. Shared by POST and DELETE.
+async function authenticate(
+  request: Request
+): Promise<{ actor: Actor } | { response: Response }> {
   // 4. Token. The handshake needs one too.
   const rawToken = bearerToken(request);
   const actor = rawToken ? await resolveApiToken(rawToken) : null;
   if (!actor) {
-    return json({ error: "Unauthorized" }, 401, {
-      "WWW-Authenticate": "Bearer",
-    });
+    return {
+      response: json({ error: "Unauthorized" }, 401, {
+        "WWW-Authenticate": "Bearer",
+      }),
+    };
   }
 
   // 5. Rate limits: per token, and per user across all their tokens.
@@ -159,10 +165,78 @@ export async function POST(request: Request) {
     actor.userId
   );
   if (retryAfter !== null) {
-    return json({ error: "Too many requests" }, 429, {
-      "Retry-After": String(retryAfter),
-    });
+    return {
+      response: json({ error: "Too many requests" }, 429, {
+        "Retry-After": String(retryAfter),
+      }),
+    };
   }
+  return { actor };
+}
+
+function methodOf(message: unknown): string | null {
+  if (typeof message !== "object" || message === null) {
+    return null;
+  }
+  const { method } = message as { method?: unknown };
+  return typeof method === "string" ? method : null;
+}
+
+// The same response with the connection id added. The stateless transport
+// issues no session id of its own, so the route does, for clients to send back.
+function withConnectionHeader(response: Response, connectionId: string) {
+  const headers = new Headers(response.headers);
+  headers.set("Mcp-Session-Id", connectionId);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+// The client's way to say it is done (the spec asks clients to send it on
+// exit): ends the connection's agent session. A missing, forged or foreign id
+// ends nothing and still answers 204.
+export async function DELETE(request: Request) {
+  const early = await preflight(request);
+  if (early) {
+    return early;
+  }
+  const auth = await authenticate(request);
+  if ("response" in auth) {
+    return auth.response;
+  }
+  const { actor } = auth;
+  const uuid = actor.tokenId
+    ? verifyConnectionId(request.headers.get("mcp-session-id"), actor.tokenId)
+    : null;
+  if (uuid) {
+    try {
+      await endConnectionSession(await withConnectionSession(actor, uuid));
+    } catch {
+      return json({ error: "Internal error" }, 500);
+    }
+  }
+  return new Response(null, { status: 204 });
+}
+
+export async function POST(request: Request) {
+  const early = await preflight(request);
+  if (early) {
+    return early;
+  }
+
+  // 3. Declared size. The body itself is counted again while it is read.
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return json({ error: "Request too large" }, 413);
+  }
+
+  const auth = await authenticate(request);
+  if ("response" in auth) {
+    return auth.response;
+  }
+  let { actor } = auth;
 
   // 6. Body.
   const body = await readLimitedText(request);
@@ -176,8 +250,30 @@ export async function POST(request: Request) {
     return json({ error: "Invalid JSON" }, 400);
   }
 
+  // 7. The connection's agent session. `initialize` hands out a signed
+  // connection id and writes nothing. A later `tools/call` that sends a valid
+  // id back runs as that connection's session, created on first use. Any other
+  // id (missing, forged, another token's) is ignored: the call runs as the
+  // token, as before sessions existed.
+  const messages = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
+  const methods = messages.map(methodOf);
+  let connectionId: string | null = null;
+  if (methods.includes("initialize")) {
+    connectionId = actor.tokenId ? newConnectionId(actor.tokenId) : null;
+  } else if (methods.includes("tools/call") && actor.tokenId) {
+    const uuid = verifyConnectionId(
+      request.headers.get("mcp-session-id"),
+      actor.tokenId
+    );
+    if (uuid) {
+      actor = await withConnectionSession(actor, uuid);
+    }
+  }
+
   // A new server and transport for every request: the SDK forbids reusing a
-  // stateless transport, and the tools are bound to this request's actor.
+  // stateless transport, and the tools are bound to this request's actor. In
+  // stateless mode the transport does not check the Mcp-Session-Id header, so
+  // it passes through untouched (pinned by route.test.ts).
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -185,7 +281,10 @@ export async function POST(request: Request) {
   const server = createMcpServer(actor);
   try {
     await server.connect(transport);
-    return await transport.handleRequest(request, { parsedBody });
+    const response = await transport.handleRequest(request, { parsedBody });
+    return connectionId && response.ok
+      ? withConnectionHeader(response, connectionId)
+      : response;
   } catch {
     return json({ error: "Internal error" }, 500);
   } finally {
