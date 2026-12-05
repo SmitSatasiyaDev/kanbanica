@@ -130,7 +130,8 @@ import { requireTaskCapacity } from "@/lib/workspace-limits";
 
 export type TaskServiceError = { error: string };
 
-const NO_LIST_ERROR = "This task is not in a list, so it has no statuses.";
+export const NO_LIST_ERROR =
+  "This task is not in a list, so it has no statuses.";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -2912,4 +2913,80 @@ export async function getTaskCard(
       workspace: { id: ctx.workspaceId, name: row.workspaceName },
     },
   };
+}
+
+// ─── Archive ──────────────────────────────────────────────────────────────────
+
+// Archives or unarchives one task. Needs Edit on the task's project. The update
+// only matches a live task that is not already in the target state, so a second
+// call (or a double click) changes nothing, writes no activity row and sends no
+// refresh. No notifications. Archiving also clears the task's pin to its list.
+async function setTaskArchived(
+  actor: Actor,
+  taskId: string,
+  archive: boolean
+): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
+  // The real location comes from the task row, never from the caller.
+  const ctx = await resolveTaskContext(taskId, actor);
+  if (!ctx) {
+    return { error: "Task not found" };
+  }
+  const permErr = await actorRequireEditAccess(
+    actor,
+    ctx.workspaceId,
+    ctx.spaceId
+  );
+  if (permErr) {
+    return permErr;
+  }
+
+  const now = new Date();
+  const updated = await db
+    .update(task)
+    .set(
+      archive
+        ? {
+            isArchived: true,
+            archivedAt: now,
+            isPinnedToList: false,
+            pinnedToListBy: null,
+            pinnedToListAt: null,
+            pinnedToListOrder: null,
+            updatedAt: now,
+          }
+        : { isArchived: false, archivedAt: null, updatedAt: now }
+    )
+    .where(
+      and(eq(task.id, taskId), notDeleted(), eq(task.isArchived, !archive))
+    )
+    .returning({ id: task.id });
+  if (updated.length === 0) {
+    return { ok: true, changed: false };
+  }
+
+  await writeActivityLog(
+    taskId,
+    actor.userId,
+    archive ? "task_archived" : "task_unarchived",
+    withActorSource(actor, {})
+  );
+  revalidateTask(ctx);
+  return { ok: true, changed: true };
+}
+
+export function archiveTask(
+  actor: Actor,
+  taskId: string
+): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  return setTaskArchived(actor, taskId, true);
+}
+
+export function unarchiveTask(
+  actor: Actor,
+  taskId: string
+): Promise<{ ok: true; changed: boolean } | TaskServiceError> {
+  return setTaskArchived(actor, taskId, false);
 }

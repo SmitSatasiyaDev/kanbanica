@@ -38,6 +38,7 @@ import {
   DELETED_USER_LABEL,
   normalizeAgentFields,
 } from "@/lib/author";
+import { webCreateResult } from "@/lib/card-templates";
 import { db } from "@/lib/db";
 import { EXTERNAL_REF_TAKEN_ERROR } from "@/lib/external-ref";
 import {
@@ -55,6 +56,7 @@ import {
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import type { CustomFieldInput } from "@/lib/services/custom-field-service";
 import { loadTaskEpic } from "@/lib/services/epic-service";
 import {
   authorizeList,
@@ -66,6 +68,7 @@ import {
   resolveTaskContext,
 } from "@/lib/services/task-context";
 import {
+  archiveTask as archiveTaskCore,
   assigneeAndWatcherIds,
   createSubtask as createSubtaskCore,
   createTask as createTaskCore,
@@ -73,6 +76,7 @@ import {
   isExternalRefConflict,
   loadTaskDetail,
   setTaskStatus,
+  unarchiveTask as unarchiveTaskCore,
   updateTask as updateTaskCore,
 } from "@/lib/services/task-service";
 import { landingStatusId } from "@/lib/status-landing";
@@ -152,6 +156,8 @@ export async function createTask(
     tagIds?: string[];
     type?: TaskType;
     externalRef?: string | null;
+    epicId?: string | null;
+    customFields?: CustomFieldInput[];
   }
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -160,13 +166,16 @@ export async function createTask(
   }
 
   // The rules (access, title, dates, task limit, notifications) live in the
-  // shared service, which the MCP endpoint uses too.
-  return createTaskCore(webActor(session), {
-    ...data,
-    workspaceId,
-    spaceId,
-    listId,
-  });
+  // shared service, which the MCP endpoint uses too. A card template refusal
+  // comes back as the sentence the person should read.
+  return webCreateResult(
+    await createTaskCore(webActor(session), {
+      ...data,
+      workspaceId,
+      spaceId,
+      listId,
+    })
+  );
 }
 
 // ─── Get task detail ─────────────────────────────────────────────────────────
@@ -389,35 +398,9 @@ export async function archiveTask(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the task row (open panels can hold stale ids after a move).
-  const ctx = await resolveTaskContext(taskId);
-  if (!ctx) {
-    return { error: "Task not found" };
-  }
-  const { workspaceId, spaceId, listId } = ctx;
-
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
-  }
-
-  await db
-    .update(task)
-    .set({
-      isArchived: true,
-      archivedAt: new Date(),
-      isPinnedToList: false,
-      pinnedToListBy: null,
-      pinnedToListAt: null,
-      pinnedToListOrder: null,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(task.id, taskId), notDeleted()));
-
-  await writeActivityLog(taskId, session.user.id, "task_archived");
-  if (listId) {
-    revalidateList(workspaceId, spaceId, listId, taskId);
-  } else {
-    revalidateSpace(workspaceId, spaceId, taskId);
+  const res = await archiveTaskCore(webActor(session), taskId);
+  if ("error" in res) {
+    return { error: res.error };
   }
   return { ok: true };
 }
@@ -435,27 +418,9 @@ export async function unarchiveTask(
 
   // The caller's workspace / space / list are ignored: the real location comes
   // from the task row (open panels can hold stale ids after a move).
-  const ctx = await resolveTaskContext(taskId);
-  if (!ctx) {
-    return { error: "Task not found" };
-  }
-  const { workspaceId, spaceId, listId } = ctx;
-
-  const err = await requireEditAccess(session.user.id, workspaceId, spaceId);
-  if (err) {
-    return err;
-  }
-
-  await db
-    .update(task)
-    .set({ isArchived: false, archivedAt: null, updatedAt: new Date() })
-    .where(and(eq(task.id, taskId), notDeleted()));
-
-  await writeActivityLog(taskId, session.user.id, "task_unarchived");
-  if (listId) {
-    revalidateList(workspaceId, spaceId, listId, taskId);
-  } else {
-    revalidateSpace(workspaceId, spaceId, taskId);
+  const res = await unarchiveTaskCore(webActor(session), taskId);
+  if ("error" in res) {
+    return { error: res.error };
   }
   return { ok: true };
 }
@@ -1067,6 +1032,7 @@ export async function createSubtask(
     type?: TaskType;
     externalRef?: string | null;
     tagIds?: string[];
+    customFields?: CustomFieldInput[];
   } = {}
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -1075,16 +1041,19 @@ export async function createSubtask(
   }
 
   // The parent's own list decides the project; the caller's space is ignored.
-  return createSubtaskCore(webActor(session), {
-    parentTaskId,
-    workspaceId,
-    title,
-    // Named one by one: a client can't smuggle other fields into the service.
-    statusId: extra.statusId,
-    type: extra.type,
-    externalRef: extra.externalRef,
-    tagIds: extra.tagIds,
-  });
+  return webCreateResult(
+    await createSubtaskCore(webActor(session), {
+      parentTaskId,
+      workspaceId,
+      title,
+      // Named one by one: a client can't smuggle other fields into the service.
+      statusId: extra.statusId,
+      type: extra.type,
+      externalRef: extra.externalRef,
+      tagIds: extra.tagIds,
+      customFields: extra.customFields,
+    })
+  );
 }
 
 // ─── Get subtasks ─────────────────────────────────────────────────────────────

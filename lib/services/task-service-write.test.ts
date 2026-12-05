@@ -1227,10 +1227,12 @@ describe("agent self-assignment on create", () => {
     expect(assignInserts()).toHaveLength(0);
 
     // Found inside the transaction: the throw comes before the insert, so no
-    // assignment is written and the reservation rolls back.
+    // assignment is written and the reservation rolls back. The empty entry
+    // before it is the template lookup.
     h.selectQueue.push(
       [{ id: "l1" }],
       [{ id: "s-todo" }],
+      [],
       [],
       [{ id: "t-old", isArchived: false, parentTaskId: null }]
     );
@@ -1251,6 +1253,8 @@ describe("agent self-assignment on create", () => {
     h.selectQueue.push(
       [{ ...parentRow()[0], listId: "l1" }],
       [{ id: "s-todo" }],
+      [],
+      // The template lookup.
       [],
       [{ id: "t-old", isArchived: false, parentTaskId: "p1" }]
     );
@@ -1539,10 +1543,18 @@ const expectNothingSent = () => {
 
 describe("createTask with a type and an external ref", () => {
   const withList = { ...base, listId: "l1" };
-  // List check and landing status, then the ref lookups (outside the
-  // transaction first, then inside it after the capacity gate).
-  const arrange = (...rest: unknown[][]) =>
-    h.selectQueue.push([{ id: "l1" }], [{ id: "s-todo" }], ...rest);
+  // List check and landing status, then the ref lookup outside the transaction,
+  // the card template lookup, and the ref lookup inside the transaction (after
+  // the capacity gate). The template lookup is `[]`: no template. A test that
+  // ends in a unique violation adds the re-lookup after these.
+  const arrange = (outside: unknown[], inside: unknown[] = []) =>
+    h.selectQueue.push(
+      [{ id: "l1" }],
+      [{ id: "s-todo" }],
+      outside,
+      [],
+      inside
+    );
 
   it("createTask stores type and externalRef", async () => {
     arrange([], []);
@@ -1577,7 +1589,8 @@ describe("createTask with a type and an external ref", () => {
       externalRef: null,
     });
     expect(tx.select).not.toHaveBeenCalled();
-    expect(vi.mocked(db.select)).toHaveBeenCalledTimes(2);
+    // The list check, the landing status and the card template lookup.
+    expect(vi.mocked(db.select)).toHaveBeenCalledTimes(3);
   });
 
   it("a repeated ref returns the existing task with created false and writes nothing", async () => {
@@ -1604,7 +1617,8 @@ describe("createTask with a type and an external ref", () => {
 
   it("a unique violation on the ref index returns the existing task", async () => {
     // Both lookups miss; the insert loses the race; the re-lookup finds it.
-    arrange([], [], [heldBy({ id: "t-won" })]);
+    arrange([], []);
+    h.selectQueue.push([heldBy({ id: "t-won" })]);
     tx.insert.mockImplementationOnce((() => ({
       values: () => Promise.reject(refConflict()),
     })) as never);
@@ -1635,7 +1649,8 @@ describe("createTask with a type and an external ref", () => {
     });
 
     it("found after a unique violation", async () => {
-      arrange([], [], [subtask]);
+      arrange([], []);
+      h.selectQueue.push([subtask]);
       tx.insert.mockImplementationOnce((() => ({
         values: () => Promise.reject(refConflict()),
       })) as never);
@@ -1835,9 +1850,12 @@ describe("createSubtask with a status, type and ref", () => {
   });
 
   it("a ref found inside the transaction under another parent rolls back and is refused", async () => {
+    // Parent, landing status, outside lookup, template lookup, then the lookup
+    // in the transaction.
     h.selectQueue.push(
       parent({ listId: "l1" }),
       [{ id: "s-todo" }],
+      [],
       [],
       [heldBy({ parentTaskId: "other" })]
     );
@@ -1853,6 +1871,7 @@ describe("createSubtask with a status, type and ref", () => {
     h.selectQueue.push(
       parent({ listId: "l1" }),
       [{ id: "s-todo" }],
+      [],
       [],
       [],
       [heldBy({ id: "t-won", parentTaskId: "p1" })]
