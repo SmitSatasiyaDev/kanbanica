@@ -1,6 +1,6 @@
 # Task model: card types, refs, links and status roles
 
-Status: built for release 0.12.0. The services, the MCP tools and the status screens are in place. The card views (type badge, ref field, Links section, filters) are described from the plan of the two UI tasks and are marked in the text.
+Status: built for release 0.12.0. The services, the MCP tools, the status screens and the type and ref views are in place. The Links section, the link indicators and the Links filter are described from the plan and are marked in the text.
 
 This page describes how a task carries a type, an external ref and links, and how a list status carries a role. The tools that use them are in `docs/mcp.md` §15. The agent side is in `docs/agents.md`.
 
@@ -67,8 +67,11 @@ The landing rule applies to `create_task` and `create_subtask`, the web create p
 
 The two SQL helpers order by `id COLLATE "C"` as the last tie-break, so they agree with the JavaScript pickers.
 
-<!-- CHECK AFTER TASKS 7-8 MERGE: the create-task dialog, the list quick-add default, the Sprint create path and the board's reopen target should all use pickLandingStatus. -->
-The create-task dialog, the quick-add row in the List view and the board's "reopen" move use the same landing rule, so a reopened card goes to Todo, not Plans.
+The web UI uses the same rule through `lib/status-ui-picks.ts`, a client-safe wrapper over the pure pickers (`landingStatusOf`, `doneStatusOf`, `reopenStatusOf`):
+
+- Every create dialog defaults to the landing status: the create-task dialog, the quick-add row and the group quick-add in the List view. The Sprint create dialog does too. It passes its list id, so it picks the Todo-role status of the list the task is created in and never borrows another list's.
+- Moving a finished card out of the done column on the Board (reopen) goes to the landing status, so a reopened card lands in Todo, not Plans. If the list has no open status, it goes to the first ACTIVE status.
+- Marking a card done on the Board goes to the done status (`doneStatusOf`): Done, never Cancelled.
 
 ### Templates
 
@@ -127,7 +130,7 @@ A new project or list can start from a template, or copy the statuses of another
 |---|---|
 | `update_task` / `updateTask` | The ref can be set, changed or cleared (`null`). A ref another live task in the list holds is refused with the same "Another task in this list already uses that external ref." |
 | `moveTask`, `bulkMoveTasks`, `bulkUpdateStatus` into another list | Refused when the target list holds the ref. `bulkMoveTasks` refuses the whole batch, also when two moved tasks share a ref. |
-| Restore from the Trash | Never fails on a ref. A restored task whose ref a live task now holds loses it. When two restored tasks share a ref, the smaller id keeps it. An `external_ref_cleared_on_restore` activity row records `{ ref }`. See `docs/trash.md`. |
+| Restore from the Trash | A clashing ref is cleared instead of refusing the restore. A restored task whose ref a live task now holds loses it. When two restored tasks share a ref, the smaller id keeps it. An `external_ref_cleared_on_restore` activity row records `{ ref }`. If a live task takes a ref during the restore, the restore retries once. See `docs/trash.md`. <!-- CHECK AFTER FINAL WAVE: a second conflict after the retry currently throws; a planned fix returns a clear error. --> |
 | `duplicateTask`, `duplicateList` | The copies get no ref. |
 | CSV export | An "External Ref" column. |
 | CSV import | Ignores refs. |
@@ -184,8 +187,9 @@ Fixed messages for the MCP tools are listed in `docs/mcp.md` §14.5.
 
 | Action | Needs |
 |---|---|
-| `blocked_by`, `relates_to`, `duplicate_of`, unlink of the same | Edit on `taskId`'s project, View on the target |
-| `blocks`, unlink of `blocks` | Edit on both projects, because it changes the target's blockers |
+| Link with `blocked_by`, `relates_to` or `duplicate_of` | Edit on `taskId`'s project, View on the target |
+| Unlink with `blocked_by`, `relates_to` or `duplicate_of` | Edit on `taskId`'s project. View on the target is not needed. |
+| Link or unlink with `blocks` | Edit on `taskId`'s project, and View and Edit on the target, because it changes the target's blockers |
 | Add, update or remove an external link | Edit on the task's project |
 
 A target the actor can't see reads "Target task not found". That check comes before the workspace check, so a task in a private project can't be probed. Unlinking a link whose other end the actor can no longer see still removes it, for `relates_to`, `duplicate_of` and `blocked_by`. The activity row then leaves out the target's title and number.
@@ -194,17 +198,21 @@ Readers show linked tasks only from projects the viewer can open. The rest are c
 
 ## Where they show
 
-On the web, today:
+On the web:
 
 - Status roles in the list's status settings, and the Statuses field of the Create project and Create list dialogs (see above).
+- Task detail, panel and full page: a "Type" select after Priority, and a "Ref" field under the title. The Type select is disabled for people without Edit, and "Epic" is disabled for a subtask. The Ref field shows the value in monospace with "Copy ref". Editors also get "Edit ref" and "Clear ref", and "Add ref" when the task has none. Enter saves, Escape cancels, and a ref with a line break shows the error text inline. A person with View only sees "Copy ref" and no other control, and sees nothing when the task has no ref. The type badge and its label sit in the header of the inbox panel and in the footer of the task page.
+- List rows and Board cards: a type badge (none for `task`) and a ref chip (monospace, the first 16 characters and an ellipsis, the full value in a tooltip). Where the name cell is narrower than 28rem, the chip is cut to a narrower width (`max-w-24`) and truncated, and the tooltip still shows the whole ref. The Epic badge uses the warning color.
+- List and Board filters: a "Type" facet (in the desktop popover and the mobile filters sheet), with chips, saved in the view preferences. The search box also matches the ref. The List view can group by "Type", with one group per type in the order Task, Feature, Bug, Chore, Spike, Epic, and empty groups hidden. Dragging a card between type groups changes its type.
+- The create-task dialog has a Type select (default Task).
+- Not covered in 0.12.0: type badges in Sprint rows, My Tasks, Calendar, the search palette and the Agents page. Their data carries `type`, so each needs only a badge later.
 
-<!-- CHECK AFTER TASKS 7-8 MERGE: everything in this list comes from the plan of the two UI tasks. Verify the labels and behavior against the merged code. -->
-On the web, with the card views (labels from the plan):
+<!-- CHECK AFTER TASK 8 MERGE: the rest of this list comes from the plan of Task 8. Verify the labels and behavior against the merged code. -->
+Still to ship with the Links views (labels from the plan):
 
-- Task detail (panel and full page): a "Type" select next to Priority, a "Ref" field under the title with "Copy ref", "Edit ref" and "Clear ref" actions (and "Add ref" when empty), and a "Links" section with the groups "Related", "Duplicate of", "Duplicates" and "Pull requests and links". The buttons are "Add link" and "Add URL". The kinds are "Relates to" and "Duplicate of" for tasks, and "Pull request", "Branch", "Commit" and "Link" for URLs. Pull request states read "Open", "Draft", "Merged" and "Closed". An empty section reads "No links yet." Removing a link shows the undo toast "Link removed". People without Edit see no add or remove buttons, and the section is hidden when there is nothing to show.
-- List rows and Board cards: a type badge (none for `task`), a ref chip (monospace, the first 16 characters, the full value in a tooltip), and link indicators: a pull request count colored by its best state, a linked-task count, and a "Duplicate" badge.
-- List and Board filters: a "Type" facet and a "Links" facet ("Has pull request", "Has linked tasks", "Duplicate"). The search box also matches the ref. The List view can group by "Type". The create-task dialog has a Type select.
-- Not covered in 0.12.0: Sprint views, My Tasks, Calendar, the search palette and the Agents page. Their data carries `type`, so each needs only a badge later.
+- Task detail: a "Links" section with the groups "Related", "Duplicate of", "Duplicates" and "Pull requests and links". The buttons are "Add link" and "Add URL". The kinds are "Relates to" and "Duplicate of" for tasks, and "Pull request", "Branch", "Commit" and "Link" for URLs. Pull request states read "Open", "Draft", "Merged" and "Closed". An empty section reads "No links yet." Removing a link shows the undo toast "Link removed". Linked tasks the viewer can't open are counted as "+N in projects you can't open". People without Edit see no add or remove buttons, and the section is hidden when there is nothing to show.
+- List rows and Board cards: link indicators, a pull request count colored by its best state, a linked-task count, and a "Duplicate" badge.
+- List and Board filters: a "Links" facet ("Has pull request", "Has linked tasks", "Duplicate").
 
 Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `search_tasks`, `list_tasks`, `get_task` and the create and update results. `get_task` adds `externalRef`, `links` and `externalLinks`, and each status carries its `role`. See `docs/mcp.md` §15.
 
@@ -231,7 +239,7 @@ Every write by a non-web actor wraps its meta in `withActorSource`, so an agent'
 
 ## Agents
 
-Agents use all of this through MCP, within their grants. A named agent can attach existing tags but can't create tags: "Agents can't create tags. Use list_tags to find existing ones." A session on a personal token acts as the person and may create tags. New link, external link and tag rows record the agent id (`created_by_agent_id` on the two link tables, `agentId` in activity meta). `list_tasks` can filter on agent assignees. See `docs/agents.md`.
+Agents use all of this through MCP, within their grants. A named agent can attach existing tags but can't create tags: `set_task_tags` with `createMissing: true` and a name that doesn't exist yet returns "Agents can't create tags. Use list_tags to find existing ones." A session on a personal token acts as the person and may create tags. New link, external link and tag rows record the agent id (`created_by_agent_id` on the two link tables, `agentId` in activity meta). `list_tasks` can filter on agent assignees. `set_task_tags` with `createMissing: true` counts against the create limit (`mcp:create`) as well as the write limit. See `docs/agents.md`.
 
 ## Migration 0046
 
@@ -282,6 +290,8 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 | Landing and done status (SQL and pickers) | `lib/status-landing.test.ts`, `lib/status-templates.test.ts` |
 | Status roles and templates (services) | `lib/services/status-service.test.ts`, `lib/services/project-create-service.test.ts`, `app/actions/list-duplicate-limit.test.ts` |
 | Status roles and templates (web) | `lib/status-choice.test.ts`, `lib/status-role-options.test.ts` |
+| Landing, done and reopen picks in the UI | `lib/status-ui-picks.test.ts` |
+| Type filter and ref search in List and Board | `lib/filters/task-filter.test.ts` |
 | Task create, update, ref rules, subtask status, `complete_task` | `lib/services/task-service-write.test.ts`, `lib/services/task-service.test.ts`, `lib/services/task-context.test.ts` |
 | Ref rules on moves | `app/actions/task-move-ref.test.ts` |
 | Trash restore | `lib/trash.test.ts`, `app/actions/trash.test.ts` |
@@ -296,5 +306,5 @@ A renamed status, or one with a different type (for example "Todo" as ACTIVE), k
 
 - Epic membership (`epic_id`), the "waiting on owner" queue, `mark_duplicate`, git auto-link and auto-status, per-type card templates and narrower token scopes. They are planned for 0.13.0 and 0.14.0.
 - Applying a template to an existing list.
-- Type, ref and link data in Sprint views, My Tasks, Calendar and the search palette.
+- Type badges, refs and link data in Sprint rows, My Tasks, Calendar and the search palette.
 - Webhook upserts. The `external_id` column and its index are there for them.
