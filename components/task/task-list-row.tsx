@@ -50,10 +50,12 @@ import {
   CustomFieldEditor,
   type CustomFieldMember,
 } from "@/components/task/custom-field-editors";
+import { ExternalRefChip } from "@/components/task/external-ref-chip";
 import {
   TaskDependencyBadge,
   type TaskDependencyIndicator,
 } from "@/components/task/task-dependency-badge";
+import { TaskTypeBadge } from "@/components/task/task-type-badge";
 import { TrackedTimeBadge } from "@/components/task/tracked-time-badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -102,6 +104,7 @@ export interface TaskListRowData {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd?: string | null;
   dueDateStart: string | null;
+  externalRef?: string | null;
   id: string;
   isPinnedToList?: boolean;
   listId?: string | null;
@@ -111,6 +114,7 @@ export interface TaskListRowData {
   tags: { id: string; name: string; color: string }[];
   title: string;
   trackedSeconds?: number;
+  type?: string;
 }
 
 type WorkspaceMember = {
@@ -1470,7 +1474,7 @@ export function TaskListRow({
             </div>
           </button>
         </div>
-        <div className="flex flex-1 items-center gap-2.5 min-w-0 py-1.5 pr-4 pl-1">
+        <div className="@container flex flex-1 items-center gap-2.5 min-w-0 py-1.5 pr-4 pl-1">
           <span className="text-2xs text-gray-400 font-mono shrink-0 select-none flex items-center gap-1.5">
             <PushPinIcon
               className={cn(
@@ -1481,6 +1485,7 @@ export function TaskListRow({
             />
             #{task.seqNumber}
           </span>
+          <TaskTypeBadge type={task.type} />
           {renaming ? (
             <input
               autoFocus
@@ -1545,6 +1550,14 @@ export function TaskListRow({
             className="shrink-0"
             seconds={task.trackedSeconds}
           />
+          {/* Only when the name cell is wide enough (28rem) that the chip
+              doesn't crowd the title; the ref stays on the task page. */}
+          {task.externalRef && (
+            <ExternalRefChip
+              className="hidden @md:inline-block"
+              value={task.externalRef}
+            />
+          )}
         </div>
         {assigneeCell}
         {dueDateCell}
@@ -1602,6 +1615,8 @@ export function TaskListRow({
               <span className="text-2xs text-gray-400 font-mono font-bold">
                 #{task.seqNumber}
               </span>
+              <TaskTypeBadge type={task.type} />
+              {task.externalRef && <ExternalRefChip value={task.externalRef} />}
               {localPriority !== "NONE" && (
                 <span
                   className={cn(

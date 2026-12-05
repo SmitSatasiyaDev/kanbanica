@@ -70,7 +70,8 @@ vi.mock("@/lib/services/task-context", async (orig) => ({
   ...(await orig<typeof import("@/lib/services/task-context")>()),
   resolveTaskContext: vi.fn(),
 }));
-vi.mock("@/lib/services/comment-service", () => ({
+vi.mock("@/lib/services/comment-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/comment-service")>()),
   createComment: mocks.createComment,
 }));
 vi.mock("@/lib/services/attachment-service", () => ({
@@ -330,7 +331,7 @@ describe("/api/mcp protocol", () => {
     const listBody = (await list.json()) as {
       result: { tools: { name: string }[] };
     };
-    expect(listBody.result.tools).toHaveLength(40);
+    expect(listBody.result.tools).toHaveLength(43);
     expect(listBody.result.tools.map((t) => t.name)).toContain("add_comment");
     expect(listBody.result.tools.map((t) => t.name)).toContain("list_tasks");
   });
@@ -418,7 +419,7 @@ describe("/api/mcp connection sessions", () => {
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { result: { tools: unknown[] } };
-    expect(body.result.tools).toHaveLength(40);
+    expect(body.result.tools).toHaveLength(43);
     // Listing tools never creates a session.
     expect(mocks.withConnectionSession).not.toHaveBeenCalled();
     // An id the transport knows nothing about is passed through, not refused.

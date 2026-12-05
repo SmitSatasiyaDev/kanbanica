@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/popover";
 import { PRODUCT_NAME } from "@/config/platform";
 import type { AgentChipData } from "@/lib/agent-chips";
+import type { StatusRole } from "@/lib/status-templates";
 import { useSetTopbar } from "@/lib/topbar-context";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
@@ -63,6 +64,7 @@ interface Status {
   id: string;
   name: string;
   orderIndex: number;
+  role?: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 
@@ -73,6 +75,7 @@ interface Task {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd: string | null;
   dueDateStart: string | null;
+  externalRef?: string | null;
   id: string;
   isPinnedToList: boolean;
   orderIndex: number;
@@ -84,6 +87,7 @@ interface Task {
   tags: { id: string; name: string; color: string }[];
   title: string;
   trackedSeconds?: number;
+  type?: string;
 }
 
 interface ListContainerProps {

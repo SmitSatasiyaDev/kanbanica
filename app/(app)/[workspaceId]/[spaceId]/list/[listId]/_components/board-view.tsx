@@ -87,11 +87,16 @@ import {
 } from "@/components/import-export/import-wizard";
 import { useRealtimePause } from "@/components/realtime/realtime-provider";
 import { CreateTaskModal } from "@/components/task/create-task-modal";
+import { ExternalRefChip } from "@/components/task/external-ref-chip";
 import { KeyboardShortcutsDialog } from "@/components/task/keyboard-shortcuts-dialog";
 import {
   TaskDependencyBadge,
   type TaskDependencyIndicator,
 } from "@/components/task/task-dependency-badge";
+import {
+  TASK_TYPE_FILTER_OPTIONS,
+  TaskTypeBadge,
+} from "@/components/task/task-type-badge";
 import { TrackedTimeBadge } from "@/components/task/tracked-time-badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -157,7 +162,10 @@ import { PRIORITY_OPTIONS } from "@/lib/filters/options";
 import { filterTasks } from "@/lib/filters/task-filter";
 import { formatDueDate } from "@/lib/priority-config";
 import { STATUS_PRESET_COLORS } from "@/lib/status-colors";
+import type { StatusRole } from "@/lib/status-templates";
+import { doneStatusOf, reopenStatusOf } from "@/lib/status-ui-picks";
 import { setTaskNavContext } from "@/lib/task-nav-context";
+import { isTaskType, TASK_TYPE_LABELS } from "@/lib/task-types";
 import { toastWithUndo } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 import { QuickCreateTask } from "./quick-create-task";
@@ -194,6 +202,7 @@ interface Status {
   id: string;
   name: string;
   orderIndex: number;
+  role?: StatusRole | null;
   type: "OPEN" | "ACTIVE" | "CLOSED";
 }
 
@@ -204,6 +213,7 @@ interface Task {
   dependencyInfo?: TaskDependencyIndicator;
   dueDateEnd: string | null;
   dueDateStart: string | null;
+  externalRef?: string | null;
   id: string;
   orderIndex: number;
   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
@@ -213,6 +223,7 @@ interface Task {
   tags: { id: string; name: string; color: string }[];
   title: string;
   trackedSeconds?: number;
+  type?: string;
 }
 
 interface SubtaskRow {
@@ -665,10 +676,8 @@ function CardContent({
       return;
     }
     const isDone = sub.statusType === "CLOSED";
-    const doneStatus = statuses?.find((s) => s.type === "CLOSED");
-    const openStatus =
-      statuses?.find((s) => s.type === "OPEN") ??
-      statuses?.find((s) => s.type === "ACTIVE");
+    const doneStatus = statuses ? doneStatusOf(statuses) : undefined;
+    const openStatus = statuses ? reopenStatusOf(statuses) : undefined;
     const target = isDone ? openStatus : doneStatus;
     if (!target) {
       return;
@@ -736,10 +745,10 @@ function CardContent({
   // Completion is status-driven: "complete" == current status type CLOSED.
   const currentStatus = statuses?.find((s) => s.id === task.statusId);
   const isDone = currentStatus?.type === "CLOSED";
-  const doneStatus = statuses?.find((s) => s.type === "CLOSED");
-  const openStatus =
-    statuses?.find((s) => s.type === "OPEN") ??
-    statuses?.find((s) => s.type === "ACTIVE");
+  // Done goes to the Done status, and a reopened task goes back to Todo (the
+  // landing status), not to the first OPEN status such as Plans.
+  const doneStatus = statuses ? doneStatusOf(statuses) : undefined;
+  const openStatus = statuses ? reopenStatusOf(statuses) : undefined;
   const completeTarget = isDone ? openStatus : doneStatus;
 
   async function toggleComplete() {
@@ -859,50 +868,55 @@ function CardContent({
           !overlay && "cursor-grab active:cursor-grabbing"
         )}
       >
-        {renaming ? (
-          <input
-            autoFocus
-            className="w-full rounded-md border border-base-300 bg-base-100 px-1.5 py-0.5 text-[13px] font-medium text-base-content focus:outline-none focus:ring-2 focus:ring-ring"
-            onBlur={() => void commitRename()}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void commitRename();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                cancelRename();
-              }
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            value={titleDraft}
-          />
-        ) : titleTruncated && !overlay ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
+        <div className="flex items-start gap-1.5">
+          <TaskTypeBadge className="mt-0.5" type={task.type} />
+          <div className="min-w-0 flex-1">
+            {renaming ? (
+              <input
+                autoFocus
+                className="w-full rounded-md border border-base-300 bg-base-100 px-1.5 py-0.5 text-[13px] font-medium text-base-content focus:outline-none focus:ring-2 focus:ring-ring"
+                onBlur={() => void commitRename()}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitRename();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelRename();
+                  }
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                value={titleDraft}
+              />
+            ) : titleTruncated && !overlay ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <p
+                    className="text-[13px] font-medium text-base-content leading-snug select-none line-clamp-2"
+                    ref={titleRef}
+                  >
+                    {localTitle}
+                  </p>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs" side="top">
+                  <span className="block min-w-0 whitespace-normal break-words text-center">
+                    {localTitle}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            ) : (
               <p
                 className="text-[13px] font-medium text-base-content leading-snug select-none line-clamp-2"
                 ref={titleRef}
               >
                 {localTitle}
               </p>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-xs" side="top">
-              <span className="block min-w-0 whitespace-normal break-words text-center">
-                {localTitle}
-              </span>
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          <p
-            className="text-[13px] font-medium text-base-content leading-snug select-none line-clamp-2"
-            ref={titleRef}
-          >
-            {localTitle}
-          </p>
-        )}
+            )}
+          </div>
+        </div>
         {task.tags.length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-1">
             {task.tags.map((tag) => (
@@ -917,7 +931,7 @@ function CardContent({
           </div>
         )}
         <div className="mt-2 space-y-1.5">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-2xs text-base-content/60">
               #{task.seqNumber}
             </span>
@@ -928,6 +942,7 @@ function CardContent({
               />
             )}
             <TrackedTimeBadge seconds={task.trackedSeconds} />
+            {task.externalRef && <ExternalRefChip value={task.externalRef} />}
           </div>
           {/* Assignee / Due Date / Priority — persistent quick-edit controls,
               not just quick-SET. Each stays clickable whether the value is
@@ -1744,6 +1759,7 @@ type BoardViewPrefs = {
   statusFilter: string[];
   priorityFilter: string[];
   assigneeFilter: string[];
+  typeFilter: string[];
   customFieldFilters: CustomFieldFilters;
 };
 
@@ -1876,6 +1892,7 @@ export function BoardView({
   const [statusFilter, setStatusFilter] = React.useState<string[]>([]);
   const [priorityFilter, setPriorityFilter] = React.useState<string[]>([]);
   const [assigneeFilter, setAssigneeFilter] = React.useState<string[]>([]);
+  const [typeFilter, setTypeFilter] = React.useState<string[]>([]);
   const [customFieldFilters, setCustomFieldFilters] =
     React.useState<CustomFieldFilters>({});
 
@@ -1901,6 +1918,9 @@ export function BoardView({
       if (p.assigneeFilter) {
         setAssigneeFilter(p.assigneeFilter);
       }
+      if (p.typeFilter) {
+        setTypeFilter(p.typeFilter.filter(isTaskType));
+      }
       if (p.customFieldFilters) {
         setCustomFieldFilters(p.customFieldFilters);
       }
@@ -1922,6 +1942,7 @@ export function BoardView({
           statusFilter,
           priorityFilter,
           assigneeFilter,
+          typeFilter,
           customFieldFilters,
         })
       );
@@ -1936,6 +1957,7 @@ export function BoardView({
     statusFilter,
     priorityFilter,
     assigneeFilter,
+    typeFilter,
     customFieldFilters,
   ]);
 
@@ -1999,12 +2021,14 @@ export function BoardView({
     statusFilter.length +
     priorityFilter.length +
     assigneeFilter.length +
+    typeFilter.length +
     Object.keys(customFieldFilters).length;
 
   function resetMobileFilters() {
     setStatusFilter([]);
     setPriorityFilter([]);
     setAssigneeFilter([]);
+    setTypeFilter([]);
     setCustomFieldFilters({});
   }
 
@@ -2017,6 +2041,7 @@ export function BoardView({
         statusFilter,
         priorityFilter,
         assigneeFilter,
+        typeFilter,
         customFieldFilters,
       },
       customFields,
@@ -2043,6 +2068,7 @@ export function BoardView({
     statusFilter,
     priorityFilter,
     assigneeFilter,
+    typeFilter,
     customFieldFilters,
     customFields,
     members,
@@ -2255,6 +2281,12 @@ export function BoardView({
               options={PRIORITY_OPTIONS}
               selected={priorityFilter}
             />
+            <FacetFilter
+              label="Type"
+              onChange={setTypeFilter}
+              options={TASK_TYPE_FILTER_OPTIONS}
+              selected={typeFilter}
+            />
             {members.length > 0 && (
               <FacetFilter
                 label="Assignee"
@@ -2281,6 +2313,13 @@ export function BoardView({
                 options: PRIORITY_OPTIONS,
                 selected: priorityFilter,
                 onChange: setPriorityFilter,
+              },
+              {
+                key: "type",
+                label: "Type",
+                options: TASK_TYPE_FILTER_OPTIONS,
+                selected: typeFilter,
+                onChange: setTypeFilter,
               },
               ...(members.length > 0
                 ? [
@@ -2585,6 +2624,17 @@ export function BoardView({
                   />
                 </div>
 
+                <div>
+                  <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
+                    Type
+                  </p>
+                  <FacetOptionList
+                    onChange={setTypeFilter}
+                    options={TASK_TYPE_FILTER_OPTIONS}
+                    selected={typeFilter}
+                  />
+                </div>
+
                 {members.length > 0 && (
                   <div>
                     <p className="mb-1.5 text-2xs font-bold uppercase tracking-wide text-base-content/60">
@@ -2786,6 +2836,15 @@ export function BoardView({
                 label={p.charAt(0) + p.slice(1).toLowerCase()}
                 onRemove={() =>
                   setPriorityFilter(priorityFilter.filter((v) => v !== p))
+                }
+              />
+            ))}
+            {typeFilter.map((ty) => (
+              <FilterChip
+                key={ty}
+                label={isTaskType(ty) ? TASK_TYPE_LABELS[ty] : ty}
+                onRemove={() =>
+                  setTypeFilter(typeFilter.filter((v) => v !== ty))
                 }
               />
             ))}

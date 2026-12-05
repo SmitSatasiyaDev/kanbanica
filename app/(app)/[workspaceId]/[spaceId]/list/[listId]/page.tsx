@@ -133,6 +133,8 @@ export default async function ListPage({ params }: ListPageProps) {
         dueDateEnd: task.dueDateEnd,
         isPinnedToList: task.isPinnedToList,
         pinnedToListOrder: task.pinnedToListOrder,
+        type: task.type,
+        externalRef: task.externalRef,
       })
       .from(task)
       .where(
