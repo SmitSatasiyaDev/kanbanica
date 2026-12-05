@@ -35,10 +35,11 @@ A new session is named `<base> · <first 4 characters of the connection uuid>`, 
 The `start_session` tool names it:
 
 - `name` is 1 to 60 characters. `label` is up to 200 characters and says what the session is doing now. The Agents page shows it. An empty label clears it.
-- Both are cleaned first. Runs of whitespace collapse to one space, and control characters and the marks that reorder or hide text are removed.
+- Both are cleaned first. Runs of whitespace collapse to one space, and control characters, the marks that reorder text and zero-width characters (zero-width space, word joiner, byte order mark) are removed. The zero-width joiner stays, because emoji need it. The default name's base (the token's or agent's name) and a `start_work` note go through the same cleaning.
+- The name and label are shown on every task this session is on, to everyone who can see that task. One session on a personal token can work in several workspaces and projects, so write nothing in them that should stay private to one project or workspace. The `start_session` tool description says so.
 - Over MCP, the tool's input schema caps `name` at 60 and `label` at 200 characters, so the SDK rejects longer input before the handler runs. The fixed texts "Names are 1 to 60 characters." and "Keep the label under 200 characters." are a second check on the cleaned text. In practice a client sees the name text only for a name that is empty after cleaning.
 - When the session has not written anything yet, it is renamed in place.
-- After it has written, the current session ends and a new one starts on the same connection with the new name, so past comments and activity keep the old name.
+- After it has written, the current session ends and a new one starts on the same connection with the new name, so past comments and activity keep the old name. Ending the old session clears its claims, so this path refreshes the Agents page and task panels like `end_session` does. Two parallel `start_session` calls on one connection both try to start the new session; the unique index lets one win, and the other returns the winner's session (`renamed: false`) instead of failing.
 - A read-scope token can't call it, because it is a write tool for permission purposes. Calling it without a session returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token."
 
 Naming a session is not itself a write: `start_session` and `end_session` don't set `first_write_at`. Otherwise the first `start_session` would mark the session as written and the second would replace it.
@@ -56,7 +57,7 @@ A session's access is exactly its token's. `actor.session` carries identity only
 
 ### What a session stamps
 
-`actorAgentId(actor)` returns the session id first and the named agent's id second. Every existing stamp then records the session, with no change at the call sites: `comment.agent_id`, `activity_log.agent_id`, `notification.actor_agent_id` and `task.reporter_agent_id`. Notification titles read "`<session name>` (agent)". The owner is not notified of their own sessions' actions.
+`actorAgentId(actor)` returns the session id first and the named agent's id second. Every existing stamp then records the session, with no change at the call sites: `comment.agent_id`, `activity_log.agent_id`, `notification.actor_agent_id` and `task.reporter_agent_id`. Notification titles read "`<session name>` (agent for `<owner>`)", where the owner is the token owner's name, or their email when they have no name. Anyone with a write token picks the session name, and the title is all that email, push and the digest show, so the title has to say whose agent acted. A named agent's title stays "`<name>` (agent)". The owner is not notified of their own sessions' actions.
 
 This changes what existing users see. A comment or task change made through a personal token by a client that keeps its session now shows the session's name, the Agent badge and "for `<owner>`", where 0.10.0 showed the owner's own name. A client that drops the header gets no session, and its writes show under the token as before. Writes from the web app stay human.
 
@@ -141,7 +142,7 @@ Services check access only through `lib/services/actor-access.ts`. For a web act
 
 #### Cut-off events
 
-- The owner is removed from the workspace: `removeMember` revokes the agent tokens for that workspace in the same transaction. Rejoining doesn't revive them. An admin has to issue a new token.
+- The owner is removed from the workspace: `removeMember` revokes the agent tokens for that workspace in the same transaction. Rejoining doesn't revive them. An admin has to issue a new token. The same transaction clears the working-now claims (`working_since` and `note`) on the task assignments of every agent the owner has in that workspace, sessions included. A session on a personal token can still work in the owner's other workspaces, but here it stops showing under "Working now" for someone who can no longer open it. The assignments stay.
 - The owner becomes a guest: the agent's tools answer "not found" in that workspace. Nothing is revoked, so the agent works again once the owner is a member again.
 - The owner is banned: the agent's token is refused on every call until the ban ends.
 - The owner's account is deleted: `purgeUser` deletes the owner's `api_token` rows, agent tokens included. See Deletion below.
@@ -182,6 +183,7 @@ Deleting the owner's account (`purgeUser` in `lib/user-deletion.ts`):
 
 - Deletes every `api_token` row for the owner, agent tokens included. Named agents stop working, and a session can no longer be created from those tokens.
 - Keeps the agent rows, sessions included. They show the owner as "Deleted User" until an admin issues a new token or deletes the agent.
+- Ends the owner's active sessions (`ended_at`) and clears the working-now claims on the task assignments of every agent the owner has (sessions and named agents), in the same transaction. The tokens are gone, so nothing would ever clear them. The assignments stay.
 
 Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage. A failed delete there doesn't stop the workspace delete.
 
@@ -205,13 +207,13 @@ Agents assign themselves. People only see the assignment and remove it.
 
 ### Working now
 
-- `start_work` needs Edit. A note is optional, plain text, trimmed, and at most 280 characters. Over MCP the tool's input schema rejects a longer note before the handler runs, so "Keep the note under 280 characters." is a second check that only applies to the trimmed text. A blank note counts as none. An agent identity can have 10 live claims. At the limit it returns "This agent is already working on 10 tasks. Call stop_work on one first."
-- When the claim is already live, `start_work` only refreshes `last_seen_at` (and the note, when one is given), writes no activity row and returns `{ resumed: true }`. Otherwise it starts the claim, writes an `agent_work_started` activity row and returns `{ resumed: false }`.
-- The heartbeat: any successful tool call by an agent identity that names a `taskId` refreshes that task's `last_seen_at`, read tools included. It is throttled to one write per 60 seconds and never changes the tool's result. A failed call doesn't count. After 30 minutes without such a call, the task stops showing as "Working now".
+- `start_work` needs Edit. A note is optional, plain text, trimmed, and at most 280 characters. Over MCP the tool's input schema rejects a longer note before the handler runs, so "Keep the note under 280 characters." is a second check that only applies to the trimmed text. A blank note counts as none. The note is cleaned like a session name: control characters, text-direction marks and zero-width characters are removed, and whitespace collapses. An agent identity can have 10 live claims on open tasks. A claim on a task a person has since closed or moved to the Trash doesn't count. At the limit it returns "This agent is already working on 10 tasks. Call stop_work on one first." The count and the write run in one transaction under a per-agent advisory lock (`pg_advisory_xact_lock`), so parallel `start_work` calls can't pass the limit.
+- When the claim is already live, `start_work` only refreshes `last_seen_at` (and the note, when one is given), writes no activity row and returns `{ resumed: true }`. If a `stop_work` clears the claim between the read and the refresh, the call starts a new claim instead of reporting a resume. Otherwise it starts the claim, writes an `agent_work_started` activity row and returns `{ resumed: false }`.
+- The heartbeat: any successful tool call by an agent identity that names a `taskId` refreshes that task's `last_seen_at`, read tools included, but only while the claim is still live. It is throttled to one write per 60 seconds and never changes the tool's result. A failed call doesn't count. After 30 minutes without such a call, the task stops showing as "Working now", and a later read does not bring it back: a lapsed claim comes back only through `start_work`, which counts it against the limit of 10, writes the activity row and refreshes open pages.
 - `stop_work` clears the claim and its note and keeps the assignment. View on the project is enough. It writes `agent_work_stopped` with `reason: "stopped"`.
 - Moving a task to a CLOSED status through an agent (`set_task_status` or `complete_task`) ends that identity's claim, with `reason: "completed"`.
 - Ending a session clears the claims of that session. Its assignments stay.
-- `list_agent_tasks` lists the open tasks assigned to the calling agent identity (`includeCompleted` adds closed ones), with the `list_my_tasks` fields plus `working`. A new connection starts a new session with no assignments, so the list shows what the current session holds.
+- `list_agent_tasks` lists the open tasks assigned to the calling agent identity (`includeCompleted` adds closed ones), with the `list_my_tasks` fields plus `working`. A new connection starts a new session with no assignments, so the list shows what the current session holds and returns nothing from before a reconnect. When the connection's session could not be attached (the database error case above), the tool returns "Could not attach this connection's agent session. Try again." instead of listing the named agent's tasks, because the answer would not be the session's.
 
 Time tracking stays people-only. `time_entry` allows one running timer per user, and an agent acts as its owner, so an agent timer would stop the owner's timer and bill the owner.
 
@@ -225,8 +227,9 @@ Time tracking stays people-only. `time_entry` allows one running timer per user,
 - Inside each section, rows are grouped by owner: "Your agents" first, then "`<name>`'s agents". An owner whose account is gone reads "Deleted User's agents".
 - A row shows the task, project, status, the agent's name (with "via `<named agent>`" for a session on a named agent's token), its label, its note, and "working for `<duration>`" or the done time. Times after 24 hours show a date.
 - Ended sessions drop off "Working now". Under "Assigned to agents" they carry an "Ended" badge. An assigned task shows up to three agents, with a "Show N more" control, and the overview keeps at most 20 agents per task, sessions that haven't ended first.
-- The filter "Everyone" / "Only mine" works in the browser on the owner id.
-- Every task is limited to the projects the viewer can open (`getAccessibleSpaceIds`), regardless of which agent worked on it. Trashed and archived tasks and tasks in archived lists are hidden. Working and assigned also skip tasks in a CLOSED status. A task in a private project the viewer can't open is absent from every section.
+- The filter "Everyone" / "Only mine" works in the browser on the owner id. An assigned task has one lead owner (the first agent on it that has not ended), which decides its group under "Everyone". It also carries every owner of its shown agents, so when your agent shares a task with a colleague's, "Only mine" keeps the task and lists it under "Your agents".
+- Rows with the same start time (or the same timestamp, under "Done by agents") keep a stable order, so the page does not reshuffle at each 60-second refresh.
+- Every task is limited to the projects the viewer can open (`actorAccessibleSpaceIds` for the viewer's `Actor`, which the page builds with `webActor(session)`), regardless of which agent worked on it. Trashed and archived tasks and tasks in archived lists are hidden. Working and assigned also skip tasks in a CLOSED status. A task in a private project the viewer can't open is absent from every section.
 - Caps: 200 rows for working and for assigned, 100 for done.
 - It refreshes through `refreshWorkspace` and a 60-second `router.refresh()` while the tab is visible, and again when the tab becomes visible.
 - No page lists sessions.
@@ -267,7 +270,7 @@ Four more points:
 ## Notifications
 
 - A notification keeps the owner in `actor_id` and records the agent in `actor_agent_id`.
-- Titles use the agent's or session's name with "(agent)", for example "Release Bot (agent) assigned you to "Fix login"". Email, push and the live toast use the same title.
+- Titles use the agent's name with "(agent)", for example "Release Bot (agent) assigned you to "Fix login"". A session's title names its owner too: "Claude Code laptop · 3fa2 (agent for Dana) assigned you to "Fix login"". Email, push and the live toast use the stored title. An in-app row that shows the Agent badge and "for `<owner>`" cuts that suffix, so the name isn't repeated (`notificationTitle`, `components/notifications/notification-author.tsx`). The stored title is never changed.
 - The self-notification filter compares against the owner's id, so by default the owner is not notified of the owner's own agent's actions. There is one exception: when an agent addresses its owner directly, the owner is notified. The direct-address triggers are `task_assigned` (an assignment, including `assign_task` without a `userId`, which assigns the owner) and the mention triggers `mention_comment` and `mention_description`. Watcher and broadcast traffic from the owner's own agent (comment, status, priority and due date changes, `task_created`) stays filtered. A person who assigns or mentions themselves still gets nothing.
 - `/api/me/notifications` items include `actorType` (`human` or `agent`), `actorAgentId`, `actorAgentName`, `actorAgentImage` and `actorAgentVia`.
 - The `actor` query filter matches the owner's id, so an agent's actions appear under its owner's filter.
@@ -352,7 +355,7 @@ A missing agent gives the name "Deleted agent" and no image.
 Thousands of sessions can be created and thrown away, and nothing needs to list or manage them.
 
 - A session's `first_write_at` is set when it first calls a tool that is not read-only, before the tool runs. Only sessions that wrote can be authors, assignees or claimants.
-- The sweep job `agents.session-sweep` runs every 15 minutes and once when the worker boots. It first ends idle sessions (8 hours unused), clearing their working state. Then it deletes sessions that never wrote.
+- The sweep job `agents.session-sweep` runs every 15 minutes and once when the worker boots. It first ends idle sessions (8 hours unused), clearing their working state. Then it deletes sessions that never wrote. Both statements repeat their conditions on the update or delete itself, not only in the subquery that picks the batch, so a session used or written to after the batch was picked is left alone.
 - A session that never wrote is deleted 24 hours after it ended. A session ended by the sweep after 8 hours idle is therefore purged about 32 hours after its last use.
 - The purge has a hard guard. A session is never deleted while any assignment, comment, activity row, notification or task reporter points at it, even if a write path forgot to set `first_write_at`. Each of those columns has a partial index, so the guard is an index probe.
 - Sessions that wrote are kept, so a comment by an ended session still shows its name, the badge and "for `<owner>`". A session with no workspace id (from a token that covers every workspace) that wrote is kept for good, because nothing cascades to it. At about 3,000 writing sessions a day, the table gains about a million rows a year. A later archive job could fold old rows into one "Ended session" row per owner.
@@ -439,9 +442,10 @@ The four author columns have no FK because deleting an agent must not delete wha
 | Agent management and tokens | `lib/agents.test.ts`, `lib/api-token.test.ts`, `app/actions/agent.test.ts`, `app/actions/workspace-remove-member.test.ts` |
 | Access cap | `lib/services/actor-access.test.ts`, `lib/services/task-context.test.ts`, `lib/services/project-create-service.test.ts` |
 | Connection sessions | `lib/agent-sessions.test.ts`, `app/api/mcp/route.test.ts` |
+| Owner cut-offs (member removed, account deleted) | `lib/agent-owner-cleanup.test.ts`, `lib/user-deletion.test.ts`, `app/actions/workspace-remove-member.test.ts` |
 | Assignment and working now | `lib/services/agent-assignment-service.test.ts`, `app/actions/agent-assignee.test.ts`, `lib/services/task-service-write.test.ts` |
 | Session sweep | `lib/agent-session-sweep.test.ts`, `lib/worker/handlers/agent-session-sweep.test.ts`, `lib/worker/job-types.test.ts` |
-| Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts` |
+| Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts`, `components/common/agent-assignee-chips.test.ts` |
 | Authorship and MCP output | `lib/services/comment-service.test.ts`, `lib/services/task-service.test.ts`, `lib/mcp/server.test.ts`, `app/actions/task-activity-agent.test.ts`, `app/actions/space-activity-agent.test.ts`, `app/actions/workspace-overview-agent.test.ts` |
 | Notifications | `lib/notifications/create-notification.test.ts`, `app/api/me/notifications/route.test.ts` |
 | Avatar and workspace delete | `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts`, `app/api/admin/workspaces/[id]/route.test.ts` |
