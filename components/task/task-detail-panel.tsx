@@ -111,7 +111,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
-import { authorDisplay } from "@/lib/author";
+import { reporterDisplay } from "@/lib/author";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import { filterMembersByQuery } from "@/lib/member-search";
@@ -690,17 +690,11 @@ export function TaskDetailPanel({
   // The server sends the owner's name with the agent, so it shows even when
   // the owner is not in the members list (a guest, or one who has since left).
   // The members lookup stays as the fallback for a payload without it.
-  const reporterOwnerName =
-    reporterAgent?.ownerName ??
-    members.find((m) => m.userId === t.reporterId)?.name ??
-    null;
-  const reporter = authorDisplay({
-    agentId: reporterAgent?.id ?? null,
-    agentName: reporterAgent?.name ?? null,
-    agentImage: reporterAgent?.image ?? null,
-    userName: reporterOwnerName ?? (reporterAgent ? null : "Unknown"),
-    userImage: null,
-  });
+  // A session under a named agent also carries "via <agent>".
+  const reporter = reporterDisplay(
+    reporterAgent,
+    members.find((m) => m.userId === t.reporterId)?.name ?? null
+  );
 
   const panelContent = (
     <>

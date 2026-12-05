@@ -157,6 +157,12 @@ export function AgentAssigneeChips({
             onKeyDown={swallowKey}
             type="button"
           >
+            {/* First, not last: `-space-x-*` puts a negative end margin on every
+                child but the last, and that must be an avatar, or the button
+                clips its avatar, the focus ring and the "+N" next to it. */}
+            <span className="sr-only" id={descId}>
+              {ordered.map(describe).join("; ")}
+            </span>
             {shown.map((a, i) => (
               <AgentAvatar
                 ended={a.ended}
@@ -168,9 +174,6 @@ export function AgentAssigneeChips({
                 stack={shown.length - i}
               />
             ))}
-            <span className="sr-only" id={descId}>
-              {ordered.map(describe).join("; ")}
-            </span>
           </button>
         </TooltipTrigger>
         <TooltipContent className="px-2 py-1 text-2xs" side="top">

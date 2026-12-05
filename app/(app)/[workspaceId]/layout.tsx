@@ -348,45 +348,45 @@ export default async function WorkspaceLayout({
         timezone={currentUserRow?.timezone ?? "UTC"}
       >
         <ServerNowProvider nowMs={Date.now()}>
-        <RealtimeProvider workspaceId={workspaceId}>
-          <WorkspaceShell
-            archivedSpaces={archivedSpaces.map((s) => ({
-              ...s,
-              lists: [],
-              archivedLists: [],
-              sprints: [],
-              canManageList: isAdminOrOwner,
-              sprintDateFormat: s.sprintDateFormat ?? "MM/DD",
-            }))}
-            isPlatformAdmin={session.user.role === ADMIN_ROLE}
-            mcpEnabled={mcpEnabled}
-            role={membership.role}
-            spaces={spaces.map((s) => ({
-              ...s,
-              lists: spaceListMap[s.id] ?? [],
-              archivedLists: archivedListsBySpace[s.id] ?? [],
-              canManageList: spaceCanManageMap[s.id] ?? isAdminOrOwner,
-              sprints: sprintsBySpace[s.id] ?? [],
-            }))}
-            taskCapacity={{
-              limit: taskCapacity.limit,
-              used: taskCapacity.used,
-            }}
-            user={{
-              name: session.user.name ?? null,
-              email: session.user.email,
-              image: session.user.image ?? null,
-            }}
-            workspace={ws}
-            workspaces={allMemberships.map((m) => ({
-              id: m.workspaceId,
-              name: m.name,
-              logoEmoji: m.logoEmoji,
-            }))}
-          >
-            {children}
-          </WorkspaceShell>
-        </RealtimeProvider>
+          <RealtimeProvider workspaceId={workspaceId}>
+            <WorkspaceShell
+              archivedSpaces={archivedSpaces.map((s) => ({
+                ...s,
+                lists: [],
+                archivedLists: [],
+                sprints: [],
+                canManageList: isAdminOrOwner,
+                sprintDateFormat: s.sprintDateFormat ?? "MM/DD",
+              }))}
+              isPlatformAdmin={session.user.role === ADMIN_ROLE}
+              mcpEnabled={mcpEnabled}
+              role={membership.role}
+              spaces={spaces.map((s) => ({
+                ...s,
+                lists: spaceListMap[s.id] ?? [],
+                archivedLists: archivedListsBySpace[s.id] ?? [],
+                canManageList: spaceCanManageMap[s.id] ?? isAdminOrOwner,
+                sprints: sprintsBySpace[s.id] ?? [],
+              }))}
+              taskCapacity={{
+                limit: taskCapacity.limit,
+                used: taskCapacity.used,
+              }}
+              user={{
+                name: session.user.name ?? null,
+                email: session.user.email,
+                image: session.user.image ?? null,
+              }}
+              workspace={ws}
+              workspaces={allMemberships.map((m) => ({
+                id: m.workspaceId,
+                name: m.name,
+                logoEmoji: m.logoEmoji,
+              }))}
+            >
+              {children}
+            </WorkspaceShell>
+          </RealtimeProvider>
         </ServerNowProvider>
       </TimezoneProvider>
     </ThemeProvider>

@@ -6,10 +6,51 @@ import {
   authorTypeOf,
   matchesAuthorFilter,
   normalizeAgentFields,
+  reporterDisplay,
   withVia,
 } from "./author";
 
 const noAgent = { agentId: null, agentName: null, agentImage: null };
+
+describe("reporterDisplay", () => {
+  const sessionReporter = {
+    id: "s1",
+    name: "Claude Code laptop · 3fa2",
+    image: null,
+    via: "Release Bot",
+    ownerName: "Dana",
+  };
+
+  it("a task created by a session of a named agent reads via the agent, for the owner", () => {
+    const display = reporterDisplay(sessionReporter, null);
+    expect(display).toMatchObject({
+      type: "agent",
+      name: "Claude Code laptop · 3fa2",
+      onBehalfOf: "Dana",
+      via: "Release Bot",
+    });
+    expect(agentByline(display)).toBe("via Release Bot · for Dana");
+  });
+
+  it("falls back to the member's name when the server sent no owner name", () => {
+    expect(
+      reporterDisplay({ ...sessionReporter, via: null, ownerName: null }, "Eli")
+        .onBehalfOf
+    ).toBe("Eli");
+  });
+
+  it("a person reporter keeps their member name, and Unknown when they left", () => {
+    expect(reporterDisplay(null, "Eli")).toMatchObject({
+      type: "human",
+      name: "Eli",
+    });
+    expect(reporterDisplay(null, null)).toMatchObject({
+      type: "human",
+      name: "Unknown",
+    });
+    expect(reporterDisplay(undefined, null).name).toBe("Unknown");
+  });
+});
 
 describe("authorDisplay", () => {
   it("shows a human by name", () => {
