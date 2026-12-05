@@ -108,16 +108,17 @@ async function restoreOnce(
   taskIds: string[]
 ): Promise<{ restored: string[]; clearedRefs: ClearedRef[] }> {
   const now = new Date();
-  // The ids are bound one by one: a postgres-js array parameter would not bind
-  // as an array inside a raw `sql` template.
-  const ids = sql.join(
-    taskIds.map((id) => sql`${id}`),
-    sql`, `
-  );
+  // The ids are bound once, as one JSON text parameter the statement unpacks.
+  // The list is used four times below, so binding each id every time would
+  // pass 4 x N parameters and hit Postgres's limit of 65,535 at about 16,000
+  // ids. (A postgres-js array parameter would not bind as an array inside a
+  // raw `sql` template either.)
+  const idList = JSON.stringify(taskIds);
   const cleared = await tx.execute<ClearedRef>(sql`
-    WITH clash AS (
+    WITH ids AS (SELECT jsonb_array_elements_text(${idList}::jsonb) AS id),
+    clash AS (
       SELECT t.id, t.external_ref AS ref FROM task t
-      WHERE (t.id IN (${ids}) OR t.deleted_with_parent_id IN (${ids}))
+      WHERE (t.id IN (SELECT id FROM ids) OR t.deleted_with_parent_id IN (SELECT id FROM ids))
         AND t.deleted_at IS NOT NULL
         AND t.external_ref IS NOT NULL
         AND EXISTS (
@@ -128,7 +129,7 @@ async function restoreOnce(
             AND (
               o.deleted_at IS NULL
               OR (
-                (o.id IN (${ids}) OR o.deleted_with_parent_id IN (${ids}))
+                (o.id IN (SELECT id FROM ids) OR o.deleted_with_parent_id IN (SELECT id FROM ids))
                 AND o.id < t.id
               )
             )

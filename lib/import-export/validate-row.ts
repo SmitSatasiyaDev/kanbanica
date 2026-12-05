@@ -222,6 +222,9 @@ export async function validateImportRow(
 
   // ─── Type ────────────────────────────────────────────────────────────────
   // Blank (or no Type column) is a plain task; a value matches in any case.
+  // A value that is not a type is a warning, and the row imports as a task:
+  // a column such as Jira's "Issue Type" ("Story") maps here by its header, so
+  // an error would fail every row of a file that imported fine before.
   const typeRaw = cell(row, mapping, "type");
   let type: TaskType = DEFAULT_TASK_TYPE;
   if (typeRaw) {
@@ -229,8 +232,8 @@ export async function validateImportRow(
     if (match) {
       type = match;
     } else {
-      errors.push(
-        `Type "${typeRaw}" is invalid. Valid values: ${TASK_TYPES.join(", ")}`
+      warnings.push(
+        `Type "${typeRaw}" is not a known type. Valid values: ${TASK_TYPES.join(", ")}. Importing it as ${DEFAULT_TASK_TYPE}.`
       );
     }
   }

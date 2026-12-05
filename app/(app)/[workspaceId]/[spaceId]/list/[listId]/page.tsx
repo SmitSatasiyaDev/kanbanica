@@ -175,6 +175,7 @@ export default async function ListPage({ params }: ListPageProps) {
     trackedRows,
     subtaskCountRows,
     customFieldsRes,
+    accessibleSpaceIds,
   ] = await Promise.all([
     taskIds.length > 0
       ? db
@@ -269,22 +270,21 @@ export default async function ListPage({ params }: ListPageProps) {
       : Promise.resolve([]),
 
     getCustomFieldsForTasks(workspaceId, spaceId, listId, taskIds),
+
+    // The projects this viewer can open, for the link indicators below. It
+    // doesn't depend on the tasks, so it loads with them.
+    getAccessibleSpaceIds(session.user.id, workspaceId),
   ]);
 
-  // After every select above, so the existing queries keep their order.
-  const agentsByTaskId = await loadAgentAssigneesByTask(taskIds);
+  // After every select above, so the existing queries keep their order. The
+  // two don't depend on each other.
   // Link indicators count only tasks in projects this viewer can open. The
   // accessible list leaves archived projects out, so the project being shown
   // (already checked above) is passed too.
-  const accessibleSpaceIds = await getAccessibleSpaceIds(
-    session.user.id,
-    workspaceId
-  );
-  const linkSummaries = await loadLinkSummaries(
-    taskIds,
-    accessibleSpaceIds,
-    spaceId
-  );
+  const [agentsByTaskId, linkSummaries] = await Promise.all([
+    loadAgentAssigneesByTask(taskIds),
+    loadLinkSummaries(taskIds, accessibleSpaceIds, spaceId),
+  ]);
 
   const customFields =
     customFieldsRes && !("error" in customFieldsRes)

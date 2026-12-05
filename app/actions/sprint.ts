@@ -48,6 +48,7 @@ import {
 } from "@/lib/services/resource-context";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
 import { closeSprintAndRollover } from "@/lib/sprint/rollover";
+import { doneStatus } from "@/lib/status-landing";
 import type { StatusRole } from "@/lib/status-templates";
 import { notDeleted } from "@/lib/task-visibility";
 import { getUserToday } from "@/lib/user-timezone";
@@ -617,12 +618,8 @@ export async function markAllSprintTasksDone(
     return { error: "List not found" };
   }
 
-  const [closedStatus] = await db
-    .select({ id: listStatus.id, name: listStatus.name })
-    .from(listStatus)
-    .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "CLOSED")))
-    .orderBy(asc(listStatus.orderIndex))
-    .limit(1);
+  // The done-role status (never Cancelled), else the first CLOSED one.
+  const closedStatus = await doneStatus(db, listId);
 
   if (!closedStatus) {
     return { error: "No closed status found in this list" };
@@ -960,6 +957,8 @@ export async function getActiveSprintView(
         color: string;
         type: "OPEN" | "ACTIVE" | "CLOSED";
         orderIndex: number;
+        listId: string;
+        role: StatusRole | null;
       }[];
       // The list new tasks created from the sprint view should belong to, so
       // they get a real list + default status instead of landing status-less.

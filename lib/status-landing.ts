@@ -39,8 +39,16 @@ export async function doneStatusId(
   database: StatusDb,
   listId: string
 ): Promise<string | null> {
+  return (await doneStatus(database, listId))?.id ?? null;
+}
+
+// The same pick, with the status name for an activity row.
+export async function doneStatus(
+  database: StatusDb,
+  listId: string
+): Promise<{ id: string; name: string } | null> {
   const [row] = await database
-    .select({ id: listStatus.id })
+    .select({ id: listStatus.id, name: listStatus.name })
     .from(listStatus)
     .where(and(eq(listStatus.listId, listId), eq(listStatus.type, "CLOSED")))
     .orderBy(
@@ -49,5 +57,5 @@ export async function doneStatusId(
       sql`${listStatus.id} collate "C"`
     )
     .limit(1);
-  return row?.id ?? null;
+  return row ?? null;
 }

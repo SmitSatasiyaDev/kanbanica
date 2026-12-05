@@ -39,6 +39,7 @@ const emptyLinks = (over: Partial<TaskLinksView> = {}): TaskLinksView => ({
   duplicates: [],
   hiddenCount: 0,
   hiddenLinkCount: 0,
+  hiddenDuplicateOf: false,
   ...over,
 });
 
