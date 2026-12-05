@@ -1,0 +1,781 @@
+# Review package: 2b44c02..ab601af
+
+## Commits
+ab601af fix(statuses): task 2 review round 1
+
+## Files changed
+ .../sdd/2026-12-05-pm-features/task-2-report.md    | 12 ++++
+ app/actions/list-duplicate-limit.test.ts           | 66 ++++++++++++++-------
+ app/actions/list.ts                                | 68 +++++++++++-----------
+ docs/mcp.md                                        |  2 +-
+ lib/services/project-create-service.test.ts        | 22 +++++++
+ lib/services/project-create-service.ts             |  3 +-
+ lib/services/status-service.test.ts                | 39 ++++++++-----
+ lib/services/status-service.ts                     | 35 ++++++++---
+ 8 files changed, 169 insertions(+), 78 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features/task-2-report.md b/.superpowers/sdd/2026-12-05-pm-features/task-2-report.md
+index aafdf86..b8bfb73 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features/task-2-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features/task-2-report.md
+@@ -93,10 +93,22 @@ No schema, migration, or snapshot change.
+ ## Concerns for the lead
+ 
+ 1. Deviation 1 (role error keying). Decide which text you want before Task 6 and the UI copy rely on it.
+ 2. `INVALID_STATUS_VALUE_ERROR` still reads "The status type or dashboard category is not valid", so a bad `role` gets a message that does not name role. I left the text alone because `docs/mcp.md` quotes it and Task 6 and 10 own those. It only appears for a crafted value (MCP zod and the UI select block it).
+ 3. `lib/mcp/server.ts` is untouched: `update_status` ignores `roleCleared` and `create_status` has no `role` input until Task 6. `reorder_statuses` output does not include `role` yet (F13, Task 6).
+ 4. The existing `updateStatus` callers in `lib/mcp/server.ts` read only `res.status`, so the added `roleCleared` field does not break them (typecheck passes).
+ 
+ ## Worth remembering (project map)
+ 
+ No project map file exists in the worktree (`.claude/memory/reference-project-map.md`: `File does not exist`). Suggested line: "Status roles are validated and cleared in `lib/services/status-service.ts` (`createStatus`/`updateStatus`, `currentStatusState` under the list lock); new lists take statuses from `STATUS_TEMPLATES` or a copy source in `lib/services/project-create-service.ts`; onboarding keeps its own seed array in `app/actions/onboarding.ts`, so a change to the default statuses must touch both."
++
++## Fix round 1
++
++`feat/pm-card-model` (2b44c02) was merged into `wt-pm-task2` first; it fast-forwarded.
++
++1. **Ruling (a), role error keyed by the role's own type.** `createStatus` and `updateStatus` return `ROLE_TYPE_ERRORS[ROLE_STATUS_TYPE[role]]`. `done` on an OPEN status now gives "The roles done and cancelled need a CLOSED status." This supersedes Deviation 1 and Concern 1 above. Tests flipped: "refuses done on an OPEN status" (now pins the exact CLOSED text), the three it.each cases (backlog/CLOSED, in_review/OPEN, cancelled/ACTIVE, each with the type the role needs), and both "doesn't fit" update tests (todo into CLOSED gives the OPEN text; done on an OPEN status that keeps its type gives the CLOSED text).
++2. **Ruling (b), `INVALID_STATUS_VALUE_ERROR`** is now "The status type, dashboard category or role is not valid." (with the final period). A test pins the text. `docs/mcp.md` (Enum guard bullet) quotes the new text and lists `role`. This supersedes Concern 2.
++3. **Ruling (d), links under `copyDependencies`.** In `duplicateList` the `task_link` select and insert moved inside `if (opts.copyDependencies)`, after the dependency copy. The link tests use `copyDependencies: true` (select count 2: dependencies, then links). New test: "no link is read or written when copyDependencies is false" (no transaction select, no `task_link` insert, tasks still copied). This supersedes Deviation 4 and the select note in Deviation 6.
++4. **`statusTemplate: ""`.** `statusChoiceError` now checks `=== undefined || === null`, so `""` returns `INVALID_TEMPLATE_ERROR` (before any query). Tests for `createProject` and `createList`.
++5. **`deleteStatus` select.** `currentStatusType` is back for `deleteStatus` (selects the type only); `updateStatus` keeps `currentStatusState` (type and role). No test queue shifted.
++
++Verification (Docker, `node:26-bookworm-slim`): `pnpm typecheck` no errors; `pnpm lint:tokens` clean; `pnpm test` `Test Files 186 passed (186)`, `Tests 3011 passed (3011)`. `biome format` applied to the touched source and test files.
+diff --git a/app/actions/list-duplicate-limit.test.ts b/app/actions/list-duplicate-limit.test.ts
+index bc96ab9..a0e7c69 100644
+--- a/app/actions/list-duplicate-limit.test.ts
++++ b/app/actions/list-duplicate-limit.test.ts
+@@ -316,27 +316,33 @@ describe("duplicateList — card model", () => {
+   ) => ({
+     id,
+     listId: "l1",
+     name: id,
+     color: "#112233",
+     type,
+     dashboardCategory: "OPEN",
+     orderIndex,
+     role,
+   });
+-  // The options that leave only the task_link read in the transaction.
++  // The options that leave only the dependency and task_link reads in the
++  // transaction: links are copied under copyDependencies.
+   const linksOnly = {
+     name: "Copy",
+     copyAssignees: false,
+     copyTags: false,
+     copyChecklists: false,
+-    copyDependencies: false,
++    copyDependencies: true,
++  };
++  // The reads after the tasks: the dependencies (none), then the links.
++  const seedLinks = (tasks: unknown[], links: unknown[]) => {
++    seed(tasks);
++    h.selectQueue.push([], links);
+   };
+   const insertedOf = (table: unknown) =>
+     h.inserts.find((i) => i.table === table)?.values as
+       | Record<string, unknown>[]
+       | undefined;
+ 
+   it("duplicateList copies roles and task types", async () => {
+     h.selectQueue.push(
+       [ownList],
+       [source],
+@@ -377,28 +383,30 @@ describe("duplicateList — card model", () => {
+     ]);
+ 
+     await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+ 
+     const tasks = insertedOf(task) ?? [];
+     expect(tasks).toHaveLength(3);
+     expect(tasks.every((t) => t.externalRef === null)).toBe(true);
+   });
+ 
+   it("copies task_link rows between copied tasks only", async () => {
+-    seed([mkTask("a"), mkTask("b")]);
+-    h.selectQueue.push([
+-      { taskId: "a", targetTaskId: "b", kind: "relates_to" },
+-      { taskId: "b", targetTaskId: "a", kind: "duplicate_of" },
+-      // One end is not in the copied set: left out.
+-      { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
+-      { taskId: "outside", targetTaskId: "b", kind: "duplicate_of" },
+-    ]);
++    seedLinks(
++      [mkTask("a"), mkTask("b")],
++      [
++        { taskId: "a", targetTaskId: "b", kind: "relates_to" },
++        { taskId: "b", targetTaskId: "a", kind: "duplicate_of" },
++        // One end is not in the copied set: left out.
++        { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
++        { taskId: "outside", targetTaskId: "b", kind: "duplicate_of" },
++      ]
++    );
+ 
+     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+ 
+     const newIds = Object.fromEntries(
+       (insertedOf(task) ?? []).map((t) => [t.title, t.id])
+     );
+     const links = insertedOf(taskLink) ?? [];
+     expect(links).toHaveLength(2);
+     const related = links.find((l) => l.kind === "relates_to");
+     const dup = links.find((l) => l.kind === "duplicate_of");
+@@ -415,46 +423,64 @@ describe("duplicateList — card model", () => {
+         id: expect.any(String),
+         workspaceId: "ws-1",
+         createdBy: "u1",
+       });
+     }
+   });
+ 
+   it("a related pair is stored with the smaller new id first", async () => {
+     // The copy of a gets the larger id, so the pair has to swap.
+     h.createIds.push("list-new", "t-zzz", "t-aaa");
+-    seed([mkTask("a"), mkTask("b")]);
+-    h.selectQueue.push([{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]);
++    seedLinks(
++      [mkTask("a"), mkTask("b")],
++      [{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]
++    );
+ 
+     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+ 
+     const [link] = insertedOf(taskLink) ?? [];
+     expect(link).toMatchObject({
+       kind: "relates_to",
+       taskId: "t-aaa",
+       targetTaskId: "t-zzz",
+     });
+   });
+ 
+   it("an external link is not read or copied", async () => {
+-    seed([mkTask("a"), mkTask("b")]);
+-    h.selectQueue.push([]);
++    seedLinks([mkTask("a"), mkTask("b")], []);
+ 
+     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+ 
+     expect(insertedOf(taskLink)).toBeUndefined();
+     expect(insertedOf(taskExternalLink)).toBeUndefined();
+-    // Only the task_link read ran in the transaction.
+-    expect(tx.select).toHaveBeenCalledTimes(1);
++    // Only the dependency and task_link reads ran in the transaction.
++    expect(tx.select).toHaveBeenCalledTimes(2);
+   });
+ 
+   it("no link rows are written when there are none between copied tasks", async () => {
+-    seed([mkTask("a"), mkTask("b")]);
+-    h.selectQueue.push([
+-      { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
+-    ]);
++    seedLinks(
++      [mkTask("a"), mkTask("b")],
++      [{ taskId: "a", targetTaskId: "outside", kind: "relates_to" }]
++    );
+ 
+     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+ 
+     expect(insertedOf(taskLink)).toBeUndefined();
+   });
++
++  it("no link is read or written when copyDependencies is false", async () => {
++    seedLinks(
++      [mkTask("a"), mkTask("b")],
++      [{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]
++    );
++
++    const res = await duplicateList("ws-1", "sp-1", "l1", {
++      ...linksOnly,
++      copyDependencies: false,
++    });
++
++    expect(res).toHaveProperty("listId");
++    expect(tx.select).not.toHaveBeenCalled();
++    expect(insertedOf(taskLink)).toBeUndefined();
++    expect(insertedOf(task)).toHaveLength(2);
++  });
+ });
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index f74bfe0..0e9ffea 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -255,24 +255,21 @@ export async function duplicateList(
+ 
+   const access = await authorizeList(session.user.id, listId, "full_access");
+   if (isDenied(access)) {
+     return deniedError(access, {
+       notFound: "List not found",
+       forbidden: "You need Full Access to duplicate lists",
+     });
+   }
+   const { ctx } = access;
+ 
+-  const [source] = await db
+-    .select()
+-    .from(list)
+-    .where(eq(list.id, ctx.listId));
++  const [source] = await db.select().from(list).where(eq(list.id, ctx.listId));
+   if (!source) {
+     return { error: "List not found" };
+   }
+ 
+   const opts: DuplicateListOptions = {
+     name: `${source.name} (Copy)`,
+     ...FULL_DUPLICATE_OPTIONS,
+     ...options,
+   };
+ 
+@@ -492,53 +489,54 @@ export async function duplicateList(
+       if (remapped.length > 0) {
+         await tx.insert(taskDependency).values(
+           remapped.map((d) => ({
+             id: createId(),
+             taskId: taskMap.get(d.taskId)!,
+             dependsOnTaskId: taskMap.get(d.dependsOnTaskId)!,
+             type: d.type,
+           }))
+         );
+       }
+-    }
+ 
+-    // Related and duplicate links between two copied tasks come along, like
+-    // dependencies. A link to a task outside the copy is left out, and external
+-    // links are not copied: they point at the original's pull requests.
+-    const links = await tx
+-      .select()
+-      .from(taskLink)
+-      .where(inArray(taskLink.taskId, oldTaskIds));
+-    const copiedLinks = links.filter(
+-      (l) => taskMap.has(l.taskId) && taskMap.has(l.targetTaskId)
+-    );
+-    if (copiedLinks.length > 0) {
+-      await tx.insert(taskLink).values(
+-        copiedLinks.map((l) => {
+-          const from = taskMap.get(l.taskId)!;
+-          const to = taskMap.get(l.targetTaskId)!;
+-          // A related pair is stored once, the smaller id first. The new ids
+-          // can sort the other way round, so the pair is ordered again. A
+-          // duplicate keeps its direction: the task is the duplicate.
+-          const ends =
+-            l.kind === "relates_to"
+-              ? normalizeRelatedPair(from, to)
+-              : { taskId: from, targetTaskId: to };
+-          return {
+-            id: createId(),
+-            workspaceId: ctx.workspaceId,
+-            ...ends,
+-            kind: l.kind,
+-            createdBy: session.user.id,
+-          };
+-        })
++      // Related and duplicate links between two copied tasks come along with
++      // the dependencies, under the same option. A link to a task outside the
++      // copy is left out, and external links are not copied: they point at the
++      // original's pull requests.
++      const links = await tx
++        .select()
++        .from(taskLink)
++        .where(inArray(taskLink.taskId, oldTaskIds));
++      const copiedLinks = links.filter(
++        (l) => taskMap.has(l.taskId) && taskMap.has(l.targetTaskId)
+       );
++      if (copiedLinks.length > 0) {
++        await tx.insert(taskLink).values(
++          copiedLinks.map((l) => {
++            const from = taskMap.get(l.taskId)!;
++            const to = taskMap.get(l.targetTaskId)!;
++            // A related pair is stored once, the smaller id first. The new ids
++            // can sort the other way round, so the pair is ordered again. A
++            // duplicate keeps its direction: the task is the duplicate.
++            const ends =
++              l.kind === "relates_to"
++                ? normalizeRelatedPair(from, to)
++                : { taskId: from, targetTaskId: to };
++            return {
++              id: createId(),
++              workspaceId: ctx.workspaceId,
++              ...ends,
++              kind: l.kind,
++              createdBy: session.user.id,
++            };
++          })
++        );
++      }
+     }
+     return null;
+   });
+   if (duplicated) {
+     return duplicated;
+   }
+ 
+   void refreshWorkspace(ctx.workspaceId);
+   return { listId: newListId };
+ }
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 62e8886..4497ea1 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -568,21 +568,21 @@ Seven tools (`reorder_statuses` was added in 0.10.0). The logic lives in `lib/se
+ 
+ - **Where a new status lands.** Without `position`, `createStatus` puts a new OPEN status right after the last OPEN one, a new ACTIVE status right after the last ACTIVE one (after the last OPEN one when the list has no ACTIVE status, and first when it has no OPEN either), and a new CLOSED status at the end. The list is renumbered 1000, 2000, ... in the same transaction, under the list lock. An OPEN status in a list with no OPEN status goes first.
+ - **Type change.** `updateStatus` with a changed `type` and no `position` moves the status to the end of its new type group by the same rule. The same type, or no `type`, doesn't move it.
+ - **`position`.** A 0-based index in board order on `create_status` and `update_status`. It overrides the type-group rule. A value past the end puts the status last. The service clamps a negative value to 0; the tools accept integers from 0.
+ - **`reorder_statuses`.** `reorderStatuses(actor, { listId, statusIds })`: Full Access (message "You need Full Access to reorder statuses", mapped to "You need Full Access on this project to reorder statuses." for the tools), the list-row lock first, then `statusIds` must be exactly the list's current statuses, each once. A missing, extra, foreign or repeated id returns "The status ids must list every status of this list exactly once." and writes nothing. It renumbers 1000, 2000, ... (only rows whose index changes are written), calls `refreshWorkspace`, and returns the statuses in the new order. An archived list or a list in an archived project answers "List not found". The web action `reorderListStatuses` is a thin wrapper over it, so the web now refuses a stale or partial id list instead of writing a partial order.
+ - **Other paths.** `create_project` with `copyStatusesFrom` keeps the source's board order exactly. `create_list` and `DEFAULT_STATUSES` are ordered OPEN, ACTIVE, CLOSED. `duplicateList` copies the source's status types and indexes as they are. The web "add status" action goes through `createStatus` and gets the same placement.
+ 
+ **Service rules** (shared by the web action and the tools, in `lib/services/status-service.ts` and `project-create-service.ts`):
+ 
+ - **Lock.** A status change takes the list row lock first, as `FOR NO KEY UPDATE`. That serializes parallel changes on one list but doesn't block the key-share lock that task and status inserts take for their foreign key. `createProject` locks the workspace row with `FOR UPDATE`, as the task and member limit gates do.
+-- **Enum guard.** `createStatus` and `updateStatus` check `type` and `dashboardCategory` against the fixed enum values before the transaction. A bad value returns `INVALID_STATUS_VALUE_ERROR` ("The status type or dashboard category is not valid"), which is in the MCP `SAFE_ERRORS`.
++- **Enum guard.** `createStatus` and `updateStatus` check `type`, `dashboardCategory` and `role` against the fixed enum values before the transaction. A bad value returns `INVALID_STATUS_VALUE_ERROR` ("The status type, dashboard category or role is not valid."), which is in the MCP `SAFE_ERRORS`.
+ - **Type change.** `updateStatus` with a `type` that differs from the status's current type, and no `dashboardCategory`, sets the category the new type implies (`DASHBOARD_CATEGORY_BY_TYPE`: `OPEN`, `WORKING`, `COMPLETED`). The current type is the one read under the list lock. A named category wins. A patch without a `type`, or with the type the status already has, leaves the category alone, so a `REVIEW` status of type `ACTIVE` stays `REVIEW` when a client resends `ACTIVE`.
+ - **Archived.** `createList` refuses an archived project with "Project not found". `createStatus` refuses an archived list, or a list in an archived project, with "List not found". `updateStatus` and `deleteStatus` refuse a status in either case with "Status not found". A permission failure is still reported first.
+ 
+ **Permission levels.** Create project needs the workspace Owner or Admin role (`createSpace`). Create list needs Full Access on the project (`createList`). Create, update and delete status need Full Access on the status's project. Listing statuses needs View. MCP adds only the token rules: read-scope tokens are refused, a token restricted to another workspace never reaches the resource, and a token never reaches a workspace where its owner is a GUEST.
+ 
+ **Delete safeguards** (shared by the web action and `delete_status`):
+ 
+ - Refused while any active task uses the status (not archived, not in the Trash). The error carries `code: "STATUS_IN_USE"` and `taskCount`, and the tool tells the agent to move the tasks with `set_task_status` first.
+ - Refused while archived or trashed tasks use the status, because `task.status_id` references `list_status` with `ON DELETE NO ACTION`.
+ - Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
+diff --git a/lib/services/project-create-service.test.ts b/lib/services/project-create-service.test.ts
+index fe04cd7..d831131 100644
+--- a/lib/services/project-create-service.test.ts
++++ b/lib/services/project-create-service.test.ts
+@@ -459,20 +459,31 @@ describe("createProject", () => {
+ 
+       const res = await createProject(web, {
+         ...projectInput,
+         statusTemplate: "full_workflow",
+         copyStatusesFrom: "",
+       });
+ 
+       expect(res).toMatchObject({ ok: true });
+     });
+ 
++    it("an empty template id is an unknown template, not no template", async () => {
++      const res = await createProject(web, {
++        ...projectInput,
++        statusTemplate: "",
++      } as never);
++
++      expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
++      expect(db.select).not.toHaveBeenCalled();
++      expect(dbState.writes).toEqual([]);
++    });
++
+     it("an unknown template is refused before any query", async () => {
+       const res = await createProject(web, {
+         ...projectInput,
+         statusTemplate: "bogus",
+       } as never);
+ 
+       expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
+       expect(db.select).not.toHaveBeenCalled();
+       expect(dbState.writes).toEqual([]);
+     });
+@@ -856,20 +867,31 @@ describe("createList statuses", () => {
+     const res = await createList(web, "space-A", {
+       name: "Backlog",
+       statusTemplate: "bogus",
+     } as never);
+ 
+     expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
+     expect(db.select).not.toHaveBeenCalled();
+     expect(dbState.writes).toEqual([]);
+   });
+ 
++  it("createList refuses an empty template id before any query", async () => {
++    const res = await createList(web, "space-A", {
++      name: "Backlog",
++      statusTemplate: "",
++    } as never);
++
++    expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
++    expect(db.select).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++
+   it("createList with a template makes no copy-source read", async () => {
+     dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+ 
+     await createList(web, "space-A", {
+       name: "Backlog",
+       statusTemplate: "default",
+     });
+ 
+     expect(dbState.selectLog).toHaveLength(2);
+   });
+diff --git a/lib/services/project-create-service.ts b/lib/services/project-create-service.ts
+index 0e14b1a..0843ca2 100644
+--- a/lib/services/project-create-service.ts
++++ b/lib/services/project-create-service.ts
+@@ -57,21 +57,22 @@ export type CreateListInput = {
+   color?: string | null;
+   description?: string | null;
+ };
+ 
+ // The input errors of the two ways to choose a new list's statuses, found
+ // before any query: both at once, or a template id that does not exist.
+ function statusChoiceError(input: {
+   statusTemplate?: unknown;
+   copyStatusesFrom?: string | null;
+ }): string | null {
+-  if (!input.statusTemplate) {
++  // "" is not "no template": it is an id that does not exist.
++  if (input.statusTemplate === undefined || input.statusTemplate === null) {
+     return null;
+   }
+   if (input.copyStatusesFrom) {
+     return TEMPLATE_AND_COPY_ERROR;
+   }
+   return STATUS_TEMPLATE_IDS.some((id) => id === input.statusTemplate)
+     ? null
+     : INVALID_TEMPLATE_ERROR;
+ }
+ 
+diff --git a/lib/services/status-service.test.ts b/lib/services/status-service.test.ts
+index b3f9a4a..ef7f216 100644
+--- a/lib/services/status-service.test.ts
++++ b/lib/services/status-service.test.ts
+@@ -689,20 +689,26 @@ describe("updateStatus refuses a read token", () => {
+   it("before any query", async () => {
+     const res = await updateStatus(mcpRead, "st-A", { name: "QA" });
+ 
+     expect(res).toEqual({ error: READ_ONLY_ERROR });
+     expect(db.select).not.toHaveBeenCalled();
+     expect(dbState.writes).toEqual([]);
+   });
+ });
+ 
+ describe("status values are checked before the transaction", () => {
++  it("the error names the role as well as the type and category", () => {
++    expect(INVALID_STATUS_VALUE_ERROR).toBe(
++      "The status type, dashboard category or role is not valid."
++    );
++  });
++
+   const bad = (over: Record<string, unknown>) =>
+     ({ name: "QA", color: "#112233", type: "OPEN", ...over }) as never;
+ 
+   it("createStatus refuses an unknown type or dashboard category", async () => {
+     dbState.selectQueue.push([ownList()]);
+     expect(await createStatus(web, "list-A", bad({ type: "BOGUS" }))).toEqual({
+       error: INVALID_STATUS_VALUE_ERROR,
+     });
+ 
+     dbState.selectQueue.push([ownList()]);
+@@ -1524,47 +1530,53 @@ describe("status roles", () => {
+ 
+     it("createStatus without a role stores null", async () => {
+       dbState.selectQueue.push([ownList()], lockedList(), [], boardOf());
+ 
+       const res = await createStatus(web, "list-A", input);
+ 
+       expect(dbState.writes[0].args[1]).toMatchObject({ role: null });
+       expect(res).toMatchObject({ ok: true, status: { role: null } });
+     });
+ 
+-    it("createStatus refuses done on an OPEN status with the OPEN-type message", async () => {
++    it("createStatus refuses done on an OPEN status with the CLOSED-type message", async () => {
+       dbState.selectQueue.push([ownList()]);
+ 
+       const res = await createStatus(web, "list-A", {
+         ...input,
+         type: "OPEN",
+         role: "done",
+       });
+ 
+-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
++      // Keyed by the role's own type: done and cancelled need a CLOSED status.
++      expect(res).toEqual({
++        error: "The roles done and cancelled need a CLOSED status.",
++      });
+       expect(db.transaction).not.toHaveBeenCalled();
+       expect(dbState.writes).toEqual([]);
+       expect(refreshWorkspace).not.toHaveBeenCalled();
+     });
+ 
+     it.each([
+-      ["backlog", "CLOSED"],
+-      ["in_review", "OPEN"],
+-      ["cancelled", "ACTIVE"],
+-    ] as const)("createStatus refuses %s on a %s status", async (role, type) => {
+-      dbState.selectQueue.push([ownList()]);
++      ["backlog", "CLOSED", "OPEN"],
++      ["in_review", "OPEN", "ACTIVE"],
++      ["cancelled", "ACTIVE", "CLOSED"],
++    ] as const)(
++      "createStatus refuses %s on a %s status",
++      async (role, type, needs) => {
++        dbState.selectQueue.push([ownList()]);
+ 
+-      const res = await createStatus(web, "list-A", { ...input, type, role });
++        const res = await createStatus(web, "list-A", { ...input, type, role });
+ 
+-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS[type] });
+-      expect(dbState.writes).toEqual([]);
+-    });
++        expect(res).toEqual({ error: ROLE_TYPE_ERRORS[needs] });
++        expect(dbState.writes).toEqual([]);
++      }
++    );
+ 
+     it("createStatus treats role null like no role", async () => {
+       dbState.selectQueue.push([ownList()], lockedList(), [], boardOf());
+ 
+       const res = await createStatus(web, "list-A", { ...input, role: null });
+ 
+       expect(res).toMatchObject({ ok: true, status: { role: null } });
+     });
+ 
+     it("createStatus refuses a role outside the enum before the transaction", async () => {
+@@ -1647,35 +1659,36 @@ describe("status roles", () => {
+         [ownStatus("OPEN")],
+         lockedList(),
+         currentStatus("OPEN", "todo")
+       );
+ 
+       const res = await updateStatus(web, "st-A", {
+         type: "CLOSED",
+         role: "todo",
+       });
+ 
+-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.CLOSED });
++      // todo needs an OPEN status, whatever the status is changing to.
++      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
+       expect(dbState.writes).toEqual([]);
+       expect(refreshWorkspace).not.toHaveBeenCalled();
+     });
+ 
+     it("an explicit role that doesn't fit the current type is refused when the type stays", async () => {
+       dbState.selectQueue.push(
+         [ownStatus("OPEN")],
+         lockedList(),
+         currentStatus("OPEN", "todo")
+       );
+ 
+       const res = await updateStatus(web, "st-A", { role: "done" });
+ 
+-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
++      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.CLOSED });
+       expect(dbState.writes).toEqual([]);
+     });
+ 
+     it("an explicit role fitting the current type is written", async () => {
+       dbState.selectQueue.push(
+         [ownStatus("ACTIVE")],
+         lockedList(),
+         currentStatus("ACTIVE"),
+         [viewRow({ type: "ACTIVE", role: "blocked" })]
+       );
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+index ab8dd4c..c6ba170 100644
+--- a/lib/services/status-service.ts
++++ b/lib/services/status-service.ts
+@@ -14,20 +14,21 @@ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ import { normalizeHexColor } from "@/lib/status-color";
+ import type {
+   DashboardCategory,
+   StatusRole,
+   StatusSeed,
+   StatusType,
+ } from "@/lib/status-templates";
+ import {
+   DASHBOARD_CATEGORIES,
+   DASHBOARD_CATEGORY_BY_TYPE,
++  ROLE_STATUS_TYPE,
+   ROLE_TYPE_ERRORS,
+   roleFitsType,
+   STATUS_ROLES,
+   STATUS_TYPES,
+ } from "@/lib/status-templates";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ // The type and category constants, the seeds and the templates live in the pure
+ // module lib/status-templates.ts (client code needs them too). They are
+ // re-exported here, so server code keeps its imports.
+@@ -46,21 +47,21 @@ export {
+ export type StatusView = StatusSeed & { id: string };
+ 
+ export const DUPLICATE_NAME_CODE = "DUPLICATE_NAME";
+ export const STATUS_IN_USE_CODE = "STATUS_IN_USE";
+ export const LAST_CLOSED_STATUS_ERROR =
+   "A list must have at least one closed status";
+ export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
+   "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
+ 
+ export const INVALID_STATUS_VALUE_ERROR =
+-  "The status type or dashboard category is not valid";
++  "The status type, dashboard category or role is not valid.";
+ export const STATUS_ORDER_MISMATCH_ERROR =
+   "The status ids must list every status of this list exactly once.";
+ export const REORDER_FORBIDDEN_ERROR =
+   "You need Full Access to reorder statuses";
+ 
+ export const COPY_SOURCE_NOT_FOUND = "Project to copy statuses from not found";
+ export const COPY_SOURCE_NO_LIST =
+   "That project has no lists to copy statuses from";
+ export const COPY_SOURCE_NO_CLOSED =
+   "That project's first list has no closed status, so its statuses can't be copied";
+@@ -137,21 +138,23 @@ async function lockList(
+ function validStatusValues(values: {
+   type?: unknown;
+   dashboardCategory?: unknown;
+   role?: unknown;
+ }): boolean {
+   const { type, dashboardCategory, role } = values;
+   return (
+     (type === undefined || STATUS_TYPES.some((t) => t === type)) &&
+     (dashboardCategory === undefined ||
+       DASHBOARD_CATEGORIES.some((c) => c === dashboardCategory)) &&
+-    (role === undefined || role === null || STATUS_ROLES.some((r) => r === role))
++    (role === undefined ||
++      role === null ||
++      STATUS_ROLES.some((r) => r === role))
+   );
+ }
+ 
+ // The status as it is now, read after the list lock is held and bound to the
+ // authorized list. The type seen by the context lookup (before the lock) can be
+ // out of date: another request may have changed it while this one waited, and
+ // the last-CLOSED check must run against the current type. The role is read
+ // with it, so a type change clears a role that no longer fits the new type. A
+ // row without a `role` key counts as no role. Null when the status is gone.
+ async function currentStatusState(
+@@ -160,20 +163,35 @@ async function currentStatusState(
+   listId: string
+ ): Promise<{ type: StatusType; role: StatusRole | null } | null> {
+   const [row] = await tx
+     .select({ type: listStatus.type, role: listStatus.role })
+     .from(listStatus)
+     .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)))
+     .limit(1);
+   return row ? { type: row.type, role: row.role ?? null } : null;
+ }
+ 
++// Like currentStatusState, for a change that does not touch the role (a
++// delete): the type alone. Null when the status is gone.
++async function currentStatusType(
++  tx: StatusDb,
++  statusId: string,
++  listId: string
++): Promise<StatusType | null> {
++  const [row] = await tx
++    .select({ type: listStatus.type })
++    .from(listStatus)
++    .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)))
++    .limit(1);
++  return row?.type ?? null;
++}
++
+ // Status names must be unique within a list (case-insensitive, trimmed): two
+ // columns with the same name are indistinguishable on the board. `excludeId`
+ // lets a rename keep its own name.
+ async function statusNameTaken(
+   database: StatusDb,
+   listId: string,
+   name: string,
+   excludeId?: string
+ ): Promise<boolean> {
+   const conditions = [
+@@ -417,21 +435,21 @@ export async function createStatus(
+   // Changes to an archived list, or a list in an archived project, look like a
+   // missing list.
+   if (ctx.isArchived || ctx.spaceIsArchived) {
+     return { error: LIST_NOT_FOUND };
+   }
+   if (!validStatusValues(input)) {
+     return { error: INVALID_STATUS_VALUE_ERROR };
+   }
+   const role = input.role ?? null;
+   if (role && !roleFitsType(role, input.type)) {
+-    return { error: ROLE_TYPE_ERRORS[input.type] };
++    return { error: ROLE_TYPE_ERRORS[ROLE_STATUS_TYPE[role]] };
+   }
+ 
+   const name = input.name.trim();
+   if (!name) {
+     return { error: "Status name is required" };
+   }
+   const color = normalizeHexColor(input.color);
+   if (!color) {
+     return { error: COLOR_ERROR };
+   }
+@@ -537,21 +555,23 @@ export async function updateStatus(
+   if (ctx.isArchived || ctx.spaceIsArchived) {
+     return { error: STATUS_NOT_FOUND };
+   }
+   if (!validStatusValues(patch)) {
+     return { error: INVALID_STATUS_VALUE_ERROR };
+   }
+ 
+   const outcome = await db.transaction(
+     async (
+       tx
+-    ): Promise<StatusServiceError | { status: StatusView; roleCleared: boolean }> => {
++    ): Promise<
++      StatusServiceError | { status: StatusView; roleCleared: boolean }
++    > => {
+       const locked = await lockList(tx, ctx.listId);
+       if (!locked || locked.archived) {
+         return { error: STATUS_NOT_FOUND };
+       }
+       const current = await currentStatusState(tx, ctx.statusId, ctx.listId);
+       if (!current) {
+         return { error: STATUS_NOT_FOUND };
+       }
+       const currentType = current.type;
+ 
+@@ -600,21 +620,21 @@ export async function updateStatus(
+       }
+ 
+       // The role is checked against the type the status ends up with, read
+       // under the lock, so a change of type never leaves a role the database
+       // CHECK would refuse. A named role that does not fit is an error. A role
+       // the caller did not touch is cleared when the new type no longer fits it.
+       const resultingType = patch.type ?? currentType;
+       let roleCleared = false;
+       if (patch.role !== undefined) {
+         if (patch.role && !roleFitsType(patch.role, resultingType)) {
+-          return { error: ROLE_TYPE_ERRORS[resultingType] };
++          return { error: ROLE_TYPE_ERRORS[ROLE_STATUS_TYPE[patch.role]] };
+         }
+         updates.role = patch.role;
+       } else if (current.role && !roleFitsType(current.role, resultingType)) {
+         updates.role = null;
+         roleCleared = true;
+       }
+ 
+       const bound = and(
+         eq(listStatus.id, ctx.statusId),
+         eq(listStatus.listId, ctx.listId)
+@@ -693,25 +713,24 @@ export async function deleteStatus(
+   if (ctx.isArchived || ctx.spaceIsArchived) {
+     return { error: STATUS_NOT_FOUND };
+   }
+ 
+   const outcome = await db.transaction(
+     async (tx): Promise<StatusServiceError | null> => {
+       const locked = await lockList(tx, ctx.listId);
+       if (!locked || locked.archived) {
+         return { error: STATUS_NOT_FOUND };
+       }
+-      const current = await currentStatusState(tx, ctx.statusId, ctx.listId);
+-      if (!current) {
++      const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
++      if (!currentType) {
+         return { error: STATUS_NOT_FOUND };
+       }
+-      const currentType = current.type;
+ 
+       const [{ n: activeCount }] = await tx
+         .select({ n: count() })
+         .from(task)
+         .where(
+           and(
+             eq(task.statusId, ctx.statusId),
+             eq(task.isArchived, false),
+             notDeleted()
+           )
