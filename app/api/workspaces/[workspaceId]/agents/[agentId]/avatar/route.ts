@@ -119,20 +119,29 @@ export async function POST(request: NextRequest, ctx: RouteContext) {
     );
   }
 
-  await removeStoredFile(oldKey);
-
-  const rawBuffer = Buffer.from(await file.arrayBuffer());
-  const processedBuffer = await sharp(rawBuffer)
-    .resize(AVATAR_DIMENSION, AVATAR_DIMENSION, {
-      fit: "cover",
-      position: "centre",
-    })
-    .webp({ quality: 85 })
-    .toBuffer();
+  // Process and store the new file, point the database at it, and only then
+  // delete the old one, so a bad image or a failed upload leaves the current
+  // avatar working.
+  let processedBuffer: Buffer;
+  try {
+    processedBuffer = await sharp(Buffer.from(await file.arrayBuffer()))
+      .resize(AVATAR_DIMENSION, AVATAR_DIMENSION, {
+        fit: "cover",
+        position: "centre",
+      })
+      .webp({ quality: 85 })
+      .toBuffer();
+  } catch {
+    return NextResponse.json(
+      { error: "Could not read that image" },
+      { status: 400 }
+    );
+  }
 
   const key = `avatars/agents/${allowed.agentId}/${crypto.randomUUID()}.webp`;
   await storage.upload(key, processedBuffer, { contentType: "image/webp" });
   await setAgentImage(allowed.workspaceId, allowed.agentId, key);
+  await removeStoredFile(oldKey);
   await refreshWorkspace(allowed.workspaceId);
 
   return NextResponse.json({ image: key });
@@ -145,8 +154,8 @@ export async function DELETE(_request: NextRequest, ctx: RouteContext) {
   }
   const { allowed, image } = result;
 
-  await removeStoredFile(image);
   await setAgentImage(allowed.workspaceId, allowed.agentId, null);
+  await removeStoredFile(image);
   await refreshWorkspace(allowed.workspaceId);
 
   return NextResponse.json({ image: null });

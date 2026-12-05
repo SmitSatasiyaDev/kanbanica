@@ -193,20 +193,15 @@ export async function updateWorkspaceAgent(
   }
 
   try {
-    await updateAgent(data);
+    const { previousName, ...info } = await updateAgent(data);
     await audit({
       action: "agent.updated",
       actorEmail: caller.email,
       actorId: caller.id,
-      description: "Updated an agent",
+      description: `Updated agent "${info.name}"`,
       entityId: data.agentId,
       entityType: "agent",
-      metadata: {
-        workspaceId: data.workspaceId,
-        name: data.name,
-        scope: data.scope,
-        grantCount: data.grants?.length,
-      },
+      metadata: { workspaceId: data.workspaceId, previousName, ...info },
     });
     await refreshAgents(data.workspaceId);
     return { ok: true };
@@ -233,7 +228,7 @@ export async function regenerateAgentToken(
 
   try {
     // The caller becomes the agent's owner ("on behalf of").
-    const { token, tokenPrefix } = await issueAgentToken({
+    const { token, tokenPrefix, ...info } = await issueAgentToken({
       ...data,
       ownerUserId: caller.id,
     });
@@ -241,10 +236,11 @@ export async function regenerateAgentToken(
       action: "agent.token_issued",
       actorEmail: caller.email,
       actorId: caller.id,
-      description: "Issued a new agent token",
+      description: `Issued a new token for agent "${info.name}"`,
       entityId: data.agentId,
       entityType: "agent",
-      metadata: { workspaceId: data.workspaceId },
+      // `info` is the agent's name, scope and grant count; never the token.
+      metadata: { workspaceId: data.workspaceId, ...info },
     });
     await refreshAgents(data.workspaceId);
     return { token, prefix: tokenPrefix };
@@ -270,15 +266,15 @@ export async function revokeWorkspaceAgentToken(
   }
 
   try {
-    await revokeAgentToken(data.workspaceId, data.agentId);
+    const info = await revokeAgentToken(data.workspaceId, data.agentId);
     await audit({
       action: "agent.token_revoked",
       actorEmail: caller.email,
       actorId: caller.id,
-      description: "Revoked an agent token",
+      description: `Revoked the token of agent "${info.name}"`,
       entityId: data.agentId,
       entityType: "agent",
-      metadata: { workspaceId: data.workspaceId },
+      metadata: { workspaceId: data.workspaceId, ...info },
     });
     await refreshAgents(data.workspaceId);
     return { ok: true };
@@ -314,15 +310,15 @@ export async function deleteWorkspaceAgent(
         console.error("[agent] failed to delete avatar file", error);
       }
     }
-    await deleteAgent(data.workspaceId, data.agentId);
+    const info = await deleteAgent(data.workspaceId, data.agentId);
     await audit({
       action: "agent.deleted",
       actorEmail: caller.email,
       actorId: caller.id,
-      description: "Deleted an agent",
+      description: `Deleted agent "${info.name}"`,
       entityId: data.agentId,
       entityType: "agent",
-      metadata: { workspaceId: data.workspaceId },
+      metadata: { workspaceId: data.workspaceId, ...info },
     });
     await refreshAgents(data.workspaceId);
     return { ok: true };

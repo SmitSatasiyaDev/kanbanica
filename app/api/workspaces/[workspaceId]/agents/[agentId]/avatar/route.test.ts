@@ -130,13 +130,56 @@ describe("POST", () => {
     expect(h.refresh).toHaveBeenCalledWith("ws-1");
   });
 
-  it("deletes the old avatar and carries on when that fails", async () => {
+  it("deletes the old avatar only after the new one is stored and saved", async () => {
+    const order: string[] = [];
+    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    h.upload.mockImplementation(async () => {
+      order.push("upload");
+    });
+    h.lib.setAgentImage.mockImplementation(async () => {
+      order.push("db");
+    });
+    h.remove.mockImplementation(async () => {
+      order.push("remove-old");
+    });
+    const res = await POST(postWith(await pngFile()), ctx);
+    expect(res.status).toBe(200);
+    expect(order).toEqual(["upload", "db", "remove-old"]);
+    expect(h.remove).toHaveBeenCalledWith("avatars/agents/ag1/old.webp");
+  });
+
+  it("still succeeds when deleting the old avatar fails", async () => {
     h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     h.remove.mockRejectedValue(new Error("gone"));
     const res = await POST(postWith(await pngFile()), ctx);
     expect(res.status).toBe(200);
-    expect(h.remove).toHaveBeenCalledWith("avatars/agents/ag1/old.webp");
     expect(h.upload).toHaveBeenCalled();
+    expect(h.lib.setAgentImage).toHaveBeenCalled();
+  });
+
+  it("keeps the old file and the database untouched when the image cannot be processed", async () => {
+    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    // Passes the type and size checks, but is not an image Sharp can read.
+    const corrupt = new File(["this is not an image"], "a.png", {
+      type: "image/png",
+    });
+    const res = await POST(postWith(corrupt), ctx);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Could not read that image" });
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.upload).not.toHaveBeenCalled();
+    expect(h.lib.setAgentImage).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old file when the upload fails", async () => {
+    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    h.upload.mockRejectedValue(new Error("storage down"));
+    await expect(POST(postWith(await pngFile()), ctx)).rejects.toThrow(
+      "storage down"
+    );
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.lib.setAgentImage).not.toHaveBeenCalled();
   });
 
   it("rate limits per user", async () => {
@@ -177,6 +220,19 @@ describe("POST", () => {
 });
 
 describe("DELETE", () => {
+  it("clears the image in the database before deleting the stored file", async () => {
+    const order: string[] = [];
+    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    h.lib.setAgentImage.mockImplementation(async () => {
+      order.push("db");
+    });
+    h.remove.mockImplementation(async () => {
+      order.push("remove");
+    });
+    await DELETE(deleteRequest(), ctx);
+    expect(order).toEqual(["db", "remove"]);
+  });
+
   it("deletes the stored file and clears the image", async () => {
     h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     const res = await DELETE(deleteRequest(), ctx);

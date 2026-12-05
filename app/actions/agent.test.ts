@@ -62,6 +62,9 @@ const updateInput = {
 const idsInput = { workspaceId: "ws-1", agentId: "ag1" };
 const regenInput = { ...idsInput, expiresInDays: 30 };
 
+// What the lib returns about the agent, for the audit entries.
+const INFO = { name: "Release Bot", scope: "write", grantCount: 2 };
+
 const MESSAGES = {
   invalid: "Please check the agent details and try again.",
   disabled: "API access is turned off for this platform.",
@@ -81,10 +84,17 @@ beforeEach(() => {
   h.lib.issueAgentToken.mockResolvedValue({
     token: PLAIN,
     tokenPrefix: "PLAINTEX",
+    ...INFO,
   });
-  h.lib.updateAgent.mockResolvedValue(undefined);
-  h.lib.revokeAgentToken.mockResolvedValue(undefined);
-  h.lib.deleteAgent.mockResolvedValue(undefined);
+  h.lib.updateAgent.mockResolvedValue({
+    ...INFO,
+    previousName: "Old Name",
+    name: "Release Bot 2",
+    scope: "read",
+    grantCount: 0,
+  });
+  h.lib.revokeAgentToken.mockResolvedValue(INFO);
+  h.lib.deleteAgent.mockResolvedValue(INFO);
   h.lib.getAgentImage.mockResolvedValue(null);
   h.lib.listAgents.mockResolvedValue([]);
   h.storageDelete.mockResolvedValue(undefined);
@@ -288,8 +298,10 @@ describe("updateWorkspaceAgent", () => {
       action: "agent.updated",
       entityType: "agent",
       entityId: "ag1",
+      // The name before and after, so a rename can be traced.
       metadata: {
         workspaceId: "ws-1",
+        previousName: "Old Name",
         name: "Release Bot 2",
         scope: "read",
         grantCount: 0,
@@ -324,7 +336,11 @@ describe("regenerateAgentToken", () => {
       action: "agent.token_issued",
       entityType: "agent",
       entityId: "ag1",
+      metadata: { workspaceId: "ws-1", ...INFO },
     });
+    expect(Object.keys(entry.metadata).join(",").toLowerCase()).not.toMatch(
+      /token|hash/u
+    );
     expect(JSON.stringify(entry)).not.toContain(PLAIN);
     expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
   });
@@ -338,6 +354,7 @@ describe("revokeWorkspaceAgentToken", () => {
       action: "agent.token_revoked",
       entityType: "agent",
       entityId: "ag1",
+      metadata: { workspaceId: "ws-1", ...INFO },
     });
     expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
   });
@@ -352,6 +369,7 @@ describe("deleteWorkspaceAgent", () => {
     });
     h.lib.deleteAgent.mockImplementation(async () => {
       order.push("row");
+      return INFO;
     });
 
     expect(await deleteWorkspaceAgent(idsInput)).toEqual({ ok: true });
@@ -362,6 +380,8 @@ describe("deleteWorkspaceAgent", () => {
       action: "agent.deleted",
       entityType: "agent",
       entityId: "ag1",
+      // The row is gone for good, so the entry must keep its name.
+      metadata: { workspaceId: "ws-1", ...INFO },
     });
     expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
   });

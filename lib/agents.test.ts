@@ -25,7 +25,7 @@ vi.mock("drizzle-orm", async (orig) => {
   return { ...actual, and: h.and, eq: h.eq, ne: h.ne };
 });
 
-import { agent, agentSpaceGrant, apiToken } from "@/db/schema";
+import { agent, agentSpaceGrant, apiToken, workspace } from "@/db/schema";
 import {
   AgentError,
   createAgent,
@@ -97,8 +97,32 @@ const createInput = {
   expiresInDays: 90 as const,
 };
 
+// Row locks (`select ... for("update")`) taken by the lib. The shared db mock's
+// select chain has no `.for`, so add one that records the strength and how
+// many writes had happened by then.
+const locks: { strength: string; writesBefore: number }[] = [];
+
+// Call after every `dbState.reset()`, which restores the plain select chain.
+function installSelectLocks() {
+  locks.length = 0;
+  const baseSelect = vi
+    .mocked(db.select)
+    .getMockImplementation() as unknown as (
+    ...args: unknown[]
+  ) => Record<string, unknown>;
+  vi.mocked(db.select).mockImplementation(((...args: unknown[]) => {
+    const chain = baseSelect(...args);
+    chain.for = (strength: string) => {
+      locks.push({ strength, writesBefore: dbState.writes.length });
+      return chain;
+    };
+    return chain;
+  }) as never);
+}
+
 beforeEach(() => {
   dbState.reset();
+  installSelectLocks();
   h.and.mockClear();
   h.eq.mockClear();
   h.ne.mockClear();
@@ -106,9 +130,21 @@ beforeEach(() => {
   h.eligible.mockResolvedValue([{ id: "ws-1", name: "Acme" }]);
 });
 
+// Selects createAgent makes, in order: name check, project lookup (only when
+// there are grants), the workspace row lock, then the agent count.
+function queueCreate(
+  o: { count?: number; taken?: boolean; grantIds?: string[] } = {}
+) {
+  dbState.selectQueue.push(o.taken ? [{ id: "ag0" }] : []);
+  if (o.grantIds) {
+    dbState.selectQueue.push(o.grantIds.map((id) => ({ id })));
+  }
+  dbState.selectQueue.push([{ id: "ws-1" }], [{ n: o.count ?? 0 }]);
+}
+
 describe("createAgent", () => {
   it("stores only the token hash and returns the plain token once", async () => {
-    dbState.selectQueue.push([{ n: 0 }], []);
+    queueCreate();
     const result = await createAgent(createInput);
 
     expect(result.token.startsWith("kbn_")).toBe(true);
@@ -131,7 +167,7 @@ describe("createAgent", () => {
   });
 
   it("writes the agent, its grants and its token in one transaction", async () => {
-    dbState.selectQueue.push([{ n: 0 }], [], [{ id: "s1" }, { id: "s2" }]);
+    queueCreate({ grantIds: ["s1", "s2"] });
     const { agentId } = await createAgent({
       ...createInput,
       name: "  Release Bot  ",
@@ -161,7 +197,7 @@ describe("createAgent", () => {
   });
 
   it("sets the token expiry from the preset, or none for never", async () => {
-    dbState.selectQueue.push([{ n: 0 }], []);
+    queueCreate();
     await createAgent(createInput);
     const expiresAt = valuesOf(writesTo("insert", apiToken)[0])
       .expiresAt as Date;
@@ -170,13 +206,14 @@ describe("createAgent", () => {
     expect(days).toBeLessThan(90.01);
 
     dbState.reset();
-    dbState.selectQueue.push([{ n: 0 }], []);
+    installSelectLocks();
+    queueCreate();
     await createAgent({ ...createInput, expiresInDays: null });
     expect(valuesOf(writesTo("insert", apiToken)[0]).expiresAt).toBeNull();
   });
 
   it("refuses the 26th agent", async () => {
-    dbState.selectQueue.push([{ n: 25 }]);
+    queueCreate({ count: 25 });
     await expect(createAgent(createInput)).rejects.toMatchObject({
       code: "LIMIT_REACHED",
     });
@@ -184,12 +221,26 @@ describe("createAgent", () => {
   });
 
   it("allows the 25th agent", async () => {
-    dbState.selectQueue.push([{ n: 24 }], []);
+    queueCreate({ count: 24 });
     await expect(createAgent(createInput)).resolves.toBeDefined();
   });
 
+  it("locks the workspace row and counts inside the transaction, before any write", async () => {
+    queueCreate();
+    await createAgent(createInput);
+    // One lock, taken before the first insert, so two creates serialize and
+    // the second sees the first's agent in its count.
+    expect(locks).toEqual([{ strength: "update", writesBefore: 0 }]);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(
+      h.eq.mock.calls.some(
+        (c: unknown[]) => c[0] === workspace.id && c[1] === "ws-1"
+      )
+    ).toBe(true);
+  });
+
   it("refuses a name that differs only in case", async () => {
-    dbState.selectQueue.push([{ n: 1 }], [{ id: "ag0" }]);
+    queueCreate({ taken: true });
     await expect(
       createAgent({ ...createInput, name: "RELEASE BOT" })
     ).rejects.toMatchObject({ code: "NAME_TAKEN" });
@@ -220,7 +271,7 @@ describe("createAgent", () => {
   ])(
     "maps a unique violation on the name index (%s) to NAME_TAKEN",
     async (_label, dbError) => {
-      dbState.selectQueue.push([{ n: 0 }], []);
+      queueCreate();
       vi.mocked(db.insert).mockImplementationOnce(
         () => ({ values: () => Promise.reject(dbError) }) as never
       );
@@ -231,7 +282,7 @@ describe("createAgent", () => {
   );
 
   it("does not turn other database errors into NAME_TAKEN", async () => {
-    dbState.selectQueue.push([{ n: 0 }], []);
+    queueCreate();
     const boom = new Error("connection reset");
     vi.mocked(db.insert).mockImplementationOnce(
       () => ({ values: () => Promise.reject(boom) }) as never
@@ -241,7 +292,7 @@ describe("createAgent", () => {
 
   it("refuses a grant for a project in another workspace", async () => {
     // The space lookup finds only s1, so s9 belongs elsewhere.
-    dbState.selectQueue.push([{ n: 0 }], [], [{ id: "s1" }]);
+    queueCreate({ grantIds: ["s1"] });
     await expect(
       createAgent({
         ...createInput,
@@ -255,7 +306,7 @@ describe("createAgent", () => {
   });
 
   it("refuses duplicate project grants", async () => {
-    dbState.selectQueue.push([{ n: 0 }], [], [{ id: "s1" }]);
+    queueCreate({ grantIds: ["s1"] });
     await expect(
       createAgent({
         ...createInput,
@@ -279,7 +330,7 @@ describe("createAgent", () => {
   });
 
   it("allows an empty grant set", async () => {
-    dbState.selectQueue.push([{ n: 0 }], []);
+    queueCreate();
     await expect(createAgent(createInput)).resolves.toBeDefined();
     expect(writesTo("insert", agentSpaceGrant)).toEqual([]);
     // Only the agent row and its token are written.
@@ -289,7 +340,8 @@ describe("createAgent", () => {
 
 describe("issueAgentToken", () => {
   it("revokes the active token and makes the issuer the owner", async () => {
-    dbState.selectQueue.push([agentRow()]);
+    // Load, grant count, then the agent row lock inside the transaction.
+    dbState.selectQueue.push([agentRow()], [{ n: 2 }], [agentRow()]);
     const result = await issueAgentToken({
       workspaceId: "ws-1",
       agentId: "ag1",
@@ -317,6 +369,43 @@ describe("issueAgentToken", () => {
     expect(result.tokenPrefix).toBe(result.token.slice(4, 12));
     expect(setOf(dbState.writes[2])).toMatchObject({ ownerUserId: "owner2" });
     expect(writtenPayloads()).not.toContain(result.token);
+    // The agent's details for the audit entry.
+    expect(result).toMatchObject({
+      name: "Release Bot",
+      scope: "write",
+      grantCount: 2,
+    });
+  });
+
+  it("locks the agent row before it revokes or inserts anything", async () => {
+    dbState.selectQueue.push([agentRow()], [{ n: 0 }], [agentRow()]);
+    await issueAgentToken({
+      workspaceId: "ws-1",
+      agentId: "ag1",
+      ownerUserId: "owner2",
+      expiresInDays: null,
+    });
+    // Two concurrent re-issues serialize on this lock, so the second one
+    // revokes the first one's token instead of leaving two live tokens.
+    expect(locks).toEqual([{ strength: "update", writesBefore: 0 }]);
+    expect(
+      h.eq.mock.calls.some(
+        (c: unknown[]) => c[0] === agent.id && c[1] === "ag1"
+      )
+    ).toBe(true);
+  });
+
+  it("answers NOT_FOUND when the agent is deleted while waiting for the lock", async () => {
+    dbState.selectQueue.push([agentRow()], [{ n: 0 }], []);
+    await expect(
+      issueAgentToken({
+        workspaceId: "ws-1",
+        agentId: "ag1",
+        ownerUserId: "owner2",
+        expiresInDays: null,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(dbState.writes).toEqual([]);
   });
 
   it("refuses an owner who is not an eligible member", async () => {
@@ -336,23 +425,35 @@ describe("issueAgentToken", () => {
 
 describe("revokeAgentToken", () => {
   it("revokes the agent's active tokens", async () => {
-    dbState.selectQueue.push([agentRow()]);
-    await revokeAgentToken("ws-1", "ag1");
+    dbState.selectQueue.push([agentRow()], [{ n: 3 }]);
+    const info = await revokeAgentToken("ws-1", "ag1");
     expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
       ["update", "api_token"],
     ]);
     expect(setOf(dbState.writes[0])).toHaveProperty("revokedAt");
+    expect(info).toEqual({
+      name: "Release Bot",
+      scope: "write",
+      grantCount: 3,
+    });
   });
 });
 
 describe("updateAgent", () => {
   it("replaces grants and leaves tokens alone", async () => {
     dbState.selectQueue.push([agentRow()], [{ id: "s3" }]);
-    await updateAgent({
+    const info = await updateAgent({
       workspaceId: "ws-1",
       agentId: "ag1",
       scope: "read",
       grants: [{ spaceId: "s3", level: "full_access" }],
+    });
+    // The state after the update, plus the name it had before.
+    expect(info).toEqual({
+      previousName: "Release Bot",
+      name: "Release Bot",
+      scope: "read",
+      grantCount: 1,
     });
 
     expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
@@ -387,6 +488,24 @@ describe("updateAgent", () => {
     expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
       ["update", "agent"],
     ]);
+  });
+
+  it("reports the old and new name on a rename, with the unchanged grant count", async () => {
+    // Load, name check (free), then the grant count because no grants were sent.
+    dbState.selectQueue.push([agentRow()], [], [{ n: 4 }]);
+    expect(
+      await updateAgent({
+        workspaceId: "ws-1",
+        agentId: "ag1",
+        name: "  Triage Bot ",
+      })
+    ).toEqual({
+      previousName: "Release Bot",
+      name: "Triage Bot",
+      scope: "write",
+      grantCount: 4,
+    });
+    expect(setOf(dbState.writes[0])).toMatchObject({ name: "Triage Bot" });
   });
 
   it("refuses a rename onto another agent's name, ignoring itself", async () => {
@@ -439,11 +558,17 @@ describe("image, delete and list", () => {
   });
 
   it("deleteAgent deletes only the agent row (cascade does the rest)", async () => {
-    dbState.selectQueue.push([agentRow()]);
-    await deleteAgent("ws-1", "ag1");
+    dbState.selectQueue.push([agentRow()], [{ n: 2 }]);
+    const info = await deleteAgent("ws-1", "ag1");
     expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
       ["delete", "agent"],
     ]);
+    // Returned so the audit entry keeps the name of a hard-deleted agent.
+    expect(info).toEqual({
+      name: "Release Bot",
+      scope: "write",
+      grantCount: 2,
+    });
   });
 
   it("listAgents returns each agent with its grants and active token", async () => {
