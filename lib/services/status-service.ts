@@ -21,6 +21,7 @@ import type {
 import {
   DASHBOARD_CATEGORIES,
   DASHBOARD_CATEGORY_BY_TYPE,
+  ROLE_STATUS_TYPE,
   ROLE_TYPE_ERRORS,
   roleFitsType,
   STATUS_ROLES,
@@ -53,7 +54,7 @@ export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
   "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
 
 export const INVALID_STATUS_VALUE_ERROR =
-  "The status type or dashboard category is not valid";
+  "The status type, dashboard category or role is not valid.";
 export const STATUS_ORDER_MISMATCH_ERROR =
   "The status ids must list every status of this list exactly once.";
 export const REORDER_FORBIDDEN_ERROR =
@@ -144,7 +145,9 @@ function validStatusValues(values: {
     (type === undefined || STATUS_TYPES.some((t) => t === type)) &&
     (dashboardCategory === undefined ||
       DASHBOARD_CATEGORIES.some((c) => c === dashboardCategory)) &&
-    (role === undefined || role === null || STATUS_ROLES.some((r) => r === role))
+    (role === undefined ||
+      role === null ||
+      STATUS_ROLES.some((r) => r === role))
   );
 }
 
@@ -165,6 +168,21 @@ async function currentStatusState(
     .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)))
     .limit(1);
   return row ? { type: row.type, role: row.role ?? null } : null;
+}
+
+// Like currentStatusState, for a change that does not touch the role (a
+// delete): the type alone. Null when the status is gone.
+async function currentStatusType(
+  tx: StatusDb,
+  statusId: string,
+  listId: string
+): Promise<StatusType | null> {
+  const [row] = await tx
+    .select({ type: listStatus.type })
+    .from(listStatus)
+    .where(and(eq(listStatus.id, statusId), eq(listStatus.listId, listId)))
+    .limit(1);
+  return row?.type ?? null;
 }
 
 // Status names must be unique within a list (case-insensitive, trimmed): two
@@ -424,7 +442,7 @@ export async function createStatus(
   }
   const role = input.role ?? null;
   if (role && !roleFitsType(role, input.type)) {
-    return { error: ROLE_TYPE_ERRORS[input.type] };
+    return { error: ROLE_TYPE_ERRORS[ROLE_STATUS_TYPE[role]] };
   }
 
   const name = input.name.trim();
@@ -544,7 +562,9 @@ export async function updateStatus(
   const outcome = await db.transaction(
     async (
       tx
-    ): Promise<StatusServiceError | { status: StatusView; roleCleared: boolean }> => {
+    ): Promise<
+      StatusServiceError | { status: StatusView; roleCleared: boolean }
+    > => {
       const locked = await lockList(tx, ctx.listId);
       if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
@@ -607,7 +627,7 @@ export async function updateStatus(
       let roleCleared = false;
       if (patch.role !== undefined) {
         if (patch.role && !roleFitsType(patch.role, resultingType)) {
-          return { error: ROLE_TYPE_ERRORS[resultingType] };
+          return { error: ROLE_TYPE_ERRORS[ROLE_STATUS_TYPE[patch.role]] };
         }
         updates.role = patch.role;
       } else if (current.role && !roleFitsType(current.role, resultingType)) {
@@ -700,11 +720,10 @@ export async function deleteStatus(
       if (!locked || locked.archived) {
         return { error: STATUS_NOT_FOUND };
       }
-      const current = await currentStatusState(tx, ctx.statusId, ctx.listId);
-      if (!current) {
+      const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
+      if (!currentType) {
         return { error: STATUS_NOT_FOUND };
       }
-      const currentType = current.type;
 
       const [{ n: activeCount }] = await tx
         .select({ n: count() })

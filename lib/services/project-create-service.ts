@@ -64,7 +64,8 @@ function statusChoiceError(input: {
   statusTemplate?: unknown;
   copyStatusesFrom?: string | null;
 }): string | null {
-  if (!input.statusTemplate) {
+  // "" is not "no template": it is an id that does not exist.
+  if (input.statusTemplate === undefined || input.statusTemplate === null) {
     return null;
   }
   if (input.copyStatusesFrom) {

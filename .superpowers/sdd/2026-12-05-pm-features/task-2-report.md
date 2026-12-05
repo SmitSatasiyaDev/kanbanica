@@ -100,3 +100,15 @@ No schema, migration, or snapshot change.
 ## Worth remembering (project map)
 
 No project map file exists in the worktree (`.claude/memory/reference-project-map.md`: `File does not exist`). Suggested line: "Status roles are validated and cleared in `lib/services/status-service.ts` (`createStatus`/`updateStatus`, `currentStatusState` under the list lock); new lists take statuses from `STATUS_TEMPLATES` or a copy source in `lib/services/project-create-service.ts`; onboarding keeps its own seed array in `app/actions/onboarding.ts`, so a change to the default statuses must touch both."
+
+## Fix round 1
+
+`feat/pm-card-model` (2b44c02) was merged into `wt-pm-task2` first; it fast-forwarded.
+
+1. **Ruling (a), role error keyed by the role's own type.** `createStatus` and `updateStatus` return `ROLE_TYPE_ERRORS[ROLE_STATUS_TYPE[role]]`. `done` on an OPEN status now gives "The roles done and cancelled need a CLOSED status." This supersedes Deviation 1 and Concern 1 above. Tests flipped: "refuses done on an OPEN status" (now pins the exact CLOSED text), the three it.each cases (backlog/CLOSED, in_review/OPEN, cancelled/ACTIVE, each with the type the role needs), and both "doesn't fit" update tests (todo into CLOSED gives the OPEN text; done on an OPEN status that keeps its type gives the CLOSED text).
+2. **Ruling (b), `INVALID_STATUS_VALUE_ERROR`** is now "The status type, dashboard category or role is not valid." (with the final period). A test pins the text. `docs/mcp.md` (Enum guard bullet) quotes the new text and lists `role`. This supersedes Concern 2.
+3. **Ruling (d), links under `copyDependencies`.** In `duplicateList` the `task_link` select and insert moved inside `if (opts.copyDependencies)`, after the dependency copy. The link tests use `copyDependencies: true` (select count 2: dependencies, then links). New test: "no link is read or written when copyDependencies is false" (no transaction select, no `task_link` insert, tasks still copied). This supersedes Deviation 4 and the select note in Deviation 6.
+4. **`statusTemplate: ""`.** `statusChoiceError` now checks `=== undefined || === null`, so `""` returns `INVALID_TEMPLATE_ERROR` (before any query). Tests for `createProject` and `createList`.
+5. **`deleteStatus` select.** `currentStatusType` is back for `deleteStatus` (selects the type only); `updateStatus` keeps `currentStatusState` (type and role). No test queue shifted.
+
+Verification (Docker, `node:26-bookworm-slim`): `pnpm typecheck` no errors; `pnpm lint:tokens` clean; `pnpm test` `Test Files 186 passed (186)`, `Tests 3011 passed (3011)`. `biome format` applied to the touched source and test files.

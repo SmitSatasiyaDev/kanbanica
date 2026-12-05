@@ -466,6 +466,17 @@ describe("createProject", () => {
       expect(res).toMatchObject({ ok: true });
     });
 
+    it("an empty template id is an unknown template, not no template", async () => {
+      const res = await createProject(web, {
+        ...projectInput,
+        statusTemplate: "",
+      } as never);
+
+      expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
+      expect(db.select).not.toHaveBeenCalled();
+      expect(dbState.writes).toEqual([]);
+    });
+
     it("an unknown template is refused before any query", async () => {
       const res = await createProject(web, {
         ...projectInput,
@@ -856,6 +867,17 @@ describe("createList statuses", () => {
     const res = await createList(web, "space-A", {
       name: "Backlog",
       statusTemplate: "bogus",
+    } as never);
+
+    expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("createList refuses an empty template id before any query", async () => {
+    const res = await createList(web, "space-A", {
+      name: "Backlog",
+      statusTemplate: "",
     } as never);
 
     expect(res).toEqual({ error: INVALID_TEMPLATE_ERROR });

@@ -696,6 +696,12 @@ describe("updateStatus refuses a read token", () => {
 });
 
 describe("status values are checked before the transaction", () => {
+  it("the error names the role as well as the type and category", () => {
+    expect(INVALID_STATUS_VALUE_ERROR).toBe(
+      "The status type, dashboard category or role is not valid."
+    );
+  });
+
   const bad = (over: Record<string, unknown>) =>
     ({ name: "QA", color: "#112233", type: "OPEN", ...over }) as never;
 
@@ -1531,7 +1537,7 @@ describe("status roles", () => {
       expect(res).toMatchObject({ ok: true, status: { role: null } });
     });
 
-    it("createStatus refuses done on an OPEN status with the OPEN-type message", async () => {
+    it("createStatus refuses done on an OPEN status with the CLOSED-type message", async () => {
       dbState.selectQueue.push([ownList()]);
 
       const res = await createStatus(web, "list-A", {
@@ -1540,24 +1546,30 @@ describe("status roles", () => {
         role: "done",
       });
 
-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
+      // Keyed by the role's own type: done and cancelled need a CLOSED status.
+      expect(res).toEqual({
+        error: "The roles done and cancelled need a CLOSED status.",
+      });
       expect(db.transaction).not.toHaveBeenCalled();
       expect(dbState.writes).toEqual([]);
       expect(refreshWorkspace).not.toHaveBeenCalled();
     });
 
     it.each([
-      ["backlog", "CLOSED"],
-      ["in_review", "OPEN"],
-      ["cancelled", "ACTIVE"],
-    ] as const)("createStatus refuses %s on a %s status", async (role, type) => {
-      dbState.selectQueue.push([ownList()]);
+      ["backlog", "CLOSED", "OPEN"],
+      ["in_review", "OPEN", "ACTIVE"],
+      ["cancelled", "ACTIVE", "CLOSED"],
+    ] as const)(
+      "createStatus refuses %s on a %s status",
+      async (role, type, needs) => {
+        dbState.selectQueue.push([ownList()]);
 
-      const res = await createStatus(web, "list-A", { ...input, type, role });
+        const res = await createStatus(web, "list-A", { ...input, type, role });
 
-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS[type] });
-      expect(dbState.writes).toEqual([]);
-    });
+        expect(res).toEqual({ error: ROLE_TYPE_ERRORS[needs] });
+        expect(dbState.writes).toEqual([]);
+      }
+    );
 
     it("createStatus treats role null like no role", async () => {
       dbState.selectQueue.push([ownList()], lockedList(), [], boardOf());
@@ -1654,7 +1666,8 @@ describe("status roles", () => {
         role: "todo",
       });
 
-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.CLOSED });
+      // todo needs an OPEN status, whatever the status is changing to.
+      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
       expect(dbState.writes).toEqual([]);
       expect(refreshWorkspace).not.toHaveBeenCalled();
     });
@@ -1668,7 +1681,7 @@ describe("status roles", () => {
 
       const res = await updateStatus(web, "st-A", { role: "done" });
 
-      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.OPEN });
+      expect(res).toEqual({ error: ROLE_TYPE_ERRORS.CLOSED });
       expect(dbState.writes).toEqual([]);
     });
 

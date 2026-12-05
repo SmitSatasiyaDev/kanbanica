@@ -262,10 +262,7 @@ export async function duplicateList(
   }
   const { ctx } = access;
 
-  const [source] = await db
-    .select()
-    .from(list)
-    .where(eq(list.id, ctx.listId));
+  const [source] = await db.select().from(list).where(eq(list.id, ctx.listId));
   if (!source) {
     return { error: "List not found" };
   }
@@ -499,39 +496,40 @@ export async function duplicateList(
           }))
         );
       }
-    }
 
-    // Related and duplicate links between two copied tasks come along, like
-    // dependencies. A link to a task outside the copy is left out, and external
-    // links are not copied: they point at the original's pull requests.
-    const links = await tx
-      .select()
-      .from(taskLink)
-      .where(inArray(taskLink.taskId, oldTaskIds));
-    const copiedLinks = links.filter(
-      (l) => taskMap.has(l.taskId) && taskMap.has(l.targetTaskId)
-    );
-    if (copiedLinks.length > 0) {
-      await tx.insert(taskLink).values(
-        copiedLinks.map((l) => {
-          const from = taskMap.get(l.taskId)!;
-          const to = taskMap.get(l.targetTaskId)!;
-          // A related pair is stored once, the smaller id first. The new ids
-          // can sort the other way round, so the pair is ordered again. A
-          // duplicate keeps its direction: the task is the duplicate.
-          const ends =
-            l.kind === "relates_to"
-              ? normalizeRelatedPair(from, to)
-              : { taskId: from, targetTaskId: to };
-          return {
-            id: createId(),
-            workspaceId: ctx.workspaceId,
-            ...ends,
-            kind: l.kind,
-            createdBy: session.user.id,
-          };
-        })
+      // Related and duplicate links between two copied tasks come along with
+      // the dependencies, under the same option. A link to a task outside the
+      // copy is left out, and external links are not copied: they point at the
+      // original's pull requests.
+      const links = await tx
+        .select()
+        .from(taskLink)
+        .where(inArray(taskLink.taskId, oldTaskIds));
+      const copiedLinks = links.filter(
+        (l) => taskMap.has(l.taskId) && taskMap.has(l.targetTaskId)
       );
+      if (copiedLinks.length > 0) {
+        await tx.insert(taskLink).values(
+          copiedLinks.map((l) => {
+            const from = taskMap.get(l.taskId)!;
+            const to = taskMap.get(l.targetTaskId)!;
+            // A related pair is stored once, the smaller id first. The new ids
+            // can sort the other way round, so the pair is ordered again. A
+            // duplicate keeps its direction: the task is the duplicate.
+            const ends =
+              l.kind === "relates_to"
+                ? normalizeRelatedPair(from, to)
+                : { taskId: from, targetTaskId: to };
+            return {
+              id: createId(),
+              workspaceId: ctx.workspaceId,
+              ...ends,
+              kind: l.kind,
+              createdBy: session.user.id,
+            };
+          })
+        );
+      }
     }
     return null;
   });

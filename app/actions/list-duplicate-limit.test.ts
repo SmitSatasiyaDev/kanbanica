@@ -323,13 +323,19 @@ describe("duplicateList — card model", () => {
     orderIndex,
     role,
   });
-  // The options that leave only the task_link read in the transaction.
+  // The options that leave only the dependency and task_link reads in the
+  // transaction: links are copied under copyDependencies.
   const linksOnly = {
     name: "Copy",
     copyAssignees: false,
     copyTags: false,
     copyChecklists: false,
-    copyDependencies: false,
+    copyDependencies: true,
+  };
+  // The reads after the tasks: the dependencies (none), then the links.
+  const seedLinks = (tasks: unknown[], links: unknown[]) => {
+    seed(tasks);
+    h.selectQueue.push([], links);
   };
   const insertedOf = (table: unknown) =>
     h.inserts.find((i) => i.table === table)?.values as
@@ -384,14 +390,16 @@ describe("duplicateList — card model", () => {
   });
 
   it("copies task_link rows between copied tasks only", async () => {
-    seed([mkTask("a"), mkTask("b")]);
-    h.selectQueue.push([
-      { taskId: "a", targetTaskId: "b", kind: "relates_to" },
-      { taskId: "b", targetTaskId: "a", kind: "duplicate_of" },
-      // One end is not in the copied set: left out.
-      { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
-      { taskId: "outside", targetTaskId: "b", kind: "duplicate_of" },
-    ]);
+    seedLinks(
+      [mkTask("a"), mkTask("b")],
+      [
+        { taskId: "a", targetTaskId: "b", kind: "relates_to" },
+        { taskId: "b", targetTaskId: "a", kind: "duplicate_of" },
+        // One end is not in the copied set: left out.
+        { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
+        { taskId: "outside", targetTaskId: "b", kind: "duplicate_of" },
+      ]
+    );
 
     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
 
@@ -422,8 +430,10 @@ describe("duplicateList — card model", () => {
   it("a related pair is stored with the smaller new id first", async () => {
     // The copy of a gets the larger id, so the pair has to swap.
     h.createIds.push("list-new", "t-zzz", "t-aaa");
-    seed([mkTask("a"), mkTask("b")]);
-    h.selectQueue.push([{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]);
+    seedLinks(
+      [mkTask("a"), mkTask("b")],
+      [{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]
+    );
 
     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
 
@@ -436,25 +446,41 @@ describe("duplicateList — card model", () => {
   });
 
   it("an external link is not read or copied", async () => {
-    seed([mkTask("a"), mkTask("b")]);
-    h.selectQueue.push([]);
+    seedLinks([mkTask("a"), mkTask("b")], []);
 
     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
 
     expect(insertedOf(taskLink)).toBeUndefined();
     expect(insertedOf(taskExternalLink)).toBeUndefined();
-    // Only the task_link read ran in the transaction.
-    expect(tx.select).toHaveBeenCalledTimes(1);
+    // Only the dependency and task_link reads ran in the transaction.
+    expect(tx.select).toHaveBeenCalledTimes(2);
   });
 
   it("no link rows are written when there are none between copied tasks", async () => {
-    seed([mkTask("a"), mkTask("b")]);
-    h.selectQueue.push([
-      { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
-    ]);
+    seedLinks(
+      [mkTask("a"), mkTask("b")],
+      [{ taskId: "a", targetTaskId: "outside", kind: "relates_to" }]
+    );
 
     await duplicateList("ws-1", "sp-1", "l1", linksOnly);
 
     expect(insertedOf(taskLink)).toBeUndefined();
+  });
+
+  it("no link is read or written when copyDependencies is false", async () => {
+    seedLinks(
+      [mkTask("a"), mkTask("b")],
+      [{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]
+    );
+
+    const res = await duplicateList("ws-1", "sp-1", "l1", {
+      ...linksOnly,
+      copyDependencies: false,
+    });
+
+    expect(res).toHaveProperty("listId");
+    expect(tx.select).not.toHaveBeenCalled();
+    expect(insertedOf(taskLink)).toBeUndefined();
+    expect(insertedOf(task)).toHaveLength(2);
   });
 });
