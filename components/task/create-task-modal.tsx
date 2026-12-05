@@ -14,6 +14,11 @@ import {
 import { format } from "date-fns";
 import * as React from "react";
 import { toast } from "sonner";
+import { listCardTemplatesAction } from "@/app/actions/card-template";
+import {
+  type CustomFieldRow,
+  getCustomFieldDefinitions,
+} from "@/app/actions/custom-field";
 import {
   createTask,
   getWorkspaceMembers,
@@ -23,6 +28,8 @@ import { createTag, getWorkspaceTags } from "@/app/actions/task-tag";
 import { useToday } from "@/components/common/timezone-provider";
 import { UserAvatar } from "@/components/common/user-avatar";
 import { ManageStatusesDialog } from "@/components/list/manage-statuses-dialog";
+import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+import { EpicPicker } from "@/components/task/epic-picker";
 import { MemberSearchInput } from "@/components/task/member-search-input";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskTypeSelect } from "@/components/task/task-type-select";
@@ -47,7 +54,18 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
+import {
+  descriptionForType,
+  requiredSummary,
+  templateForType,
+  withoutUploads,
+} from "@/lib/card-template-ui";
+import {
+  type CardTemplateView,
+  CUSTOM_FIELD_KEY_PREFIX,
+} from "@/lib/card-templates";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
+import type { EpicRef } from "@/lib/epics";
 import { filterMembersByQuery } from "@/lib/member-search";
 import { tiptapHasContent } from "@/lib/notes";
 import type { StatusRole } from "@/lib/status-templates";
@@ -151,20 +169,100 @@ export function CreateTaskModal({
   const [tagSearch, setTagSearch] = React.useState("");
   const [memberSearch, setMemberSearch] = React.useState("");
 
+  // Card templates: the effective template of each type for this project, the
+  // definitions of the custom fields an enforced template requires, and what
+  // the person typed into those. `descriptionRef` and `prefillRef` let an
+  // async load read the latest text: the description stays the person's own as
+  // soon as it differs from the text a template put there.
+  const [templates, setTemplates] = React.useState<CardTemplateView[]>([]);
+  const [fieldDefs, setFieldDefs] = React.useState<CustomFieldRow[]>([]);
+  const [fieldValues, setFieldValues] = React.useState<Record<string, unknown>>(
+    {}
+  );
+  const [epic, setEpic] = React.useState<EpicRef | null>(null);
+  const [editorNonce, setEditorNonce] = React.useState(0);
+  const descriptionRef = React.useRef(descriptionJson);
+  descriptionRef.current = descriptionJson;
+  const prefillRef = React.useRef<string | null>(null);
+  const taskTypeRef = React.useRef<TaskType>(taskType);
+  taskTypeRef.current = taskType;
+
+  function applyTemplateFor(type: TaskType, list: CardTemplateView[]) {
+    const next = descriptionForType({
+      current: descriptionRef.current,
+      lastPrefill: prefillRef.current,
+      next: templateForType(list, type),
+    });
+    prefillRef.current = next.prefill;
+    if (next.changed) {
+      descriptionRef.current = next.json;
+      setDescriptionJson(next.json);
+      // The editor takes its text when it mounts, and cannot be emptied from
+      // outside, so a new key gives it the new text.
+      setEditorNonce((n) => n + 1);
+    }
+  }
+
+  function handleTypeChange(next: TaskType) {
+    setTaskType(next);
+    if (next === "epic") {
+      setEpic(null);
+    }
+    applyTemplateFor(next, templates);
+  }
+
   React.useEffect(() => {
+    let active = true;
     if (open) {
       setStatusId(
         defaultStatusId ?? landingStatusOf(localStatuses, listId)?.id ?? ""
       );
       setTitle("");
       setDescriptionJson("");
+      descriptionRef.current = "";
+      prefillRef.current = null;
       descImages.reset();
       setPriority("NONE");
       setTaskType("task");
       setDueDate(defaultDueDate ?? null);
       setAssigneeIds([]);
       setTagIds([]);
+      setTemplates([]);
+      setFieldDefs([]);
+      setFieldValues({});
+      setEpic(null);
       setError("");
+
+      listCardTemplatesAction({ projectId: spaceId })
+        .then(async (res) => {
+          if (!(active && "ok" in res)) {
+            return;
+          }
+          setTemplates(res.templates);
+          applyTemplateFor(taskTypeRef.current, res.templates);
+          // Custom fields are named and edited only when a template enforces
+          // one, so the extra request is made only then.
+          const needsFields = res.templates.some(
+            (t) =>
+              t.enforce &&
+              t.requiredFields.some((key) =>
+                key.startsWith(CUSTOM_FIELD_KEY_PREFIX)
+              )
+          );
+          if (needsFields) {
+            const defs = await getCustomFieldDefinitions(
+              workspaceId,
+              spaceId,
+              null
+            );
+            if (active && "fields" in defs) {
+              setFieldDefs(defs.fields);
+            }
+          }
+        })
+        // A template that cannot load leaves the modal as it was: the server
+        // still enforces the template when the card is created.
+        .catch(() => undefined);
 
       Promise.all([
         getWorkspaceMembers(workspaceId),
@@ -184,11 +282,15 @@ export function CreateTaskModal({
         }
       });
     }
+    return () => {
+      active = false;
+    };
   }, [
     open,
     defaultStatusId,
     defaultDueDate,
     workspaceId,
+    spaceId,
     localStatuses[0]?.id,
     descImages.reset,
   ]);
@@ -208,6 +310,43 @@ export function CreateTaskModal({
           localStatuses[0].id)
     );
   }, [open, localStatuses, defaultStatusId, listId]);
+
+  // The template of the chosen type counts only when it is enforced: the
+  // person is told what it requires and fills in the custom fields it names.
+  // The server decides whether the card passes.
+  const enforcedTemplate = (() => {
+    const template = templateForType(templates, taskType);
+    return template?.enforce ? template : undefined;
+  })();
+  const fieldNames = new Map(fieldDefs.map((f) => [f.id, f.name]));
+  const requiredText = enforcedTemplate
+    ? requiredSummary(enforcedTemplate, fieldNames)
+    : null;
+  const requiredFieldDefs = enforcedTemplate
+    ? enforcedTemplate.requiredFields
+        .filter((key) => key.startsWith(CUSTOM_FIELD_KEY_PREFIX))
+        .map((key) =>
+          fieldDefs.find(
+            (f) => f.id === key.slice(CUSTOM_FIELD_KEY_PREFIX.length)
+          )
+        )
+        .filter((f): f is CustomFieldRow => f !== undefined)
+    : [];
+
+  // A refusal from the server (a template's missing parts, say) is about the
+  // card as it was sent, so it goes away as soon as the card changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these values are the trigger, not read inside
+  React.useEffect(() => {
+    setError("");
+  }, [
+    descriptionJson,
+    priority,
+    taskType,
+    dueDate,
+    assigneeIds,
+    tagIds,
+    fieldValues,
+  ]);
 
   async function handleSubmit() {
     if (!title.trim()) {
@@ -233,18 +372,35 @@ export function CreateTaskModal({
     // When there are pending images we DON'T save the description yet — the task
     // row must never hold keyless placeholder image nodes. We upload the images
     // against the new taskId, then persist the finalized description exactly once.
+    // An enforced template reads the text when the card is created, so it gets
+    // the text without the image placeholders (the images follow, as above).
+    const sendDescription = hasImages
+      ? enforcedTemplate && doc
+        ? withoutUploads(doc)
+        : undefined
+      : doc;
+    const customFields = requiredFieldDefs
+      .filter(
+        (f) => fieldValues[f.id] !== undefined && fieldValues[f.id] !== null
+      )
+      .map((f) => ({ field: f.id, value: fieldValues[f.id] }));
     const res = await createTask(workspaceId, spaceId, listId, {
       title: title.trim(),
       statusId,
       priority,
       type: taskType,
-      description: hasImages ? undefined : doc,
+      description: sendDescription,
       dueDateEnd: dueDate ? dateToDay(dueDate) : null,
       assigneeIds,
       tagIds,
+      ...(epic ? { epicId: epic.id } : {}),
+      ...(customFields.length > 0 ? { customFields } : {}),
     });
     if ("error" in res) {
       setLoading(false);
+      // A template refusal lists what is missing, so it shows twice: a toast
+      // for the moment and the line under the text, which stays.
+      toast.error(res.error);
       setError(res.error);
       return;
     }
@@ -368,7 +524,7 @@ export function CreateTaskModal({
               stays mounted; its editor content would otherwise persist). */}
             <TaskDescriptionEditor
               imageUpload={descImages}
-              key={open ? "open" : "closed"}
+              key={`${open ? "open" : "closed"}-${editorNonce}`}
               onChange={setDescriptionJson}
               placeholder="Add a description… Type '/' for commands or paste an image"
               spaceId={spaceId}
@@ -662,7 +818,7 @@ export function CreateTaskModal({
               {/* Type */}
               <TaskTypeSelect
                 className="border px-2.5 data-[size=default]:h-7"
-                onChange={setTaskType}
+                onChange={handleTypeChange}
                 value={taskType}
               />
 
@@ -742,6 +898,60 @@ export function CreateTaskModal({
                 </PopoverContent>
               </Popover>
             </div>
+
+            {/* What an enforced template requires, and the custom fields it
+                names. The built-in fields are the controls above. */}
+            {requiredText && (
+              <p className="text-base-content/60 text-xs">
+                Required: {requiredText}
+              </p>
+            )}
+            {requiredFieldDefs.length > 0 && (
+              <div className="space-y-2">
+                {requiredFieldDefs.map((field) => (
+                  <div
+                    className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3"
+                    key={field.id}
+                  >
+                    <span className="min-w-0 break-words text-base-content/60 text-xs sm:w-32 sm:shrink-0">
+                      {field.name}
+                    </span>
+                    {/* 36px to tap below sm, as on the task page */}
+                    <div className="min-w-0 max-sm:[&_button]:min-h-9 max-sm:[&_input]:min-h-9 sm:flex-1">
+                      <CustomFieldEditor
+                        disabled={loading}
+                        field={field}
+                        members={members.map((m) => ({
+                          userId: m.userId,
+                          name: m.name,
+                          image: m.image,
+                          email: null,
+                        }))}
+                        onChange={async (value) => {
+                          setFieldValues((prev) => ({
+                            ...prev,
+                            [field.id]: value,
+                          }));
+                        }}
+                        value={fieldValues[field.id] ?? null}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Epic */}
+            {taskType !== "epic" && (
+              <div className="flex items-center gap-2">
+                <span className="text-base-content/60 text-xs">Epic</span>
+                <EpicPicker
+                  onChange={setEpic}
+                  value={epic}
+                  workspaceId={workspaceId}
+                />
+              </div>
+            )}
           </div>
 
           {/* Footer */}
