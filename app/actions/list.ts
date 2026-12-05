@@ -36,6 +36,8 @@ import {
   createStatus,
   deleteStatus,
   listStatuses,
+  reorderStatuses,
+  STATUS_ORDER_MISMATCH_ERROR,
   updateStatus,
 } from "@/lib/services/status-service";
 import { notDeleted } from "@/lib/task-visibility";
@@ -627,27 +629,21 @@ export async function reorderListStatuses(
     return { error: "Unauthorized" };
   }
 
-  const access = await authorizeList(session.user.id, listId, "full_access");
-  if (isDenied(access)) {
-    return deniedError(access, {
-      notFound: "List not found",
-      forbidden: "You need Full Access to reorder statuses",
-    });
-  }
-  const { ctx } = access;
-
-  await db.transaction(async (tx) => {
-    await Promise.all(
-      orderedIds.map((id, i) =>
-        tx
-          .update(listStatus)
-          .set({ orderIndex: (i + 1) * 1000, updatedAt: new Date() })
-          .where(and(eq(listStatus.id, id), eq(listStatus.listId, ctx.listId)))
-      )
-    );
+  const res = await reorderStatuses(webActor(session), {
+    listId,
+    statusIds: orderedIds,
   });
-
-  void refreshWorkspace(ctx.workspaceId);
+  if ("error" in res) {
+    // The settings page sends the ids it has on screen, so a mismatch means
+    // another tab or a person changed the list. The MCP tool keeps the
+    // service's own text, which tells an agent what to send.
+    return {
+      error:
+        res.error === STATUS_ORDER_MISMATCH_ERROR
+          ? "The statuses changed in another tab. The list has been refreshed — try again."
+          : res.error,
+    };
+  }
   return { ok: true };
 }
 

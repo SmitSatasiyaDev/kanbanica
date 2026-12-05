@@ -25,10 +25,18 @@ import {
   soundDefaultFor,
 } from "./types";
 
+// Triggers that speak to one person by name. When an agent sends one of these
+// to its own owner, the owner is kept as a recipient.
+const DIRECT_ADDRESS_TRIGGERS = new Set<string>([
+  "task_assigned",
+  "mention_comment",
+  "mention_description",
+]);
+
 export interface CreateNotificationParams {
   // The agent that acted, when the action came from an agent token. `actorId`
-  // is then the agent's owner, so the owner is dropped from the recipients like
-  // any other actor.
+  // is then the agent's owner, who is dropped from the recipients like any
+  // other actor, except for the direct-address triggers above.
   actorAgentId?: string;
   actorId: string | null;
   body?: string;
@@ -71,8 +79,15 @@ async function _create(params: CreateNotificationParams) {
     pushUrl,
   } = params;
 
-  // Remove actor from recipients (no self-notifications), deduplicate
-  const eligibleIds = [...new Set(recipientIds.filter((id) => id !== actorId))];
+  // Remove actor from recipients (no self-notifications), deduplicate. The one
+  // exception: an agent's actorId is its owner, and when the agent addresses
+  // the owner directly (an assignment or a mention) the owner is still told.
+  // Watcher and broadcast traffic from the owner's own agent stays filtered.
+  const addressesOwner =
+    Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType);
+  const eligibleIds = [
+    ...new Set(recipientIds.filter((id) => addressesOwner || id !== actorId)),
+  ];
   if (eligibleIds.length === 0) {
     return;
   }

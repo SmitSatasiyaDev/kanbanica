@@ -16,8 +16,12 @@ import { Label } from "@/components/ui/label";
 
 interface TokenRevealDialogProps {
   appUrl: string;
+  /** The token belongs to an agent, so the warning says the agent acts for you. */
+  forAgent?: boolean;
   onDone: () => void;
   open: boolean;
+  /** Name `claude mcp add` registers the server under. */
+  serverName?: string;
   title?: string;
   /** The plain token. Held by the caller only while this dialog is open. */
   token: string | null;
@@ -43,9 +47,11 @@ export function TokenRevealDialog({
   appUrl,
   onDone,
   title = "Copy your token",
+  serverName = "kanbanica",
+  forAgent = false,
 }: TokenRevealDialogProps) {
   const setupCommand = token
-    ? `claude mcp add --transport http kanbanica ${appUrl}/api/mcp --header "Authorization: Bearer ${token}"`
+    ? `claude mcp add --transport http ${serverName} ${appUrl}/api/mcp --header "Authorization: Bearer ${token}"`
     : "";
 
   return (
@@ -86,9 +92,9 @@ export function TokenRevealDialog({
             </Button>
           </div>
           <p className="rounded-md bg-warning/10 px-3 py-2 text-base-content/80 text-xs">
-            Treat this like a password. Anyone with it can act as you within the
-            scope you chose. You won't be able to see it again; if you lose it,
-            revoke it and create a new one.
+            {forAgent
+              ? "Treat this like a password. This token lets the agent act for you within its grants. You won't be able to see it again; if you lose it, revoke it and issue a new token."
+              : "Treat this like a password. Anyone with it can act as you within the scope you chose. You won't be able to see it again; if you lose it, revoke it and create a new one."}
           </p>
           <div className="space-y-2">
             <Label className="text-base-content/60 text-xs">

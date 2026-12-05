@@ -68,7 +68,7 @@ beforeEach(() => {
   h.membership.mockResolvedValue({ role: "ADMIN" });
   h.rateLimit.mockReturnValue({ ok: true, retryAfter: 0 });
   h.lib.getAgentImage.mockResolvedValue(null);
-  h.lib.setAgentImage.mockResolvedValue(undefined);
+  h.lib.setAgentImage.mockResolvedValue(null);
   h.upload.mockResolvedValue(undefined);
   h.remove.mockResolvedValue(undefined);
 });
@@ -132,12 +132,12 @@ describe("POST", () => {
 
   it("deletes the old avatar only after the new one is stored and saved", async () => {
     const order: string[] = [];
-    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     h.upload.mockImplementation(async () => {
       order.push("upload");
     });
     h.lib.setAgentImage.mockImplementation(async () => {
       order.push("db");
+      return "avatars/agents/ag1/old.webp";
     });
     h.remove.mockImplementation(async () => {
       order.push("remove-old");
@@ -148,8 +148,38 @@ describe("POST", () => {
     expect(h.remove).toHaveBeenCalledWith("avatars/agents/ag1/old.webp");
   });
 
+  it("deletes the key setAgentImage returns, not the one read before the upload", async () => {
+    // A concurrent upload replaced the image after authorize read it.
+    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/stale.webp");
+    h.lib.setAgentImage.mockResolvedValue("avatars/agents/ag1/other.webp");
+    await POST(postWith(await pngFile()), ctx);
+    expect(h.remove).toHaveBeenCalledTimes(1);
+    expect(h.remove).toHaveBeenCalledWith("avatars/agents/ag1/other.webp");
+  });
+
+  it("deletes the stored upload and rethrows when saving the key fails", async () => {
+    h.lib.setAgentImage.mockRejectedValue(new Error("db down"));
+    await expect(POST(postWith(await pngFile()), ctx)).rejects.toThrow(
+      "db down"
+    );
+    const [key] = h.upload.mock.calls[0];
+    expect(h.remove).toHaveBeenCalledTimes(1);
+    expect(h.remove).toHaveBeenCalledWith(key);
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it("deletes the stored upload and answers 404 when the agent was deleted meanwhile", async () => {
+    h.lib.setAgentImage.mockRejectedValue(new AgentError("NOT_FOUND"));
+    const res = await POST(postWith(await pngFile()), ctx);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Not found" });
+    const [key] = h.upload.mock.calls[0];
+    expect(h.remove).toHaveBeenCalledWith(key);
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
   it("still succeeds when deleting the old avatar fails", async () => {
-    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    h.lib.setAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     h.remove.mockRejectedValue(new Error("gone"));
     const res = await POST(postWith(await pngFile()), ctx);
     expect(res.status).toBe(200);
@@ -222,9 +252,9 @@ describe("POST", () => {
 describe("DELETE", () => {
   it("clears the image in the database before deleting the stored file", async () => {
     const order: string[] = [];
-    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     h.lib.setAgentImage.mockImplementation(async () => {
       order.push("db");
+      return "avatars/agents/ag1/old.webp";
     });
     h.remove.mockImplementation(async () => {
       order.push("remove");
@@ -234,7 +264,7 @@ describe("DELETE", () => {
   });
 
   it("deletes the stored file and clears the image", async () => {
-    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    h.lib.setAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     const res = await DELETE(deleteRequest(), ctx);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ image: null });
@@ -244,10 +274,25 @@ describe("DELETE", () => {
   });
 
   it("still clears the image when the stored file cannot be deleted", async () => {
-    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
+    h.lib.setAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
     h.remove.mockRejectedValue(new Error("gone"));
     const res = await DELETE(deleteRequest(), ctx);
     expect(res.status).toBe(200);
     expect(h.lib.setAgentImage).toHaveBeenCalledWith("ws-1", "ag1", null);
+  });
+
+  it("answers 404 when the agent was deleted meanwhile", async () => {
+    h.lib.setAgentImage.mockRejectedValue(new AgentError("NOT_FOUND"));
+    const res = await DELETE(deleteRequest(), ctx);
+    expect(res.status).toBe(404);
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it("deletes nothing when there was no image", async () => {
+    h.lib.setAgentImage.mockResolvedValue(null);
+    const res = await DELETE(deleteRequest(), ctx);
+    expect(res.status).toBe(200);
+    expect(h.remove).not.toHaveBeenCalled();
   });
 });

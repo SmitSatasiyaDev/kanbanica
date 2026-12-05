@@ -29,13 +29,12 @@ type RouteContext = {
 
 type Allowed = { userId: string; workspaceId: string; agentId: string };
 
-// Session, MCP switch, Owner/Admin role, then the agent's current image key.
-// A response is returned when any of them refuses.
+// Session, MCP switch, Owner/Admin role, then that the agent is in this
+// workspace. A response is returned when any of them refuses. The previous
+// image key is not read here: setAgentImage returns it under a row lock.
 async function authorize(
   ctx: RouteContext
-): Promise<
-  { response: NextResponse } | { allowed: Allowed; image: string | null }
-> {
+): Promise<{ response: NextResponse } | { allowed: Allowed }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     return {
@@ -55,19 +54,24 @@ async function authorize(
     };
   }
   try {
-    const image = await getAgentImage(workspaceId, agentId);
-    return {
-      allowed: { userId: session.user.id, workspaceId, agentId },
-      image,
-    };
+    await getAgentImage(workspaceId, agentId);
+    return { allowed: { userId: session.user.id, workspaceId, agentId } };
   } catch (error) {
-    if (error instanceof AgentError && error.code === "NOT_FOUND") {
-      return {
-        response: NextResponse.json({ error: "Not found" }, { status: 404 }),
-      };
+    if (isNotFound(error)) {
+      return notFoundResponse();
     }
     throw error;
   }
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof AgentError && error.code === "NOT_FOUND";
+}
+
+function notFoundResponse() {
+  return {
+    response: NextResponse.json({ error: "Not found" }, { status: 404 }),
+  };
 }
 
 async function removeStoredFile(key: string | null) {
@@ -84,7 +88,7 @@ export async function POST(request: NextRequest, ctx: RouteContext) {
   if ("response" in result) {
     return result.response;
   }
-  const { allowed, image: oldKey } = result;
+  const { allowed } = result;
 
   // Rate limit: 20 avatar uploads per user per minute.
   const limit = rateLimit(`agent-avatar:${allowed.userId}`, 20, 60_000);
@@ -140,8 +144,23 @@ export async function POST(request: NextRequest, ctx: RouteContext) {
 
   const key = `avatars/agents/${allowed.agentId}/${crypto.randomUUID()}.webp`;
   await storage.upload(key, processedBuffer, { contentType: "image/webp" });
-  await setAgentImage(allowed.workspaceId, allowed.agentId, key);
-  await removeStoredFile(oldKey);
+  let previousKey: string | null;
+  try {
+    previousKey = await setAgentImage(
+      allowed.workspaceId,
+      allowed.agentId,
+      key
+    );
+  } catch (error) {
+    // The database never pointed at the new file, so nothing else would
+    // ever delete it.
+    await removeStoredFile(key);
+    if (isNotFound(error)) {
+      return notFoundResponse().response;
+    }
+    throw error;
+  }
+  await removeStoredFile(previousKey);
   await refreshWorkspace(allowed.workspaceId);
 
   return NextResponse.json({ image: key });
@@ -152,10 +171,22 @@ export async function DELETE(_request: NextRequest, ctx: RouteContext) {
   if ("response" in result) {
     return result.response;
   }
-  const { allowed, image } = result;
+  const { allowed } = result;
 
-  await setAgentImage(allowed.workspaceId, allowed.agentId, null);
-  await removeStoredFile(image);
+  let previousKey: string | null;
+  try {
+    previousKey = await setAgentImage(
+      allowed.workspaceId,
+      allowed.agentId,
+      null
+    );
+  } catch (error) {
+    if (isNotFound(error)) {
+      return notFoundResponse().response;
+    }
+    throw error;
+  }
+  await removeStoredFile(previousKey);
   await refreshWorkspace(allowed.workspaceId);
 
   return NextResponse.json({ image: null });

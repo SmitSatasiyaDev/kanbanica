@@ -234,6 +234,11 @@ export async function createList(
     };
   }
   const { ctx } = access;
+  // An archived project is read-only for structure changes, so it looks like
+  // a missing project.
+  if (ctx.isArchived) {
+    return { error: PROJECT_NOT_FOUND };
+  }
 
   const name = input.name.trim();
   if (!name) {

@@ -70,6 +70,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { canAccessSpace } from "@/lib/permissions";
 import { loadCommentsPage } from "@/lib/services/comment-service";
 import { encodeCursor } from "@/lib/services/cursor";
 import {
@@ -128,6 +129,8 @@ beforeEach(() => {
   ];
   h.accessible = { "ws-1": ["sp-1", "sp-2"], "ws-2": ["sp-9"] };
   h.archivedAccessible = { "ws-1": ["sp-old"] };
+  vi.mocked(canAccessSpace).mockReset();
+  vi.mocked(canAccessSpace).mockResolvedValue(true);
 });
 
 // allowedWorkspaces reads the memberships first.
@@ -341,6 +344,22 @@ describe("getListLocation", () => {
     expect(await getListLocation(agentWith({ "sp-1": "edit" }), "l1")).toEqual(
       row
     );
+  });
+
+  it("returns null when the owner cannot reach the list's project, for a person and an agent", async () => {
+    const row = { listId: "l1", spaceId: "sp-1", workspaceId: "ws-1" };
+    vi.mocked(canAccessSpace).mockResolvedValue(false);
+
+    h.selectQueue.push([row]);
+    queueMemberships();
+    expect(await getListLocation(actor(), "l1")).toBeNull();
+
+    h.selectQueue.push([row]);
+    queueMemberships();
+    expect(
+      await getListLocation(agentWith({ "sp-1": "edit" }), "l1")
+    ).toBeNull();
+    expect(canAccessSpace).toHaveBeenCalledWith("u1", "ws-1", "sp-1");
   });
 });
 

@@ -11,7 +11,8 @@ import { workspace } from "./workspace";
 //   kind = 'session' a disposable identity for one MCP connection.
 // Every query meaning "named agent" must filter kind = 'agent'.
 // `ownerUserId` is plain text (like `comment.authorId`), so account deletion
-// does not need to cascade here; owner-side cleanup happens in `purgeUser`.
+// does not need to cascade here. `purgeUser` deletes the owner's agent tokens;
+// the agent row stays.
 export const agent = pgTable(
   "agent",
   {

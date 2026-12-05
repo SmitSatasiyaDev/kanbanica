@@ -93,6 +93,8 @@ export interface WorkspaceOverviewData {
     name: string;
     color: string | null;
     logoEmoji: string | null;
+    /** Name of the project's first active list; null when it has none. */
+    firstListName: string | null;
     taskCount: number;
     completedCount: number;
     completedPercent: number;
@@ -266,7 +268,7 @@ async function buildWorkspaceOverview(
   const tomorrow = addDays(today, 1);
   const next7End = addDays(today, 7);
 
-  const [taskRows, spaceRows, sprintRows] = await Promise.all([
+  const [taskRows, spaceRows, sprintRows, listRows] = await Promise.all([
     db
       .select({
         id: task.id,
@@ -319,7 +321,26 @@ async function buildWorkspaceOverview(
           eq(sprint.status, "ACTIVE")
         )
       ),
+    // Sidebar order, so the first row per project is its first list: the one
+    // "copy statuses from" reads (see statusSeedsFromProject).
+    db
+      .select({ spaceId: list.spaceId, name: list.name })
+      .from(list)
+      .where(
+        and(
+          inArray(list.spaceId, accessibleSpaceIds),
+          eq(list.isArchived, false)
+        )
+      )
+      .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id)),
   ]);
+
+  const firstListNameBySpace = new Map<string, string>();
+  for (const l of listRows) {
+    if (!firstListNameBySpace.has(l.spaceId)) {
+      firstListNameBySpace.set(l.spaceId, l.name);
+    }
+  }
 
   const spaceNameById = new Map(spaceRows.map((s) => [s.id, s.name]));
   const effectiveDue = (r: {
@@ -500,6 +521,7 @@ async function buildWorkspaceOverview(
       name: s.name,
       color: s.color,
       logoEmoji: s.logoEmoji,
+      firstListName: firstListNameBySpace.get(s.id) ?? null,
       taskCount: agg.taskCount,
       completedCount: agg.completedCount,
       completedPercent: agg.taskCount

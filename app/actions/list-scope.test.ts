@@ -193,12 +193,7 @@ describe("status actions", () => {
   it("deleteListStatus: foreign status is refused", async () => {
     dbState.selectQueue.push([statusRow()]);
 
-    const res = await deleteListStatus(
-      "ws-1",
-      "space-A",
-      "list-A",
-      "status-V"
-    );
+    const res = await deleteListStatus("ws-1", "space-A", "list-A", "status-V");
 
     expect(res).toEqual({ error: "Status not found" });
     expect(dbState.writes).toEqual([]);
@@ -293,7 +288,9 @@ function builtAnd(
       args.some((a) => {
         const i = eqIndex(a);
         return (
-          i !== -1 && h.eq.mock.calls[i][0] === col && h.eq.mock.calls[i][1] === val
+          i !== -1 &&
+          h.eq.mock.calls[i][0] === col &&
+          h.eq.mock.calls[i][1] === val
         );
       })
     );
@@ -316,19 +313,48 @@ function builtAnd(
 }
 
 describe("reorderListStatuses", () => {
-  it("every update is bound to the authorized list, so a foreign status id changes nothing", async () => {
-    dbState.selectQueue.push([
-      listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" }),
-    ]);
+  const ownListRow = () =>
+    listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
+  const status = (id: string, orderIndex: number) => ({
+    id,
+    name: id,
+    color: "#112233",
+    type: "OPEN",
+    dashboardCategory: "OPEN",
+    orderIndex,
+  });
+
+  it("the web action is a thin wrapper over the service and keeps its messages", async () => {
+    // The list lock, then the list's two statuses.
+    dbState.selectQueue.push(
+      [ownListRow()],
+      [{ id: "list-A" }],
+      [status("status-A", 1000), status("status-B", 2000)]
+    );
 
     const res = await reorderListStatuses("ws-1", "space-A", "list-A", [
-      "status-V",
+      "status-B",
       "status-A",
     ]);
 
     expect(res).toEqual({ ok: true });
     expect(dbState.writes).toHaveLength(2);
-    for (const id of ["status-V", "status-A"]) {
+    expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+  });
+
+  it("every update is bound to the authorized list", async () => {
+    dbState.selectQueue.push(
+      [ownListRow()],
+      [{ id: "list-A" }],
+      [status("status-A", 1000), status("status-B", 2000)]
+    );
+
+    await reorderListStatuses("ws-1", "space-A", "list-A", [
+      "status-B",
+      "status-A",
+    ]);
+
+    for (const id of ["status-A", "status-B"]) {
       expect(
         builtAnd([
           [listStatus.id, id],
@@ -336,6 +362,85 @@ describe("reorderListStatuses", () => {
         ])
       ).toBe(true);
     }
+  });
+
+  it("a foreign status id is refused and nothing is written", async () => {
+    dbState.selectQueue.push(
+      [ownListRow()],
+      [{ id: "list-A", isArchived: false, spaceIsArchived: false }],
+      [status("status-A", 1000)]
+    );
+
+    const res = await reorderListStatuses("ws-1", "space-A", "list-A", [
+      "status-V",
+      "status-A",
+    ]);
+
+    // The web caller gets its own text; the MCP tool keeps the service text.
+    expect(res).toEqual({
+      error:
+        "The statuses changed in another tab. The list has been refreshed — try again.",
+    });
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Full Access message", async () => {
+    authz.memberships = { "ws-1": "MEMBER" };
+    authz.perms = { "ws-1/space-A": "edit" };
+    dbState.selectQueue.push([ownListRow()]);
+
+    const res = await reorderListStatuses("ws-1", "space-A", "list-A", [
+      "status-A",
+    ]);
+
+    expect(res).toEqual({ error: "You need Full Access to reorder statuses" });
+    expect(dbState.writes).toEqual([]);
+  });
+});
+
+describe("createListStatus goes through createStatus, so it gets the type-group placement", () => {
+  it("a new CLOSED status goes after the existing ones, a new OPEN one after the last OPEN", async () => {
+    const row = (id: string, type: string, orderIndex: number) => ({
+      id,
+      name: id,
+      color: "#112233",
+      type,
+      dashboardCategory: "OPEN",
+      orderIndex,
+    });
+    const siblings = () => [
+      row("s0", "OPEN", 1000),
+      row("s1", "ACTIVE", 2000),
+      row("s2", "CLOSED", 3000),
+    ];
+    const ownListRow = () =>
+      listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
+
+    dbState.selectQueue.push(
+      [ownListRow()],
+      [{ id: "list-A" }],
+      [],
+      siblings()
+    );
+    const open = await createListStatus("ws-1", "space-A", "list-A", {
+      name: "Backlog",
+      color: "#112233",
+      type: "OPEN",
+    });
+    expect(open).toHaveProperty("statusId");
+    const insert = dbState.writes[0].args[1] as { orderIndex: number };
+    // Todo stays first; the new OPEN one is second, the rest shift down.
+    expect(insert.orderIndex).toBe(2000);
+    expect(
+      dbState.writes
+        .slice(1)
+        .map(
+          (w) =>
+            (w.args[w.args.indexOf("set") + 1] as { orderIndex: number })
+              .orderIndex
+        )
+    ).toEqual([3000, 4000]);
   });
 });
 

@@ -1,6 +1,6 @@
 # Agents (MCP authors)
 
-Status: built for release 0.11.0, documented 2026-12-05. Named agents shipped in 0.10.0. Sessions, agent assignment, the working-now state and the Agents page are new in 0.11.0.
+Status: built for release 0.11.0, documented 2026-12-05. Named agents shipped in 0.10.0, with the server side, the Workspace Settings screen and the author labels in place. Sessions, agent assignment, the working-now state and the Agents page are new in 0.11.0.
 
 An agent is an identity for an MCP client, such as Claude Code or a bot that triages tasks. An agent acts for one person, its owner, and every change it makes is marked as the agent's work, shown as "for `<owner>`". There are two kinds:
 
@@ -116,9 +116,9 @@ Every named-agent query adds `eq(agent.kind, "agent")`. As a result, sessions ne
 - Server actions: `app/actions/agent.ts`. Logic: `lib/agents.ts`. Avatar: `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.ts`.
 - Every action checks, in this order: signed in, API access on, Owner or Admin of the workspace. A change then writes an audit entry and refreshes the workspace.
 - Create: name, scope, project grants and token expiry (30, 90 or 365 days, or never). The token is shown once. The database keeps only its SHA-256 hash.
-- Edit: name, scope and grants. A grant change replaces the whole set. An edit never touches the token.
+- Edit: name, scope and grants. A grant change replaces the whole set. An edit never changes whether a token works. A rename also renames the agent's token rows (revoked ones too) in the same transaction, so the token name always matches the agent.
 - Issue a new token: the active token stops working in the same transaction, and the admin who issues it becomes the owner. Use it when the owner has left the workspace, or to replace a token that may have leaked.
-- Revoke a token: the agent stops working until a new token is issued. The agent itself stays.
+- Revoke a token: the agent stops working until a new token is issued. The agent itself stays. Revoking and issuing both take the agent row lock first, so a revoke can't land between a re-issue's revoke-old and insert-new steps and leave the new token live. The audit entry for either one takes the agent's name and scope from that locked row.
 - Delete: see Deletion below.
 - Audit entries are `agent.created`, `agent.updated`, `agent.token_issued`, `agent.token_revoked` and `agent.deleted`, with `entityType` set to `agent`. Their metadata holds the workspace id, the agent's name, scope and grant count. It never holds the token or its hash.
 
@@ -163,7 +163,8 @@ Services check access only through `lib/services/actor-access.ts`. For a web act
 
 - An agent's avatar is optional. Without one, the agent shows its initials, as a user without a photo does. Sessions have no avatar.
 - The pipeline is the same as for user avatars: JPEG, PNG, WebP or GIF up to 2 MB, resized by Sharp to 256 × 256 WebP at quality 85.
-- Files are stored at `avatars/agents/{agentId}/{uuid}.webp`. The database keeps the key. The old file is deleted after the new one is saved, and a failed delete doesn't fail the upload.
+- Files are stored at `avatars/agents/{agentId}/{uuid}.webp`. The database keeps the key. `setAgentImage` runs in a transaction that locks the agent row, reads the previous key and writes the new one, and returns the previous key. The route deletes that returned key after the new one is saved, so two uploads at the same time each delete the file they replaced. A failed delete doesn't fail the upload.
+- If saving the new key fails, the route deletes the new file it just stored and rethrows the error. When the agent was deleted in the meantime, the route deletes the new file and answers 404.
 - Uploads are limited to 20 per user per minute.
 - Owners and Admins only. The route returns 401 without a session, 404 while API access is off or for an agent outside the workspace, and 403 for members.
 
@@ -182,7 +183,7 @@ Deleting the owner's account (`purgeUser` in `lib/user-deletion.ts`):
 - Deletes every `api_token` row for the owner, agent tokens included. Named agents stop working, and a session can no longer be created from those tokens.
 - Keeps the agent rows, sessions included. They show the owner as "Deleted User" until an admin issues a new token or deletes the agent.
 
-Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it.
+Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage. A failed delete there doesn't stop the workspace delete.
 
 ## Agent assignees and working now
 
@@ -249,32 +250,35 @@ An assigned task with agents of several owners is grouped under the owner of its
 ## What agents can't do
 
 - Create projects, when the token is a named agent's. `create_project` returns "Agents can't create projects." A session on a personal token is not refused, because the refusal checks `actor.agent`.
-- Read or mark notifications, on a named agent's token. `list_notifications` and `mark_notifications_read` return "Agents have no inbox." The same exception applies to sessions on personal tokens.
+- Read or mark notifications, on a named agent's token. `list_notifications` and `mark_notifications_read` return "Agents have no inbox." The owner's inbox belongs to the owner. The same exception applies to sessions on personal tokens.
 - Be mentioned. An agent id is not a user id, and agents aren't in `list_members`.
 - Be assigned by a person. Agents assign themselves (see above).
 - Manage agents or tokens. No MCP tool does that.
 
-Three more points:
+The three refusals above (`create_project`, `list_notifications`, `mark_notifications_read`) are made in the tool wrapper, before any rate limit is counted, so a refused call costs the owner's write and create budgets nothing. The service checks stay as a second line of defense.
 
-- `list_members` returns every active member of the agent's workspace, with name, email and role, even when the agent has no grants. An agent needs the member ids to assign people and mention them, and the owner can already see the same list.
-- `assign_task` without a `userId` assigns the owner, because the owner is the person the agent acts for. The tool description still says "yourself", which for an agent means the owner.
+Four more points:
+
+- `list_members` returns every active member of the agent's workspace, with name, email and role, even when the agent has no grants. This is by design: an agent needs the member ids to assign people and mention them, and the owner can already see the same list.
+- `assign_task` without a `userId` assigns the owner, because the owner is the person the agent acts for. The tool description says so: "userId defaults to the token's own user; for an agent token that is the person it acts for."
+- A list in a project the owner can't reach, or the agent holds no grant on, answers "List not found" from `create_task`, the same as a missing list. A project the agent can see but only at View answers "You need Edit permission on this project to create tasks."
 - `list_my_tasks` returns the tasks assigned to the owner, limited to the projects the agent holds grants on.
 
 ## Notifications
 
 - A notification keeps the owner in `actor_id` and records the agent in `actor_agent_id`.
 - Titles use the agent's or session's name with "(agent)", for example "Release Bot (agent) assigned you to "Fix login"". Email, push and the live toast use the same title.
-- The owner is not notified of the owner's own agent's actions, because the self-notification filter compares against the owner's id.
+- The self-notification filter compares against the owner's id, so by default the owner is not notified of the owner's own agent's actions. There is one exception: when an agent addresses its owner directly, the owner is notified. The direct-address triggers are `task_assigned` (an assignment, including `assign_task` without a `userId`, which assigns the owner) and the mention triggers `mention_comment` and `mention_description`. Watcher and broadcast traffic from the owner's own agent (comment, status, priority and due date changes, `task_created`) stays filtered. A person who assigns or mentions themselves still gets nothing.
 - `/api/me/notifications` items include `actorType` (`human` or `agent`), `actorAgentId`, `actorAgentName`, `actorAgentImage` and `actorAgentVia`.
 - The `actor` query filter matches the owner's id, so an agent's actions appear under its owner's filter.
-- Inbox search (`q`) matches the title, the body, the actor's person name and the workspace name. It doesn't match agent names. Project activity search does match agent names.
+- Inbox search (`q`) matches the title, the body, the actor's person name, the agent's name and the workspace name. The list and both count queries join `agent`, so the counts match the search. Project activity search matches agent names too.
 
 ## What gets stamped
 
 Stamped with the agent id (the session id when the call has a session):
 
 - Comments and replies (`comment.agent_id`).
-- Every activity row the agent writes: task created, subtask created, title, priority, description and date edits, status changes, assignments, attachments, comments, and the four agent events (`agent_assignee_added`, `agent_assignee_removed`, `agent_work_started`, `agent_work_stopped`).
+- Every activity row the agent writes: task created, subtask created, title, priority and description edits, status changes, assignments, attachments, comments, and the four agent events (`agent_assignee_added`, `agent_assignee_removed`, `agent_work_started`, `agent_work_stopped`). Date edits are not stamped.
 - Notifications (`notification.actor_agent_id`).
 - Tasks the agent creates (`task.reporter_agent_id`). Duplicating a task keeps the reporter on its subtasks, and duplicating a list keeps it on every copied task. The new parent task of a duplicate has no agent, because a person made it.
 
@@ -339,7 +343,7 @@ Server action payloads add agent fields to each author-bearing row:
 - Comments: `agentId`, `agentName` and `agentImage`.
 - Task activity rows: the same three plus `agentVia`.
 - Project activity and workspace overview rows: `actorAgentId`, `actorAgentName`, `actorAgentImage` and `actorAgentVia`.
-- Task detail: `reporterAgent` as `{ id, name, image, via }`, or `null` when a person created the task, and `agentAssignees`.
+- Task detail: `reporterAgent` as `{ id, name, image, via, ownerName }`, or `null` when a person created the task, and `agentAssignees`. `ownerName` is the name of the task's reporter, the person the agent acted for. It is `null` when that user is gone.
 
 A missing agent gives the name "Deleted agent" and no image.
 
@@ -420,8 +424,6 @@ The four author columns have no FK because deleting an agent must not delete wha
 
 ## Known limits
 
-- If the new avatar is saved to storage but its key isn't saved to the database, the stored file is orphaned. Nothing cleans it up.
-- The token row keeps the agent's name from the time it was issued. A rename doesn't change it. Nothing shows that name for agent tokens.
 - Clients that don't send the `Mcp-Session-Id` header back get no session, and their writes show under the token.
 - Subagents in one client process share one connection and one session.
 - After 300 new sessions in an hour, a user's further connections run as the token until the hour passes.
@@ -441,3 +443,6 @@ The four author columns have no FK because deleting an agent must not delete wha
 | Session sweep | `lib/agent-session-sweep.test.ts`, `lib/worker/handlers/agent-session-sweep.test.ts`, `lib/worker/job-types.test.ts` |
 | Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts` |
 | Authorship and MCP output | `lib/services/comment-service.test.ts`, `lib/services/task-service.test.ts`, `lib/mcp/server.test.ts`, `app/actions/task-activity-agent.test.ts`, `app/actions/space-activity-agent.test.ts`, `app/actions/workspace-overview-agent.test.ts` |
+| Notifications | `lib/notifications/create-notification.test.ts`, `app/api/me/notifications/route.test.ts` |
+| Avatar and workspace delete | `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts`, `app/api/admin/workspaces/[id]/route.test.ts` |
+| Activity feeds | `app/actions/activity-agent-joins.test.ts`, `app/actions/task-activity-agent.test.ts` |

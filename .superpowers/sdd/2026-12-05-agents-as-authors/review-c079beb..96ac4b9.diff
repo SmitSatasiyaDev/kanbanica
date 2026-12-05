@@ -1,0 +1,1160 @@
+# Review package: c079beb..96ac4b9
+
+## Commits
+96ac4b9 feat(agents): show agent authors with a badge and an activity filter
+
+## Files changed
+ app/(app)/[workspaceId]/notifications/page.tsx     |  33 +++++-
+ components/common/agent-badge.tsx                  |  20 ++++
+ components/common/author-name.tsx                  |  76 +++++++++++++
+ components/notifications/notification-author.tsx   |  55 ++++++++++
+ components/notifications/notification-panel.tsx    |  17 ++-
+ components/space/space-activity-feed.tsx           |  19 ++--
+ components/task/task-activity-feed.tsx             | 122 ++++++++++++++++++---
+ components/task/task-detail-panel.tsx              |  36 +++++-
+ .../workspace-overview/recent-activity-feed.tsx    |  37 ++++---
+ 9 files changed, 363 insertions(+), 52 deletions(-)
+
+## Diff
+diff --git a/app/(app)/[workspaceId]/notifications/page.tsx b/app/(app)/[workspaceId]/notifications/page.tsx
+index dc19d51..ffd33db 100644
+--- a/app/(app)/[workspaceId]/notifications/page.tsx
++++ b/app/(app)/[workspaceId]/notifications/page.tsx
+@@ -15,40 +15,51 @@ import {
+   isYesterday,
+   startOfDay,
+   startOfMonth,
+   subDays,
+ } from "date-fns";
+ import { useParams, useRouter, useSearchParams } from "next/navigation";
+ import * as React from "react";
+ import { toast } from "sonner";
+ import useSWR, { mutate as globalMutate } from "swr";
+ import { getTaskLocation } from "@/app/actions/task";
++import { UserAvatar } from "@/components/common/user-avatar";
+ import {
+   FacetFilter,
+   type FacetOption,
+ } from "@/components/filters/facet-filter";
++import {
++  NotificationAgentNote,
++  notificationAuthor,
++  notificationAvatar,
++} from "@/components/notifications/notification-author";
+ import { TaskDetailPanel } from "@/components/task/task-detail-panel";
+ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+ import {
+   Popover,
+   PopoverContent,
+   PopoverTrigger,
+ } from "@/components/ui/popover";
+ import { SearchInput } from "@/components/ui/search-input";
+ import {
+   EVENT_FILTERS,
+   NOTIFICATIONS_PAGE_SIZE,
+ } from "@/lib/notifications/filters";
+ import { getNotificationTarget } from "@/lib/notifications/target";
+ import { cn } from "@/lib/utils";
+ 
+ interface Notification {
++  // Agent fields are optional: an older payload has none and reads as human.
++  // `actorId` / `actorName` stay the agent's owner.
++  actorAgentId?: string | null;
++  actorAgentImage?: string | null;
++  actorAgentName?: string | null;
+   actorId: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   body: string | null;
+   createdAt: string;
+   entityId: string;
+   entityType: string;
+   id: string;
+   isRead: boolean;
+   readAt: string | null;
+@@ -803,42 +814,52 @@ export default function InboxPage() {
+                       tabIndex={0}
+                     >
+                       {/* Unread dot */}
+                       <div className="w-2 shrink-0 flex justify-center">
+                         {!n.isRead && (
+                           <span className="h-2 w-2 rounded-full bg-blue-500 block" />
+                         )}
+                       </div>
+ 
+                       {/* Avatar */}
+-                      <Avatar className="size-8 shrink-0">
+-                        <AvatarFallback className="text-xs bg-base-200">
+-                          {getInitials(n.actorName)}
+-                        </AvatarFallback>
+-                      </Avatar>
++                      {notificationAuthor(n).type === "agent" ? (
++                        <UserAvatar
++                          className="shrink-0"
++                          image={notificationAvatar(n).image}
++                          name={notificationAvatar(n).name}
++                          size="md"
++                        />
++                      ) : (
++                        <Avatar className="size-8 shrink-0">
++                          <AvatarFallback className="text-xs bg-base-200">
++                            {getInitials(n.actorName)}
++                          </AvatarFallback>
++                        </Avatar>
++                      )}
+ 
+                       {/* Text */}
+                       <div className="flex-1 min-w-0">
+                         <p
+                           className={cn(
+                             "text-sm leading-snug",
+                             n.isRead ? "text-base-content/90" : "font-medium"
+                           )}
+                         >
+                           {n.title}
+                         </p>
+                         {n.body && (
+                           <p className="mt-0.5 text-xs text-(--text-secondary) truncate italic">
+                             {n.body}
+                           </p>
+                         )}
+-                        <p className="mt-0.5 flex items-center gap-1 text-xs text-base-content/70">
++                        <p className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-base-content/70">
++                          <NotificationAgentNote author={notificationAuthor(n)} />
+                           {n.workspaceName && (
+                             <>
+                               <span className="flex min-w-0 items-center gap-1 font-medium">
+                                 <span aria-hidden className="shrink-0">
+                                   {n.workspaceIcon ?? "📁"}
+                                 </span>
+                                 <span className="truncate">
+                                   {n.workspaceName}
+                                 </span>
+                               </span>
+diff --git a/components/common/agent-badge.tsx b/components/common/agent-badge.tsx
+new file mode 100644
+index 0000000..6b68f5d
+--- /dev/null
++++ b/components/common/agent-badge.tsx
+@@ -0,0 +1,20 @@
++import { RobotIcon } from "@phosphor-icons/react";
++import { Badge } from "@/components/ui/badge";
++import { cn } from "@/lib/utils";
++
++// Marks a row that an agent wrote. The text is the label; the icon is
++// decoration, so the badge reads "Agent" to a screen reader.
++export function AgentBadge({ className }: { className?: string }) {
++  return (
++    <Badge
++      className={cn(
++        "gap-1 rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-2xs text-base-content/70 leading-none",
++        className
++      )}
++      variant="outline"
++    >
++      <RobotIcon aria-hidden="true" />
++      Agent
++    </Badge>
++  );
++}
+diff --git a/components/common/author-name.tsx b/components/common/author-name.tsx
+new file mode 100644
+index 0000000..d96dde9
+--- /dev/null
++++ b/components/common/author-name.tsx
+@@ -0,0 +1,76 @@
++import { AgentBadge } from "@/components/common/agent-badge";
++import type { AuthorDisplay } from "@/lib/author";
++import { authorDisplay } from "@/lib/author";
++
++// Rows from the activity read models carry the user of record as `actor*` and
++// the agent as `actorAgent*`. The agent fields are optional because a cached
++// payload from before agents existed has none: a missing value reads as human.
++export type ActorFields = {
++  actorAgentId?: string | null;
++  actorAgentImage?: string | null;
++  actorAgentName?: string | null;
++  actorEmail: string | null;
++  actorImage: string | null;
++  actorName: string | null;
++};
++
++export function actorAuthor(
++  a: ActorFields,
++  humanFallback?: string
++): AuthorDisplay {
++  const display = authorDisplay({
++    agentId: a.actorAgentId ?? null,
++    agentName: a.actorAgentName ?? null,
++    agentImage: a.actorAgentImage ?? null,
++    userName: a.actorName,
++    userEmail: a.actorEmail,
++    userImage: a.actorImage,
++  });
++  if (
++    humanFallback &&
++    display.type === "human" &&
++    !(a.actorName ?? a.actorEmail)
++  ) {
++    return { ...display, name: humanFallback };
++  }
++  return display;
++}
++
++// `UserAvatar` props for an activity row. A human row keeps exactly the props
++// it had before; an agent row shows the agent's avatar and its initials, never
++// the owner's email.
++export function actorAvatarProps(
++  a: ActorFields,
++  display: AuthorDisplay
++): { email: string | null; image: string | null; name: string | null } {
++  if (display.type === "agent") {
++    return { name: display.name, email: null, image: display.image };
++  }
++  return { name: a.actorName, email: a.actorEmail, image: a.actorImage };
++}
++
++// The author's name. For an agent it is followed by the Agent badge and
++// "for <owner>". `className` styles the name only, so each call site keeps
++// its own font classes.
++export function AuthorName({
++  display,
++  className,
++}: {
++  display: AuthorDisplay;
++  className?: string;
++}) {
++  if (display.type !== "agent") {
++    return <span className={className}>{display.name}</span>;
++  }
++  return (
++    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
++      <span className={className}>{display.name}</span>
++      <AgentBadge />
++      {display.onBehalfOf ? (
++        <span className="font-normal text-base-content/60 text-xs">
++          for {display.onBehalfOf}
++        </span>
++      ) : null}
++    </span>
++  );
++}
+diff --git a/components/notifications/notification-author.tsx b/components/notifications/notification-author.tsx
+new file mode 100644
+index 0000000..373966f
+--- /dev/null
++++ b/components/notifications/notification-author.tsx
+@@ -0,0 +1,55 @@
++import { AgentBadge } from "@/components/common/agent-badge";
++import type { AuthorDisplay } from "@/lib/author";
++import { authorDisplay } from "@/lib/author";
++
++// The agent fields are optional: an older payload carries none, and the
++// notification then reads as a human one. `actorId` / `actorName` are the
++// agent's owner when an agent acted.
++export type NotificationActorFields = {
++  actorAgentId?: string | null;
++  actorAgentImage?: string | null;
++  actorAgentName?: string | null;
++  actorImage: string | null;
++  actorName: string | null;
++};
++
++export function notificationAuthor(n: NotificationActorFields): AuthorDisplay {
++  return authorDisplay({
++    agentId: n.actorAgentId ?? null,
++    agentName: n.actorAgentName ?? null,
++    agentImage: n.actorAgentImage ?? null,
++    userName: n.actorName,
++    userImage: n.actorImage,
++  });
++}
++
++// Avatar props for the row. A human actor keeps exactly what the row carried
++// before (a system notification has no name and shows "?").
++export function notificationAvatar(n: NotificationActorFields): {
++  image: string | null;
++  name: string | null;
++} {
++  const author = notificationAuthor(n);
++  if (author.type === "agent") {
++    return { name: author.name, image: author.image };
++  }
++  return { name: n.actorName, image: n.actorImage };
++}
++
++// Leading part of a notification's meta line: the badge and the owner the
++// agent acted for. The title already names the agent, so the name is not
++// repeated. Renders nothing for a human actor.
++export function NotificationAgentNote({ author }: { author: AuthorDisplay }) {
++  if (author.type !== "agent") {
++    return null;
++  }
++  return (
++    <>
++      <AgentBadge className="shrink-0" />
++      {author.onBehalfOf ? (
++        <span className="min-w-0 truncate">for {author.onBehalfOf}</span>
++      ) : null}
++      <span aria-hidden>·</span>
++    </>
++  );
++}
+diff --git a/components/notifications/notification-panel.tsx b/components/notifications/notification-panel.tsx
+index 4e1dcb1..a14a678 100644
+--- a/components/notifications/notification-panel.tsx
++++ b/components/notifications/notification-panel.tsx
+@@ -1,30 +1,40 @@
+ "use client";
+ 
+ import { XIcon } from "@phosphor-icons/react";
+ import { formatDistanceToNow } from "date-fns";
+ import { useRouter } from "next/navigation";
+ import * as React from "react";
+ import { toast } from "sonner";
+ import useSWR, { mutate } from "swr";
+ import { UserAvatar } from "@/components/common/user-avatar";
++import {
++  NotificationAgentNote,
++  notificationAuthor,
++  notificationAvatar,
++} from "@/components/notifications/notification-author";
+ import {
+   Sheet,
+   SheetContent,
+   SheetHeader,
+   SheetTitle,
+ } from "@/components/ui/sheet";
+ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+ import { getNotificationTarget } from "@/lib/notifications/target";
+ import { cn } from "@/lib/utils";
+ 
+ interface Notification {
++  // Agent fields are optional: an older payload has none and reads as human.
++  // `actorId` / `actorName` stay the agent's owner.
++  actorAgentId?: string | null;
++  actorAgentImage?: string | null;
++  actorAgentName?: string | null;
+   actorId: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   body: string | null;
+   createdAt: string;
+   entityId: string;
+   entityType: string;
+   id: string;
+   isRead: boolean;
+   readAt: string | null;
+@@ -227,33 +237,34 @@ export function NotificationPanel({ open, onClose }: NotificationPanelProps) {
+             >
+               {/* Unread dot */}
+               {!n.isRead && (
+                 <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-blue-500" />
+               )}
+               {n.isRead && <span className="mt-2 h-2 w-2 shrink-0" />}
+ 
+               {/* Actor avatar */}
+               <UserAvatar
+                 className="mt-0.5 shrink-0"
+-                image={n.actorImage}
+-                name={n.actorName}
++                image={notificationAvatar(n).image}
++                name={notificationAvatar(n).name}
+                 size="sm"
+               />
+ 
+               <div className="flex-1 min-w-0">
+                 <p className="text-sm leading-snug">{n.title}</p>
+                 {n.body && (
+                   <p className="mt-0.5 text-xs text-base-content/60 line-clamp-2 italic">
+                     {n.body}
+                   </p>
+                 )}
+-                <p className="mt-1 flex items-center gap-1 text-xs text-base-content/60">
++                <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-base-content/60">
++                  <NotificationAgentNote author={notificationAuthor(n)} />
+                   {n.workspaceName && (
+                     <>
+                       <span className="flex min-w-0 items-center gap-1 font-medium">
+                         <span aria-hidden className="shrink-0">
+                           {n.workspaceIcon ?? "📁"}
+                         </span>
+                         <span className="truncate">{n.workspaceName}</span>
+                       </span>
+                       <span aria-hidden>·</span>
+                     </>
+diff --git a/components/space/space-activity-feed.tsx b/components/space/space-activity-feed.tsx
+index fd76466..40b6ace 100644
+--- a/components/space/space-activity-feed.tsx
++++ b/components/space/space-activity-feed.tsx
+@@ -21,20 +21,25 @@ import {
+   XIcon,
+ } from "@phosphor-icons/react";
+ import { formatDistanceToNow } from "date-fns";
+ import Link from "next/link";
+ import * as React from "react";
+ import {
+   getSpaceActivity,
+   type SpaceActivityCursor,
+   type SpaceActivityEntry,
+ } from "@/app/actions/space-activity";
++import {
++  AuthorName,
++  actorAuthor,
++  actorAvatarProps,
++} from "@/components/common/author-name";
+ import { useTimezone, useToday } from "@/components/common/timezone-provider";
+ import { UserAvatar } from "@/components/common/user-avatar";
+ import { Button } from "@/components/ui/button";
+ import { SearchInput } from "@/components/ui/search-input";
+ import {
+   Select,
+   SelectContent,
+   SelectItem,
+   SelectTrigger,
+   SelectValue,
+@@ -218,61 +223,59 @@ function ActivityRow({
+   timezone,
+ }: {
+   entry: SpaceActivityEntry;
+   workspaceId: string;
+   spaceId: string;
+   timezone: string;
+ }) {
+   const visual = eventVisual(entry);
+   const TypeIcon = visual.icon;
+   const createdAt = new Date(entry.createdAt);
+-  const actor = entry.actorName ?? entry.actorEmail ?? "Deleted User";
++  const author = actorAuthor(entry);
+ 
+   const time = (
+     <Tooltip>
+       <TooltipTrigger asChild>
+         <time
+           className="cursor-default whitespace-nowrap text-xs text-base-content/60"
+           dateTime={createdAt.toISOString()}
+         >
+           {formatDistanceToNow(createdAt, { addSuffix: true })}
+         </time>
+       </TooltipTrigger>
+       <TooltipContent side="top">
+         {exactTimestamp(createdAt, timezone)}
+       </TooltipContent>
+     </Tooltip>
+   );
+ 
+   return (
+     <li className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-base-200/40 sm:px-5">
+       <div className="relative mt-0.5 shrink-0">
+-        <UserAvatar
+-          email={entry.actorEmail}
+-          image={entry.actorImage}
+-          name={entry.actorName}
+-          size="md"
+-        />
++        <UserAvatar {...actorAvatarProps(entry, author)} size="md" />
+         <span
+           className={cn(
+             "absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full ring-2 ring-elevated",
+             visual.className
+           )}
+         >
+           <TypeIcon className="size-2.5" weight="bold" />
+         </span>
+       </div>
+ 
+       <div className="min-w-0 flex-1">
+         <div className="flex items-start gap-3">
+           <p className="min-w-0 flex-1 text-sm leading-snug break-words">
+-            <span className="font-medium text-base-content">{actor}</span>{" "}
++            <AuthorName
++              className="font-medium text-base-content"
++              display={author}
++            />{" "}
+             <EventDescription entry={entry} />
+           </p>
+           <span className="hidden shrink-0 sm:block">{time}</span>
+         </div>
+         <Link
+           className="mt-1 block text-sm font-medium leading-snug break-words text-base-content hover:text-primary hover:underline line-clamp-2"
+           href={`/${workspaceId}/task/${entry.taskId}`}
+           title={entry.taskTitle}
+         >
+           <span className="text-base-content/60">#{entry.taskSeq}</span>{" "}
+diff --git a/components/task/task-activity-feed.tsx b/components/task/task-activity-feed.tsx
+index b61de69..4bf3da5 100644
+--- a/components/task/task-activity-feed.tsx
++++ b/components/task/task-activity-feed.tsx
+@@ -42,23 +42,36 @@ import {
+ } from "@/app/actions/mention";
+ import { useRealtimeRefetch } from "@/components/realtime/realtime-provider";
+ import { buildMentionSuggestion } from "@/components/task/mention-suggestion";
+ import { NoteImage } from "@/components/task/note-image";
+ import {
+   type SlashCommand,
+   SlashCommandGrid,
+   SlashCommandMenu,
+   useSlashCommands,
+ } from "@/components/task/slash-command-menu";
++import { AuthorName } from "@/components/common/author-name";
+ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/select";
+ import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
+ import { describeEvent } from "@/lib/activity-descriptions";
++import {
++  type AuthorFilter,
++  authorDisplay,
++  matchesAuthorFilter,
++} from "@/lib/author";
+ import {
+   browserClipboardEnv,
+   buildCommentClipboardContent,
+   copyCommentToClipboard,
+ } from "@/lib/comment-clipboard";
+ import { LINK_OPTIONS } from "@/lib/tiptap-link";
+ import { cn } from "@/lib/utils";
+ 
+ // Slash commands for the comment composer — mirror its "+" formatting menu.
+ const COMMENT_SLASH_COMMANDS: SlashCommand[] = [
+@@ -190,20 +203,25 @@ import {
+   AlertDialogContent,
+   AlertDialogDescription,
+   AlertDialogFooter,
+   AlertDialogHeader,
+   AlertDialogTitle,
+ } from "@/components/ui/alert-dialog";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ interface ActivityEntry {
++  // `name` / `image` are the user of record (the owner, for an agent's
++  // action). The agent fields are optional so an older payload reads as human.
++  agentId?: string | null;
++  agentImage?: string | null;
++  agentName?: string | null;
+   createdAt: Date;
+   email: string | null;
+   eventType: string;
+   id: string;
+   image?: string | null;
+   meta: unknown;
+   name: string | null;
+ }
+ 
+ interface FeedItem {
+@@ -248,20 +266,24 @@ function initials(name: string | null, email: string | null) {
+       .toUpperCase()
+       .slice(0, 2);
+   }
+   return (email ?? "?").slice(0, 2).toUpperCase();
+ }
+ 
+ function avatarSrc(key: string | null | undefined): string | undefined {
+   return key ? `/api/files/${key}` : undefined;
+ }
+ 
++function feedItemAgentId(item: FeedItem): string | null | undefined {
++  return item.comment?.agentId ?? item.activity?.agentId;
++}
++
+ // ─── Comment editor ───────────────────────────────────────────────────────────
+ 
+ function CommentEditor({
+   placeholder,
+   onSubmit,
+   onCancel,
+   initialContent,
+   autoFocus,
+   enableAttachments,
+   compact,
+@@ -835,22 +857,28 @@ function CommentItem({
+   members: MentionMember[];
+ }) {
+   const [replying, setReplying] = React.useState(false);
+   const [editing, setEditing] = React.useState(false);
+   const [repliesOpen, setRepliesOpen] = React.useState(true);
+   const [deleteOpen, setDeleteOpen] = React.useState(false);
+ 
+   const isAuthor = comment.authorId === currentUserId;
+   const canDelete = isAuthor || isAdmin;
+   const canResolve = isAuthor || isAdmin;
+-  const displayName =
+-    comment.authorName?.trim() || comment.authorEmail || "Unknown";
++  const author = authorDisplay({
++    agentId: comment.agentId ?? null,
++    agentName: comment.agentName ?? null,
++    agentImage: comment.agentImage ?? null,
++    userName: comment.authorName?.trim() || null,
++    userEmail: comment.authorEmail,
++    userImage: comment.authorImage,
++  });
+ 
+   async function handleDelete() {
+     await deleteComment(workspaceId, spaceId, listId, taskId, comment.id);
+     onRefresh();
+   }
+ 
+   async function handleReply(body: unknown, _files: File[]) {
+     await createComment(workspaceId, spaceId, listId, taskId, body, comment.id);
+     setReplying(false);
+     onRefresh();
+@@ -936,31 +964,33 @@ function CommentItem({
+       <div
+         className={cn(
+           "rounded-xl border bg-elevated transition-colors",
+           comment.isResolved && "opacity-60",
+           depth > 0 && "border-base-300/60"
+         )}
+       >
+         {/* Header */}
+         <div className="flex items-center gap-2 px-3 pt-3 pb-2">
+           <Avatar className="size-7 shrink-0">
+-            {comment.authorImage && (
+-              <AvatarImage src={avatarSrc(comment.authorImage)} />
+-            )}
++            {author.image && <AvatarImage src={avatarSrc(author.image)} />}
+             <AvatarFallback className="text-2xs bg-primary/10 text-primary font-semibold">
+-              {initials(comment.authorName, comment.authorEmail)}
++              {initials(
++                author.name,
++                author.type === "agent" ? null : comment.authorEmail
++              )}
+             </AvatarFallback>
+           </Avatar>
+-          <div className="flex items-center gap-2 flex-1 min-w-0">
+-            <span className="text-sm font-semibold leading-none">
+-              {displayName}
+-            </span>
++          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 flex-1 min-w-0">
++            <AuthorName
++              className="text-sm font-semibold leading-none"
++              display={author}
++            />
+             <span
+               className="text-2xs text-base-content/60"
+               title={format(new Date(comment.createdAt), "PPpp")}
+             >
+               {formatDistanceToNow(new Date(comment.createdAt), {
+                 addSuffix: true,
+               })}
+             </span>
+             {comment.editedAt && (
+               <span className="text-2xs text-base-content/60 italic">
+@@ -1268,34 +1298,46 @@ function CommentItem({
+ }
+ 
+ // ─── Activity row ─────────────────────────────────────────────────────────────
+ 
+ function ActivityRow({ entry }: { entry: ActivityEntry }) {
+   const meta = entry.meta as Record<string, unknown>;
+   const timeNote =
+     entry.eventType === "time_logged"
+       ? (meta.note as string | null | undefined)
+       : null;
++  const author = authorDisplay({
++    agentId: entry.agentId ?? null,
++    agentName: entry.agentName ?? null,
++    agentImage: entry.agentImage ?? null,
++    userName: entry.name,
++    userEmail: entry.email,
++    userImage: entry.image ?? null,
++  });
+ 
+   return (
+     <div className="flex items-center gap-2 py-1 px-1">
+       <Avatar className="size-6 shrink-0 md:size-5">
+-        {entry.image && <AvatarImage src={avatarSrc(entry.image)} />}
++        {author.image && <AvatarImage src={avatarSrc(author.image)} />}
+         <AvatarFallback className="text-[9px] bg-base-200">
+-          {initials(entry.name, entry.email)}
++          {initials(
++            author.name,
++            author.type === "agent" ? null : entry.email
++          )}
+         </AvatarFallback>
+       </Avatar>
+       <div className="flex-1 min-w-0 text-xs text-base-content/60">
+         <div>
+-          <span className="font-medium text-base-content">
+-            {entry.name ?? entry.email ?? "System"}
+-          </span>{" "}
++          <AuthorName
++            className="font-medium text-base-content"
++            display={author}
++          />{" "}
+           {describeEvent(entry.eventType, meta)}
+           {/* Own line below `md:` for a clearer User/Action/Timestamp split
+             on narrow phones; inline (unchanged) at `md:`+. */}
+           <span
+             className="mt-0.5 block text-2xs opacity-70 md:ml-2 md:mt-0 md:inline"
+             title={format(new Date(entry.createdAt), "PPpp")}
+           >
+             {formatDistanceToNow(new Date(entry.createdAt), {
+               addSuffix: true,
+             })}
+@@ -1323,20 +1365,21 @@ export const TaskActivityFeed = function TaskActivityFeed({
+   hideHeader,
+   variant = "inline",
+   ref,
+ }: TaskActivityFeedProps & {
+   ref?: React.RefObject<TaskActivityFeedHandle | null>;
+ }) {
+   const [comments, setComments] = React.useState<CommentWithReplies[]>([]);
+   const [activityLogs, setActivityLogs] = React.useState<ActivityEntry[]>([]);
+   const [members, setMembers] = React.useState<MentionMember[]>([]);
+   const [loading, setLoading] = React.useState(true);
++  const [authorFilter, setAuthorFilter] = React.useState<AuthorFilter>("all");
+ 
+   const load = React.useCallback(async () => {
+     const [commentsRes, activityRes, membersRes] = await Promise.all([
+       getTaskComments(workspaceId, spaceId, taskId),
+       getTaskActivity(workspaceId, spaceId, taskId),
+       getWorkspaceMentionMembers(workspaceId, spaceId),
+     ]);
+     if (!("error" in commentsRes)) {
+       setComments(commentsRes.comments);
+     }
+@@ -1390,20 +1433,35 @@ export const TaskActivityFeed = function TaskActivityFeed({
+             type: "activity",
+             createdAt: new Date(a.createdAt),
+             activity: a,
+           })
+         ),
+     ];
+     items.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+     return items;
+   }, [comments, activityLogs]);
+ 
++  // The filter only means something once an agent has written here, so the
++  // control stays hidden (and the filter is ignored) until then.
++  const hasAgentItems = React.useMemo(
++    () => feed.some((item) => feedItemAgentId(item)),
++    [feed]
++  );
++  const activeFilter: AuthorFilter = hasAgentItems ? authorFilter : "all";
++  const visibleFeed = React.useMemo(
++    () =>
++      feed.filter((item) =>
++        matchesAuthorFilter(feedItemAgentId(item), activeFilter)
++      ),
++    [feed, activeFilter]
++  );
++
+   async function handleNewComment(body: unknown, files: File[]) {
+     const res = await createComment(workspaceId, spaceId, listId, taskId, body);
+     if (files.length > 0 && "commentId" in res) {
+       await Promise.all(
+         files.map((file) => {
+           const fd = new FormData();
+           fd.append("file", file);
+           fd.append("commentId", res.commentId);
+           return fetch(`/api/tasks/${taskId}/attachments`, {
+             method: "POST",
+@@ -1425,21 +1483,46 @@ export const TaskActivityFeed = function TaskActivityFeed({
+     <div className="space-y-3 animate-pulse">
+       {[1, 2, 3].map((i) => (
+         <div className="flex gap-2" key={i}>
+           <div className="size-7 rounded-full bg-base-200 shrink-0" />
+           <div className="flex-1 h-20 rounded-xl bg-base-200" />
+         </div>
+       ))}
+     </div>
+   ) : (
+     <div className="space-y-2">
+-      {feed.map((item) =>
++      {hasAgentItems && (
++        <Select
++          onValueChange={(v) => setAuthorFilter(v as AuthorFilter)}
++          value={activeFilter}
++        >
++          <SelectTrigger
++            aria-label="Filter activity by author"
++            className="w-40 cursor-pointer"
++            size="sm"
++          >
++            <SelectValue />
++          </SelectTrigger>
++          <SelectContent className="p-1.5">
++            <SelectItem className="cursor-pointer" value="all">
++              All activity
++            </SelectItem>
++            <SelectItem className="cursor-pointer" value="human">
++              People
++            </SelectItem>
++            <SelectItem className="cursor-pointer" value="agent">
++              Agents
++            </SelectItem>
++          </SelectContent>
++        </Select>
++      )}
++      {visibleFeed.map((item) =>
+         item.type === "comment" && item.comment ? (
+           <CommentItem
+             comment={item.comment}
+             currentUserId={currentUserId}
+             depth={0}
+             isAdmin={isAdmin}
+             key={`c-${item.comment.id}`}
+             listId={listId}
+             members={members}
+             onRefresh={load}
+@@ -1447,20 +1530,27 @@ export const TaskActivityFeed = function TaskActivityFeed({
+             taskId={taskId}
+             workspaceId={workspaceId}
+           />
+         ) : item.activity ? (
+           <ActivityRow entry={item.activity} key={`a-${item.activity.id}`} />
+         ) : null
+       )}
+       {feed.length === 0 && (
+         <p className="text-xs text-base-content/60 py-2">No activity yet.</p>
+       )}
++      {feed.length > 0 && visibleFeed.length === 0 && (
++        <p className="text-xs text-base-content/60 py-2">
++          {activeFilter === "agent"
++            ? "Nothing from agents yet."
++            : "Nothing from people yet."}
++        </p>
++      )}
+     </div>
+   );
+ 
+   const composer = (
+     <CommentEditor
+       enableAttachments
+       members={members}
+       onSubmit={handleNewComment}
+       placeholder="Add a comment… Type '/' for commands"
+       taskId={taskId}
+diff --git a/components/task/task-detail-panel.tsx b/components/task/task-detail-panel.tsx
+index b4dbadd..9b020c5 100644
+--- a/components/task/task-detail-panel.tsx
++++ b/components/task/task-detail-panel.tsx
+@@ -48,20 +48,22 @@ import {
+   deleteChecklistItem,
+   toggleChecklistItem,
+ } from "@/app/actions/task-checklist";
+ import {
+   addTaskTag,
+   createTag,
+   deleteTag,
+   getWorkspaceTags,
+   removeTaskTag,
+ } from "@/app/actions/task-tag";
++import { AuthorName } from "@/components/common/author-name";
++import { UserAvatar } from "@/components/common/user-avatar";
+ import { ManageStatusesDialog } from "@/components/list/manage-statuses-dialog";
+ import { AttachmentPreviewProvider } from "@/components/task/attachment-preview-modal";
+ import { CustomFieldEditor } from "@/components/task/custom-field-editors";
+ import { MemberSearchInput } from "@/components/task/member-search-input";
+ import {
+   TaskActivityFeed,
+   type TaskActivityFeedHandle,
+ } from "@/components/task/task-activity-feed";
+ import { TaskDependencies } from "@/components/task/task-dependencies";
+ import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
+@@ -101,20 +103,21 @@ import {
+   SelectContent,
+   SelectGroup,
+   SelectItem,
+   SelectLabel,
+   SelectTrigger,
+   SelectValue,
+ } from "@/components/ui/select";
+ import { Separator } from "@/components/ui/separator";
+ import { Sheet, SheetContent } from "@/components/ui/sheet";
+ import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
++import { authorDisplay } from "@/lib/author";
+ import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
+ import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
+ import { filterMembersByQuery } from "@/lib/member-search";
+ import { toastWithUndo } from "@/lib/undo-toast";
+ import { cn } from "@/lib/utils";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ type Priority = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+ 
+@@ -426,20 +429,21 @@ export function TaskDetailPanel({
+     assignees,
+     watchers,
+     tags,
+     checklists,
+     blockedBy,
+     blocks,
+     timeEntries,
+     canEdit,
+     statuses,
+     currentUserId,
++    reporterAgent,
+   } = data;
+   const isWatching = watchers.some((w) => w.userId === currentUserId);
+   const priority =
+     PRIORITY_CONFIG[t.priority as Priority] ?? PRIORITY_CONFIG.NONE;
+   const totalChecked = checklists
+     .flatMap((c) => c.items)
+     .filter((i) => i.isChecked).length;
+   const totalItems = checklists.flatMap((c) => c.items).length;
+   const checkProgress =
+     totalItems > 0 ? Math.round((totalChecked / totalItems) * 100) : 0;
+@@ -671,20 +675,33 @@ export function TaskDetailPanel({
+     }
+   }
+ 
+   // Due dates are `YYYY-MM-DD` days; these are their local-midnight Dates
+   // (for the calendar and `format`), never `new Date("YYYY-MM-DD")` (UTC).
+   const dueDateStart = t.dueDateStart
+     ? dateStrToLocalDate(t.dueDateStart)
+     : null;
+   const dueDateEnd = t.dueDateEnd ? dateStrToLocalDate(t.dueDateEnd) : null;
+ 
++  // `reporterId` is the owner when an agent created the task; `reporterAgent`
++  // says which agent did. A human reporter who left the workspace stays
++  // "Unknown", as before.
++  const reporterOwnerName =
++    members.find((m) => m.userId === t.reporterId)?.name ?? null;
++  const reporter = authorDisplay({
++    agentId: reporterAgent?.id ?? null,
++    agentName: reporterAgent?.name ?? null,
++    agentImage: reporterAgent?.image ?? null,
++    userName: reporterOwnerName ?? (reporterAgent ? null : "Unknown"),
++    userImage: null,
++  });
++
+   const panelContent = (
+     <>
+       {/* Header */}
+       <div className="flex items-start gap-2 border-b px-4 py-4 sm:px-6">
+         <div className="flex-1 min-w-0">
+           <div className="flex items-center gap-2 text-xs text-base-content/60 mb-1">
+             <ClipboardTextIcon className="size-3.5" />
+             <span className="font-mono">#{t.seqNumber}</span>
+             <button
+               className="flex items-center gap-1 hover:text-base-content"
+@@ -1469,25 +1486,34 @@ export function TaskDetailPanel({
+           </div>
+ 
+           <Separator />
+ 
+           {/* Reporter */}
+           <div>
+             <span className="text-xs font-medium text-base-content/60 block mb-1">
+               Reporter
+             </span>
+             <div className="flex items-center gap-1.5">
+-              <UserIcon className="size-3.5 shrink-0 text-base-content/60" />
+-              <span className="min-w-0 flex-1 truncate text-xs">
+-                {members.find((m) => m.userId === t.reporterId)?.name ??
+-                  "Unknown"}
+-              </span>
++              {reporter.type === "agent" ? (
++                <UserAvatar
++                  className="shrink-0"
++                  image={reporter.image}
++                  name={reporter.name}
++                  size="xs"
++                />
++              ) : (
++                <UserIcon className="size-3.5 shrink-0 text-base-content/60" />
++              )}
++              <AuthorName
++                className="min-w-0 flex-1 truncate text-xs"
++                display={reporter}
++              />
+             </div>
+           </div>
+ 
+           {/* Custom fields */}
+           {customFields.length > 0 && (
+             <>
+               <Separator />
+               {customFields.map((field) => (
+                 <div key={field.id}>
+                   <span className="text-xs font-medium text-base-content/60 block mb-1.5">
+diff --git a/components/workspace-overview/recent-activity-feed.tsx b/components/workspace-overview/recent-activity-feed.tsx
+index fb33722..e57ff78 100644
+--- a/components/workspace-overview/recent-activity-feed.tsx
++++ b/components/workspace-overview/recent-activity-feed.tsx
+@@ -8,20 +8,25 @@ import {
+ import {
+   format,
+   formatDistanceToNow,
+   isToday,
+   isYesterday,
+   subDays,
+ } from "date-fns";
+ import Link from "next/link";
+ import * as React from "react";
+ import type { WorkspaceOverviewData } from "@/app/actions/workspace-overview";
++import {
++  AuthorName,
++  actorAuthor,
++  actorAvatarProps,
++} from "@/components/common/author-name";
+ import { UserAvatar } from "@/components/common/user-avatar";
+ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+ import { activityIcon, describeEvent } from "@/lib/activity-descriptions";
+ 
+ interface RecentActivityFeedProps {
+   entries: WorkspaceOverviewData["recentActivity"];
+   workspaceId: string;
+ }
+ 
+ type ActivityEntry = WorkspaceOverviewData["recentActivity"][number];
+@@ -65,84 +70,91 @@ const GROUPABLE_VERB: Partial<Record<string, string>> = {
+   comment_added: "commented on",
+   status_changed: "changed status on",
+   assignee_added: "assigned",
+   tag_added: "tagged",
+   attachment_uploaded: "uploaded attachments to",
+   time_logged: "logged time on",
+   subtask_created: "added subtasks to",
+ };
+ 
+ interface ActivityRun {
++  actorAgentId: string | null;
++  actorAgentImage: string | null;
++  actorAgentName: string | null;
+   actorEmail: string | null;
+   actorImage: string | null;
+   actorName: string | null;
+   entries: ActivityEntry[];
+   eventType: string;
+   key: string;
+ }
+ 
+ // Collapses consecutive entries by the same actor + event type into one run —
+-// only adjacent runs merge, so chronology never gets reordered.
++// only adjacent runs merge, so chronology never gets reordered. An agent and
++// its owner are different actors, so the agent id is part of the key. The
++// agent fields are missing on a payload cached before agents existed.
+ function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
+   const runs: ActivityRun[] = [];
+   for (const entry of entries) {
+-    const actorKey = entry.actorEmail ?? entry.actorName ?? "system";
++    const actorKey = `${entry.actorAgentId ?? ""}|${
++      entry.actorEmail ?? entry.actorName ?? "system"
++    }`;
+     const last = runs.at(-1);
+     if (
+       last &&
+       last.key === `${actorKey}:${entry.eventType}` &&
+       GROUPABLE_VERB[entry.eventType]
+     ) {
+       last.entries.push(entry);
+       continue;
+     }
+     runs.push({
+       key: `${actorKey}:${entry.eventType}`,
+       actorName: entry.actorName,
+       actorEmail: entry.actorEmail,
+       actorImage: entry.actorImage,
++      actorAgentId: entry.actorAgentId ?? null,
++      actorAgentName: entry.actorAgentName ?? null,
++      actorAgentImage: entry.actorAgentImage ?? null,
+       eventType: entry.eventType,
+       entries: [entry],
+     });
+   }
+   return runs;
+ }
+ 
+ function ActivityRow({
+   workspaceId,
+   entry,
+   indented,
+ }: {
+   workspaceId: string;
+   entry: ActivityEntry;
+   indented?: boolean;
+ }) {
++  const author = actorAuthor(entry, "Someone");
+   return (
+     <div
+       className={`flex items-start gap-2.5 rounded-md px-1.5 py-2 hover:bg-base-200/20 transition-colors ${indented ? "pl-8" : ""}`}
+     >
+       {!indented && (
+         <UserAvatar
+           className="mt-0.5 shrink-0"
+-          email={entry.actorEmail}
+-          image={entry.actorImage}
+-          name={entry.actorName}
++          {...actorAvatarProps(entry, author)}
+           size="xs"
+         />
+       )}
+       <div className="min-w-0 flex-1">
+         <p className="text-sm leading-snug">
+           {!indented && (
+             <>
+-              <span className="font-medium">
+-                {entry.actorName ?? entry.actorEmail ?? "Someone"}
+-              </span>{" "}
++              <AuthorName className="font-medium" display={author} />{" "}
+             </>
+           )}
+           <span aria-hidden="true">
+             {activityIcon(entry.eventType, entry.toDashboardCategory)}
+           </span>{" "}
+           <span className="text-base-content/60">
+             {describeEvent(
+               entry.eventType,
+               (entry.meta ?? {}) as Record<string, unknown>
+             )}
+@@ -168,47 +180,44 @@ function ActivityRow({
+ }
+ 
+ function ActivityGroup({
+   workspaceId,
+   run,
+ }: {
+   workspaceId: string;
+   run: ActivityRun;
+ }) {
+   const [expanded, setExpanded] = React.useState(false);
++  const author = actorAuthor(run, "Someone");
+ 
+   if (run.entries.length === 1) {
+     return <ActivityRow entry={run.entries[0]} workspaceId={workspaceId} />;
+   }
+ 
+   const verb = GROUPABLE_VERB[run.eventType] ?? "updated";
+   const latest = run.entries[0];
+ 
+   return (
+     <div>
+       <button
+         className="flex w-full items-start gap-2.5 rounded-md px-1.5 py-2 text-left hover:bg-base-200/20 transition-colors cursor-pointer"
+         onClick={() => setExpanded((v) => !v)}
+         type="button"
+       >
+         <UserAvatar
+           className="mt-0.5 shrink-0"
+-          email={run.actorEmail}
+-          image={run.actorImage}
+-          name={run.actorName}
++          {...actorAvatarProps(run, author)}
+           size="xs"
+         />
+         <div className="min-w-0 flex-1">
+           <p className="text-sm leading-snug">
+-            <span className="font-medium">
+-              {run.actorName ?? run.actorEmail ?? "Someone"}
+-            </span>{" "}
++            <AuthorName className="font-medium" display={author} />{" "}
+             <span aria-hidden="true">
+               {activityIcon(run.eventType, run.entries[0].toDashboardCategory)}
+             </span>{" "}
+             <span className="text-base-content/60">
+               {verb} {run.entries.length} task
+               {run.entries.length === 1 ? "" : "s"}
+             </span>
+           </p>
+           <p className="mt-1 text-xs text-base-content/60">
+             <span title={format(new Date(latest.createdAt), "PPpp")}>

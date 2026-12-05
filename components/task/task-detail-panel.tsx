@@ -687,8 +687,13 @@ export function TaskDetailPanel({
   // `reporterId` is the owner when an agent created the task; `reporterAgent`
   // says which agent did. A human reporter who left the workspace stays
   // "Unknown", as before.
+  // The server sends the owner's name with the agent, so it shows even when
+  // the owner is not in the members list (a guest, or one who has since left).
+  // The members lookup stays as the fallback for a payload without it.
   const reporterOwnerName =
-    members.find((m) => m.userId === t.reporterId)?.name ?? null;
+    reporterAgent?.ownerName ??
+    members.find((m) => m.userId === t.reporterId)?.name ??
+    null;
   const reporter = authorDisplay({
     agentId: reporterAgent?.id ?? null,
     agentName: reporterAgent?.name ?? null,
@@ -1542,9 +1547,12 @@ export function TaskDetailPanel({
               ) : (
                 <UserIcon className="size-3.5 shrink-0 text-base-content/60" />
               )}
+              {/* The wrapper takes the row's spare width and the name inside
+                  truncates, so a long agent name can't squeeze to nothing. */}
               <AuthorName
-                className="min-w-0 flex-1 truncate text-xs"
+                className="min-w-0 max-w-full truncate text-xs"
                 display={reporter}
+                wrapperClassName="min-w-0 flex-1"
               />
             </div>
           </div>

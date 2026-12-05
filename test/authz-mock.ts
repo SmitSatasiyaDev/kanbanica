@@ -390,6 +390,7 @@ export const statusRow = (o: Record<string, unknown> = {}) => ({
   name: "Done",
   type: "CLOSED",
   isArchived: false,
+  spaceIsArchived: false,
   workspaceStatus: "ACTIVE",
   ...o,
 });

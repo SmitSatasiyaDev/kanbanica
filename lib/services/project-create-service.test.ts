@@ -114,6 +114,36 @@ describe("createProject", () => {
     expect(dbState.writes).toEqual([]);
   });
 
+  it("MCP: a restricted token with copyStatusesFrom is refused before any copy read", async () => {
+    authz.memberships = { "ws-1": "OWNER" };
+
+    const res = await createProject(
+      { ...mcp, workspaceId: "ws-9" },
+      { ...projectInput, copyStatusesFrom: "space-S" }
+    );
+
+    expect(res).toEqual({ error: "Workspace not found" });
+    expect(
+      dbState.selectLog.some((s) => s.table === list || s.table === listStatus)
+    ).toBe(false);
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("MCP: a GUEST with copyStatusesFrom is refused before any copy read", async () => {
+    dbState.selectQueue.push([{ workspaceId: "ws-1", role: "GUEST" }]);
+
+    const res = await createProject(mcp, {
+      ...projectInput,
+      copyStatusesFrom: "space-S",
+    });
+
+    expect(res).toEqual({ error: "Workspace not found" });
+    expect(
+      dbState.selectLog.some((s) => s.table === list || s.table === listStatus)
+    ).toBe(false);
+    expect(dbState.writes).toEqual([]);
+  });
+
   it("MCP: GUEST gets Workspace not found", async () => {
     dbState.selectQueue.push([{ workspaceId: "ws-1", role: "GUEST" }]);
 
@@ -280,6 +310,29 @@ describe("createProject", () => {
       }
     });
 
+    it("keeps the source's board order exactly, without regrouping by type", async () => {
+      dbState.selectQueue.push(
+        [{ id: "list-S1" }],
+        [shipped, backlog],
+        lockedWorkspace(),
+        [],
+        [{ value: 3 }]
+      );
+
+      await createProject(web, {
+        ...projectInput,
+        copyStatusesFrom: "space-S",
+      });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      const rows = statusW?.args[1] as Record<string, unknown>[];
+      // CLOSED first, then OPEN, as the source has them.
+      expect(rows.map((r) => [r.name, r.type, r.orderIndex])).toEqual([
+        ["Shipped", "CLOSED", 1000],
+        ["Backlog", "OPEN", 2000],
+      ]);
+    });
+
     it("a bad copy source writes nothing", async () => {
       authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
       dbState.selectQueue.push([]);
@@ -388,6 +441,41 @@ describe("createList", () => {
     expect(dbState.writes).toEqual([]);
   });
 
+  it("MCP: a workspace ADMIN can create a list", async () => {
+    authz.memberships = { "ws-1": "ADMIN" };
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    const res = await createList(mcp, "space-A", { name: "Backlog" });
+
+    expect(res).toMatchObject({ ok: true, projectId: "space-A" });
+    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
+      ["insert", list],
+      ["insert", listStatus],
+    ]);
+  });
+
+  it("refuses an archived project with Project not found", async () => {
+    dbState.selectQueue.push([{ ...ownSpace(), isArchived: true }]);
+
+    const res = await createList(web, "space-A", { name: "Backlog" });
+
+    expect(res).toEqual({ error: "Project not found" });
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("an archived project still reports a missing permission first", async () => {
+    authz.perms = { "ws-1/space-A": "edit" };
+    dbState.selectQueue.push([{ ...ownSpace(), isArchived: true }]);
+
+    const res = await createList(web, "space-A", { name: "Backlog" });
+
+    expect(res).toEqual({
+      error: "You need Full Access to create lists in this space",
+    });
+  });
+
   it("hides a project in another workspace", async () => {
     dbState.selectQueue.push([spaceRow()]);
 
@@ -426,6 +514,21 @@ describe("createList", () => {
 
     expect(res).toEqual({ error: "List name is required" });
     expect(dbState.writes).toEqual([]);
+  });
+
+  it("the default statuses are ordered OPEN, ACTIVE, CLOSED with rising indexes", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    await createList(web, "space-A", { name: "Backlog" });
+
+    const statusW = dbState.writes.find((w) => w.table === listStatus);
+    const rows = statusW?.args[1] as { type: string; orderIndex: number }[];
+    const rank = { OPEN: 0, ACTIVE: 1, CLOSED: 2 } as const;
+    const ranks = rows.map((r) => rank[r.type as keyof typeof rank]);
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect(rows.map((r) => r.orderIndex)).toEqual([1000, 2000, 3000, 4000]);
+    expect(rows[0].type).toBe("OPEN");
+    expect(rows.at(-1)?.type).toBe("CLOSED");
   });
 
   it("creates the list with default statuses", async () => {

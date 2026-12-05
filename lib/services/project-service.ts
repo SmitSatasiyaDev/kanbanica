@@ -24,7 +24,7 @@ import { db } from "@/lib/db";
 import type { Actor } from "@/lib/services/actor";
 import {
   actorAccessibleSpaceIds,
-  agentMaySee,
+  actorCanAccessSpace,
 } from "@/lib/services/actor-access";
 import {
   encodeCursor,
@@ -98,8 +98,9 @@ export async function getListLocation(
   if ((await allowedWorkspaces(actor, found.workspaceId)).length === 0) {
     return null;
   }
-  // A list in a project the agent holds no grant on looks like a missing list.
-  if (!agentMaySee(actor, found.spaceId)) {
+  // A list in a project the owner cannot reach, or the agent holds no grant on,
+  // looks like a missing list.
+  if (!(await actorCanAccessSpace(actor, found.workspaceId, found.spaceId))) {
     return null;
   }
   return found;

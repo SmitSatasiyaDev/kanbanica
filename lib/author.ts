@@ -71,7 +71,7 @@ export function authorDisplay(
     type: "agent",
     name: f.agentName ?? DELETED_AGENT_LABEL,
     image: f.agentName ? f.agentImage : null,
-    onBehalfOf: f.userName ?? DELETED_USER_LABEL,
+    onBehalfOf: f.userName ?? f.userEmail ?? DELETED_USER_LABEL,
     via: f.agentParentId ? (f.agentParentName ?? DELETED_AGENT_LABEL) : null,
   };
 }

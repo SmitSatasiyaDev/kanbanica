@@ -805,14 +805,17 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
       : Promise.resolve(null),
   ]);
 
-  // The agent that created the task, only when there is one. A deleted agent
-  // keeps its id and gets the "Deleted agent" label. `via` is the named agent a
-  // session ran under.
+  // The agent that created the task, only when there is one, with the name of
+  // the person it acted for (the task's reporter). All are left joins from the
+  // task row, so a deleted agent keeps its id and gets the "Deleted agent"
+  // label, and a deleted owner leaves the owner name null. `via` is the named
+  // agent a session ran under.
   let reporterAgent: {
     id: string;
     name: string;
     image: string | null;
     via: string | null;
+    ownerName: string | null;
   } | null = null;
   if (t.reporterAgentId) {
     const [found] = await db
@@ -822,26 +825,32 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
         image: agent.image,
         parentAgentId: agent.parentAgentId,
         parentName: parentAgent.name,
+        ownerName: user.name,
       })
-      .from(agent)
+      .from(task)
+      .leftJoin(agent, eq(agent.id, task.reporterAgentId))
       .leftJoin(parentAgent, eq(parentAgent.id, agent.parentAgentId))
-      .where(eq(agent.id, t.reporterAgentId))
+      .leftJoin(user, eq(user.id, task.reporterId))
+      .where(eq(task.id, t.id))
       .limit(1);
-    reporterAgent = found
-      ? {
-          id: found.id,
-          name: found.name,
-          image: found.image,
-          via: found.parentAgentId
-            ? (found.parentName ?? DELETED_AGENT_LABEL)
-            : null,
-        }
-      : {
-          id: t.reporterAgentId,
-          name: DELETED_AGENT_LABEL,
-          image: null,
-          via: null,
-        };
+    reporterAgent =
+      found?.id && found.name
+        ? {
+            id: found.id,
+            name: found.name,
+            image: found.image,
+            via: found.parentAgentId
+              ? (found.parentName ?? DELETED_AGENT_LABEL)
+              : null,
+            ownerName: found.ownerName ?? null,
+          }
+        : {
+            id: t.reporterAgentId,
+            name: DELETED_AGENT_LABEL,
+            image: null,
+            via: null,
+            ownerName: found?.ownerName ?? null,
+          };
   }
 
   // Attach each subtask's assignees (one grouped query for all subtask ids) so
@@ -1314,8 +1323,9 @@ export async function assignTask(
       .values({ taskId, userId: targetUserId })
       .onConflictDoNothing();
 
-    // Notify the assignee (skip if assigning to yourself)
-    if (targetUserId !== actor.userId) {
+    // Notify the assignee (skip if a person assigns themselves; an agent that
+    // assigns its owner is addressing them, so the owner is told).
+    if (targetUserId !== actor.userId || actorAgentId(actor)) {
       createNotifications({
         workspaceId,
         actorId: actor.userId,
@@ -1728,8 +1738,11 @@ export async function createTask(
 
   const actorName = actorDisplayName(actor);
 
-  // Notify assignees (skip the creator assigning themselves).
-  const notifyIds = assigneeIds.filter((id) => id !== actor.userId);
+  // Notify assignees (skip the creator assigning themselves; an agent's owner
+  // is not "themselves", so the owner is told when their agent assigns them).
+  const notifyIds = assigneeIds.filter(
+    (id) => id !== actor.userId || actorAgentId(actor)
+  );
   if (notifyIds.length > 0) {
     createNotifications({
       workspaceId,
@@ -1954,7 +1967,9 @@ export async function createSubtask(
   );
 
   const actorName = actorDisplayName(actor);
-  const notifyIds = assigneeIds.filter((id) => id !== actor.userId);
+  const notifyIds = assigneeIds.filter(
+    (id) => id !== actor.userId || actorAgentId(actor)
+  );
   if (notifyIds.length > 0) {
     createNotifications({
       workspaceId,

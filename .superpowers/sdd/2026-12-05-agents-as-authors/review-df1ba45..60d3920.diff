@@ -1,0 +1,616 @@
+# Review package: df1ba45..60d3920
+
+## Commits
+60d3920 fix(web): show a refresh message when the status reorder ids are stale, drop a dead cast
+bab5d89 fix(statuses): recompute the category only on a real type change, refuse archived lists under the lock
+
+## Files changed
+ .../project-status-and-project-row-locks.md        |   2 +-
+ app/actions/list-scope.test.ts                     |   6 +-
+ app/actions/list.ts                                |  11 +-
+ components/task/task-detail-panel.tsx              |   2 +-
+ docs/mcp.md                                        |   2 +-
+ lib/services/status-service.test.ts                | 122 ++++++++++++++++++++-
+ lib/services/status-service.ts                     |  56 +++++++---
+ 7 files changed, 175 insertions(+), 26 deletions(-)
+
+## Diff
+diff --git a/.claude/agent-memory/anthology-implementer/project-status-and-project-row-locks.md b/.claude/agent-memory/anthology-implementer/project-status-and-project-row-locks.md
+index d29ad61..449ba31 100644
+--- a/.claude/agent-memory/anthology-implementer/project-status-and-project-row-locks.md
++++ b/.claude/agent-memory/anthology-implementer/project-status-and-project-row-locks.md
+@@ -1,9 +1,9 @@
+ ---
+ name: 'Status and project writes lock a parent row'
+ description: 'Status writes lock the list row FOR NO KEY UPDATE, createProject locks the workspace row FOR UPDATE; status board order rules; how tests assert it'
+ metadata:
+   type: project
+   modified: 2026-12-05
+ ---
+ 
+-lib/services/status-service.ts runs create, update, delete and reorder of statuses in one transaction that first locks the list row with FOR NO KEY UPDATE (not FOR UPDATE, so the key-share lock of task and status inserts is not blocked). createProject (lib/services/project-create-service.ts) locks the workspace row FOR UPDATE, the same row the task and member limit gates lock. Tests assert the lock through dbState.selectLog in test/authz-mock.ts (table, lock mode, inTx per select). Why: the rules (unique name, next orderIndex, last CLOSED status, no tasks on the status, exact id set on reorder) are checks against sibling rows, so parallel calls need to take turns. How to apply: a new status or project write path must take the same lock first; mocked-select queues need one extra entry for the lock select, and createStatus / a type change in updateStatus / updateStatus with position also read the board (statusColumns, board order) before writing. Board order is OPEN, ACTIVE, CLOSED indexed 1000, 2000, ...; a new status goes at the end of its type group unless position is given. Status and list structure changes refuse an archived list or project, and createStatus/updateStatus check type and dashboardCategory against the enums before the transaction.
++lib/services/status-service.ts runs create, update, delete and reorder of statuses in one transaction that first locks the list row with FOR NO KEY UPDATE (of: list, joined to the project row; not FOR UPDATE, so the key-share lock of task and status inserts is not blocked). lockList returns null when the list is gone, else { archived } for the list or its project, and each write refuses inside the lock on it (the pre-transaction check on the context is only a shortcut). createProject (lib/services/project-create-service.ts) locks the workspace row FOR UPDATE, the same row the task and member limit gates lock. Tests assert the lock through dbState.selectLog in test/authz-mock.ts (table, lock mode, inTx per select). Why: the rules (unique name, next orderIndex, last CLOSED status, no tasks on the status, exact id set on reorder) are checks against sibling rows, so parallel calls need to take turns. How to apply: a new status or project write path must take the same lock first; mocked-select queues need one extra entry for the lock select (a row with id, isArchived, spaceIsArchived), and createStatus / a type change in updateStatus / updateStatus with position also read the board (statusColumns, board order) before writing. updateStatus recomputes dashboardCategory only when the type differs from the one read under the lock. Board order is OPEN, ACTIVE, CLOSED indexed 1000, 2000, ...; a new status goes at the end of its type group unless position is given. createStatus/updateStatus check type and dashboardCategory against the enums before the transaction.
+diff --git a/app/actions/list-scope.test.ts b/app/actions/list-scope.test.ts
+index a2e3ad4..e0ceb66 100644
+--- a/app/actions/list-scope.test.ts
++++ b/app/actions/list-scope.test.ts
+@@ -360,31 +360,33 @@ describe("reorderListStatuses", () => {
+           [listStatus.id, id],
+           [listStatus.listId, "list-A"],
+         ])
+       ).toBe(true);
+     }
+   });
+ 
+   it("a foreign status id is refused and nothing is written", async () => {
+     dbState.selectQueue.push(
+       [ownListRow()],
+-      [{ id: "list-A" }],
++      [{ id: "list-A", isArchived: false, spaceIsArchived: false }],
+       [status("status-A", 1000)]
+     );
+ 
+     const res = await reorderListStatuses("ws-1", "space-A", "list-A", [
+       "status-V",
+       "status-A",
+     ]);
+ 
++    // The web caller gets its own text; the MCP tool keeps the service text.
+     expect(res).toEqual({
+-      error: "The status ids must list every status of this list exactly once.",
++      error:
++        "The statuses changed in another tab. The list has been refreshed — try again.",
+     });
+     expect(dbState.writes).toEqual([]);
+     expect(refreshWorkspace).not.toHaveBeenCalled();
+   });
+ 
+   it("keeps the Full Access message", async () => {
+     authz.memberships = { "ws-1": "MEMBER" };
+     authz.perms = { "ws-1/space-A": "edit" };
+     dbState.selectQueue.push([ownListRow()]);
+ 
+diff --git a/app/actions/list.ts b/app/actions/list.ts
+index fc9855f..c2d2208 100644
+--- a/app/actions/list.ts
++++ b/app/actions/list.ts
+@@ -30,20 +30,21 @@ import {
+   authorizeList,
+   deniedError,
+   isDenied,
+   resolveListContext,
+ } from "@/lib/services/resource-context";
+ import {
+   createStatus,
+   deleteStatus,
+   listStatuses,
+   reorderStatuses,
++  STATUS_ORDER_MISMATCH_ERROR,
+   updateStatus,
+ } from "@/lib/services/status-service";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { deleteStorageForTasks } from "@/lib/trash";
+ import { requireTaskCapacity } from "@/lib/workspace-limits";
+ 
+ // ── List CRUD ──────────────────────────────────────────────────────────────
+ 
+ export async function createList(
+   _workspaceId: string,
+@@ -626,21 +627,29 @@ export async function reorderListStatuses(
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+   const res = await reorderStatuses(webActor(session), {
+     listId,
+     statusIds: orderedIds,
+   });
+   if ("error" in res) {
+-    return { error: res.error };
++    // The settings page sends the ids it has on screen, so a mismatch means
++    // another tab or a person changed the list. The MCP tool keeps the
++    // service's own text, which tells an agent what to send.
++    return {
++      error:
++        res.error === STATUS_ORDER_MISMATCH_ERROR
++          ? "The statuses changed in another tab. The list has been refreshed — try again."
++          : res.error,
++    };
+   }
+   return { ok: true };
+ }
+ 
+ // ─── getWorkspaceLists ────────────────────────────────────────────────────────
+ 
+ export async function getWorkspaceLists(
+   workspaceId: string,
+   excludeListId: string
+ ): Promise<
+diff --git a/components/task/task-detail-panel.tsx b/components/task/task-detail-panel.tsx
+index 2ffc969..35ce568 100644
+--- a/components/task/task-detail-panel.tsx
++++ b/components/task/task-detail-panel.tsx
+@@ -682,21 +682,21 @@ export function TaskDetailPanel({
+     : null;
+   const dueDateEnd = t.dueDateEnd ? dateStrToLocalDate(t.dueDateEnd) : null;
+ 
+   // `reporterId` is the owner when an agent created the task; `reporterAgent`
+   // says which agent did. A human reporter who left the workspace stays
+   // "Unknown", as before.
+   // The server sends the owner's name with the agent, so it shows even when
+   // the owner is not in the members list (a guest, or one who has since left).
+   // The members lookup stays as the fallback for a payload without it.
+   const reporterOwnerName =
+-    (reporterAgent as { ownerName?: string | null } | null)?.ownerName ??
++    reporterAgent?.ownerName ??
+     members.find((m) => m.userId === t.reporterId)?.name ??
+     null;
+   const reporter = authorDisplay({
+     agentId: reporterAgent?.id ?? null,
+     agentName: reporterAgent?.name ?? null,
+     agentImage: reporterAgent?.image ?? null,
+     userName: reporterOwnerName ?? (reporterAgent ? null : "Unknown"),
+     userImage: null,
+   });
+ 
+diff --git a/docs/mcp.md b/docs/mcp.md
+index d2fa2ba..a86818f 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -558,21 +558,21 @@ Seven tools (`reorder_statuses` was added in 0.10.0). The logic lives in `lib/se
+ - **Where a new status lands.** Without `position`, `createStatus` puts a new OPEN status right after the last OPEN one, a new ACTIVE status right after the last ACTIVE one (after the last OPEN one when the list has no ACTIVE status, and first when it has no OPEN either), and a new CLOSED status at the end. The list is renumbered 1000, 2000, ... in the same transaction, under the list lock. An OPEN status in a list with no OPEN status goes first.
+ - **Type change.** `updateStatus` with a changed `type` and no `position` moves the status to the end of its new type group by the same rule. The same type, or no `type`, doesn't move it.
+ - **`position`.** A 0-based index in board order on `create_status` and `update_status`. It overrides the type-group rule. A value past the end puts the status last. The service clamps a negative value to 0; the tools accept integers from 0.
+ - **`reorder_statuses`.** `reorderStatuses(actor, { listId, statusIds })`: Full Access (message "You need Full Access to reorder statuses", mapped to "You need Full Access on this project to reorder statuses." for the tools), the list-row lock first, then `statusIds` must be exactly the list's current statuses, each once. A missing, extra, foreign or repeated id returns "The status ids must list every status of this list exactly once." and writes nothing. It renumbers 1000, 2000, ... (only rows whose index changes are written), calls `refreshWorkspace`, and returns the statuses in the new order. An archived list or a list in an archived project answers "List not found". The web action `reorderListStatuses` is a thin wrapper over it, so the web now refuses a stale or partial id list instead of writing a partial order.
+ - **Other paths.** `create_project` with `copyStatusesFrom` keeps the source's board order exactly. `create_list` and `DEFAULT_STATUSES` are ordered OPEN, ACTIVE, CLOSED. `duplicateList` copies the source's status types and indexes as they are. The web "add status" action goes through `createStatus` and gets the same placement.
+ 
+ **Service rules** (shared by the web action and the tools, in `lib/services/status-service.ts` and `project-create-service.ts`):
+ 
+ - **Lock.** A status change takes the list row lock first, as `FOR NO KEY UPDATE`. That serializes parallel changes on one list but doesn't block the key-share lock that task and status inserts take for their foreign key. `createProject` locks the workspace row with `FOR UPDATE`, as the task and member limit gates do.
+ - **Enum guard.** `createStatus` and `updateStatus` check `type` and `dashboardCategory` against the fixed enum values before the transaction. A bad value returns `INVALID_STATUS_VALUE_ERROR` ("The status type or dashboard category is not valid"), which is in the MCP `SAFE_ERRORS`.
+-- **Type change.** `updateStatus` with a `type` and no `dashboardCategory` sets the category the type implies (`DASHBOARD_CATEGORY_BY_TYPE`: `OPEN`, `WORKING`, `COMPLETED`). A named category wins. A patch without a `type` leaves the category alone.
++- **Type change.** `updateStatus` with a `type` that differs from the status's current type, and no `dashboardCategory`, sets the category the new type implies (`DASHBOARD_CATEGORY_BY_TYPE`: `OPEN`, `WORKING`, `COMPLETED`). The current type is the one read under the list lock. A named category wins. A patch without a `type`, or with the type the status already has, leaves the category alone, so a `REVIEW` status of type `ACTIVE` stays `REVIEW` when a client resends `ACTIVE`.
+ - **Archived.** `createList` refuses an archived project with "Project not found". `createStatus` refuses an archived list, or a list in an archived project, with "List not found". `updateStatus` and `deleteStatus` refuse a status in either case with "Status not found". A permission failure is still reported first.
+ 
+ **Permission levels.** Create project needs the workspace Owner or Admin role (`createSpace`). Create list needs Full Access on the project (`createList`). Create, update and delete status need Full Access on the status's project. Listing statuses needs View. MCP adds only the token rules: read-scope tokens are refused, a token restricted to another workspace never reaches the resource, and a token never reaches a workspace where its owner is a GUEST.
+ 
+ **Delete safeguards** (shared by the web action and `delete_status`):
+ 
+ - Refused while any active task uses the status (not archived, not in the Trash). The error carries `code: "STATUS_IN_USE"` and `taskCount`, and the tool tells the agent to move the tasks with `set_task_status` first.
+ - Refused while archived or trashed tasks use the status, because `task.status_id` references `list_status` with `ON DELETE NO ACTION`.
+ - Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
+ - The last `OPEN` status may be deleted, as on the web: `createTask` falls back to the list's first status.
+diff --git a/lib/services/status-service.test.ts b/lib/services/status-service.test.ts
+index 0c0975e..a3b8b4f 100644
+--- a/lib/services/status-service.test.ts
++++ b/lib/services/status-service.test.ts
+@@ -71,21 +71,23 @@ const viewRow = (o: Record<string, unknown> = {}) => ({
+   id: "st-A",
+   name: "Todo",
+   color: "#6B7280",
+   type: "OPEN",
+   dashboardCategory: "OPEN",
+   orderIndex: 1000,
+   ...o,
+ });
+ 
+ // The row the list-row lock select returns while the list exists.
+-const lockedList = () => [{ id: "list-A" }];
++const lockedList = () => [
++  { id: "list-A", isArchived: false, spaceIsArchived: false },
++];
+ 
+ // The status's row as read under the lock (its current type, not the one the
+ // context lookup saw before the lock).
+ const currentStatus = (type: "OPEN" | "ACTIVE" | "CLOSED") => [{ type }];
+ 
+ // The list-row lock is the first select inside the transaction, nothing but
+ // the context lookup runs before it, and every select after it (the rule
+ // checks) runs on the transaction handle. That is what makes parallel status
+ // changes on one list take turns.
+ function expectListLockedFirst() {
+@@ -722,39 +724,75 @@ describe("status values are checked before the transaction", () => {
+   });
+ });
+ 
+ describe("updateStatus type change recomputes the dashboard category", () => {
+   const setOf = () => {
+     const [write] = dbState.writes;
+     return write.args[write.args.indexOf("set") + 1] as Record<string, unknown>;
+   };
+ 
+   it.each([
+-    ["OPEN", "OPEN"],
+     ["ACTIVE", "WORKING"],
+     ["CLOSED", "COMPLETED"],
+   ] as const)("type %s without a category sets %s", async (type, category) => {
+     dbState.selectQueue.push(
+       [ownStatus("OPEN")],
+       lockedList(),
+       currentStatus("OPEN"),
+       // A changed type also reads the board to move the status to its group.
+-      ...(type === "OPEN" ? [] : [board()]),
++      board(),
+       [viewRow({ type, dashboardCategory: category })]
+     );
+ 
+     await updateStatus(web, "st-A", { type });
+ 
+     expect(setOf()).toMatchObject({ type, dashboardCategory: category });
+     expect(DASHBOARD_CATEGORY_BY_TYPE[type]).toBe(category);
+   });
+ 
++  it.each(["OPEN", "ACTIVE", "CLOSED"] as const)(
++    "the type %s it already has leaves the category alone",
++    async (type) => {
++      // A REVIEW status of type ACTIVE must stay REVIEW when a client resends
++      // its current type with another change.
++      dbState.selectQueue.push(
++        [ownStatus(type)],
++        lockedList(),
++        currentStatus(type),
++        // No other status has the name.
++        [],
++        [viewRow({ type, name: "QA", dashboardCategory: "REVIEW" })]
++      );
++
++      await updateStatus(web, "st-A", { name: "QA", type });
++
++      expect(setOf()).toMatchObject({ name: "QA", type });
++      expect(setOf()).not.toHaveProperty("dashboardCategory");
++    }
++  );
++
++  it("the type it already has still honors an explicit category", async () => {
++    dbState.selectQueue.push(
++      [ownStatus("ACTIVE")],
++      lockedList(),
++      currentStatus("ACTIVE"),
++      [viewRow({ type: "ACTIVE", dashboardCategory: "REVIEW" })]
++    );
++
++    await updateStatus(web, "st-A", {
++      type: "ACTIVE",
++      dashboardCategory: "REVIEW",
++    });
++
++    expect(setOf()).toMatchObject({ dashboardCategory: "REVIEW" });
++  });
++
+   it("an explicit category wins over the one the type implies", async () => {
+     dbState.selectQueue.push(
+       [ownStatus("OPEN")],
+       lockedList(),
+       currentStatus("OPEN"),
+       board(),
+       [viewRow({ type: "ACTIVE", dashboardCategory: "REVIEW" })]
+     );
+ 
+     await updateStatus(web, "st-A", {
+@@ -835,20 +873,98 @@ describe("archived lists and projects refuse status changes", () => {
+     }
+   );
+ 
+   it("a permission failure on an archived list still reports the permission", async () => {
+     authz.perms = { "ws-1/space-A": "edit" };
+     dbState.selectQueue.push([archivedList()]);
+     expect(await createStatus(web, "list-A", input)).toEqual({
+       error: "You need Full Access to manage statuses",
+     });
+   });
++
++  // The context lookup runs before the call waits for the list lock. A list
++  // archived during that wait must get no further change, so the lock select
++  // reports the flags again and the refusal repeats there.
++  describe("a list archived while the call waits for the lock", () => {
++    const lockedArchivedList = () => [
++      { id: "list-A", isArchived: true, spaceIsArchived: false },
++    ];
++    const lockedArchivedProject = () => [
++      { id: "list-A", isArchived: false, spaceIsArchived: true },
++    ];
++
++    it.each([
++      ["list", lockedArchivedList],
++      ["project", lockedArchivedProject],
++    ])("createStatus refuses when the %s was archived", async (_l, locked) => {
++      dbState.selectQueue.push([ownList()], locked());
++      expect(await createStatus(web, "list-A", input)).toEqual({
++        error: "List not found",
++      });
++      expect(dbState.writes).toEqual([]);
++      expect(refreshWorkspace).not.toHaveBeenCalled();
++    });
++
++    it.each([
++      ["list", lockedArchivedList],
++      ["project", lockedArchivedProject],
++    ])("updateStatus refuses when the %s was archived", async (_l, locked) => {
++      // The rows after the lock would let the change through if the lock
++      // select did not refuse it.
++      dbState.selectQueue.push(
++        [ownStatus("OPEN")],
++        locked(),
++        currentStatus("OPEN"),
++        [viewRow({ color: "#000000" })]
++      );
++      expect(await updateStatus(web, "st-A", { color: "#000000" })).toEqual({
++        error: "Status not found",
++      });
++      expect(dbState.writes).toEqual([]);
++      expect(refreshWorkspace).not.toHaveBeenCalled();
++    });
++
++    it.each([
++      ["list", lockedArchivedList],
++      ["project", lockedArchivedProject],
++    ])("deleteStatus refuses when the %s was archived", async (_l, locked) => {
++      dbState.selectQueue.push(
++        [ownStatus("OPEN")],
++        locked(),
++        currentStatus("OPEN"),
++        [{ n: 0 }]
++      );
++      expect(await deleteStatus(web, "st-A")).toEqual({
++        error: "Status not found",
++      });
++      expect(dbState.writes).toEqual([]);
++      expect(refreshWorkspace).not.toHaveBeenCalled();
++    });
++
++    it.each([
++      ["list", lockedArchivedList],
++      ["project", lockedArchivedProject],
++    ])(
++      "reorderStatuses refuses when the %s was archived",
++      async (_l, locked) => {
++        dbState.selectQueue.push([ownList()], locked());
++        expect(
++          await reorderStatuses(web, {
++            listId: "list-A",
++            statusIds: ["st-A", "st-B", "st-C"],
++          })
++        ).toEqual({ error: "List not found" });
++        expect(dbState.writes).toEqual([]);
++        expect(refreshWorkspace).not.toHaveBeenCalled();
++      }
++    );
++  });
+ });
+ 
+ // The list's statuses as the lock-holding transaction reads them, in board order.
+ const board = () => [
+   viewRow({ id: "st-A", name: "Todo", orderIndex: 1000 }),
+   viewRow({ id: "st-B", name: "Doing", type: "ACTIVE", orderIndex: 2000 }),
+   viewRow({ id: "st-C", name: "Done", type: "CLOSED", orderIndex: 3000 }),
+ ];
+ const writtenSet = (write: { args: unknown[] }) =>
+   write.args[write.args.indexOf("set") + 1] as Record<string, unknown>;
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+index 8f3e033..a3752ff 100644
+--- a/lib/services/status-service.ts
++++ b/lib/services/status-service.ts
+@@ -1,13 +1,13 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, asc, count, eq, isNotNull, ne, or, sql } from "drizzle-orm";
+-import { list, listStatus, task } from "@/db/schema";
++import { list, listStatus, space, task } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR } from "@/lib/services/actor";
+ import { actorCanAccessSpace } from "@/lib/services/actor-access";
+ import {
+   resolveListContext,
+   resolveStatusContext,
+ } from "@/lib/services/resource-context";
+ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+@@ -121,33 +121,46 @@ const statusColumns = {
+   orderIndex: listStatus.orderIndex,
+ };
+ 
+ type StatusDb = Pick<typeof db, "select">;
+ 
+ // Every status change on a list (create, update, delete) runs in a transaction
+ // that takes this lock first. The rules are checks against the list's other
+ // statuses (unique name, next order index, at least one CLOSED status, no
+ // task still using the status); the lock makes parallel changes on one list
+ // take turns, so each one checks against the result of the one before it.
+-// Returns false when the list is gone.
++// Returns null when the list is gone, and otherwise whether the list or its
++// project is archived. The context lookup that ran before the lock may be
++// stale by now, so each change refuses on this answer: a list archived while
++// the call waited gets no further change.
+ //
+ // FOR NO KEY UPDATE, not FOR UPDATE: these changes never touch the list row's
+ // key, and FOR UPDATE would also block the FOR KEY SHARE lock that every task
+ // or status insert into the list takes for its foreign key, stalling task
+ // creation for the length of a status change.
+-async function lockList(tx: StatusDb, listId: string): Promise<boolean> {
++async function lockList(
++  tx: StatusDb,
++  listId: string
++): Promise<{ archived: boolean } | null> {
++  // The lock is on the list row only (of: list); the project row is read, not
++  // locked.
+   const [row] = await tx
+-    .select({ id: list.id })
++    .select({
++      id: list.id,
++      isArchived: list.isArchived,
++      spaceIsArchived: space.isArchived,
++    })
+     .from(list)
++    .innerJoin(space, eq(space.id, list.spaceId))
+     .where(eq(list.id, listId))
+-    .for("no key update");
+-  return !!row;
++    .for("no key update", { of: list });
++  return row ? { archived: row.isArchived || row.spaceIsArchived } : null;
+ }
+ 
+ // True when a type and a category, if given, are values of the database enums
+ // (status_type, dashboard_category). A caller that bypasses the TypeScript
+ // types would otherwise reach Postgres and get an enum error back.
+ function validStatusValues(values: {
+   type?: unknown;
+   dashboardCategory?: unknown;
+ }): boolean {
+   const { type, dashboardCategory } = values;
+@@ -433,21 +446,22 @@ export async function createStatus(
+   if (!name) {
+     return { error: "Status name is required" };
+   }
+   const color = normalizeHexColor(input.color);
+   if (!color) {
+     return { error: COLOR_ERROR };
+   }
+ 
+   const outcome = await db.transaction(
+     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
+-      if (!(await lockList(tx, ctx.listId))) {
++      const locked = await lockList(tx, ctx.listId);
++      if (!locked || locked.archived) {
+         return { error: LIST_NOT_FOUND };
+       }
+       if (await statusNameTaken(tx, ctx.listId, name)) {
+         return duplicateNameError(name);
+       }
+ 
+       const status: StatusView = {
+         id: createId(),
+         name,
+         color,
+@@ -526,21 +540,22 @@ export async function updateStatus(
+   const { ctx } = access;
+   if (ctx.isArchived || ctx.spaceIsArchived) {
+     return { error: STATUS_NOT_FOUND };
+   }
+   if (!validStatusValues(patch)) {
+     return { error: INVALID_STATUS_VALUE_ERROR };
+   }
+ 
+   const outcome = await db.transaction(
+     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
+-      if (!(await lockList(tx, ctx.listId))) {
++      const locked = await lockList(tx, ctx.listId);
++      if (!locked || locked.archived) {
+         return { error: STATUS_NOT_FOUND };
+       }
+       const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
+       if (!currentType) {
+         return { error: STATUS_NOT_FOUND };
+       }
+ 
+       const updates: Partial<typeof listStatus.$inferInsert> = {
+         updatedAt: new Date(),
+       };
+@@ -554,47 +569,52 @@ export async function updateStatus(
+         }
+         updates.name = name;
+       }
+       if (patch.color !== undefined) {
+         const color = normalizeHexColor(patch.color);
+         if (!color) {
+           return { error: COLOR_ERROR };
+         }
+         updates.color = color;
+       }
++      // The type counts as changed against the one read under the lock, not
++      // the one the caller last saw.
++      const typeChanged =
++        patch.type !== undefined && patch.type !== currentType;
+       if (patch.type !== undefined) {
+         if (
+           currentType === "CLOSED" &&
+           patch.type !== "CLOSED" &&
+           !(await hasOtherClosedStatus(tx, ctx.listId, ctx.statusId))
+         ) {
+           return { error: LAST_CLOSED_STATUS_ERROR };
+         }
+         updates.type = patch.type;
+-        // A new type brings the category it implies, unless the caller named
+-        // one: otherwise a CLOSED status could keep counting as Todo.
+-        updates.dashboardCategory =
+-          patch.dashboardCategory ?? DASHBOARD_CATEGORY_BY_TYPE[patch.type];
+-      } else if (patch.dashboardCategory !== undefined) {
++      }
++      if (patch.dashboardCategory !== undefined) {
+         updates.dashboardCategory = patch.dashboardCategory;
++      } else if (typeChanged && patch.type !== undefined) {
++        // A new type brings the category it implies, unless the caller named
++        // one: otherwise a CLOSED status could keep counting as Todo. A type
++        // sent unchanged leaves the category alone, so a REVIEW status of
++        // type ACTIVE stays REVIEW.
++        updates.dashboardCategory = DASHBOARD_CATEGORY_BY_TYPE[patch.type];
+       }
+ 
+       const bound = and(
+         eq(listStatus.id, ctx.statusId),
+         eq(listStatus.listId, ctx.listId)
+       );
+       await tx.update(listStatus).set(updates).where(bound);
+ 
+       // A named position moves the status there. A type change without one
+       // moves it to the end of its new type group, as a new status goes.
+-      const typeChanged =
+-        patch.type !== undefined && patch.type !== currentType;
+       if (patch.position !== undefined || typeChanged) {
+         // Take the status out of board order, put it back and renumber the
+         // rows whose index changes.
+         const siblings = await statusesInBoardOrder(tx, ctx.listId);
+         const others = siblings.filter((s) => s.id !== ctx.statusId);
+         const ordered = placeId(
+           others.map((s) => s.id),
+           ctx.statusId,
+           patch.position ?? defaultPosition(others, patch.type ?? currentType)
+         );
+@@ -653,21 +673,22 @@ export async function deleteStatus(
+         access.denied === "not_found" ? STATUS_NOT_FOUND : FULL_ACCESS_ERROR,
+     };
+   }
+   const { ctx } = access;
+   if (ctx.isArchived || ctx.spaceIsArchived) {
+     return { error: STATUS_NOT_FOUND };
+   }
+ 
+   const outcome = await db.transaction(
+     async (tx): Promise<StatusServiceError | null> => {
+-      if (!(await lockList(tx, ctx.listId))) {
++      const locked = await lockList(tx, ctx.listId);
++      if (!locked || locked.archived) {
+         return { error: STATUS_NOT_FOUND };
+       }
+       const currentType = await currentStatusType(tx, ctx.statusId, ctx.listId);
+       if (!currentType) {
+         return { error: STATUS_NOT_FOUND };
+       }
+ 
+       const [{ n: activeCount }] = await tx
+         .select({ n: count() })
+         .from(task)
+@@ -762,21 +783,22 @@ export async function reorderStatuses(
+           : REORDER_FORBIDDEN_ERROR,
+     };
+   }
+   const { ctx } = access;
+   if (ctx.isArchived || ctx.spaceIsArchived) {
+     return { error: LIST_NOT_FOUND };
+   }
+ 
+   const outcome = await db.transaction(
+     async (tx): Promise<StatusServiceError | { statuses: StatusView[] }> => {
+-      if (!(await lockList(tx, ctx.listId))) {
++      const locked = await lockList(tx, ctx.listId);
++      if (!locked || locked.archived) {
+         return { error: LIST_NOT_FOUND };
+       }
+       const current = await statusesInBoardOrder(tx, ctx.listId);
+       const byId = new Map(current.map((s) => [s.id, s]));
+       const given = new Set(input.statusIds);
+       if (
+         given.size !== input.statusIds.length ||
+         given.size !== byId.size ||
+         input.statusIds.some((id) => !byId.has(id))
+       ) {

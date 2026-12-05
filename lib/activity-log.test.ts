@@ -49,6 +49,13 @@ describe("writeActivityLog", () => {
     expect(row.meta).toEqual({ agentId: 5 });
   });
 
+  it("does not lift an empty agentId", async () => {
+    await writeActivityLog("t1", "u1", "title_changed", { agentId: "" });
+    const [[row]] = values.mock.calls;
+    expect(row.agentId).toBeUndefined();
+    expect(row.meta).toEqual({ agentId: "" });
+  });
+
   it("still swallows insert errors", async () => {
     values.mockRejectedValue(new Error("db down"));
     await expect(
@@ -97,6 +104,20 @@ describe("writeActivityLogBulk", () => {
     const [[[row]]] = values.mock.calls;
     expect(row.agentId).toBeUndefined();
     expect(row.meta).toEqual({ agentId: 5 });
+  });
+
+  it("does not lift an empty agentId", async () => {
+    await writeActivityLogBulk([
+      {
+        taskId: "t1",
+        userId: "u1",
+        eventType: "task_created",
+        meta: { agentId: "" },
+      },
+    ]);
+    const [[[row]]] = values.mock.calls;
+    expect(row.agentId).toBeUndefined();
+    expect(row.meta).toEqual({ agentId: "" });
   });
 
   it("still swallows insert errors", async () => {

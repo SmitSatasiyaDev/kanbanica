@@ -250,6 +250,42 @@ describe("duplicateList — task limit", () => {
     ).toEqual({ a: "ag-1", b: "ag-2", c: null });
   });
 
+  it("duplicateList keeps the source's status order and indexes", async () => {
+    const status = (id: string, type: string, orderIndex: number) => ({
+      id,
+      listId: "l1",
+      name: id,
+      color: "#112233",
+      type,
+      dashboardCategory: "OPEN",
+      orderIndex,
+    });
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [
+        status("s-open", "OPEN", 1000),
+        status("s-active", "ACTIVE", 2000),
+        status("s-closed", "CLOSED", 3000),
+      ],
+      [],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", {
+      name: "Copy",
+      copyTasks: false,
+    });
+
+    const statusInsert = h.inserts.find((i) => i.table === listStatus);
+    const rows = statusInsert?.values as Record<string, unknown>[];
+    expect(rows.map((r) => [r.name, r.type, r.orderIndex])).toEqual([
+      ["s-open", "OPEN", 1000],
+      ["s-active", "ACTIVE", 2000],
+      ["s-closed", "CLOSED", 3000],
+    ]);
+  });
+
   it("a list from another workspace is rejected before any gate", async () => {
     h.selectQueue.push([listRow()]);
 

@@ -541,6 +541,47 @@ describe("loadTaskDetail reporter agent", () => {
     const res = await loadTaskDetail(actor(), "t1");
     expect(res).toMatchObject({ reporterAgent: { id: "ag1", via: null } });
   });
+
+  it("loadTaskDetail gives the reporter agent the owner's name", async () => {
+    h.selectQueue.push(taskRow("ag1"), ...detailQueries(), [
+      {
+        id: "ag1",
+        name: "Release Bot",
+        image: null,
+        ownerName: "Dana",
+      },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: { id: "ag1", name: "Release Bot", ownerName: "Dana" },
+    });
+  });
+
+  it("loadTaskDetail keeps the owner's name when the agent is deleted", async () => {
+    // The left join finds no agent row, but the task's reporter is still there.
+    h.selectQueue.push(taskRow("ag9"), ...detailQueries(), [
+      { id: null, name: null, image: null, ownerName: "Dana" },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: {
+        id: "ag9",
+        name: "Deleted agent",
+        image: null,
+        ownerName: "Dana",
+      },
+    });
+  });
+
+  it("loadTaskDetail leaves the owner's name null when that user is gone", async () => {
+    h.selectQueue.push(taskRow("ag1"), ...detailQueries(), [
+      { id: "ag1", name: "Release Bot", image: null, ownerName: null },
+    ]);
+    const res = await loadTaskDetail(actor(), "t1");
+    expect(res).toMatchObject({
+      reporterAgent: { id: "ag1", ownerName: null },
+    });
+  });
 });
 
 describe("loadTaskDetail agent assignees", () => {

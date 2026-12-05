@@ -6,6 +6,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { avatarPreviewUrl } from "./avatar-preview-url";
 
 const USER_AVATAR_URL = "/api/user/avatar";
 
@@ -78,10 +79,9 @@ export function AvatarUpload({
       // Swap the temporary blob preview for the persistent server URL before
       // the blob is revoked, so the avatar doesn't flash blank after upload.
       // The user route returns `url`; the agent route returns the storage key.
-      if (data.url) {
-        setPreviewUrl(data.url);
-      } else if (data.image) {
-        setPreviewUrl(`/api/files/${data.image}`);
+      const uploadedUrl = avatarPreviewUrl(data);
+      if (uploadedUrl) {
+        setPreviewUrl(uploadedUrl);
       }
       toast.success("Avatar updated");
       router.refresh();
@@ -124,7 +124,10 @@ export function AvatarUpload({
   return (
     <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:gap-5">
       <div className="relative shrink-0">
-        <Avatar className="size-20">
+        {/* Keyed on has-image, not the URL: removing the photo remounts the
+            avatar so the initials show, while a blob-to-server URL swap keeps
+            the same element and doesn't flash. */}
+        <Avatar className="size-20" key={previewUrl ? "image" : "none"}>
           {previewUrl && <AvatarImage alt={name ?? email} src={previewUrl} />}
           <AvatarFallback className="text-xl">{initials}</AvatarFallback>
         </Avatar>

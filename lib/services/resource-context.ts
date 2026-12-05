@@ -39,13 +39,14 @@ export type ListContext = SpaceRef & {
   spaceIsArchived: boolean;
 };
 
-// `isArchived` is the list's flag.
+// `isArchived` is the list's flag, `spaceIsArchived` the project's.
 export type StatusContext = SpaceRef & {
   statusId: string;
   listId: string;
   name: string;
   type: "OPEN" | "ACTIVE" | "CLOSED";
   isArchived: boolean;
+  spaceIsArchived: boolean;
 };
 
 export type SprintContext = SpaceRef & {
@@ -135,6 +136,7 @@ export async function resolveStatusContext(
       name: listStatus.name,
       type: listStatus.type,
       isArchived: list.isArchived,
+      spaceIsArchived: space.isArchived,
       workspaceStatus: workspace.status,
     })
     .from(listStatus)

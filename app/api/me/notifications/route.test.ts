@@ -3,11 +3,13 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The inbox list names the agent that acted (actorId stays the owner), and a
-// deleted agent reads "Deleted agent". The two count queries are unchanged.
+// deleted agent reads "Deleted agent". The two count queries join agent too,
+// because the inbox search matches the agent's name.
 
 const h = vi.hoisted(() => ({
   selectQueue: [] as unknown[][],
   leftJoins: [] as unknown[][],
+  wheres: [] as unknown[],
 }));
 
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
@@ -27,9 +29,13 @@ vi.mock("@/lib/db", () => ({
         joins.push(table);
         return chain;
       };
-      for (const m of ["from", "where", "orderBy", "limit", "offset"]) {
+      for (const m of ["from", "orderBy", "limit", "offset"]) {
         chain[m] = () => chain;
       }
+      chain.where = (w: unknown) => {
+        h.wheres.push(w);
+        return chain;
+      };
       // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
       chain.then = (resolve: (v: unknown) => unknown) =>
         Promise.resolve(rows).then(resolve);
@@ -38,8 +44,13 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { PgDialect } from "drizzle-orm/pg-core";
 import { GET } from "@/app/api/me/notifications/route";
 import { agent } from "@/db/schema";
+
+const dialect = new PgDialect();
+const render = (q: unknown) =>
+  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
 
 const base = {
   id: "n1",
@@ -69,6 +80,7 @@ function get() {
 beforeEach(() => {
   h.selectQueue.length = 0;
   h.leftJoins.length = 0;
+  h.wheres.length = 0;
 });
 
 describe("GET /api/me/notifications — agent actors", () => {
@@ -173,18 +185,44 @@ describe("GET /api/me/notifications — agent actors", () => {
     expect(body.notifications[0]).not.toHaveProperty("actorAgentParentName");
   });
 
-  it("joins agent on the list query only, not the two count queries", async () => {
+  it("joins agent on the list query and on both count queries", async () => {
     h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
 
     await get();
 
     expect(h.leftJoins).toHaveLength(3);
+    // The search reaches into agent.name, so the counts need the same join.
     expect(h.leftJoins[0]).toContain(agent);
     // The session's named agent is one more join, on an alias of agent.
     expect(h.leftJoins[0].map((t) => getTableName(t as never))).toContain(
       "parent_agent"
     );
-    expect(h.leftJoins[1]).not.toContain(agent);
-    expect(h.leftJoins[2]).not.toContain(agent);
+    expect(h.leftJoins[1]).toContain(agent);
+    expect(h.leftJoins[2]).toContain(agent);
+  });
+
+  it("the search matches the agent's name in the list and both counts", async () => {
+    h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
+
+    await GET(
+      new NextRequest("http://localhost/api/me/notifications?q=triage")
+    );
+
+    expect(h.wheres).toHaveLength(3);
+    for (const where of h.wheres) {
+      const rendered = render(where);
+      expect(rendered.sql).toContain('"agent"."name" ilike');
+      expect(rendered.params).toContain("%triage%");
+    }
+  });
+
+  it("adds no agent-name condition without a search", async () => {
+    h.selectQueue.push([base], [{ count: 0 }], [{ count: 1 }]);
+
+    await get();
+
+    for (const where of h.wheres) {
+      expect(render(where).sql).not.toContain('"agent"."name"');
+    }
   });
 });

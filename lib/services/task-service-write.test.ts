@@ -675,7 +675,7 @@ describe("agent access cap", () => {
 
   // The owner can see sp-1 and sp-2; the agent is granted only sp-2.
   it("searchTasks only searches the owner's projects that the agent is granted", async () => {
-    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1", "sp-2"]);
+    vi.mocked(getAccessibleSpaceIds).mockResolvedValueOnce(["sp-1", "sp-2"]);
     h.selectQueue.push([]);
 
     await searchTasks(agentActor({ "sp-2": "view" }), {
@@ -689,7 +689,7 @@ describe("agent access cap", () => {
   });
 
   it("listMyTasks only lists tasks from the owner's projects that the agent is granted", async () => {
-    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1", "sp-2"]);
+    vi.mocked(getAccessibleSpaceIds).mockResolvedValueOnce(["sp-1", "sp-2"]);
     h.selectQueue.push(
       [{ workspaceId: "ws-1", role: "MEMBER" }],
       [{ taskId: "t1" }],
@@ -791,6 +791,71 @@ describe("agent authorship", () => {
     expect(h.writeActivityLog.mock.calls[0][3]).toMatchObject({
       agentId: "ag-1",
     });
+  });
+
+  it("assignTask by an agent to its owner still notifies the owner", async () => {
+    h.selectQueue.push([{ name: "Dana", email: "d@x.io" }]);
+    await assignTask(agentActor(), "t1", {
+      userId: "u1",
+      returnAssignees: false,
+    });
+    const sent = h.createNotifications.mock.calls[0][0];
+    expect(sent).toMatchObject({
+      triggerType: "task_assigned",
+      actorId: "u1",
+      actorAgentId: "ag-1",
+      recipientIds: ["u1"],
+    });
+  });
+
+  it("assignTask by a person to themselves sends no notification", async () => {
+    h.selectQueue.push([{ name: "Dana", email: "d@x.io" }]);
+    await assignTask(actor(), "t1", { userId: "u1", returnAssignees: false });
+    expect(h.createNotifications).not.toHaveBeenCalled();
+  });
+
+  it("createTask by an agent keeps the owner among the assignees to notify", async () => {
+    h.selectQueue.push([{ userId: "u1", name: "Dana", email: "d@x.io" }]);
+    await createTask(agentActor(), { ...base, assigneeIds: ["u1"] });
+    const created = h.createNotifications.mock.calls
+      .map(([c]) => c)
+      .find((c) => c.triggerType === "task_assigned");
+    expect(created.recipientIds).toEqual(["u1"]);
+    expect(created.actorAgentId).toBe("ag-1");
+  });
+
+  it("createSubtask by an agent keeps the owner among the assignees to notify", async () => {
+    h.selectQueue.push(
+      [
+        {
+          id: "p1",
+          listId: null,
+          spaceId: "sp-1",
+          workspaceId: "ws-1",
+          parentTaskId: null,
+        },
+      ],
+      [{ userId: "u1", name: "Dana", email: "d@x.io" }]
+    );
+    await createSubtask(agentActor(), {
+      parentTaskId: "p1",
+      title: "Sub",
+      assigneeIds: ["u1"],
+    });
+    const created = h.createNotifications.mock.calls
+      .map(([c]) => c)
+      .find((c) => c.triggerType === "task_assigned");
+    expect(created.recipientIds).toEqual(["u1"]);
+  });
+
+  it("createTask by a person who assigns themselves sends no task_assigned", async () => {
+    h.selectQueue.push([{ userId: "u1", name: "Dana", email: "d@x.io" }]);
+    await createTask(actor(), { ...base, assigneeIds: ["u1"] });
+    expect(
+      h.createNotifications.mock.calls.some(
+        ([c]) => c.triggerType === "task_assigned"
+      )
+    ).toBe(false);
   });
 
   it("updateTask by an agent stamps every activity row and notification", async () => {

@@ -18,6 +18,10 @@ import {
   user,
   workspace,
 } from "@/db/schema";
+import {
+  AGENT_GRANT_LEVELS,
+  MAX_AGENTS_PER_WORKSPACE,
+} from "@/lib/agent-constants";
 import type { TokenExpiryDays, TokenScope } from "@/lib/api-token";
 import {
   generateToken,
@@ -39,9 +43,12 @@ import type { SpaceLevel } from "@/lib/permissions";
 // query here names `kind = 'agent'`, so sessions never count toward the cap,
 // never collide with names and never appear in Settings.
 
-export const MAX_AGENTS_PER_WORKSPACE = 25;
-export const AGENT_NAME_MAX_LENGTH = 60;
-export const AGENT_GRANT_LEVELS = ["view", "edit", "full_access"] as const;
+export {
+  AGENT_GRANT_LEVELS,
+  AGENT_NAME_MAX_LENGTH,
+  type GrantLevel,
+  MAX_AGENTS_PER_WORKSPACE,
+} from "@/lib/agent-constants";
 
 const NAME_UNIQUE_CONSTRAINT = "agent_workspace_name_unique";
 
@@ -402,9 +409,10 @@ export async function createAgent(i: {
 }
 
 /**
- * Renames, changes scope, or replaces the whole grant set. Never touches
- * tokens. Returns the agent as it is after the update, plus the name it had
- * before, for the audit entry.
+ * Renames, changes scope, or replaces the whole grant set. A rename also
+ * renames the agent's token rows; nothing else touches tokens. Returns the
+ * agent as it is after the update, plus the name it had before, for the audit
+ * entry.
  */
 export async function updateAgent(i: {
   workspaceId: string;
@@ -441,6 +449,14 @@ export async function updateAgent(i: {
             eq(agent.kind, "agent")
           )
         );
+      // The token rows keep the agent's name, so a rename carries over to all
+      // of them (revoked ones too) in the same transaction.
+      if (name !== undefined) {
+        await tx
+          .update(apiToken)
+          .set({ name, updatedAt: now })
+          .where(eq(apiToken.agentId, i.agentId));
+      }
       if (i.grants) {
         await tx
           .delete(agentSpaceGrant)
@@ -478,11 +494,13 @@ export async function issueAgentToken(i: {
   ownerUserId: string;
   expiresInDays: TokenExpiryDays;
 }): Promise<{ token: string; tokenPrefix: string } & AgentAuditInfo> {
-  const info = await loadAgentInfo(i.workspaceId, i.agentId);
+  // Not found before not eligible. The audit info comes from the locked row
+  // below, so a rename or scope change while this waited is not lost.
+  await loadAgent(i.workspaceId, i.agentId);
   await assertOwnerEligible(i.workspaceId, i.ownerUserId);
 
   const now = new Date();
-  const issued = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     // Lock the agent row first: two concurrent re-issues then run one after
     // the other, and the second revokes the first's new token instead of both
     // leaving a live token behind.
@@ -515,23 +533,57 @@ export async function issueAgentToken(i: {
       .update(agent)
       .set({ ownerUserId: i.ownerUserId, updatedAt: now })
       .where(and(eq(agent.id, i.agentId), eq(agent.kind, "agent")));
-    return { token, tokenPrefix: row.tokenPrefix };
+    const [grants] = await tx
+      .select({ n: count() })
+      .from(agentSpaceGrant)
+      .where(eq(agentSpaceGrant.agentId, i.agentId));
+    return {
+      token,
+      tokenPrefix: row.tokenPrefix,
+      name: locked.name,
+      scope: toScope(locked.scope),
+      grantCount: grants?.n ?? 0,
+    };
   });
-
-  return { ...issued, ...info };
 }
 
+// Takes the agent row lock first, in a transaction, as issueAgentToken does:
+// a revoke can then not run between a re-issue's revoke-old and insert-new and
+// leave the new token live.
 export async function revokeAgentToken(
   workspaceId: string,
   agentId: string
 ): Promise<AgentAuditInfo> {
-  const info = await loadAgentInfo(workspaceId, agentId);
   const now = new Date();
-  await db
-    .update(apiToken)
-    .set({ revokedAt: now, updatedAt: now })
-    .where(and(eq(apiToken.agentId, agentId), isNull(apiToken.revokedAt)));
-  return info;
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(agent)
+      .where(
+        and(
+          eq(agent.id, agentId),
+          eq(agent.workspaceId, workspaceId),
+          eq(agent.kind, "agent")
+        )
+      )
+      .for("update");
+    if (!locked) {
+      throw new AgentError("NOT_FOUND");
+    }
+    const [grants] = await tx
+      .select({ n: count() })
+      .from(agentSpaceGrant)
+      .where(eq(agentSpaceGrant.agentId, agentId));
+    await tx
+      .update(apiToken)
+      .set({ revokedAt: now, updatedAt: now })
+      .where(and(eq(apiToken.agentId, agentId), isNull(apiToken.revokedAt)));
+    return {
+      name: locked.name,
+      scope: toScope(locked.scope),
+      grantCount: grants?.n ?? 0,
+    };
+  });
 }
 
 export async function getAgentImage(
@@ -541,22 +593,41 @@ export async function getAgentImage(
   return (await loadAgent(workspaceId, agentId)).image;
 }
 
+// Locks the agent row, reads the image it had and writes the new key, in one
+// transaction. Returns the previous key: two concurrent uploads serialize here,
+// so each one deletes exactly the file it replaced and none is left behind.
 export async function setAgentImage(
   workspaceId: string,
   agentId: string,
   key: string | null
-): Promise<void> {
-  await loadAgent(workspaceId, agentId);
-  await db
-    .update(agent)
-    .set({ image: key, updatedAt: new Date() })
-    .where(
-      and(
-        eq(agent.id, agentId),
-        eq(agent.workspaceId, workspaceId),
-        eq(agent.kind, "agent")
+): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ image: agent.image })
+      .from(agent)
+      .where(
+        and(
+          eq(agent.id, agentId),
+          eq(agent.workspaceId, workspaceId),
+          eq(agent.kind, "agent")
+        )
       )
-    );
+      .for("update");
+    if (!locked) {
+      throw new AgentError("NOT_FOUND");
+    }
+    await tx
+      .update(agent)
+      .set({ image: key, updatedAt: new Date() })
+      .where(
+        and(
+          eq(agent.id, agentId),
+          eq(agent.workspaceId, workspaceId),
+          eq(agent.kind, "agent")
+        )
+      );
+    return locked.image;
+  });
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   NotificationAgentNote,
   notificationAuthor,
   notificationAvatar,
+  notificationTitle,
 } from "@/components/notifications/notification-author";
 import {
   Sheet,
@@ -251,7 +252,9 @@ export function NotificationPanel({ open, onClose }: NotificationPanelProps) {
               />
 
               <div className="flex-1 min-w-0">
-                <p className="text-sm leading-snug">{n.title}</p>
+                <p className="text-sm leading-snug">
+                  {notificationTitle(n, n.title)}
+                </p>
                 {n.body && (
                   <p className="mt-0.5 text-xs text-base-content/60 line-clamp-2 italic">
                     {n.body}
