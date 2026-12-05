@@ -59,6 +59,10 @@ export const task = pgTable(
     index("task_status_id_idx").on(t.statusId),
     index("task_pinned_to_list_idx").on(t.listId, t.isPinnedToList),
     index("task_deleted_at_idx").on(t.workspaceId, t.deletedAt).where(sql`${t.deletedAt} IS NOT NULL`),
+    // Lets the session sweep check that no task was reported by a session.
+    index("task_reporter_agent_id_idx")
+      .on(t.reporterAgentId)
+      .where(sql`${t.reporterAgentId} is not null`),
   ],
 );
 

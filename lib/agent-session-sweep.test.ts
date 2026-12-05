@@ -186,14 +186,28 @@ describe("purgeWritelessSessions", () => {
     ]);
   });
 
-  it("keeps a write-less session that a task assignment still points at", async () => {
+  it("keeps a write-less session that any history row or assignment points at", async () => {
     h.returning.push([]);
 
     await purgeWritelessSessions(NOW);
 
     const [del] = callsTo(agent, "delete");
-    expect(render(del.where).sql).toContain(
-      'not exists (select 1 from "task_agent_assignee" where "task_agent_assignee"."agent_id" = "agent"."id")'
+    const { sql: text } = render(del.where);
+    for (const [table, column] of [
+      ["task_agent_assignee", "agent_id"],
+      ["comment", "agent_id"],
+      ["activity_log", "agent_id"],
+      ["notification", "actor_agent_id"],
+      ["task", "reporter_agent_id"],
+    ]) {
+      expect(text).toContain(
+        `not exists (select 1 from "${table}" where "${table}"."${column}" = "agent"."id")`
+      );
+    }
+    // The cheap filters on the agent row come first, so the index probes only
+    // run for rows that already look purgeable.
+    expect(text.indexOf('"first_write_at" is null')).toBeLessThan(
+      text.indexOf("not exists")
     );
   });
 

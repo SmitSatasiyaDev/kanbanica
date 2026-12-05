@@ -1,5 +1,5 @@
 {
-  "id": "40eeee95-2076-47c0-8e2d-83779448fe73",
+  "id": "fda5904f-9298-416d-b098-55c346ce5367",
   "prevId": "ace8224d-03b3-4ac6-b0d7-5a4d0e61ca4b",
   "version": "7",
   "dialect": "postgresql",
@@ -2089,6 +2089,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "task_reporter_agent_id_idx": {
+          "name": "task_reporter_agent_id_idx",
+          "columns": [
+            {
+              "expression": "reporter_agent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"task\".\"reporter_agent_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -3751,6 +3767,22 @@
           "method": "btree",
           "with": {}
         },
+        "activity_log_agent_id_idx": {
+          "name": "activity_log_agent_id_idx",
+          "columns": [
+            {
+              "expression": "agent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"activity_log\".\"agent_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "activity_log_agent_status_idx": {
           "name": "activity_log_agent_status_idx",
           "columns": [
@@ -3888,6 +3920,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "comment_agent_id_idx": {
+          "name": "comment_agent_id_idx",
+          "columns": [
+            {
+              "expression": "agent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"comment\".\"agent_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -4280,6 +4328,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "notification_actor_agent_id_idx": {
+          "name": "notification_actor_agent_id_idx",
+          "columns": [
+            {
+              "expression": "actor_agent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"notification\".\"actor_agent_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

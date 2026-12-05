@@ -1,5 +1,9 @@
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 CREATE INDEX "activity_log_agent_status_idx" ON "activity_log" USING btree ("created_at") WHERE "activity_log"."agent_id" is not null and "activity_log"."event_type" = 'status_changed';--> statement-breakpoint
+CREATE INDEX "comment_agent_id_idx" ON "comment" USING btree ("agent_id") WHERE "comment"."agent_id" is not null;--> statement-breakpoint
+CREATE INDEX "activity_log_agent_id_idx" ON "activity_log" USING btree ("agent_id") WHERE "activity_log"."agent_id" is not null;--> statement-breakpoint
+CREATE INDEX "notification_actor_agent_id_idx" ON "notification" USING btree ("actor_agent_id") WHERE "notification"."actor_agent_id" is not null;--> statement-breakpoint
+CREATE INDEX "task_reporter_agent_id_idx" ON "task" USING btree ("reporter_agent_id") WHERE "task"."reporter_agent_id" is not null;--> statement-breakpoint
 CREATE TABLE "task_agent_assignee" (
 	"id" text PRIMARY KEY NOT NULL,
 	"task_id" text NOT NULL,

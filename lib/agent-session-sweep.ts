@@ -1,5 +1,12 @@
 import { and, eq, inArray, isNull, lt, notExists, sql } from "drizzle-orm";
-import { agent, taskAgentAssignee } from "@/db/schema";
+import {
+  activityLog,
+  agent,
+  comment,
+  notification,
+  task,
+  taskAgentAssignee,
+} from "@/db/schema";
 import {
   SESSION_IDLE_END_MS,
   SESSION_PURGE_AFTER_MS,
@@ -65,19 +72,49 @@ export async function endIdleSessions(now: Date): Promise<number> {
   return total;
 }
 
+// True when no assignment and no comment, activity row, notification or task
+// reporter points at the agent row. Each column has an index (partial, on the
+// rows that name an agent), so these are index probes, not table scans.
+function notReferenced() {
+  const one = sql`1`;
+  return and(
+    notExists(
+      db
+        .select({ one })
+        .from(taskAgentAssignee)
+        .where(eq(taskAgentAssignee.agentId, agent.id))
+    ),
+    notExists(
+      db.select({ one }).from(comment).where(eq(comment.agentId, agent.id))
+    ),
+    notExists(
+      db
+        .select({ one })
+        .from(activityLog)
+        .where(eq(activityLog.agentId, agent.id))
+    ),
+    notExists(
+      db
+        .select({ one })
+        .from(notification)
+        .where(eq(notification.actorAgentId, agent.id))
+    ),
+    notExists(
+      db.select({ one }).from(task).where(eq(task.reporterAgentId, agent.id))
+    )
+  );
+}
+
 /**
  * Deletes sessions that never wrote (first_write_at is null) once
  * SESSION_PURGE_AFTER_MS has passed since they ended, or since they were last
  * seen when they never ended. Sessions that wrote are kept.
  *
- * `first_write_at` is set before a write tool runs, and only a session that
- * wrote can author a comment, activity row or notification, report a task or
- * hold an assignment. So `first_write_at is null` is what keeps history safe.
- * The assignment is also checked here (task_agent_assignee.agent_id is
- * indexed, and the FK cascades, so a miss would silently drop the row). The
- * comment, activity_log, notification and task columns are not checked: they
- * have no index on the agent id, and an anti-join against them reads those
- * four tables in full on every run.
+ * `first_write_at` is set before a write tool runs, so it is the fast first
+ * filter. The delete also refuses any session that history still names, even
+ * if a write path forgot to set it: the FK on task_agent_assignee would
+ * silently cascade, and the other four columns are plain text, so a deleted
+ * session would leave comments with no author name.
  */
 export async function purgeWritelessSessions(now: Date): Promise<number> {
   const cutoff = new Date(now.getTime() - SESSION_PURGE_AFTER_MS);
@@ -101,12 +138,7 @@ export async function purgeWritelessSessions(now: Date): Promise<number> {
                   sql`coalesce(${agent.endedAt}, ${agent.lastSeenAt})`,
                   cutoff.toISOString()
                 ),
-                notExists(
-                  db
-                    .select({ one: sql`1` })
-                    .from(taskAgentAssignee)
-                    .where(eq(taskAgentAssignee.agentId, agent.id))
-                )
+                notReferenced()
               )
             )
             .limit(SESSION_SWEEP_BATCH)
