@@ -30,6 +30,7 @@ export const NOTIFICATION_TRIGGERS = {
   SPRINT_ENDING_SOON: "sprint_ending_soon",
   SPRINT_CLOSED: "sprint_closed",
   SPRINT_AUTO_CREATED: "sprint_auto_created",
+  WAITING_ON_YOU: "waiting_on_you",
 } as const;
 
 export type NotificationTriggerType =
@@ -54,6 +55,7 @@ export const EMAIL_DEFAULT_ENABLED_TRIGGERS = [
   "comment_resolved",
   "due_date_today",
   "task_overdue",
+  "waiting_on_you",
 ] as const satisfies readonly NotificationTriggerType[];
 
 const EMAIL_DEFAULT_ENABLED = new Set<string>(EMAIL_DEFAULT_ENABLED_TRIGGERS);

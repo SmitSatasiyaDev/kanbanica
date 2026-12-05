@@ -6,6 +6,7 @@ import {
   NOTIFICATION_TRIGGERS,
   OPT_IN_TRIGGERS,
   pushDefaultFor,
+  soundDefaultFor,
 } from "@/lib/notifications/types";
 
 describe("emailDefaultFor", () => {
@@ -19,7 +20,7 @@ describe("emailDefaultFor", () => {
     }
   );
 
-  it("enables email by default for exactly the 7 documented 'about you' triggers", () => {
+  it("enables email by default for exactly the 8 documented 'about you' triggers", () => {
     const enabled = allTriggers.filter((trigger) => emailDefaultFor(trigger));
     expect(enabled.sort()).toEqual([...EMAIL_DEFAULT_ENABLED_TRIGGERS].sort());
   });
@@ -46,6 +47,14 @@ describe("in-app / push defaults", () => {
     expect(allTriggers.filter((t) => !pushDefaultFor(t))).toEqual([
       ...OPT_IN_TRIGGERS,
     ]);
+  });
+
+  it("waiting_on_you defaults: in-app, push and email on, sound off", () => {
+    expect(NOTIFICATION_TRIGGERS.WAITING_ON_YOU).toBe("waiting_on_you");
+    expect(inAppDefaultFor("waiting_on_you")).toBe(true);
+    expect(pushDefaultFor("waiting_on_you")).toBe(true);
+    expect(emailDefaultFor("waiting_on_you")).toBe(true);
+    expect(soundDefaultFor("waiting_on_you")).toBe(false);
   });
 
   it("task_created is opt-in, task_assigned is not", () => {

@@ -136,6 +136,41 @@ describe("createNotifications", () => {
     expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
   });
 
+  it("includeActorUser keeps the actor as a recipient", async () => {
+    queueSelectResults([], []);
+    createNotifications(
+      baseParams({
+        actorId: "u1",
+        recipientIds: ["u1", "u2"],
+        triggerType: "waiting_on_you",
+        includeActorUser: true,
+      })
+    );
+    await flush();
+    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+      recipientId: string;
+      actorId: string;
+    }>;
+    expect(rows.map((r) => r.recipientId)).toEqual(["u1", "u2"]);
+    expect(rows[0].actorId).toBe("u1");
+  });
+
+  it("without includeActorUser the actor is still dropped", async () => {
+    queueSelectResults([], []);
+    createNotifications(
+      baseParams({
+        actorId: "u1",
+        recipientIds: ["u1", "u2"],
+        triggerType: "waiting_on_you",
+      })
+    );
+    await flush();
+    const rows = insertValuesSpy.mock.calls[0][0] as Array<{
+      recipientId: string;
+    }>;
+    expect(rows.map((r) => r.recipientId)).toEqual(["u2"]);
+  });
+
   it("stores actor_agent_id when given", async () => {
     queueSelectResults([], []);
     createNotifications(baseParams({ actorId: "owner1", actorAgentId: "ag1" }));
