@@ -72,8 +72,10 @@ back. It returns `{ restored, clearedRefs }` instead of a bare id list.
   second conflict happens on the retry, nothing is restored and
   `restoreDeletedTasks` returns this error:
   "Some tasks changed while restoring. Try again." Trying again works.
-- The id list does not add one bind parameter per task, so a very large
-  restore stays under the Postgres limit of 65,535 parameters per statement.
+- The conflict check binds the selected ids once, as a single JSON parameter,
+  and the updates that follow run in batches of 5,000 ids inside the same
+  transaction. A restore of any size therefore stays under the Postgres limit
+  of 65,535 parameters per statement.
 
 Archiving doesn't free a ref. An archived task keeps it.
 
