@@ -1,6 +1,7 @@
 import { AgentBadge } from "@/components/common/agent-badge";
 import type { AuthorDisplay } from "@/lib/author";
 import { authorDisplay } from "@/lib/author";
+import { cn } from "@/lib/utils";
 
 // Rows from the activity read models carry the user of record as `actor*` and
 // the agent as `actorAgent*`. The agent fields are optional because a cached
@@ -51,23 +52,34 @@ export function actorAvatarProps(
 
 // The author's name. For an agent it is followed by the Agent badge and
 // "for <owner>". `className` styles the name only, so each call site keeps
-// its own font classes.
+// its own font classes. `wrapperClassName` sizes the whole agent group (name,
+// badge and owner); a call site that needs it to fill a flex row passes
+// `min-w-0 flex-1` here, never on `className`, which only reaches the name.
 export function AuthorName({
   display,
   className,
+  wrapperClassName,
 }: {
   display: AuthorDisplay;
   className?: string;
+  wrapperClassName?: string;
 }) {
   if (display.type !== "agent") {
-    return <span className={className}>{display.name}</span>;
+    return (
+      <span className={cn(className, wrapperClassName)}>{display.name}</span>
+    );
   }
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+    <span
+      className={cn(
+        "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5",
+        wrapperClassName
+      )}
+    >
       <span className={className}>{display.name}</span>
       <AgentBadge />
       {display.onBehalfOf ? (
-        <span className="font-normal text-base-content/60 text-xs">
+        <span className="whitespace-nowrap font-normal text-base-content/60 text-xs">
           for {display.onBehalfOf}
         </span>
       ) : null}

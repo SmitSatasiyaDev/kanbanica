@@ -33,6 +33,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Table,
@@ -50,12 +58,13 @@ import {
 } from "@/components/ui/tooltip";
 import { formatDateTime } from "@/lib/utils";
 import type { AgentProject, AgentRow, CreatedAgent } from "./agent-form-dialog";
-import { AgentFormDialog } from "./agent-form-dialog";
+import { AgentFormDialog, EXPIRY_OPTIONS, NEVER } from "./agent-form-dialog";
+import { agentServerName } from "./agent-server-name";
 
 export type { AgentProject, AgentRow } from "./agent-form-dialog";
 
-// A re-issued token gets the same default expiry as a new agent's.
-const REISSUE_EXPIRY_DAYS = 90;
+// A re-issued token defaults to the same expiry as a new agent's.
+const DEFAULT_EXPIRY = "90";
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -114,6 +123,63 @@ function TokenStatus({ token }: { token: AgentRow["token"] }) {
   );
 }
 
+function accessLabel(agent: AgentRow) {
+  return agent.scope === "write" ? "Read and write" : "Read only";
+}
+
+// Counts only grants on projects still listed (archived ones are hidden).
+function projectCountLabel(agent: AgentRow, projects: AgentProject[]) {
+  const count = agent.grants.filter((grant) =>
+    projects.some((project) => project.id === grant.spaceId)
+  ).length;
+  if (count === 0) {
+    return "No projects";
+  }
+  return count === 1 ? "1 project" : `${count} projects`;
+}
+
+function AgentActionsMenu({
+  agent,
+  onConfirm,
+  onEdit,
+}: {
+  agent: AgentRow;
+  onConfirm: (kind: ConfirmKind, agent: AgentRow) => void;
+  onEdit: (agent: AgentRow) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label={`Actions for ${agent.name}`}
+          size="icon"
+          variant="ghost"
+        >
+          <DotsThreeIcon className="size-4" weight="bold" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuItem onClick={() => onEdit(agent)}>Edit</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onConfirm("issue", agent)}>
+          Issue new token
+        </DropdownMenuItem>
+        {agent.token && (
+          <DropdownMenuItem onClick={() => onConfirm("revoke", agent)}>
+            Revoke token
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => onConfirm("delete", agent)}
+          variant="destructive"
+        >
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function AgentsSettings({
   agents,
   appUrl,
@@ -140,6 +206,7 @@ export function AgentsSettings({
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [issueExpiry, setIssueExpiry] = useState(DEFAULT_EXPIRY);
 
   function openCreate() {
     setForm({ open: true, agentId: null });
@@ -151,6 +218,7 @@ export function AgentsSettings({
 
   function openConfirm(kind: ConfirmKind, agent: AgentRow) {
     setConfirm({ kind, agentId: agent.id, name: agent.name });
+    setIssueExpiry(DEFAULT_EXPIRY);
     setConfirmOpen(true);
   }
 
@@ -171,7 +239,7 @@ export function AgentsSettings({
         const result = await regenerateAgentToken({
           workspaceId,
           agentId,
-          expiresInDays: REISSUE_EXPIRY_DAYS,
+          expiresInDays: issueExpiry === NEVER ? null : Number(issueExpiry),
         });
         if ("error" in result) {
           toast.error(result.error);
@@ -238,98 +306,108 @@ export function AgentsSettings({
       </div>
 
       <Card className="py-0">
-        <CardContent className="overflow-x-auto p-0">
+        <CardContent className="p-0">
           {agents.length > 0 ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="first:pl-4">Agent</TableHead>
-                  <TableHead>For</TableHead>
-                  <TableHead>Projects</TableHead>
-                  <TableHead>Access</TableHead>
-                  <TableHead>Token</TableHead>
-                  <TableHead className="w-12 last:pr-3">
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {agents.map((agent) => {
-                  const projectCount = agent.grants.filter((grant) =>
-                    projects.some((project) => project.id === grant.spaceId)
-                  ).length;
-                  return (
-                    <TableRow key={agent.id}>
-                      <TableCell className="whitespace-normal first:pl-4">
-                        <div className="flex items-center gap-3">
-                          <UserAvatar
-                            image={agent.image}
-                            name={agent.name}
-                            size="md"
-                          />
-                          <span className="min-w-0 break-words font-semibold">
-                            {agent.name}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell>{agent.ownerName ?? "Deleted User"}</TableCell>
-                      <TableCell>
-                        {projectCount > 0 ? (
-                          projectCount
-                        ) : (
-                          <span className="text-base-content/60">None</span>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {agent.scope === "write"
-                          ? "Read and write"
-                          : "Read only"}
-                      </TableCell>
-                      <TableCell className="whitespace-normal">
+            <>
+              {/* Below `sm` a six-column table scrolls sideways and hides
+                  Access, Token and the actions, so each agent is a card. */}
+              <ul className="divide-y divide-base-300 sm:hidden">
+                {agents.map((agent) => (
+                  <li className="space-y-3 p-4" key={agent.id}>
+                    <div className="flex items-center gap-3">
+                      <UserAvatar
+                        image={agent.image}
+                        name={agent.name}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className="line-clamp-2 break-words font-semibold"
+                          title={agent.name}
+                        >
+                          {agent.name}
+                        </p>
+                        <p className="truncate text-base-content/60 text-xs">
+                          for {agent.ownerName ?? "Deleted User"}
+                        </p>
+                      </div>
+                      <AgentActionsMenu
+                        agent={agent}
+                        onConfirm={openConfirm}
+                        onEdit={openEdit}
+                      />
+                    </div>
+                    <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
+                      <dt className="text-base-content/60">Access</dt>
+                      <dd>
+                        {accessLabel(agent)},{" "}
+                        {projectCountLabel(agent, projects)}
+                      </dd>
+                      <dt className="text-base-content/60">Token</dt>
+                      <dd>
                         <TokenStatus token={agent.token} />
-                      </TableCell>
-                      <TableCell className="text-right last:pr-3">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              aria-label={`Actions for ${agent.name}`}
-                              size="icon"
-                              variant="ghost"
-                            >
-                              <DotsThreeIcon className="size-4" weight="bold" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-48">
-                            <DropdownMenuItem onClick={() => openEdit(agent)}>
-                              Edit
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => openConfirm("issue", agent)}
-                            >
-                              Issue new token
-                            </DropdownMenuItem>
-                            {agent.token && (
-                              <DropdownMenuItem
-                                onClick={() => openConfirm("revoke", agent)}
-                              >
-                                Revoke token
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onClick={() => openConfirm("delete", agent)}
-                              variant="destructive"
-                            >
-                              Delete
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </TableCell>
+                      </dd>
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden sm:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="first:pl-4">Agent</TableHead>
+                      <TableHead>Access</TableHead>
+                      <TableHead>Token</TableHead>
+                      <TableHead className="w-12 last:pr-3">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
                     </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {agents.map((agent) => (
+                      <TableRow key={agent.id}>
+                        <TableCell className="min-w-[12rem] whitespace-normal first:pl-4">
+                          <div className="flex items-center gap-3">
+                            <UserAvatar
+                              image={agent.image}
+                              name={agent.name}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <p
+                                className="line-clamp-2 break-words font-semibold"
+                                title={agent.name}
+                              >
+                                {agent.name}
+                              </p>
+                              <p className="truncate text-base-content/60 text-xs">
+                                for {agent.ownerName ?? "Deleted User"}
+                              </p>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <p>{accessLabel(agent)}</p>
+                          <p className="text-base-content/60 text-xs">
+                            {projectCountLabel(agent, projects)}
+                          </p>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <TokenStatus token={agent.token} />
+                        </TableCell>
+                        <TableCell className="text-right last:pr-3">
+                          <AgentActionsMenu
+                            agent={agent}
+                            onConfirm={openConfirm}
+                            onEdit={openEdit}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
           ) : (
             <p className="px-6 py-10 text-center text-base-content/60 text-sm">
               No agents yet.
@@ -349,8 +427,10 @@ export function AgentsSettings({
 
       <TokenRevealDialog
         appUrl={appUrl}
+        forAgent
         onDone={() => setReveal(null)}
         open={reveal !== null}
+        serverName={agentServerName(reveal?.name ?? "")}
         title={reveal ? `Token for ${reveal.name}` : undefined}
         token={reveal?.token ?? null}
       />
@@ -375,6 +455,21 @@ export function AgentsSettings({
               you from now on.
             </DialogDescription>
           </DialogHeader>
+          <div className="space-y-2">
+            <Label>Token expires</Label>
+            <Select onValueChange={setIssueExpiry} value={issueExpiry}>
+              <SelectTrigger aria-label="Token expiry" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="p-1.5">
+                {EXPIRY_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <DialogFooter>
             <Button
               disabled={busy}

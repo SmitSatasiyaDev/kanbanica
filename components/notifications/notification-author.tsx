@@ -36,6 +36,24 @@ export function notificationAvatar(n: NotificationActorFields): {
   return { name: n.actorName, image: n.actorImage };
 }
 
+// The stored title of an agent's notification starts "<name> (agent)", which
+// push and email need because they have no badge. Where the row shows the
+// Agent badge, "(agent)" would say it twice, so only that exact prefix is cut.
+// The title in the database is untouched.
+export function notificationTitle(
+  n: NotificationActorFields,
+  title: string
+): string {
+  const author = notificationAuthor(n);
+  if (author.type !== "agent") {
+    return title;
+  }
+  const prefix = `${author.name} (agent)`;
+  return title.startsWith(prefix)
+    ? `${author.name}${title.slice(prefix.length)}`
+    : title;
+}
+
 // Leading part of a notification's meta line: the badge and the owner the
 // agent acted for. The title already names the agent, so the name is not
 // repeated. Renders nothing for a human actor.

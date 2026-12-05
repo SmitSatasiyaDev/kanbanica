@@ -31,6 +31,7 @@ import {
   NotificationAgentNote,
   notificationAuthor,
   notificationAvatar,
+  notificationTitle,
 } from "@/components/notifications/notification-author";
 import { TaskDetailPanel } from "@/components/task/task-detail-panel";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -844,7 +845,7 @@ export default function InboxPage() {
                             n.isRead ? "text-base-content/90" : "font-medium"
                           )}
                         >
-                          {n.title}
+                          {notificationTitle(n, n.title)}
                         </p>
                         {n.body && (
                           <p className="mt-0.5 text-xs text-(--text-secondary) truncate italic">
@@ -852,7 +853,9 @@ export default function InboxPage() {
                           </p>
                         )}
                         <p className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-base-content/70">
-                          <NotificationAgentNote author={notificationAuthor(n)} />
+                          <NotificationAgentNote
+                            author={notificationAuthor(n)}
+                          />
                           {n.workspaceName && (
                             <>
                               <span className="flex min-w-0 items-center gap-1 font-medium">

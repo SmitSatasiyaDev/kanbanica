@@ -8,7 +8,7 @@ export function AgentBadge({ className }: { className?: string }) {
   return (
     <Badge
       className={cn(
-        "gap-1 rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-2xs text-base-content/70 leading-none",
+        "gap-1 rounded-md border border-base-300 px-1.5 py-0.5 font-medium text-[11px] text-base-content/70 leading-none",
         className
       )}
       variant="outline"
