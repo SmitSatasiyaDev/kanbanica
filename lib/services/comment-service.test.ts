@@ -112,6 +112,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { db } from "@/lib/db";
 import {
   COMMENT_EDIT_OWN_ERROR,
   COMMENT_NOT_FOUND_ERROR,
@@ -666,6 +667,20 @@ describe("editComment", () => {
     await editComment(webUser(), "c1", textDoc(para("new")));
     // The row delete's where is a bare inArray over the ids that worked.
     expect(h.inArray).toHaveBeenCalledWith(expect.anything(), ["a2"]);
+    errorSpy.mockRestore();
+  });
+
+  it("a failing row delete after the commit is logged and the edit still succeeds", async () => {
+    h.selectQueue.push([{ id: "a1", fileUrl: "k1" }]);
+    vi.mocked(db.delete).mockImplementationOnce(() => {
+      throw new Error("db down");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await editComment(webUser(), "c1", textDoc(para("new")))
+    ).toMatchObject({ ok: true, changed: true });
+    expect(errorSpy).toHaveBeenCalled();
+    expect(h.refreshWorkspace).toHaveBeenCalled();
     errorSpy.mockRestore();
   });
 

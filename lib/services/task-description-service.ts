@@ -210,9 +210,11 @@ export async function updateTaskDescription(
 
   // The write is committed: delete the storage object, then the row, of each
   // inline attachment the edit dropped. A row goes only once its storage object
-  // is gone, so a failed storage delete leaves the row for a later cleanup. Any
-  // failure here is logged: the edit is committed and must not look failed, or
-  // skip the activity row, mentions and refresh below.
+  // is gone, so a failed storage delete keeps the row. This function only ever
+  // sweeps the images its own edit dropped, so the next full description save
+  // (`updateTask`) is what picks a kept row up. Any failure here is logged: the
+  // edit is committed and must not look failed, or skip the activity row,
+  // mentions and refresh below.
   if (committed.dropped.length > 0) {
     try {
       const removable = await deleteAttachmentFiles(committed.dropped);

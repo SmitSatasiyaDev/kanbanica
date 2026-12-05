@@ -660,6 +660,26 @@ describe("updateTask", () => {
       errorSpy.mockRestore();
     });
 
+    it("a failing row delete after the update is logged; the activity logs still run", async () => {
+      h.selectQueue.push(existing(), [
+        { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },
+      ]);
+      vi.mocked(db.delete).mockImplementationOnce(() => {
+        throw new Error("db down");
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await updateTask(actor(), "t1", {
+        description: kept,
+        title: "Renamed",
+      });
+
+      expect(res).not.toHaveProperty("error");
+      expect(errorSpy).toHaveBeenCalled();
+      expect(h.writeActivityLog).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
     it("treats an already-missing object as removed", async () => {
       h.selectQueue.push(existing(), [
         { id: "gone", fileUrl: "attachments/ws-1/t1/gone/a.png" },

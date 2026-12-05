@@ -1303,12 +1303,17 @@ export async function bulkUpdateStatus(
       const bulkTasks: BulkNotifyTaskInfo<{ title: string }>[] = [];
       const waitingTasks: BulkNotifyTaskInfo<{ title: string }>[] = [];
       for (const t of changed) {
-        await writeActivityLog(t.id, session.user.id, "status_changed", {
-          from: t.oldStatusId,
-          to: statusId,
-          from_status_name: t.oldStatusName ?? null,
-          to_status_name: statusRow.name,
-        });
+        // One failed activity row must not stop the other tasks or the fan-outs.
+        try {
+          await writeActivityLog(t.id, session.user.id, "status_changed", {
+            from: t.oldStatusId,
+            to: statusId,
+            from_status_name: t.oldStatusName ?? null,
+            to_status_name: statusRow.name,
+          });
+        } catch (error) {
+          console.error("[task-status] activity log failed", t.id, error);
+        }
 
         const waitingIds = assigneesByTask.get(t.id) ?? [];
         if (waitingIds.length > 0) {

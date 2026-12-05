@@ -215,6 +215,30 @@ describe("bulkUpdateStatus into a waiting_on_owner status", () => {
     errorSpy.mockRestore();
   });
 
+  it("one failing activity row does not stop the other tasks or the fan-outs", async () => {
+    dbState.selectQueue = [
+      [waitingStatus()],
+      [affectedRow("t1", "First"), affectedRow("t2", "Second")],
+      [{ taskId: "t1", userId: "w1" }],
+      [{ taskId: "t2", userId: "a1" }],
+    ];
+    h.writeActivityLog.mockRejectedValueOnce(new Error("log failed"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await run(["t1", "t2"])).toEqual({ ok: true });
+
+    // Both tasks were tried, and both notification groups still went out.
+    expect(h.writeActivityLog).toHaveBeenCalledTimes(2);
+    expect(bulkCall("task_status_changed")?.tasks).toEqual([
+      { taskId: "t1", recipientIds: ["w1"], data: { title: "First" } },
+    ]);
+    expect(bulkCall("waiting_on_you")?.tasks).toEqual([
+      { taskId: "t2", recipientIds: ["a1"], data: { title: "Second" } },
+    ]);
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
   it("through the real notification fan-out, a web mover who is an assignee gets no waiting_on_you", async () => {
     const bulk = await vi.importActual<
       typeof import("@/lib/notifications/create-bulk-notifications")

@@ -107,8 +107,19 @@ jobs:
 
       # The waiting queue is decided by SQL that the mocked unit tests can only
       # read. This runs it on the migrated database; it cleans up its own rows.
+      # The test skips itself when its flag or DATABASE_URL is missing, and a
+      # skipped run exits 0, so the JSON report must show it really passed.
       - name: Run the waiting-queue test against the migrated database
-        run: WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts
+        run: |
+          WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts --reporter=json --outputFile="$RUNNER_TEMP/waiting-queue-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`waiting-queue pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The waiting-queue pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/waiting-queue-pg.json"
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
 

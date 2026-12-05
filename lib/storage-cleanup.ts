@@ -20,7 +20,9 @@ export async function deleteAttachmentFiles(
   rows: { id: string; fileUrl: string }[]
 ): Promise<string[]> {
   const results = await Promise.allSettled(
-    rows.map((row) => storage.delete(row.fileUrl))
+    // An async callback turns a synchronous throw into a rejection for that row.
+    // An async callback turns a synchronous throw into a rejection for that row.
+    rows.map(async (row) => storage.delete(row.fileUrl))
   );
   const removable: string[] = [];
   results.forEach((result, i) => {

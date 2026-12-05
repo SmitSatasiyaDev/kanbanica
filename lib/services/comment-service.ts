@@ -818,13 +818,18 @@ export async function editComment(
       )
     );
   // A row goes only once its storage object is gone; a failed storage delete
-  // keeps the row (and is logged) without failing the edit.
+  // keeps the row (the next edit of this comment sweeps it again). The edit is
+  // committed, so any failure here is logged and must not fail it.
   if (orphanRows.length > 0) {
-    const removable = await deleteAttachmentFiles(orphanRows);
-    if (removable.length > 0) {
-      await db
-        .delete(taskAttachment)
-        .where(inArray(taskAttachment.id, removable));
+    try {
+      const removable = await deleteAttachmentFiles(orphanRows);
+      if (removable.length > 0) {
+        await db
+          .delete(taskAttachment)
+          .where(inArray(taskAttachment.id, removable));
+      }
+    } catch (error) {
+      console.error("[comment] inline image cleanup failed", error);
     }
   }
 

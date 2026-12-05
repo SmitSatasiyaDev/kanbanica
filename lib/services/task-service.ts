@@ -2592,13 +2592,19 @@ export async function updateTask(
 
   // The update went through: now delete the storage object + row of each
   // inline image the new description dropped. A row goes only once its storage
-  // object is gone; a failed storage delete keeps the row and is logged.
+  // object is gone; a failed storage delete keeps the row (the next full
+  // description save sweeps it again). The update is committed, so any failure
+  // here is logged and must not fail it or skip the activity logs below.
   if (unreferencedInline.length > 0) {
-    const removable = await deleteAttachmentFiles(unreferencedInline);
-    if (removable.length > 0) {
-      await db
-        .delete(taskAttachment)
-        .where(inArray(taskAttachment.id, removable));
+    try {
+      const removable = await deleteAttachmentFiles(unreferencedInline);
+      if (removable.length > 0) {
+        await db
+          .delete(taskAttachment)
+          .where(inArray(taskAttachment.id, removable));
+      }
+    } catch (error) {
+      console.error("[task] inline image cleanup failed", error);
     }
   }
 
