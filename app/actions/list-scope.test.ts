@@ -229,9 +229,7 @@ describe("createList", () => {
 
     const res = await createList("ws-1", "space-V", { name: "x" });
 
-    expect(res).toEqual({
-      error: "You need Full Access to create lists in this space",
-    });
+    expect(res).toEqual({ error: "Project not found" });
     expect(dbState.writes).toEqual([]);
     expect(refreshWorkspace).not.toHaveBeenCalled();
   });

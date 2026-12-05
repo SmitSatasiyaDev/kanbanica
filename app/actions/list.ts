@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq, inArray, max } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
   checklist,
@@ -23,33 +23,24 @@ import {
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
 import {
+  createList as createListService,
+  nextListOrderIndex,
+} from "@/lib/services/project-create-service";
+import {
   authorizeList,
-  authorizeSpace,
   deniedError,
   isDenied,
   resolveListContext,
 } from "@/lib/services/resource-context";
 import {
   createStatus,
-  DEFAULT_STATUSES,
   deleteStatus,
   listStatuses,
-  statusRowsFor,
   updateStatus,
 } from "@/lib/services/status-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { deleteStorageForTasks } from "@/lib/trash";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
-
-// ── Order index helpers ────────────────────────────────────────────────────
-
-async function getNextListOrderIndex(spaceId: string): Promise<number> {
-  const [row] = await db
-    .select({ maxIdx: max(list.orderIndex) })
-    .from(list)
-    .where(and(eq(list.spaceId, spaceId), eq(list.isArchived, false)));
-  return (row?.maxIdx ?? 0) + 1000;
-}
 
 // ── List CRUD ──────────────────────────────────────────────────────────────
 
@@ -63,38 +54,11 @@ export async function createList(
     return { error: "Unauthorized" };
   }
 
-  const access = await authorizeSpace(session.user.id, spaceId, "full_access");
-  if (isDenied(access)) {
-    return {
-      error: "You need Full Access to create lists in this space",
-    };
+  const res = await createListService(webActor(session), spaceId, data);
+  if (!("ok" in res)) {
+    return { error: res.error };
   }
-  const { ctx } = access;
-
-  const name = data.name.trim();
-  if (!name) {
-    return { error: "List name is required" };
-  }
-
-  const orderIndex = await getNextListOrderIndex(ctx.spaceId);
-  const listId = createId();
-
-  await db.transaction(async (tx) => {
-    await tx.insert(list).values({
-      id: listId,
-      spaceId: ctx.spaceId,
-      name,
-      color: data.color ?? null,
-      description: data.description ?? null,
-      orderIndex,
-      createdBy: session.user.id,
-    });
-
-    await tx.insert(listStatus).values(statusRowsFor(listId, DEFAULT_STATUSES));
-  });
-
-  void refreshWorkspace(ctx.workspaceId);
-  return { listId };
+  return { listId: res.listId };
 }
 
 export async function updateList(
@@ -342,7 +306,7 @@ export async function duplicateList(
   const copiedTasks = [...includedTopLevel, ...includedSubtasks];
   const oldTaskIds = copiedTasks.map((t) => t.id);
 
-  const orderIndex = await getNextListOrderIndex(ctx.spaceId);
+  const orderIndex = await nextListOrderIndex(ctx.spaceId);
   const newListId = createId();
 
   const duplicated = await db.transaction(async (tx) => {

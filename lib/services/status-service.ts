@@ -2,16 +2,14 @@ import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
 import { listStatus, task } from "@/db/schema";
 import { db } from "@/lib/db";
-import { checkSpaceAccess } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
-import type { Denied, SpaceRef } from "@/lib/services/resource-context";
 import {
   resolveListContext,
   resolveStatusContext,
 } from "@/lib/services/resource-context";
-import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
+import { authorizeWithGate } from "@/lib/services/workspace-gate";
 import { normalizeHexColor } from "@/lib/status-color";
 import { notDeleted } from "@/lib/task-visibility";
 
@@ -93,26 +91,6 @@ const statusColumns = {
   dashboardCategory: listStatus.dashboardCategory,
   orderIndex: listStatus.orderIndex,
 };
-
-// Checks the token's workspace rules first, then the space permission. A gate
-// failure answers "not_found" even when the permission check would say
-// "forbidden", so a token cannot probe for resources it may not use.
-async function authorizeWithGate<T extends SpaceRef>(
-  actor: Actor,
-  ctx: T | null,
-  minLevel: "view" | "full_access"
-): Promise<{ ctx: T } | Denied> {
-  if (!ctx || !(await actorCanUseWorkspace(actor, ctx.workspaceId))) {
-    return { denied: "not_found" };
-  }
-  const result = await checkSpaceAccess(
-    actor.userId,
-    ctx.workspaceId,
-    ctx.spaceId,
-    minLevel
-  );
-  return result === "ok" ? { ctx } : { denied: result };
-}
 
 // Status names must be unique within a list (case-insensitive, trimmed): two
 // columns with the same name are indistinguishable on the board. `excludeId`
