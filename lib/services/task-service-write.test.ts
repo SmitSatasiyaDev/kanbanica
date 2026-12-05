@@ -116,7 +116,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { taskAgentAssignee } from "@/db/schema";
+import { task, taskAgentAssignee } from "@/db/schema";
 import { db } from "@/lib/db";
 import {
   getAccessibleSpaceIds,
@@ -840,6 +840,93 @@ describe("agent authorship", () => {
     const sent = h.createNotifications.mock.calls[0][0];
     expect(sent.actorAgentId).toBe("ag-1");
     expect(sent.title).toBe('Release Bot (agent) completed "Task"');
+  });
+});
+
+describe("closing a task ends the closing agent's work", () => {
+  const sessionActor = () =>
+    actor({
+      session: {
+        id: "se-1",
+        name: "Claude Code laptop · 3fa2",
+        label: null,
+        parentAgentId: null,
+        hasWritten: true,
+      },
+    });
+  // A write chain whose `.returning()` yields the given rows.
+  const returning = (rows: unknown[]) => {
+    const chain: Record<string, unknown> = {};
+    for (const m of ["set", "where"]) {
+      chain[m] = () => chain;
+    }
+    chain.returning = () => Promise.resolve(rows);
+    return chain as never;
+  };
+  const updatedTables = () =>
+    vi.mocked(db.update).mock.calls.map(([table]) => table);
+
+  it("a session moving a task to a CLOSED status ends its work", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update)
+      .mockReturnValueOnce(returning([{ id: "t1" }]))
+      .mockReturnValueOnce(returning([{ id: "row1", workspaceId: "ws-1" }]));
+
+    const res = await setTaskStatus(sessionActor(), "t1", "s2", {
+      sameListOnly: true,
+    });
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(updatedTables()).toEqual([task, taskAgentAssignee]);
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "agent_work_stopped",
+      { source: "mcp", agentId: "se-1", reason: "completed" }
+    );
+  });
+
+  it("a session moving a task to an open status keeps its work", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Review", type: "ACTIVE" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update).mockReturnValueOnce(returning([{ id: "t1" }]));
+
+    await setTaskStatus(sessionActor(), "t1", "s2", { sameListOnly: true });
+
+    expect(updatedTables()).toEqual([task]);
+    expect(h.writeActivityLog).not.toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "agent_work_stopped",
+      expect.anything()
+    );
+  });
+
+  it("a web actor closing a task makes no task_agent_assignee write", async () => {
+    h.selectQueue.push(
+      [{ id: "s2", name: "Done", type: "CLOSED" }],
+      [{ name: "Todo" }],
+      []
+    );
+    vi.mocked(db.update).mockReturnValueOnce(returning([{ id: "t1" }]));
+
+    const res = await setTaskStatus(web(), "t1", "s2", { sameListOnly: false });
+
+    expect(res).toMatchObject({ ok: true, changed: true });
+    expect(updatedTables()).toEqual([task]);
+    for (const call of [
+      ...vi.mocked(db.insert).mock.calls,
+      ...vi.mocked(db.delete).mock.calls,
+    ]) {
+      expect(call[0]).not.toBe(taskAgentAssignee);
+    }
   });
 });
 

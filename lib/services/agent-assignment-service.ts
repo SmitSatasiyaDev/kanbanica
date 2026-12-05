@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, ne, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  ne,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   agent,
@@ -14,7 +26,14 @@ import {
   workspace,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
-import { isSessionIdle, isWorkLive } from "@/lib/agent-limits";
+import {
+  isSessionIdle,
+  isWorkLive,
+  MAX_WORKING_PER_AGENT,
+  WORK_LIVE_MS,
+  WORK_NOTE_MAX_LENGTH,
+  WORK_TOUCH_THROTTLE_MS,
+} from "@/lib/agent-limits";
 import { SESSION_UNAVAILABLE_ERROR } from "@/lib/agent-sessions";
 import { DELETED_AGENT_LABEL } from "@/lib/author";
 import { db } from "@/lib/db";
@@ -250,6 +269,264 @@ export async function removeAgentAssignee(
   );
   refreshAssignment(ctx);
   return { ok: true, changed: true };
+}
+
+// ─── Working now ──────────────────────────────────────────────────────────────
+
+export const WORK_LIMIT_ERROR = `This agent is already working on ${MAX_WORKING_PER_AGENT} tasks. Call stop_work on one first.`;
+export const WORK_NOTE_TOO_LONG_ERROR = `Keep the note under ${WORK_NOTE_MAX_LENGTH} characters.`;
+
+/**
+ * Says the actor's agent identity is working on a task now. It assigns the task
+ * when the identity was not assigned. A claim that is already live only has its
+ * `lastSeenAt` (and the note, when one is given) refreshed: no log. A claim that
+ * is new, stopped or went quiet for WORK_LIVE_MS starts again and is logged.
+ * Needs Edit on the task's project. At most MAX_WORKING_PER_AGENT live claims
+ * per identity.
+ */
+export async function startWork(
+  actor: Actor,
+  taskId: string,
+  note?: string,
+  now: Date = new Date()
+): Promise<{ ok: true; resumed: boolean } | TaskServiceError> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
+  const agentId = actorAgentId(actor);
+  if (!agentId) {
+    return { error: SESSION_UNAVAILABLE_ERROR };
+  }
+  const trimmed = note?.trim() ?? "";
+  if (trimmed.length > WORK_NOTE_MAX_LENGTH) {
+    return { error: WORK_NOTE_TOO_LONG_ERROR };
+  }
+
+  const ctx = await resolveTaskContext(taskId, actor);
+  if (!ctx) {
+    return { error: "Task not found" };
+  }
+  const permission = await actorSpacePermission(
+    actor,
+    ctx.workspaceId,
+    ctx.spaceId
+  );
+  if (permission === null || !hasPermissionLevel(permission, "edit")) {
+    return { error: "Forbidden" };
+  }
+
+  const [existing] = await db
+    .select({
+      workingSince: taskAgentAssignee.workingSince,
+      lastSeenAt: taskAgentAssignee.lastSeenAt,
+    })
+    .from(taskAgentAssignee)
+    .where(
+      and(
+        eq(taskAgentAssignee.taskId, taskId),
+        eq(taskAgentAssignee.agentId, agentId)
+      )
+    )
+    .limit(1);
+  if (existing && isWorkLive(existing.lastSeenAt, existing.workingSince, now)) {
+    await db
+      .update(taskAgentAssignee)
+      .set({
+        lastSeenAt: now,
+        ...(trimmed ? { note: trimmed } : {}),
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(taskAgentAssignee.taskId, taskId),
+          eq(taskAgentAssignee.agentId, agentId)
+        )
+      );
+    refreshAssignment(ctx);
+    return { ok: true, resumed: true };
+  }
+
+  // Claims that count against the limit: this identity's live ones.
+  const [counted] = await db
+    .select({ n: count() })
+    .from(taskAgentAssignee)
+    .where(
+      and(
+        eq(taskAgentAssignee.agentId, agentId),
+        isNotNull(taskAgentAssignee.workingSince),
+        gte(
+          taskAgentAssignee.lastSeenAt,
+          new Date(now.getTime() - WORK_LIVE_MS)
+        )
+      )
+    );
+  if ((counted?.n ?? 0) >= MAX_WORKING_PER_AGENT) {
+    return { error: WORK_LIMIT_ERROR };
+  }
+
+  const workingNote = trimmed || null;
+  await db
+    .insert(taskAgentAssignee)
+    .values({
+      id: randomUUID(),
+      taskId,
+      agentId,
+      workspaceId: ctx.workspaceId,
+      assignedByUserId: actor.userId,
+      workingSince: now,
+      lastSeenAt: now,
+      note: workingNote,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [taskAgentAssignee.taskId, taskAgentAssignee.agentId],
+      set: {
+        workingSince: now,
+        lastSeenAt: now,
+        note: workingNote,
+        updatedAt: now,
+      },
+    });
+  await writeActivityLog(
+    taskId,
+    actor.userId,
+    "agent_work_started",
+    withActorSource(actor, { note: workingNote })
+  );
+  refreshAssignment(ctx);
+  return { ok: true, resumed: false };
+}
+
+/**
+ * Says the actor's agent identity stopped working on a task. The assignment
+ * stays. View is enough: stepping off needs no write access to the project.
+ */
+export async function stopWork(
+  actor: Actor,
+  taskId: string
+): Promise<{ ok: true; stopped: boolean } | TaskServiceError> {
+  if (actor.scope === "read") {
+    return { error: READ_ONLY_ERROR };
+  }
+  const agentId = actorAgentId(actor);
+  if (!agentId) {
+    return { error: SESSION_UNAVAILABLE_ERROR };
+  }
+
+  const ctx = await resolveTaskContext(taskId, actor);
+  if (!ctx) {
+    return { error: "Task not found" };
+  }
+  const permission = await actorSpacePermission(
+    actor,
+    ctx.workspaceId,
+    ctx.spaceId
+  );
+  if (permission === null) {
+    return { error: "Forbidden" };
+  }
+
+  const cleared = await db
+    .update(taskAgentAssignee)
+    .set({ workingSince: null, note: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(taskAgentAssignee.taskId, taskId),
+        eq(taskAgentAssignee.agentId, agentId),
+        isNotNull(taskAgentAssignee.workingSince)
+      )
+    )
+    .returning({ id: taskAgentAssignee.id });
+  if (cleared.length === 0) {
+    return { ok: true, stopped: false };
+  }
+
+  await writeActivityLog(
+    taskId,
+    actor.userId,
+    "agent_work_stopped",
+    withActorSource(actor, { reason: "stopped" })
+  );
+  refreshAssignment(ctx);
+  return { ok: true, stopped: true };
+}
+
+/**
+ * Keeps a claim alive: any successful call that names the task moves
+ * `lastSeenAt` forward, at most once per WORK_TOUCH_THROTTLE_MS (the throttle
+ * is in the WHERE, so a skipped touch costs one cheap update). Fire-and-forget:
+ * a failure is logged and never reaches the caller. Does nothing for web actors
+ * and for tokens without an agent identity.
+ */
+export function touchWork(
+  actor: Actor,
+  taskId: string,
+  now: Date = new Date()
+): void {
+  const agentId = actorAgentId(actor);
+  if (!agentId) {
+    return;
+  }
+  void (async () => {
+    try {
+      await db
+        .update(taskAgentAssignee)
+        .set({ lastSeenAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(taskAgentAssignee.taskId, taskId),
+            eq(taskAgentAssignee.agentId, agentId),
+            isNotNull(taskAgentAssignee.workingSince),
+            lt(
+              taskAgentAssignee.lastSeenAt,
+              new Date(now.getTime() - WORK_TOUCH_THROTTLE_MS)
+            )
+          )
+        );
+    } catch (error) {
+      console.error("[agent-work] heartbeat failed", error);
+    }
+  })();
+}
+
+/**
+ * Ends the actor's claim on a task that was just closed. Called by
+ * `setTaskStatus` after the status write. The assignment stays, as it does for
+ * `stopWork`. No-op for web actors and tokens without an agent identity.
+ */
+export async function endWorkOnClose(
+  actor: Actor,
+  taskId: string
+): Promise<void> {
+  const agentId = actorAgentId(actor);
+  if (!agentId) {
+    return;
+  }
+  const cleared = await db
+    .update(taskAgentAssignee)
+    .set({ workingSince: null, note: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(taskAgentAssignee.taskId, taskId),
+        eq(taskAgentAssignee.agentId, agentId),
+        isNotNull(taskAgentAssignee.workingSince)
+      )
+    )
+    .returning({ workspaceId: taskAgentAssignee.workspaceId });
+  const [row] = cleared;
+  if (!row) {
+    return;
+  }
+  await writeActivityLog(
+    taskId,
+    actor.userId,
+    "agent_work_stopped",
+    withActorSource(actor, { reason: "completed" })
+  );
+  void refreshWorkspace(row.workspaceId, [agentsPath(row.workspaceId)], {
+    taskId,
+  });
 }
 
 // ─── Reading assignees ────────────────────────────────────────────────────────

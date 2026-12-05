@@ -13,6 +13,8 @@ export type ActivityEventType =
   | "assignee_removed"
   | "agent_assignee_added"
   | "agent_assignee_removed"
+  | "agent_work_started"
+  | "agent_work_stopped"
   | "watcher_added"
   | "watcher_removed"
   | "due_date_set"
