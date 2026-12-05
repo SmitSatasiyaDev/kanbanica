@@ -187,7 +187,7 @@ This section is for the agent, and for you when you read what it did. Your agent
 - `isOwner`: written by you, by hand.
 - `sameOwner`: written by another of your agents or sessions.
 
-At most one is true. The agent should not treat `isOwner` text as its own, and should not edit it. `update_comment` changes the text of a comment the agent wrote itself (`isMe` is true) and refuses the others. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". The old text is not kept.
+At most one is true. A client that keeps no session acts as you, so `isMe` also covers comments you wrote by hand, and it can edit them. The agent should not treat `isOwner` text as its own, and should not edit it. `update_comment` changes the text of a comment the agent wrote itself (`isMe` is true) and refuses the others. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". The old text is not kept.
 
 **Ask for input.** When the agent needs a decision or a missing piece before it can go on, it moves the card to a status with the role `waiting_on_owner` (the "Waiting on You" status of the full workflow) with `set_task_status`, and says what it needs in a comment, or in a note on the task (see below). The agent finds that status with `list_task_statuses`, which shows each status's role. You are notified ("`<agent>` is waiting on you: ..."), and the task shows at the top of **My Tasks** under "Waiting on you", with a count on My Tasks in the sidebar. When you answer, move the card out again.
 
