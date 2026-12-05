@@ -17,6 +17,7 @@ Branch `wt-14-task13`, from `feat/pm-integrations` (f4b9aac), with `wt-14-task11
 - `docs/task-model.md`: title and status, pieces table, new sections Epics, Card keys, Card templates, activity rows, copying and import notes, "Not built yet", Migrations (0047 above 0046), tests table.
 - `docs/permission-model.md`: workspace and project tables, rules for epics, custom field values, card templates and GitHub, "Token scopes (0.14.0)", rules for new code, tests table.
 - `docs/agents.md`: scope sentences, data model row, new "PM integrations and agents (0.14.0)" (scopes, what the new tools allow, templates apply to agents, what stays with people, GitHub is not an agent), display filter note, tests table.
+- `docs/trash.md`: one paragraph on trashed epics (follow-up).
 - `docs/bugs/2026-12-06-solution-activity-search-finds-hidden-epic-titles.md`: "title (and, on link and `marked_duplicate` rows, its number)", dependency rows are title only.
 - `lib/activity-redaction.ts`: the JSDoc of `redactHiddenActivityTargets` now lists `marked_duplicate` (comment only).
 
@@ -77,9 +78,12 @@ New: "Tokens have a scope, `read < comment < tasks < write`; each tool declares 
 - Card templates. An admin gives each card type a starting description and can require
   sections and fields (Project Settings and Workspace Settings → Card templates). With
   Enforce on, a card can't be created until its required sections have their own text
-  and its required fields are set. The create-task dialog fills the template in when the
-  Type changes. A project's template wins over the workspace's. The rule applies to
-  people and agents alike.
+  (a screenshot alone doesn't count) and its required fields are set. A refused create
+  says what to do, for example "add your own text under Steps to reproduce; set
+  Priority." The create-task dialog fills the template in when the Type changes and
+  shows the requirements under the title. Template text keeps its alignment. A
+  project's template wins over the workspace's, and a project page previews the
+  inherited one. The rule applies to people and agents alike.
 - Card keys. Set a Card key prefix in Workspace Settings → General, and every card has a
   key like `KAN-123`, shown on the task and copyable.
 - GitHub integration. Connect a repository in Workspace Settings → Integrations and
@@ -151,9 +155,9 @@ A local development database that applied an earlier draft of 0047 must be reset
 ## Open questions
 
 1. The remove-repository button label after the final wave (the code today is an outline "Remove"; the notes say a filled destructive layout). The docs say "Cancel and a filled red button" and don't name the label. Update if it becomes "Delete".
-2. Template body alignment is left out of the docs, as the notes said. If the fix lands as "the service accepts `textAlign` and link attributes", add a sentence to `docs/task-model.md` § Card templates (body rules).
+2. Resolved in the follow-up (merge of `feat/pm-integrations` at 346eed4): template bodies keep `textAlign` (`left|center|right|justify` on paragraphs and headings, also accepted in MCP descriptions); link `class`, `target`, `rel` and the ordered list `type` are stripped on save. Documented in `docs/task-model.md` § Card templates and `docs/mcp.md` §17.6, along with the new refusal wording, the quick-add sentence, the create dialog layout, the 20-section limit with its count, the inherited-template preview and the project delete text. `docs/trash.md` gained the trashed-epic line (open question 4 is closed).
 3. Ruling 1 says "0047" appears in exactly two places. The CHANGELOG and `docs/task-model.md` have it; the DEPLOYMENT.md text above also names it, as the 0.11.0 to 0.13.0 sections do. Rename mechanically if the number changes.
-4. `docs/trash.md` is not edited (not in the file list). It might gain one line: a trashed epic reads as "no epic" and restore brings members back. The sentence is in `docs/task-model.md`.
+4. Closed: `docs/trash.md` now says a trashed epic reads as "no epic" on its members until restored.
 5. `pnpm docs:check` was run as its underlying script (no corepack in `node:26-bookworm-slim`).
 6. The two CHANGELOG "Fixed" lines depend on the final wave landing (Dialog `m-0`, On/Off badge, mobile tap targets). Drop them if the final wave drops those.
 

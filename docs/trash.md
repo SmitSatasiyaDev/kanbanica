@@ -27,6 +27,11 @@ by-id loaders/attachments/comments/time/dependencies). **Any new query that
 reads `task` must use it**, except the Trash itself, the workspace task-limit
 count and hard-delete cascades (list/space/workspace delete).
 
+A trashed epic reads as "no epic" on its member cards until it is restored.
+The members keep their `epic_id`, so restoring the epic brings the membership
+back. A permanent delete of the epic sets the members' `epic_id` to null
+(`docs/task-model.md`, Epics).
+
 ## Task limit
 Trashed tasks **keep counting** toward `workspace.maxTasks` until purged
 (`getWorkspaceTaskUsage` is unchanged). Restore therefore needs no capacity

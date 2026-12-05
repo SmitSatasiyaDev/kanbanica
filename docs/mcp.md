@@ -1139,7 +1139,9 @@ A card template is a per-type starting description plus optional requirements. A
 }
 ```
 
-`missing` lists the sections in template order, then the fields in the template's order. A `field` entry's `name` is one of `priority`, `dueDate`, `assignee`, `tags`. Section and custom field names are cut at 200 characters. The agent should call `list_card_templates` first, fill the missing sections in its description with its own text, and retry. On the web, the same refusal reads "This card type's template needs: Steps to reproduce, Priority."
+`missing` lists the sections in template order, then the fields in the template's order. A `field` entry's `name` is one of `priority`, `dueDate`, `assignee`, `tags`. Section and custom field names are cut at 200 characters. The agent should call `list_card_templates` first, fill the missing sections in its description with its own text, and retry. On the web, the same refusal reads "This card type's template needs: add your own text under Steps to reproduce; set Priority." (sections first, then fields, joined with a semicolon).
+
+Template bodies are checked with the description allowlist, which accepts `textAlign` (`left`, `center`, `right`, `justify` or `null`) on paragraphs and headings, so alignment survives. Any other attribute is refused, and `class` is never accepted. This is the same check `update_task` and `edit_task_description` apply to a description. When a template is saved from the web, link `class`, `target` and `rel` are stripped first.
 
 ### 17.7 Epics
 
