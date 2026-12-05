@@ -1429,6 +1429,21 @@ describe("paging", () => {
     expect(h.selectQueue).toHaveLength(0);
   });
 
+  it("search_tasks: a forged timestamp in the cursor is Invalid cursor, not a database error", async () => {
+    const forged = encodeCursor("search", {
+      u: "2026-13-45 99:99:99",
+      id: "t1",
+    });
+    expect(
+      await searchTasks(actor(), {
+        workspaceId: "ws-1",
+        query: "hello",
+        cursor: forged,
+      })
+    ).toEqual({ error: "Invalid cursor" });
+    expect(h.selectQueue).toHaveLength(0);
+  });
+
   it("search_tasks: pages by last update then id", async () => {
     const { getAccessibleSpaceIds } = await import("@/lib/permissions");
     vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1"]);

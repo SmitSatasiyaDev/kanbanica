@@ -602,6 +602,16 @@ describe("listNotifications", () => {
       error: "Invalid cursor",
     });
   });
+
+  it("rejects a cursor with a timestamp that is not a real instant", async () => {
+    const forged = encodeCursor("notifications", {
+      c: "2026-13-45 99:99:99",
+      i: "n1",
+    });
+    expect(await listNotifications(actor(), { cursor: forged })).toEqual({
+      error: "Invalid cursor",
+    });
+  });
 });
 
 describe("markNotificationsRead", () => {

@@ -207,6 +207,24 @@ describe("listTasks: validation", () => {
     expect(h.calls).toHaveLength(0);
   });
 
+  it.each([
+    ["updated", "tasks_updated", "u"],
+    ["created", "tasks_created", "c"],
+  ] as const)(
+    "a %s cursor with a timestamp that is not a real instant is Invalid cursor, before any query",
+    async (orderBy, kind, key) => {
+      const { encodeCursor } = await import("@/lib/services/cursor");
+      const forged = encodeCursor(kind, {
+        [key]: "2026-13-45 99:99:99",
+        id: "t1",
+      });
+      expect(
+        await listTasks(actor(), { ...workspaceScope, orderBy, cursor: forged })
+      ).toEqual({ error: INVALID_CURSOR_ERROR });
+      expect(h.calls).toHaveLength(0);
+    }
+  );
+
   it("agentAssigneeId me without an agent identity is the no-session error", async () => {
     expect(
       await listTasks(actor(), { ...workspaceScope, agentAssigneeId: "me" })
@@ -313,6 +331,83 @@ describe("listTasks: scope and access", () => {
     expect(sql).not.toContain('"task"."list_id" = $');
     expect(params).toContain("sp-1");
     expect(params).toContain("ws-1");
+  });
+
+  // An archived project can still be read by id: only the workspace scope
+  // leaves archived projects out (unless includeArchived is set).
+  describe("an archived project", () => {
+    beforeEach(() => {
+      authz.archived = ["sp-1"];
+    });
+
+    it("can be read at list scope", async () => {
+      h.queue = [
+        [listRow({ listId: "l1", spaceId: "sp-1", workspaceId: "ws-1" })],
+        [taskRow()],
+        [],
+        [],
+      ];
+      const res = await listTasks(actor(), { listId: "l1" });
+      expect(res).toMatchObject({ ok: true });
+      expect("tasks" in res && res.tasks.map((t) => t.id)).toEqual(["t1"]);
+      expect(mainWhere().params).toContain("sp-1");
+    });
+
+    it("can be read at project scope", async () => {
+      h.queue = [
+        [spaceRow({ spaceId: "sp-1", workspaceId: "ws-1" })],
+        [taskRow()],
+        [],
+        [],
+      ];
+      const res = await listTasks(actor(), { projectId: "sp-1" });
+      expect(res).toMatchObject({ ok: true });
+      expect("tasks" in res && res.tasks.map((t) => t.id)).toEqual(["t1"]);
+      expect(mainWhere().params).toContain("sp-1");
+    });
+
+    it("is left out of the workspace scope by default", async () => {
+      queueWorkspace([]);
+      await listTasks(actor(), workspaceScope);
+      const { params } = mainWhere();
+      expect(params).toContain("sp-2");
+      expect(params).not.toContain("sp-1");
+    });
+
+    it("is included in the workspace scope with includeArchived", async () => {
+      queueWorkspace([]);
+      await listTasks(actor(), { ...workspaceScope, includeArchived: true });
+      const { params } = mainWhere();
+      expect(params).toContain("sp-1");
+      expect(params).toContain("sp-2");
+    });
+
+    it("with includeArchived a named agent still sees only its granted projects", async () => {
+      queueWorkspace([]);
+      await listTasks(
+        actor({
+          agent: {
+            id: "ag-1",
+            name: "Bot",
+            image: null,
+            workspaceId: "ws-1",
+            grants: { "sp-1": "view" },
+          },
+        }),
+        { ...workspaceScope, includeArchived: true }
+      );
+      const { params } = mainWhere();
+      expect(params).toContain("sp-1");
+      expect(params).not.toContain("sp-2");
+    });
+
+    it("includeArchived with only archived projects still queries them", async () => {
+      authz.archived = ["sp-1", "sp-2"];
+      queueWorkspace([]);
+      await listTasks(actor(), { ...workspaceScope, includeArchived: true });
+      const { params } = mainWhere();
+      expect(params).toEqual(expect.arrayContaining(["sp-1", "sp-2"]));
+    });
   });
 });
 
@@ -444,6 +539,40 @@ describe("listTasks: filters", () => {
     expect(sql).toContain('"task"."external_ref" = $');
     expect(sql).toContain('"task"."updated_at" >= $');
     expect(params).toContain("2026-12-01T00:00:00.000Z");
+  });
+
+  it("tag names are trimmed and lowercased before the match", async () => {
+    queueWorkspace([]);
+    await listTasks(actor(), {
+      ...workspaceScope,
+      tagNames: ["  API ", "\tDb\n", "Needs Review"],
+    });
+    const { sql, params } = mainWhere();
+    expect(sql).toContain('lower("tag"."name") in (');
+    expect(params).toEqual(
+      expect.arrayContaining(["api", "db", "needs review"])
+    );
+    expect(params).not.toContain("  API ");
+    expect(params).not.toContain("API");
+  });
+
+  it("empty arrays are no filter", async () => {
+    queueWorkspace([]);
+    await listTasks(actor(), {
+      ...workspaceScope,
+      statusIds: [],
+      statusTypes: [],
+      statusRoles: [],
+      types: [],
+      tagNames: [],
+    });
+    const { sql } = mainWhere();
+    expect(sql).not.toContain('"task"."status_id" in (');
+    expect(sql).not.toContain('"list_status"."role" in (');
+    expect(sql).not.toContain('"task"."type" in (');
+    expect(sql).not.toContain('"task_tag"');
+    // The default OPEN and ACTIVE filter still applies.
+    expect(sql).toContain('"list_status"."type" in (');
   });
 
   it("assigneeId me is the token user; agentAssigneeId me is the session", async () => {
