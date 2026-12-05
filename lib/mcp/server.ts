@@ -2428,10 +2428,9 @@ export function createMcpServer(
       }
       return jsonResult({
         changed: res.changed,
-        // A missing section with nothing to add is left alone; the service
-        // still names its outcome "created", which would read as a new section.
-        outcome:
-          !res.changed && res.outcome === "created" ? "unchanged" : res.outcome,
+        // Nothing was written, so no "created", "replaced" or "appended": the
+        // service still names the outcome it would have had.
+        outcome: res.changed ? res.outcome : "unchanged",
         url: taskUrl(where.workspaceId, args.taskId),
       });
     },

@@ -55,6 +55,41 @@ All in `lib/mcp/server.test.ts`: tool count is N + 3; whoami returns user, agent
 - The heading in a `section` is capped at 200 characters in the zod schema, and the service caps the normalized text too.
 - The project map file is missing in this worktree (`.claude/memory/reference-project-map.md`: "File does not exist").
 
+## Real-stack check (brief step 5, base 915d583 merged into the branch)
+
+Setup: Postgres 17 and `next dev` in Docker on one private network, migrations applied, one workspace with an owner and a teammate, a write and a read token for the owner and a write token for the teammate, MCP on (default). Tokens were throwaway strings kept only in `/tmp` scripts that were deleted. Project created through `create_project` with `statusTemplate: full_workflow`. Everything below ran over HTTP against `/api/mcp`.
+
+| Check | Result |
+|---|---|
+| `whoami`, no session id | `session: null`, `agent: null`, `scope: write`, owner as `user` |
+| `whoami`, with the id from `initialize` | `session: { id, name: "owner write · 8b1a", label: null, parentAgentId: null }` (created on that call) |
+| `whoami`, read token | works, `scope: read` |
+| `create_task`, default, assignee + `<@mate>` in the description | notifications `task_assigned` and `mention_description` for the mate |
+| `create_task`, `notify: false`, same assignee and mention | no notification rows for the task; `task_created` activity row still written |
+| `set_task_status` into "Waiting on You" by the owner's session | `waiting_on_you` rows for the owner and for the assignee, titled "owner write · 7e94 (agent for Olive Owner) is waiting on you: ..." |
+| `list_my_tasks` `waitingOnMe` (owner, not assigned) | 1 item, `waiting.assignedToMe: false`, `movedBy: { type: "agent", ... }`, `status.role: waiting_on_owner` |
+| `list_my_tasks` `waitingOnMe` (assignee) | same item, `assignedToMe: true` |
+| `list_my_tasks` `statusRoles` | `["waiting_on_owner"]` returns that task; `["todo"]` returns only the todo-role one; default list shows `status.role` on both |
+| `waitingOnMe` + `statusRoles` | "Use waitingOnMe or statusRoles, not both." |
+| `edit_task_description` append (twice) | both appended; the second adds the text again (not idempotent, as documented) |
+| section replace, own inline image | image node kept, row kept |
+| section replace, forged ids: another task's inline attachment, an unknown id | both stay plain text ("theirs", "ghost"); the other task's attachment row untouched |
+| section append / clear / missing section with empty content / missing section with content | `appended` / `replaced` (heading kept, body empty) / `changed: false, outcome: "unchanged"`, nothing written / `created` under a new level-2 heading |
+| section replace that drops the only link to an inline image | attachment row deleted; activity rows written with the matched heading; none for the no-ops |
+| neither or both of `append`, `section` | "Pass exactly one of append or section." |
+| `update_comment` on a session's own comment with an image | `changed: true`, text replaced, the `noteImage` node and its attachment row kept, "edited" set, the newly mentioned teammate got `mention_comment` |
+| same text again | `changed: false` |
+| edits to a teammate's comment, the owner's by-hand comment (as a session), the session's comment (as the plain token) | each refused with "You can only edit your own comments: those with author.isMe true in get_task." |
+| plain token edits its own by-hand comment, teammate edits own | `changed: true` |
+| missing comment id | "Comment not found" |
+| `get_task` markers | session sees `isMe` on its own, `isOwner` on the owner's by-hand comment, none on the teammate's; the plain token sees `sameOwner` on the session's comment and `isMe` on its own |
+| hourly counter | after 5 creates: `mcp:create-hour:<owner>` = 5 in one hourly window, `mcp:create:<owner>` = 5 across two minute windows; reads and refused read-token calls added nothing |
+| read token on `update_comment`, `edit_task_description`, `create_task` | each "This token is read-only."; reads still work |
+
+One defect found and fixed (lead's review finding, confirmed live): a no-op `replace` or `append` on an existing section returned `changed: false` with `outcome: "replaced"` or `"appended"`. Every `changed: false` result is now `outcome: "unchanged"` (regression tests: a replace of identical text, an append of nothing, and a whole-description append, all with the service saying `changed: false`). Checked live afterwards: replacing a section with its own text and appending nothing both return `unchanged`, with no activity row. The docs (`docs/mcp.md` §16.5, user guide) still describe `unchanged` only for a missing section; the lead assigned that wording to the docs writer.
+
+Teardown: both containers, the network, the node_modules volume and the anonymous Postgres volume removed (the volume was confirmed as mine by its WAL before removal), the app's `uploads/` test image removed, `/tmp` helper scripts deleted. The remote host was not used. Final state of the code: `tsc` and `biome format` clean; `pnpm vitest run lib/mcp app/api/mcp` 579 passed.
+
 ## Worth remembering (project map)
 
 Suggested line: "MCP tools live in `lib/mcp/server.ts` (43 tools after 0.13.0, counts asserted in `lib/mcp/server.test.ts` and `app/api/mcp/route.test.ts`); 0.13.0 tools call `comment-service.editComment`, `task-description-service.updateTaskDescription` and `waiting-queue.listWaitingOnMe`; every create tool (and `set_task_tags` with `createMissing`) also consumes `mcp:create-hour:<userId>` (300 an hour)."
