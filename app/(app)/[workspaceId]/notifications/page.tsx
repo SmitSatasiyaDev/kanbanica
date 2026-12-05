@@ -22,10 +22,16 @@ import * as React from "react";
 import { toast } from "sonner";
 import useSWR, { mutate as globalMutate } from "swr";
 import { getTaskLocation } from "@/app/actions/task";
+import { UserAvatar } from "@/components/common/user-avatar";
 import {
   FacetFilter,
   type FacetOption,
 } from "@/components/filters/facet-filter";
+import {
+  NotificationAgentNote,
+  notificationAuthor,
+  notificationAvatar,
+} from "@/components/notifications/notification-author";
 import { TaskDetailPanel } from "@/components/task/task-detail-panel";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -42,6 +48,11 @@ import { getNotificationTarget } from "@/lib/notifications/target";
 import { cn } from "@/lib/utils";
 
 interface Notification {
+  // Agent fields are optional: an older payload has none and reads as human.
+  // `actorId` / `actorName` stay the agent's owner.
+  actorAgentId?: string | null;
+  actorAgentImage?: string | null;
+  actorAgentName?: string | null;
   actorId: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -810,11 +821,20 @@ export default function InboxPage() {
                       </div>
 
                       {/* Avatar */}
-                      <Avatar className="size-8 shrink-0">
-                        <AvatarFallback className="text-xs bg-base-200">
-                          {getInitials(n.actorName)}
-                        </AvatarFallback>
-                      </Avatar>
+                      {notificationAuthor(n).type === "agent" ? (
+                        <UserAvatar
+                          className="shrink-0"
+                          image={notificationAvatar(n).image}
+                          name={notificationAvatar(n).name}
+                          size="md"
+                        />
+                      ) : (
+                        <Avatar className="size-8 shrink-0">
+                          <AvatarFallback className="text-xs bg-base-200">
+                            {getInitials(n.actorName)}
+                          </AvatarFallback>
+                        </Avatar>
+                      )}
 
                       {/* Text */}
                       <div className="flex-1 min-w-0">
@@ -831,7 +851,8 @@ export default function InboxPage() {
                             {n.body}
                           </p>
                         )}
-                        <p className="mt-0.5 flex items-center gap-1 text-xs text-base-content/70">
+                        <p className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-base-content/70">
+                          <NotificationAgentNote author={notificationAuthor(n)} />
                           {n.workspaceName && (
                             <>
                               <span className="flex min-w-0 items-center gap-1 font-medium">

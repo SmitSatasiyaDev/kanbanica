@@ -15,6 +15,11 @@ import {
 import Link from "next/link";
 import * as React from "react";
 import type { WorkspaceOverviewData } from "@/app/actions/workspace-overview";
+import {
+  AuthorName,
+  actorAuthor,
+  actorAvatarProps,
+} from "@/components/common/author-name";
 import { UserAvatar } from "@/components/common/user-avatar";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { activityIcon, describeEvent } from "@/lib/activity-descriptions";
@@ -72,6 +77,9 @@ const GROUPABLE_VERB: Partial<Record<string, string>> = {
 };
 
 interface ActivityRun {
+  actorAgentId: string | null;
+  actorAgentImage: string | null;
+  actorAgentName: string | null;
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -81,11 +89,15 @@ interface ActivityRun {
 }
 
 // Collapses consecutive entries by the same actor + event type into one run —
-// only adjacent runs merge, so chronology never gets reordered.
+// only adjacent runs merge, so chronology never gets reordered. An agent and
+// its owner are different actors, so the agent id is part of the key. The
+// agent fields are missing on a payload cached before agents existed.
 function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
   const runs: ActivityRun[] = [];
   for (const entry of entries) {
-    const actorKey = entry.actorEmail ?? entry.actorName ?? "system";
+    const actorKey = `${entry.actorAgentId ?? ""}|${
+      entry.actorEmail ?? entry.actorName ?? "system"
+    }`;
     const last = runs.at(-1);
     if (
       last &&
@@ -100,6 +112,9 @@ function groupConsecutive(entries: ActivityEntry[]): ActivityRun[] {
       actorName: entry.actorName,
       actorEmail: entry.actorEmail,
       actorImage: entry.actorImage,
+      actorAgentId: entry.actorAgentId ?? null,
+      actorAgentName: entry.actorAgentName ?? null,
+      actorAgentImage: entry.actorAgentImage ?? null,
       eventType: entry.eventType,
       entries: [entry],
     });
@@ -116,6 +131,7 @@ function ActivityRow({
   entry: ActivityEntry;
   indented?: boolean;
 }) {
+  const author = actorAuthor(entry, "Someone");
   return (
     <div
       className={`flex items-start gap-2.5 rounded-md px-1.5 py-2 hover:bg-base-200/20 transition-colors ${indented ? "pl-8" : ""}`}
@@ -123,9 +139,7 @@ function ActivityRow({
       {!indented && (
         <UserAvatar
           className="mt-0.5 shrink-0"
-          email={entry.actorEmail}
-          image={entry.actorImage}
-          name={entry.actorName}
+          {...actorAvatarProps(entry, author)}
           size="xs"
         />
       )}
@@ -133,9 +147,7 @@ function ActivityRow({
         <p className="text-sm leading-snug">
           {!indented && (
             <>
-              <span className="font-medium">
-                {entry.actorName ?? entry.actorEmail ?? "Someone"}
-              </span>{" "}
+              <AuthorName className="font-medium" display={author} />{" "}
             </>
           )}
           <span aria-hidden="true">
@@ -175,6 +187,7 @@ function ActivityGroup({
   run: ActivityRun;
 }) {
   const [expanded, setExpanded] = React.useState(false);
+  const author = actorAuthor(run, "Someone");
 
   if (run.entries.length === 1) {
     return <ActivityRow entry={run.entries[0]} workspaceId={workspaceId} />;
@@ -192,16 +205,12 @@ function ActivityGroup({
       >
         <UserAvatar
           className="mt-0.5 shrink-0"
-          email={run.actorEmail}
-          image={run.actorImage}
-          name={run.actorName}
+          {...actorAvatarProps(run, author)}
           size="xs"
         />
         <div className="min-w-0 flex-1">
           <p className="text-sm leading-snug">
-            <span className="font-medium">
-              {run.actorName ?? run.actorEmail ?? "Someone"}
-            </span>{" "}
+            <AuthorName className="font-medium" display={author} />{" "}
             <span aria-hidden="true">
               {activityIcon(run.eventType, run.entries[0].toDashboardCategory)}
             </span>{" "}
