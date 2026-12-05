@@ -132,6 +132,7 @@ export interface MyTask {
     name: string;
     color: string;
     type: "OPEN" | "ACTIVE" | "CLOSED";
+    role: StatusRole | null;
   };
   tags: { id: string; name: string; color: string }[];
   title: string;
@@ -226,6 +227,9 @@ export async function listMyTasks(
     limit?: number | null;
     // Continue after the last task of a previous page.
     cursor?: string;
+    // Only tasks whose status has one of these roles. Given (and not empty),
+    // the roles decide and the default "not CLOSED" filter is dropped.
+    statusRoles?: StatusRole[];
   } = {}
 ): Promise<
   { ok: true; tasks: MyTask[]; nextCursor?: string | null } | TaskServiceError
@@ -296,7 +300,9 @@ export async function listMyTasks(
     eq(task.isArchived, false),
     eq(list.isArchived, false),
   ];
-  if (!opts.includeCompleted) {
+  if (opts.statusRoles && opts.statusRoles.length > 0) {
+    conditions.push(inArray(listStatus.role, opts.statusRoles));
+  } else if (!opts.includeCompleted) {
     conditions.push(ne(listStatus.type, "CLOSED"));
   }
 
@@ -323,6 +329,7 @@ export async function listMyTasks(
       statusName: listStatus.name,
       statusColor: listStatus.color,
       statusType: listStatus.type,
+      statusRole: listStatus.role,
       listId: list.id,
       listName: list.name,
       spaceId: space.id,
@@ -390,6 +397,7 @@ export async function listMyTasks(
       name: r.statusName,
       color: r.statusColor,
       type: r.statusType as MyTask["status"]["type"],
+      role: (r.statusRole ?? null) as StatusRole | null,
     },
     list: { id: r.listId, name: r.listName },
     space: {
@@ -1148,6 +1156,7 @@ export async function setTaskStatus(
       id: listStatus.id,
       name: listStatus.name,
       type: listStatus.type,
+      role: listStatus.role,
     })
     .from(listStatus)
     .innerJoin(list, eq(listStatus.listId, list.id))
@@ -1208,7 +1217,42 @@ export async function setTaskStatus(
       .from(taskWatcher)
       .where(eq(taskWatcher.taskId, taskId));
 
-    const watcherIds = taskWatchers.map((w) => w.userId);
+    // A move into a "waiting on owner" status asks someone to act: the human
+    // assignees, plus the owner when an agent or token made the move (the
+    // web person who moved it already knows). They get waiting_on_you and are
+    // left out of the status fan-out below, so nobody is told twice.
+    const waitingIds: string[] = [];
+    if (newStatus.role === "waiting_on_owner") {
+      const assignees = await db
+        .select({ userId: taskAssignee.userId })
+        .from(taskAssignee)
+        .where(eq(taskAssignee.taskId, taskId));
+      const fromWeb = actor.source === "web";
+      waitingIds.push(
+        ...new Set([
+          ...assignees.map((a) => a.userId),
+          ...(fromWeb ? [] : [actor.userId]),
+        ])
+      );
+      if (waitingIds.length > 0) {
+        createNotifications({
+          workspaceId,
+          actorId: actor.userId,
+          actorAgentId: actorAgentId(actor),
+          recipientIds: waitingIds,
+          includeActorUser: !fromWeb,
+          triggerType: "waiting_on_you",
+          entityType: "TASK",
+          entityId: taskId,
+          title: `${waitingActorName(actor)} is waiting on you: "${ctx.title}"`,
+          muteCheckEntityIds: [taskId],
+        });
+      }
+    }
+
+    const watcherIds = taskWatchers
+      .map((w) => w.userId)
+      .filter((id) => !waitingIds.includes(id));
     if (watcherIds.length > 0) {
       const actorName = actorDisplayName(actor);
       createNotifications({
@@ -1244,7 +1288,22 @@ export async function setTaskStatus(
   }
 
   revalidateTask(ctx);
-  return { ok: true, status: newStatus, changed: statusChanged };
+  return {
+    ok: true,
+    status: { id: newStatus.id, name: newStatus.name, type: newStatus.type },
+    changed: statusChanged,
+  };
+}
+
+// The name in a waiting_on_you title. Web actors and actors with an agent
+// identity read as in every other notification title. A personal token with no
+// session is still an agent acting for its owner, so it reads "<name> (agent)":
+// the plain name would look like the person asked in person.
+export function waitingActorName(actor: Actor): string {
+  if (actor.source === "web" || actor.agent || actor.session) {
+    return actorDisplayName(actor);
+  }
+  return `${actor.name ?? actor.email} (agent)`;
 }
 
 // Marks a task done: moves it to the first CLOSED status with role `done`
@@ -1694,6 +1753,10 @@ export type CreateTaskInput = {
   // The caller's own stable key, unique per list. A repeat returns the task
   // that already holds it. Needs a list.
   externalRef?: string | null;
+  // Default true. False sends no notification at all (task_created,
+  // task_assigned, mention_description) for a quiet bulk create. The activity
+  // row, refresh and assignments are unchanged.
+  notify?: boolean;
 };
 
 // `created: false` is a repeat of an earlier create (same external ref): the
@@ -1922,13 +1985,14 @@ export async function createTask(
   );
 
   const actorName = actorDisplayName(actor);
+  const notify = data.notify !== false;
 
   // Notify assignees (skip the creator assigning themselves; an agent's owner
   // is not "themselves", so the owner is told when their agent assigns them).
   const notifyIds = assigneeIds.filter(
     (id) => id !== actor.userId || actorAgentId(actor)
   );
-  if (notifyIds.length > 0) {
+  if (notify && notifyIds.length > 0) {
     createNotifications({
       workspaceId,
       actorId: actor.userId,
@@ -1946,7 +2010,9 @@ export async function createTask(
   // Assignees already got task_assigned and the actor is excluded by
   // createNotifications. The shared helper respects public/private/guest
   // visibility.
-  const projectMemberIds = await spaceRecipientUserIds(workspaceId, spaceId);
+  const projectMemberIds = notify
+    ? await spaceRecipientUserIds(workspaceId, spaceId)
+    : [];
   const createdRecipients = projectMemberIds.filter(
     (id) => !assigneeIds.includes(id)
   );
@@ -1965,7 +2031,7 @@ export async function createTask(
   }
 
   // @mentions in the initial description.
-  const descMentions = extractMentionIds(data.description);
+  const descMentions = notify ? extractMentionIds(data.description) : [];
   if (descMentions.length > 0) {
     createNotifications({
       workspaceId,
@@ -2016,6 +2082,8 @@ export type CreateSubtaskInput = {
   externalRef?: string | null;
   // Workspace tags, checked like createTask's.
   tagIds?: string[];
+  // See CreateTaskInput.notify.
+  notify?: boolean;
 };
 
 // Creates a subtask one level under a task. Needs Edit on the parent's project.
@@ -2244,10 +2312,11 @@ export async function createSubtask(
   );
 
   const actorName = actorDisplayName(actor);
+  const notify = data.notify !== false;
   const notifyIds = assigneeIds.filter(
     (id) => id !== actor.userId || actorAgentId(actor)
   );
-  if (notifyIds.length > 0) {
+  if (notify && notifyIds.length > 0) {
     createNotifications({
       workspaceId,
       actorId: actor.userId,
@@ -2260,7 +2329,7 @@ export async function createSubtask(
       muteCheckEntityIds: [taskId],
     });
   }
-  const descMentions = extractMentionIds(data.description);
+  const descMentions = notify ? extractMentionIds(data.description) : [];
   if (descMentions.length > 0) {
     createNotifications({
       workspaceId,
