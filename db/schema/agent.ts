@@ -55,10 +55,11 @@ export const agent = pgTable(
     uniqueIndex("agent_workspace_name_unique")
       .on(t.workspaceId, sql`lower(${t.name})`)
       .where(sql`${t.kind} = 'agent'`),
-    // The route's lookup of a connection's session.
-    index("agent_session_connection_idx")
+    // The route's lookup of a connection's session. Unique among active
+    // sessions, so parallel first calls of one connection insert one row.
+    uniqueIndex("agent_session_connection_idx")
       .on(t.tokenId, t.connectionId)
-      .where(sql`${t.kind} = 'session'`),
+      .where(sql`${t.kind} = 'session' and ${t.endedAt} is null`),
     // The idle sweep.
     index("agent_session_idle_idx")
       .on(t.lastSeenAt)
@@ -102,6 +103,10 @@ export const taskAgentAssignee = pgTable(
     uniqueIndex("task_agent_assignee_task_agent_unique").on(t.taskId, t.agentId),
     index("task_agent_assignee_agent_id_idx").on(t.agentId),
     index("task_agent_assignee_workspace_id_idx").on(t.workspaceId),
+    index("task_agent_assignee_workspace_created_idx").on(
+      t.workspaceId,
+      t.createdAt.desc()
+    ),
     index("task_agent_assignee_working_idx")
       .on(t.workspaceId, t.lastSeenAt)
       .where(sql`${t.workingSince} is not null`),

@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   endConnectionSession,
   markSessionWrite,
+  SESSION_ATTACH_ERROR,
   SESSION_LABEL_ERROR,
   SESSION_NAME_ERROR,
   SESSION_UNAVAILABLE_ERROR,
@@ -210,6 +211,7 @@ const SAFE_ERRORS = new Map<string, string>([
   [COPY_SOURCE_NO_CLOSED, COPY_SOURCE_NO_CLOSED],
   [AGENT_PROJECT_ERROR, AGENT_PROJECT_ERROR],
   [SESSION_UNAVAILABLE_ERROR, SESSION_UNAVAILABLE_ERROR],
+  [SESSION_ATTACH_ERROR, SESSION_ATTACH_ERROR],
   [SESSION_NAME_ERROR, SESSION_NAME_ERROR],
   [SESSION_LABEL_ERROR, SESSION_LABEL_ERROR],
 ]);
@@ -529,7 +531,14 @@ async function uploadsBlocked(
 
 // Creates the MCP server for ONE request. The tools close over `actor`, so a
 // server must never be shared between requests or users.
-export function createMcpServer(actor: Actor): McpServer {
+//
+// `sessionAttachFailed`: the caller sent a verified connection id but its agent
+// session could not be looked up or created. Write tools are then refused, so
+// nothing is written under the token's own identity; reads still run.
+export function createMcpServer(
+  actor: Actor,
+  options: { sessionAttachFailed?: boolean } = {}
+): McpServer {
   const server = new McpServer(
     { name: "kanbanica", version: "1.0.0" },
     {
@@ -545,6 +554,8 @@ export function createMcpServer(actor: Actor): McpServer {
       try {
         if (!def.readOnly && actor.scope === "read") {
           result = errorResult(READ_ONLY_ERROR);
+        } else if (!def.readOnly && options.sessionAttachFailed) {
+          result = errorResult(SESSION_ATTACH_ERROR);
         } else {
           const blocked = def.readOnly
             ? null

@@ -5988,8 +5988,8 @@
               "nulls": "last"
             }
           ],
-          "isUnique": false,
-          "where": "\"agent\".\"kind\" = 'session'",
+          "isUnique": true,
+          "where": "\"agent\".\"kind\" = 'session' and \"agent\".\"ended_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -6246,6 +6246,27 @@
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "task_agent_assignee_workspace_created_idx": {
+          "name": "task_agent_assignee_workspace_created_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
               "nulls": "last"
             }
           ],

@@ -5,7 +5,9 @@ import type { Actor } from "@/lib/services/actor";
 
 const mocks = vi.hoisted(() => ({
   withConnectionSession: vi.fn(),
+  findConnectionSession: vi.fn(),
   endConnectionSession: vi.fn(),
+  createComment: vi.fn(),
   isMcpEnabled: vi.fn(),
   resolveApiToken: vi.fn(),
   rateLimit: vi.fn(),
@@ -25,6 +27,7 @@ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
 vi.mock("@/lib/agent-sessions", async (orig) => ({
   ...(await orig<typeof import("@/lib/agent-sessions")>()),
   withConnectionSession: mocks.withConnectionSession,
+  findConnectionSession: mocks.findConnectionSession,
   endConnectionSession: mocks.endConnectionSession,
 }));
 vi.mock("@/lib/integration-settings", () => ({
@@ -68,7 +71,9 @@ vi.mock("@/lib/services/status-service", () => ({
 }));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
 vi.mock("@/lib/services/task-context", () => ({ resolveTaskContext: vi.fn() }));
-vi.mock("@/lib/services/comment-service", () => ({ createComment: vi.fn() }));
+vi.mock("@/lib/services/comment-service", () => ({
+  createComment: mocks.createComment,
+}));
 vi.mock("@/lib/services/attachment-service", () => ({
   checkUploadAccess: vi.fn(),
   storeUploadedBytes: vi.fn(),
@@ -161,6 +166,7 @@ beforeEach(() => {
   mocks.isMcpEnabled.mockResolvedValue(true);
   mocks.resolveApiToken.mockResolvedValue(actor);
   mocks.withConnectionSession.mockResolvedValue(sessionActor);
+  mocks.findConnectionSession.mockResolvedValue(sessionActor);
   mocks.endConnectionSession.mockResolvedValue({ ok: true, ended: true });
   mocks.rateLimit.mockReturnValue({ ok: true, retryAfter: 0 });
   mocks.consumeRateLimits.mockImplementation(
@@ -287,7 +293,9 @@ describe("/api/mcp checks", () => {
   });
 
   it("returns 405 on GET", async () => {
-    expect(GET().status).toBe(405);
+    const res = GET();
+    expect(res.status).toBe(405);
+    expect(res.headers.get("Allow")).toBe("POST, DELETE");
     expect(((await GET().json()) as { error: string }).error).toBeTruthy();
   });
 });
@@ -509,10 +517,9 @@ describe("/api/mcp connection sessions", () => {
     const id = [...ids][0];
     expect(verifyConnectionId(id, "tok1")).not.toBeNull();
     expect(later.at(-1)?.method).toBe("DELETE");
-    expect(mocks.withConnectionSession).toHaveBeenCalledWith(
-      actor,
-      (id as string).split(".")[0]
-    );
+    const uuid = (id as string).split(".")[0];
+    expect(mocks.withConnectionSession).toHaveBeenCalledWith(actor, uuid);
+    expect(mocks.findConnectionSession).toHaveBeenCalledWith(actor, uuid);
     expect(mocks.endConnectionSession).toHaveBeenCalledTimes(1);
   });
 
@@ -520,11 +527,61 @@ describe("/api/mcp connection sessions", () => {
     const id = newConnectionId("tok1");
     const res = await del({ "Mcp-Session-Id": id });
     expect(res.status).toBe(204);
-    expect(mocks.withConnectionSession).toHaveBeenCalledWith(
+    expect(mocks.findConnectionSession).toHaveBeenCalledWith(
       actor,
       id.split(".")[0]
     );
     expect(mocks.endConnectionSession).toHaveBeenCalledWith(sessionActor);
+  });
+
+  it("DELETE never creates a session: it only looks one up", async () => {
+    mocks.findConnectionSession.mockResolvedValue(actor);
+    const res = await del({ "Mcp-Session-Id": newConnectionId("tok1") });
+    expect(res.status).toBe(204);
+    expect(mocks.withConnectionSession).not.toHaveBeenCalled();
+    // Nothing to end, and no session budget spent (only the request limit).
+    expect(mocks.endConnectionSession).toHaveBeenCalledWith(actor);
+    const keys = (
+      mocks.consumeRateLimits.mock.calls as { key: string }[][][]
+    ).flatMap(([checks]) => checks.map((c) => c.key));
+    expect(keys.some((k) => k.startsWith("mcp:session:"))).toBe(false);
+  });
+
+  describe("when the session cannot be attached", () => {
+    const callTool = (name: string, args: Record<string, unknown>) => ({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      mocks.withConnectionSession.mockRejectedValue(new Error("db down"));
+    });
+
+    it("refuses write tools with a fixed message, and runs nothing", async () => {
+      const res = await post(callTool("add_comment", { taskId: "t1", text: "hi" }), {
+        "Mcp-Session-Id": newConnectionId("tok1"),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        result: { isError: boolean; content: { text: string }[] };
+      };
+      expect(body.result.isError).toBe(true);
+      expect(body.result.content[0].text).toBe(
+        "Could not attach this connection's agent session. Try again."
+      );
+      expect(mocks.createComment).not.toHaveBeenCalled();
+    });
+
+    it("still runs read tools, as the token without a session", async () => {
+      const res = await post(callTool("list_workspaces", {}), {
+        "Mcp-Session-Id": newConnectionId("tok1"),
+      });
+      expect(res.status).toBe(200);
+      expect(mocks.listWorkspaces).toHaveBeenCalledWith(actor);
+    });
   });
 
   it("DELETE with a missing or forged header returns 204 and ends nothing", async () => {

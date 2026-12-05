@@ -30,6 +30,10 @@ export const SESSION_UNAVAILABLE_ERROR =
   "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.";
 export const SESSION_NAME_ERROR = "Names are 1 to 60 characters.";
 export const SESSION_LABEL_ERROR = "Keep the label under 200 characters.";
+// Shown when a verified connection id was sent but its session could not be
+// looked up or created: write tools are refused rather than run unattributed.
+export const SESSION_ATTACH_ERROR =
+  "Could not attach this connection's agent session. Try again.";
 
 const MAX_CONNECTION_ID_LENGTH = 100;
 const SIGNATURE_LENGTH = 22;
@@ -105,6 +109,38 @@ export function defaultSessionName(
   const suffix = `${NAME_SEPARATOR}${connectionUuid.slice(0, 4)}`;
   const base = (actor.agent?.name ?? actor.tokenName ?? "MCP session").trim();
   return `${base.slice(0, SESSION_NAME_MAX_LENGTH - suffix.length).trimEnd()}${suffix}`;
+}
+
+// Control characters and the marks that reorder or hide text (bidi overrides,
+// embeddings, isolates, direction marks, the Arabic letter mark).
+const BIDI_MARK_CODE_POINTS = [
+  0x06_1c, // Arabic letter mark
+  0x20_0e, // left-to-right mark
+  0x20_0f, // right-to-left mark
+  0x20_2a, // left-to-right embedding
+  0x20_2b, // right-to-left embedding
+  0x20_2c, // pop directional formatting
+  0x20_2d, // left-to-right override
+  0x20_2e, // right-to-left override
+  0x20_66, // left-to-right isolate
+  0x20_67, // right-to-left isolate
+  0x20_68, // first strong isolate
+  0x20_69, // pop directional isolate
+];
+const CONTROL_AND_BIDI = new RegExp(
+  `[\\p{Cc}${BIDI_MARK_CODE_POINTS.map((c) => String.fromCodePoint(c)).join("")}]`,
+  "gu"
+);
+
+// Names and labels are shown to other people next to an agent's work, so they
+// cannot carry characters that disguise or break the line. Whitespace
+// (including tabs and newlines) collapses to single spaces.
+function cleanText(value: string): string {
+  return value
+    .replace(/\s+/gu, " ")
+    .replace(CONTROL_AND_BIDI, "")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 // ─── Session rows ─────────────────────────────────────────────────────────────
@@ -202,11 +238,61 @@ async function sessionAllowed(actor: Actor): Promise<boolean> {
   return false;
 }
 
+// The connection's active session row, if any. A select only.
+async function selectActiveSession(
+  tokenId: string,
+  connectionUuid: string
+): Promise<SessionRow | undefined> {
+  const [found] = await db
+    .select({
+      id: agent.id,
+      name: agent.name,
+      label: agent.label,
+      parentAgentId: agent.parentAgentId,
+      lastSeenAt: agent.lastSeenAt,
+      firstWriteAt: agent.firstWriteAt,
+    })
+    .from(agent)
+    .where(
+      and(
+        eq(agent.kind, "session"),
+        eq(agent.tokenId, tokenId),
+        eq(agent.connectionId, connectionUuid),
+        isNull(agent.endedAt)
+      )
+    )
+    .orderBy(desc(agent.createdAt))
+    .limit(1);
+  return found;
+}
+
+/**
+ * The actor with this connection's active session attached, or the actor
+ * unchanged when there is none. Reads only: it creates nothing, touches
+ * nothing and spends no session budget (used by DELETE). An idle session that
+ * has not been ended yet is returned, so the caller can end it.
+ */
+export async function findConnectionSession(
+  actor: Actor,
+  connectionUuid: string
+): Promise<Actor> {
+  const { tokenId } = actor;
+  if (!tokenId) {
+    return actor;
+  }
+  const found = await selectActiveSession(tokenId, connectionUuid);
+  return found ? { ...actor, session: sessionOf(found) } : actor;
+}
+
 /**
  * The actor with this connection's session attached, creating the session on
- * first use. Never throws and never blocks the call: over the hourly limit, or
- * with the limiter or database down, the actor comes back unchanged (the call
- * then runs as the token, as before sessions existed).
+ * first use. Over the hourly limit, or with the limiter down, the actor comes
+ * back unchanged (the call then runs as the token). A database failure
+ * (lookup, idle end or insert) throws: the caller decides, and the route
+ * refuses write tools rather than let them run unattributed.
+ *
+ * Parallel first calls of one connection are safe: the unique index on active
+ * (token_id, connection_id) lets one insert win, and the others reuse its row.
  */
 export async function withConnectionSession(
   actor: Actor,
@@ -217,42 +303,25 @@ export async function withConnectionSession(
   if (!tokenId) {
     return actor;
   }
-  try {
-    const [found] = await db
-      .select({
-        id: agent.id,
-        name: agent.name,
-        label: agent.label,
-        parentAgentId: agent.parentAgentId,
-        lastSeenAt: agent.lastSeenAt,
-        firstWriteAt: agent.firstWriteAt,
-      })
-      .from(agent)
-      .where(
-        and(
-          eq(agent.kind, "session"),
-          eq(agent.tokenId, tokenId),
-          eq(agent.connectionId, connectionUuid),
-          isNull(agent.endedAt)
-        )
-      )
-      .orderBy(desc(agent.createdAt))
-      .limit(1);
+  const found = await selectActiveSession(tokenId, connectionUuid);
+  if (found && isSessionIdle(found.lastSeenAt, now)) {
+    await db.transaction((tx) => endSessionRows(tx, found.id, now));
+  } else if (found) {
+    touchSession(found, now);
+    return { ...actor, session: sessionOf(found) };
+  }
 
-    if (found && isSessionIdle(found.lastSeenAt, now)) {
-      await db.transaction((tx) => endSessionRows(tx, found.id, now));
-    } else if (found) {
-      touchSession(found, now);
-      return { ...actor, session: sessionOf(found) };
-    }
-
-    if (!(await sessionAllowed(actor))) {
-      return actor;
-    }
-    const id = randomUUID();
-    const name = defaultSessionName(actor, connectionUuid);
-    const parentAgentId = actor.agent?.id ?? null;
-    await db.insert(agent).values({
+  // Only now, with a row about to be inserted, does it count against the
+  // hourly limit.
+  if (!(await sessionAllowed(actor))) {
+    return actor;
+  }
+  const id = randomUUID();
+  const name = defaultSessionName(actor, connectionUuid);
+  const parentAgentId = actor.agent?.id ?? null;
+  const inserted = await db
+    .insert(agent)
+    .values({
       id,
       kind: "session",
       workspaceId: actor.workspaceId,
@@ -264,18 +333,22 @@ export async function withConnectionSession(
       tokenId,
       connectionId: connectionUuid,
       lastSeenAt: now,
-    });
+    })
+    .onConflictDoNothing()
+    .returning({ id: agent.id });
+  if (inserted.length > 0) {
     return {
       ...actor,
       session: { id, name, label: null, parentAgentId, hasWritten: false },
     };
-  } catch (error) {
-    console.error(
-      `[mcp] agent session failed, running without a session user=${actor.userId}`,
-      error instanceof Error ? error.name : "error"
-    );
-    return actor;
   }
+
+  // A parallel call of the same connection inserted first: use its row.
+  const winner = await selectActiveSession(tokenId, connectionUuid);
+  if (!winner) {
+    throw new Error("Agent session insert conflicted but no row was found");
+  }
+  return { ...actor, session: sessionOf(winner) };
 }
 
 // ─── Tools ────────────────────────────────────────────────────────────────────
@@ -307,34 +380,40 @@ export async function startNamedSession(
 
   let name: string | undefined;
   if (input.name !== undefined) {
-    name = input.name.trim();
+    name = cleanText(input.name);
     if (name.length < 1 || name.length > SESSION_NAME_MAX_LENGTH) {
       return { error: SESSION_NAME_ERROR };
     }
   }
   let label: string | null | undefined;
   if (input.label !== undefined) {
-    const trimmed = input.label.trim();
-    if (trimmed.length > SESSION_LABEL_MAX_LENGTH) {
+    const cleaned = cleanText(input.label);
+    if (cleaned.length > SESSION_LABEL_MAX_LENGTH) {
       return { error: SESSION_LABEL_ERROR };
     }
-    label = trimmed === "" ? null : trimmed;
+    label = cleaned === "" ? null : cleaned;
   }
 
   if (!current.hasWritten) {
     const nextName = name ?? current.name;
     const nextLabel = label === undefined ? current.label : label;
-    await db
+    // Guarded: if a write got in since the route read the session (its
+    // first_write_at is set), nothing matches and the session is not renamed,
+    // so past history keeps its name. Fall through to end-and-restart.
+    const renamed = await db
       .update(agent)
       .set({ name: nextName, label: nextLabel, updatedAt: now })
-      .where(eq(agent.id, current.id));
-    return {
-      ok: true,
-      sessionId: current.id,
-      name: nextName,
-      label: nextLabel,
-      renamed: true,
-    };
+      .where(and(eq(agent.id, current.id), isNull(agent.firstWriteAt)))
+      .returning({ id: agent.id });
+    if (renamed.length > 0) {
+      return {
+        ok: true,
+        sessionId: current.id,
+        name: nextName,
+        label: nextLabel,
+        renamed: true,
+      };
+    }
   }
 
   return db.transaction(async (tx): Promise<StartSessionResult> => {
