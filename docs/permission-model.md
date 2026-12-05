@@ -263,6 +263,7 @@ Personal API tokens (`lib/api-token.ts`) act as their owner and never exceed the
 - A read-scope token is refused on every mutation.
 - A banned owner's tokens stop working at once (`banned` and `banExpires` are read on every call).
 - Project permission is checked the same way as for the web, through the same services.
+- Project, list and status changes go through `lib/services/project-create-service.ts` and `lib/services/status-service.ts`, the same code as the web actions, so the levels and safeguards are identical.
 
 Full detail: `docs/mcp.md` and `docs/mcp-user-guide.md`.
 

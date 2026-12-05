@@ -29,6 +29,21 @@ vi.mock("@/lib/services/project-service", () => ({
   listMembers: vi.fn(),
   listProjects: vi.fn(),
 }));
+vi.mock("@/lib/services/project-create-service", () => ({
+  createProject: vi.fn(),
+  createList: vi.fn(),
+}));
+vi.mock("@/lib/services/status-service", () => ({
+  listStatuses: vi.fn(),
+  createStatus: vi.fn(),
+  updateStatus: vi.fn(),
+  deleteStatus: vi.fn(),
+  DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
+  STATUS_IN_USE_CODE: "STATUS_IN_USE",
+  LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
+  STATUS_USED_BY_HIDDEN_TASKS_ERROR:
+    "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
+}));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
 vi.mock("@/lib/services/task-context", () => ({ resolveTaskContext: vi.fn() }));
 vi.mock("@/lib/services/comment-service", () => ({ createComment: vi.fn() }));
@@ -231,7 +246,7 @@ describe("/api/mcp checks", () => {
 });
 
 describe("/api/mcp protocol", () => {
-  it("answers initialize and then lists the twenty tools", async () => {
+  it("answers initialize and then lists the twenty-six tools", async () => {
     const init = await post(INITIALIZE);
     expect(init.status).toBe(200);
     expect(init.headers.get("Content-Type")).toContain("application/json");
@@ -261,7 +276,7 @@ describe("/api/mcp protocol", () => {
     const listBody = (await list.json()) as {
       result: { tools: { name: string }[] };
     };
-    expect(listBody.result.tools).toHaveLength(20);
+    expect(listBody.result.tools).toHaveLength(26);
     expect(listBody.result.tools.map((t) => t.name)).toContain("add_comment");
   });
 

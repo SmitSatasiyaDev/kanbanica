@@ -237,7 +237,7 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
 | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
 
-Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1 (20 tools in total).
+Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total).
 
 Notes:
 
@@ -251,7 +251,7 @@ Notes:
 - **Task numbers:** `seqNumber` is allocated per workspace under a row lock (`lib/workspace-limits.ts:76`), so it is unique in practice, but there is no DB unique index. Add an index on `(workspace_id, seq_number)` in the Phase 1 migration (non-unique, safe), so `get_task` by number is not a scan. The UI shows numbers as `#123`, and responses use the same form.
 - **`url`:** `${env.APP_URL}/${workspaceId}/task/${taskId}`.
 - **Phase 2 candidates:** timer tools. (`create_task` and `update_task` shipped in Phase 5.)
-- **Never exposed:** delete, archive, trash, bulk operations, settings. Members are read-only through `list_members`.
+- **Never exposed:** bulk operations, the Trash and settings. Delete and archive tools exist only where they enforce exactly the matching web action's permission and safeguards (today: `delete_status`, section 12). Members are read-only through `list_members`.
 
 ### 5.2 Tool descriptions and annotations
 
@@ -316,7 +316,7 @@ Flow, in `comment-service.createComment`:
 - Every call resolves the task's real location (§4.1) before any permission check. Hiding a tool is never the check.
 - Errors leak nothing. "Task not found" covers missing, trashed, other workspace and no access.
 - `notDeleted()` is in every read. Trashed tasks are invisible.
-- **Prompt injection:** task text comes from other people. Tool output wraps user content in clearly labelled fields (`"description": …`, `"comments": [{ "author", "body" }]`) and never puts it in tool descriptions. The user docs say an agent should confirm before following instructions found inside a task. The no-destructive-tools rule limits the damage.
+- **Prompt injection:** task text comes from other people. Tool output wraps user content in clearly labelled fields (`"description": …`, `"comments": [{ "author", "body" }]`) and never puts it in tool descriptions. The user docs say an agent should confirm before following instructions found inside a task. The narrow set of write tools, with no bulk tools, limits the damage.
 - Rate limit per token (§3). Uploads also count against the existing `task-attachment:${userId}` bucket (60/min). The limiter is in-memory and pinned on `globalThis`, which fits the single-instance deployment (`DEPLOYMENT.md`).
 - Logging: token id, user id, tool name, duration, result. Never arguments or file bytes.
 
@@ -488,7 +488,7 @@ The Phase 3 limiter was in memory: per process, reset on restart, and per token 
   | `mcp:token:<id>` | 120 | every request (HTTP 429 + `Retry-After`) |
   | `mcp:user:<id>` | 300 | every request, across all of a user's tokens (429) |
   | `mcp:write:<userId>` | 60 | every write tool (`isError` "Rate limit reached, try again in N seconds") |
-  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask` |
+  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status` |
   | `task-attachment:<userId>` | 60 | per uploaded file, MCP uploads only (the web upload route keeps its in-memory limiter) |
 
 - If the database limiter errors, fail **open** for reads and **closed** for writes, and log it.
@@ -526,3 +526,39 @@ Timestamps travel as the database's own text (`created_at::text`) and are cast b
 **Descriptions.** Only inline attachments of the same task with no comment (`isInline` and `commentId` null) can be linked from a description; their storage keys, names, sizes and types come from the database. Embedded images and files may sit inside quotes and list items (the web editor allows it, and dropping them would make the sweep delete them). A list whose items all start with `[ ]` / `[x]` becomes a task list; a mixed list stays a bullet list. A literal `<@id>` typed by a person matches the mention syntax if that id is a valid mention target.
 
 **Token page placement (as built).** The token UI moved off the Profile page to its own page, `app/(app)/[workspaceId]/api-tokens/page.tsx` ("API tokens & MCP"). It loads the session, the user's tokens, the eligible workspaces and `env.APP_URL`, and calls `notFound()` when `isMcpEnabled()` is false. The user-menu item (`KeyIcon`, after "Notification settings") is shown only when the workspace layout passes `mcpEnabled` (from `isMcpEnabled()`) to `WorkspaceShell`. `components/profile/mcp-connect-card.tsx` is an always-visible reference above the token card: server URL, the Claude Code command and the Claude app connector steps, with `kbn_YOUR_TOKEN` placeholders only. A real token still appears only in the one-time reveal dialog, which also shows the filled-in Claude Code command.
+
+---
+
+## 12. Phase 6: projects, lists and statuses (decided 2026-12-05)
+
+Six tools. The logic lives in `lib/services/project-create-service.ts` (`createProject`, `createList`) and `lib/services/status-service.ts` (`listStatuses`, `createStatus`, `updateStatus`, `deleteStatus`), the same code the web actions call, so the permission levels and safeguards are identical for the web and MCP.
+
+| Tool | Input | Returns | Needs |
+|------|-------|---------|-------|
+| `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory }]`, board order | read · view |
+| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
+| `create_list` | `projectId`, `name` (1-100) | `{ id, name, projectId, statuses: [{ id, name, type }], url }` | write · **full access** |
+| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?` | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
+| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory` | same shape as `create_status` | write · **full access** |
+| `delete_status` | `statusId` | `{ deleted: true, id, listId }` | write · **full access** |
+
+`url` for a project or list is `${env.APP_URL}/${workspaceId}/${projectId}/list/${listId}`.
+
+**Status scoping.** A status belongs to a list (`list_status.list_id`), never to a project. A new project starts with one list named "List", and every new list starts with the same four statuses: Todo, In Progress, Review, Done. That is why `create_status` and `list_statuses` take a `listId`, and `update_status` and `delete_status` take a `statusId`.
+
+**Defaults.** `create_status` without `dashboardCategory` uses the default for its type: `OPEN` gives `OPEN`, `ACTIVE` gives `WORKING`, `CLOSED` gives `COMPLETED`. This is done in the tool only; the service default stays `OPEN` for web parity.
+
+**Permission levels.** Create project needs the workspace Owner or Admin role (`createSpace`). Create list needs Full Access on the project (`createList`). Create, update and delete status need Full Access on the status's project. Listing statuses needs View. MCP adds only the token rules: read-scope tokens are refused, a token restricted to another workspace never reaches the resource, and a token never reaches a workspace where its owner is a GUEST.
+
+**Delete safeguards** (shared by the web action and `delete_status`):
+
+- Refused while any active task uses the status (not archived, not in the Trash). The error carries `code: "STATUS_IN_USE"` and `taskCount`, and the tool tells the agent to move the tasks with `set_task_status` first.
+- Refused while archived or trashed tasks use the status, because `task.status_id` references `list_status` with `ON DELETE NO ACTION`.
+- Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
+- The last `OPEN` status may be deleted, as on the web: `createTask` falls back to the list's first status.
+
+**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) as well as `mcp:write` (60 a minute). `update_status` and `delete_status` count against `mcp:write` only.
+
+**Side effects.** No activity log entries and no notifications, like the web actions. Every mutation calls `refreshWorkspace`, so open browser tabs update live.
+
+**Not built:** `archive_status`. Statuses have no archive state, so there is no web action to mirror.

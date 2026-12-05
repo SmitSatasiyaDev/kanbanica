@@ -34,6 +34,12 @@ const mocks = vi.hoisted(() => ({
   getListLocation: vi.fn(),
   listNotifications: vi.fn(),
   markNotificationsRead: vi.fn(),
+  listStatuses: vi.fn(),
+  createStatus: vi.fn(),
+  updateStatus: vi.fn(),
+  deleteStatus: vi.fn(),
+  createProject: vi.fn(),
+  createList: vi.fn(),
 }));
 
 vi.mock("@/lib/env", () => ({ env: { APP_URL: "https://app.example.com" } }));
@@ -71,6 +77,21 @@ vi.mock("@/lib/services/task-service", () => ({
   resolveProjectUsers: mocks.resolveProjectUsers,
   resolveTaskMentionTargets: mocks.resolveTaskMentionTargets,
   listDescriptionAttachments: mocks.listDescriptionAttachments,
+}));
+vi.mock("@/lib/services/status-service", () => ({
+  listStatuses: mocks.listStatuses,
+  createStatus: mocks.createStatus,
+  updateStatus: mocks.updateStatus,
+  deleteStatus: mocks.deleteStatus,
+  DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
+  STATUS_IN_USE_CODE: "STATUS_IN_USE",
+  LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
+  STATUS_USED_BY_HIDDEN_TASKS_ERROR:
+    "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
+}));
+vi.mock("@/lib/services/project-create-service", () => ({
+  createProject: mocks.createProject,
+  createList: mocks.createList,
 }));
 vi.mock("@/lib/services/comment-service", () => ({
   createComment: mocks.createComment,
@@ -154,7 +175,7 @@ beforeEach(() => {
 });
 
 describe("tool list", () => {
-  it("registers the twenty tools with the right annotations", async () => {
+  it("registers the twenty-six tools with the right annotations", async () => {
     const client = await connect(writeActor);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
@@ -162,8 +183,12 @@ describe("tool list", () => {
         "add_comment",
         "assign_task",
         "complete_task",
+        "create_list",
+        "create_project",
+        "create_status",
         "create_subtask",
         "create_task",
+        "delete_status",
         "get_attachment",
         "get_current_sprint",
         "get_task",
@@ -172,11 +197,13 @@ describe("tool list", () => {
         "list_my_tasks",
         "list_notifications",
         "list_projects",
+        "list_statuses",
         "list_task_statuses",
         "list_workspaces",
         "mark_notifications_read",
         "search_tasks",
         "set_task_status",
+        "update_status",
         "update_task",
         "upload_attachment",
       ].sort()
@@ -189,6 +216,7 @@ describe("tool list", () => {
       "get_task",
       "get_attachment",
       "list_task_statuses",
+      "list_statuses",
       "list_projects",
       "list_lists",
       "list_members",
@@ -202,6 +230,7 @@ describe("tool list", () => {
       "complete_task",
       "assign_task",
       "update_task",
+      "update_status",
       "mark_notifications_read",
     ]) {
       expect(byName.get(name)?.annotations).toMatchObject({
@@ -214,10 +243,17 @@ describe("tool list", () => {
       "upload_attachment",
       "create_task",
       "create_subtask",
+      "create_project",
+      "create_list",
+      "create_status",
     ]) {
       expect(byName.get(name)?.annotations?.destructiveHint).toBe(false);
       expect(byName.get(name)?.annotations?.readOnlyHint).toBe(false);
     }
+    expect(byName.get("delete_status")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
     for (const tool of tools) {
       expect(tool.description?.length ?? 0).toBeGreaterThan(40);
     }
@@ -238,6 +274,14 @@ describe("read-only tokens", () => {
     ["create_subtask", { parentTaskId: "t1", title: "T" }],
     ["update_task", { taskId: "t1", title: "New" }],
     ["mark_notifications_read", { all: true }],
+    ["create_project", { workspaceId: "w1", name: "P" }],
+    ["create_list", { projectId: "s1", name: "L" }],
+    [
+      "create_status",
+      { listId: "l1", name: "QA", color: "#112233", type: "OPEN" },
+    ],
+    ["update_status", { statusId: "st1", name: "X" }],
+    ["delete_status", { statusId: "st1" }],
   ];
 
   it.each(writes)("refuses %s", async (name, args) => {
@@ -255,6 +299,11 @@ describe("read-only tokens", () => {
       mocks.createSubtask,
       mocks.updateTask,
       mocks.markNotificationsRead,
+      mocks.createProject,
+      mocks.createList,
+      mocks.createStatus,
+      mocks.updateStatus,
+      mocks.deleteStatus,
     ]) {
       expect(mock).not.toHaveBeenCalled();
     }
@@ -1598,5 +1647,370 @@ describe("mark_notifications_read", () => {
       isError: true,
       text: "Provide ids, or all: true.",
     });
+  });
+});
+
+describe("project, list and status tools", () => {
+  const statusRow = {
+    id: "st1",
+    name: "Todo",
+    color: "#6B7280",
+    type: "OPEN",
+    dashboardCategory: "OPEN",
+    orderIndex: 1000,
+  };
+
+  function lastKeys(): string[] {
+    const checks = mocks.consumeRateLimits.mock.calls[0][0] as {
+      key: string;
+    }[];
+    return checks.map((c) => c.key);
+  }
+
+  it("create_project passes defaults and returns ids and url", async () => {
+    mocks.createProject.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      projectId: "p1",
+      listId: "l1",
+      listName: "List",
+      statuses: [statusRow],
+    });
+    const res = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+    });
+    expect(res.isError).toBe(false);
+    expect(mocks.createProject).toHaveBeenCalledWith(writeActor, {
+      workspaceId: "w1",
+      name: "P",
+      color: "#3B82F6",
+      isPrivate: false,
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      id: "p1",
+      name: "P",
+      workspaceId: "w1",
+      isPrivate: false,
+      list: { id: "l1", name: "List" },
+      statuses: [{ id: "st1", name: "Todo", type: "OPEN" }],
+      url: "https://app.example.com/w1/p1/list/l1",
+    });
+  });
+
+  it("create_list returns the list, its statuses and a url", async () => {
+    mocks.createList.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      projectId: "p1",
+      listId: "l2",
+      name: "Sprint 1",
+      statuses: [statusRow],
+    });
+    const res = await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "Sprint 1",
+    });
+    expect(mocks.createList).toHaveBeenCalledWith(writeActor, "p1", {
+      name: "Sprint 1",
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      id: "l2",
+      name: "Sprint 1",
+      projectId: "p1",
+      statuses: [{ id: "st1", name: "Todo", type: "OPEN" }],
+      url: "https://app.example.com/w1/p1/list/l2",
+    });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["create_project", { workspaceId: "w1", name: "P" }],
+    ["create_list", { projectId: "s1", name: "L" }],
+    [
+      "create_status",
+      { listId: "l1", name: "QA", color: "#112233", type: "OPEN" },
+    ],
+  ])("%s counts against the create limit", async (name, args) => {
+    mocks.createProject.mockResolvedValue({ error: "Project not found" });
+    mocks.createList.mockResolvedValue({ error: "Project not found" });
+    mocks.createStatus.mockResolvedValue({ error: "List not found" });
+    await call(writeActor, name, args);
+    expect(lastKeys()).toEqual(["mcp:write:u1", "mcp:create:u1"]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["update_status", { statusId: "st1", name: "X" }],
+    ["delete_status", { statusId: "st1" }],
+  ])("%s counts against the write limit only", async (name, args) => {
+    mocks.updateStatus.mockResolvedValue({ error: "Status not found" });
+    mocks.deleteStatus.mockResolvedValue({ error: "Status not found" });
+    await call(writeActor, name, args);
+    expect(lastKeys()).toEqual(["mcp:write:u1"]);
+  });
+
+  it.each([
+    ["OPEN", "OPEN"],
+    ["ACTIVE", "WORKING"],
+    ["CLOSED", "COMPLETED"],
+  ])(
+    "create_status defaults dashboardCategory for type %s to %s",
+    async (type, category) => {
+      mocks.createStatus.mockResolvedValue({
+        ok: true,
+        workspaceId: "w1",
+        listId: "l1",
+        status: statusRow,
+      });
+      await call(writeActor, "create_status", {
+        listId: "l1",
+        name: "QA",
+        color: "#112233",
+        type,
+      });
+      expect(mocks.createStatus).toHaveBeenCalledWith(writeActor, "l1", {
+        name: "QA",
+        color: "#112233",
+        type,
+        dashboardCategory: category,
+      });
+    }
+  );
+
+  it("create_status keeps an explicit dashboardCategory and returns the status", async () => {
+    mocks.createStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: {
+        ...statusRow,
+        id: "st9",
+        name: "QA",
+        dashboardCategory: "REVIEW",
+      },
+    });
+    const res = await call(writeActor, "create_status", {
+      listId: "l1",
+      name: "QA",
+      color: "#112233",
+      type: "ACTIVE",
+      dashboardCategory: "REVIEW",
+    });
+    expect(mocks.createStatus).toHaveBeenCalledWith(writeActor, "l1", {
+      name: "QA",
+      color: "#112233",
+      type: "ACTIVE",
+      dashboardCategory: "REVIEW",
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      id: "st9",
+      name: "QA",
+      type: "OPEN",
+      color: "#6B7280",
+      dashboardCategory: "REVIEW",
+      listId: "l1",
+    });
+  });
+
+  it("update_status needs at least one field", async () => {
+    const res = await call(writeActor, "update_status", { statusId: "st1" });
+    expect(res).toMatchObject({
+      isError: true,
+      text: "Pass at least one of name, color, type or dashboardCategory.",
+    });
+    expect(mocks.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("update_status sends only the given fields and returns the status", async () => {
+    mocks.updateStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: { ...statusRow, name: "Backlog" },
+    });
+    const res = await call(writeActor, "update_status", {
+      statusId: "st1",
+      name: "Backlog",
+    });
+    expect(mocks.updateStatus).toHaveBeenCalledWith(writeActor, "st1", {
+      name: "Backlog",
+    });
+    expect(JSON.parse(res.text)).toEqual({
+      id: "st1",
+      name: "Backlog",
+      type: "OPEN",
+      color: "#6B7280",
+      dashboardCategory: "OPEN",
+      listId: "l1",
+    });
+  });
+
+  it("update_status and delete_status map Status not found", async () => {
+    mocks.updateStatus.mockResolvedValue({ error: "Status not found" });
+    mocks.deleteStatus.mockResolvedValue({ error: "Status not found" });
+    const update = await call(writeActor, "update_status", {
+      statusId: "nope",
+      name: "X",
+    });
+    const del = await call(writeActor, "delete_status", { statusId: "nope" });
+    for (const res of [update, del]) {
+      expect(res).toMatchObject({
+        isError: true,
+        text: "Status not found. Use list_statuses to see valid ids.",
+      });
+    }
+  });
+
+  it("maps a duplicate name to a fixed message", async () => {
+    mocks.createList.mockResolvedValue({
+      error: 'A space named "x" already exists in this workspace',
+      code: "DUPLICATE_NAME",
+    });
+    const res = await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "x",
+    });
+    expect(res).toMatchObject({
+      isError: true,
+      text: "That name is already used here. Pick another name.",
+    });
+  });
+
+  it("maps the admin error", async () => {
+    mocks.createProject.mockResolvedValue({
+      error: "Only Admin and Owner can create Spaces",
+    });
+    const res = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+    });
+    expect(res).toMatchObject({
+      isError: true,
+      text: "Only workspace Owners and Admins can create projects.",
+    });
+  });
+
+  it.each<[string, string]>([
+    ["Space name is required", "The name is required."],
+    ["List name is required", "The name is required."],
+    ["Status name is required", "The name is required."],
+    [
+      "You need Full Access to create lists in this space",
+      "You need Full Access on this project to create lists.",
+    ],
+    [
+      "You need Full Access to manage statuses",
+      "You need Full Access on this project to manage statuses.",
+    ],
+    ["List not found", "List not found"],
+    [
+      "Color must be a hex value like #3B82F6",
+      "Color must be a hex value like #3B82F6",
+    ],
+  ])("maps the service error %j to a fixed message", async (raw, shown) => {
+    mocks.createStatus.mockResolvedValue({ error: raw });
+    const res = await call(writeActor, "create_status", {
+      listId: "l1",
+      name: "QA",
+      color: "#112233",
+      type: "OPEN",
+    });
+    expect(res).toMatchObject({ isError: true, text: shown });
+  });
+
+  it("delete_status returns the deleted id", async () => {
+    mocks.deleteStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      statusId: "st1",
+    });
+    const res = await call(writeActor, "delete_status", { statusId: "st1" });
+    expect(mocks.deleteStatus).toHaveBeenCalledWith(writeActor, "st1");
+    expect(JSON.parse(res.text)).toEqual({
+      deleted: true,
+      id: "st1",
+      listId: "l1",
+    });
+  });
+
+  it("delete_status explains tasks in use", async () => {
+    mocks.deleteStatus.mockResolvedValue({
+      error: "Reassign or delete the 3 task(s) using this status first",
+      code: "STATUS_IN_USE",
+      taskCount: 3,
+    });
+    const res = await call(writeActor, "delete_status", { statusId: "st1" });
+    expect(res).toMatchObject({
+      isError: true,
+      text: "3 task(s) still use this status. Move them to another status with set_task_status first.",
+    });
+  });
+
+  it.each([
+    "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
+    "A list must have at least one closed status",
+  ])("delete_status passes %j through unchanged", async (message) => {
+    mocks.deleteStatus.mockResolvedValue({ error: message });
+    const res = await call(writeActor, "delete_status", { statusId: "st1" });
+    expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it("list_statuses returns the list's statuses", async () => {
+    mocks.listStatuses.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      statuses: [
+        statusRow,
+        {
+          id: "st2",
+          name: "Done",
+          color: "#10B981",
+          type: "CLOSED",
+          dashboardCategory: "COMPLETED",
+          orderIndex: 2000,
+        },
+      ],
+    });
+    const res = await call(writeActor, "list_statuses", { listId: "l1" });
+    expect(mocks.listStatuses).toHaveBeenCalledWith(writeActor, "l1");
+    expect(JSON.parse(res.text)).toEqual([
+      {
+        id: "st1",
+        name: "Todo",
+        type: "OPEN",
+        color: "#6B7280",
+        dashboardCategory: "OPEN",
+      },
+      {
+        id: "st2",
+        name: "Done",
+        type: "CLOSED",
+        color: "#10B981",
+        dashboardCategory: "COMPLETED",
+      },
+    ]);
+  });
+
+  it("list_statuses maps List not found", async () => {
+    mocks.listStatuses.mockResolvedValue({ error: "List not found" });
+    const res = await call(writeActor, "list_statuses", { listId: "nope" });
+    expect(res).toMatchObject({ isError: true, text: "List not found" });
+  });
+
+  it("rejects a bad color and a blank name before the service", async () => {
+    const color = await call(writeActor, "create_project", {
+      workspaceId: "w1",
+      name: "P",
+      color: "blue",
+    });
+    const blank = await call(writeActor, "create_list", {
+      projectId: "p1",
+      name: "   ",
+    });
+    expect(color.isError).toBe(true);
+    expect(blank.isError).toBe(true);
+    expect(mocks.createProject).not.toHaveBeenCalled();
+    expect(mocks.createList).not.toHaveBeenCalled();
   });
 });
