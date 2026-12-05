@@ -30,6 +30,40 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-05
+
+### Added
+- **MCP tools for projects, lists and statuses.** Agents can use `list_statuses` to read a
+  list's statuses, `create_project` and `create_list` to make a project or list, and
+  `create_status`, `update_status` and `delete_status` to add, change or remove a status.
+  The tools follow the web app's rules: creating a project needs the Owner or Admin role,
+  and lists and statuses need Full Access on the project. A status that any task still
+  uses, archived or trashed tasks included, can't be deleted, and neither can the last
+  done status of a list. `delete_status` is the only MCP tool that deletes anything.
+  There is no `archive_status`, because statuses can't be archived.
+- **Copy statuses from another project.** The create-project dialog has a Statuses
+  picker. It copies the statuses of an existing project's first list into the new
+  project, instead of the four default statuses. `create_project` takes the same choice
+  as `copyStatusesFrom`.
+
+### Changed
+- Creating a project, list or status over MCP counts against the create limit of 30 a
+  minute, the same limit that applies to creating a task.
+- Creating a list in a project you can't see now answers "Project not found". It used to
+  answer with the Full Access message.
+
+### Fixed
+- Changing the type of a list's only done (closed) status is refused, so every list
+  keeps one.
+- Deleting a status that only archived or trashed tasks use now shows a clear message.
+  Before, archived tasks caused a database error, and trashed tasks were counted as active
+  ones.
+- Duplicating a list keeps each status's dashboard category. Copied statuses used to fall
+  back to the OPEN category.
+- Parallel changes to a list's statuses (create, rename, change type, delete) and parallel
+  project creation now run one at a time under a row lock. A list always keeps a done
+  status, and status names and order stay unique.
+
 ## [0.8.0] - 2026-12-03
 
 ### Upgrade notes
