@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   fromTables: [] as unknown[],
   txInserts: [] as { table: unknown; values: unknown }[],
   requireTaskCapacity: vi.fn(),
+  prepareCustomFieldValues: vi.fn(),
   requireEditAccess: vi.fn(),
   createNotifications: vi.fn(),
 }));
@@ -51,7 +52,7 @@ vi.mock("@/lib/services/epic-service", () => ({
   checkEpicForCreate: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("@/lib/services/custom-field-service", () => ({
-  prepareCustomFieldValues: vi.fn(async () => ({ ok: true, values: [] })),
+  prepareCustomFieldValues: h.prepareCustomFieldValues,
   insertCustomFieldValues: vi.fn(async () => undefined),
 }));
 
@@ -162,6 +163,7 @@ beforeEach(() => {
   h.getSession.mockResolvedValue({
     user: { id: "u1", name: "Dana", email: "dana@x.io" },
   });
+  h.prepareCustomFieldValues.mockResolvedValue({ ok: true, values: [] });
   h.requireEditAccess.mockResolvedValue(null);
   h.requireTaskCapacity.mockResolvedValue({ seqBase: 41 });
 });
@@ -322,14 +324,15 @@ describe("paths that copy existing data are exempt", () => {
     expect(res).toHaveProperty("taskId");
     expect(h.fromTables).not.toContain(taskTemplate);
 
-    // duplicateList and bulkImportTasks need a long fixture of their own; the
-    // rule is that they never call the template service at all.
+    // duplicateList and bulkImportTasks need a long fixture of their own. The
+    // template hook lives only in createTask and createSubtask, so a path that
+    // never imports task-service cannot reach it (nor the template service).
     for (const file of [
       "app/actions/list.ts",
-      "app/actions/task.ts",
       "lib/import-export/bulk-import-tasks.ts",
     ]) {
       const source = readFileSync(file, "utf8");
+      expect(source, file).not.toContain("services/task-service");
       expect(source, file).not.toContain("card-template-service");
     }
   });
@@ -379,6 +382,11 @@ describe("the web create wrappers", () => {
     expect(res).toEqual({
       error: "This card type's template needs: Due date.",
     });
+    expect(h.prepareCustomFieldValues).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      [{ field: "sev", value: "high" }]
+    );
   });
 
   it("the web create wrapper passes epicId and customFields to the service", async () => {
@@ -391,5 +399,10 @@ describe("the web create wrappers", () => {
     });
     expect(res).toHaveProperty("taskId");
     expect(taskInsert()).toMatchObject({ epicId: "e1" });
+    expect(h.prepareCustomFieldValues).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      [{ field: "sev", value: "high" }]
+    );
   });
 });
