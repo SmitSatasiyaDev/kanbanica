@@ -133,10 +133,10 @@ const HIDDEN_EPIC_ID = "hidden";
 // An `epic_changed` row stores the epic's number and title when it is written.
 // Readers drop them again, and replace the epic id with "hidden", for an epic
 // the viewer cannot see now (a private project, a trashed epic, or one that
-// moved to a private project), so the feed reads "added this to an epic". One lookup for the whole page, none when no
-// row is an epic change. `accessible` is the viewer's project ids, or a
-// function that reads them only when needed. Returns copies; the rows that
-// came in are not changed.
+// moved to a private project), so the feed reads "added this to an epic". One
+// lookup for the whole page, none when no row is an epic change. `accessible`
+// is the viewer's project ids, or a function that reads them only when needed.
+// Returns copies; the rows that came in are not changed.
 export async function redactEpicActivity<T extends ActivityRow>(
   rows: T[],
   accessible: readonly string[] | (() => Promise<readonly string[]>)

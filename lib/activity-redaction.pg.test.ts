@@ -166,12 +166,17 @@ describe.skipIf(!enabled)("searchableActivityMeta on a real Postgres", () => {
     ]);
     // A trashed epic reads as hidden.
     expect(await hits("Trashed plan", open)).toEqual([]);
-    // No project open: every epic title is out; ids and other keys still match.
+    // No project open: every epic title and epic id is out of an epic change.
+    // Other rows keep their ids.
     expect(await hits("Visible roadmap", [])).toEqual([]);
-    expect(await hits("arp-e-vis", [])).toEqual([
-      "arp-a-dup-vis",
-      "arp-a-epic",
-    ]);
+    expect(await hits("arp-e-vis", [])).toEqual(["arp-a-dup-vis"]);
+    // The id of an epic the viewer can't open is not searchable either; the
+    // id of one they can open is.
+    expect(await hits("arp-e-hid", open)).not.toContain("arp-a-epic");
+    expect(await hits("arp-e-vis", open)).toContain("arp-a-epic");
+    expect(await hits("arp-e-hid", ["arp-sp-a", "arp-sp-b"])).toContain(
+      "arp-a-epic"
+    );
     // The link rule from 0.12 still holds.
     expect(await hits("Secret link", open)).toEqual([]);
     expect(await hits("arp-e-hid", open)).toContain("arp-a-link");
