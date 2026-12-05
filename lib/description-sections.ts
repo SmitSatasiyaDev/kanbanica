@@ -118,6 +118,28 @@ function levelOf(node: DocNode): number {
   return typeof level === "number" ? level : 1;
 }
 
+// Where a section sits in `doc.content`: `start` is its heading, `end` is the
+// next heading of the same or a higher level (or the end of the document).
+// Only top-level headings count, and the first one whose key matches wins.
+// Null when no heading matches.
+export function findSection(
+  doc: Doc,
+  heading: string
+): { start: number; end: number } | null {
+  const key = headingKey(heading);
+  const start = doc.content.findIndex(
+    (node) => node.type === "heading" && headingKey(headingText(node)) === key
+  );
+  if (start === -1) {
+    return null;
+  }
+  const level = levelOf(doc.content[start]);
+  const next = doc.content.findIndex(
+    (node, i) => i > start && node.type === "heading" && levelOf(node) <= level
+  );
+  return { start, end: next === -1 ? doc.content.length : next };
+}
+
 // Edits one section: the blocks after the first top-level heading whose text
 // matches `heading`, up to the next heading of the same or a higher level
 // (a deeper heading stays inside). Headings nested in lists or quotes never
@@ -151,11 +173,9 @@ export function editSection(
       ? blocks.slice(1)
       : blocks;
 
-  const start = doc.content.findIndex(
-    (node) => node.type === "heading" && headingKey(headingText(node)) === key
-  );
+  const found = findSection(doc, heading);
 
-  if (start === -1) {
+  if (!found) {
     const display = normalizeHeading(heading);
     if (body.length === 0) {
       return { doc, outcome: "created", removed: [], heading: display };
@@ -174,13 +194,8 @@ export function editSection(
     };
   }
 
+  const { start, end } = found;
   const matched = normalizeHeading(headingText(doc.content[start]));
-
-  const level = levelOf(doc.content[start]);
-  const next = doc.content.findIndex(
-    (node, i) => i > start && node.type === "heading" && levelOf(node) <= level
-  );
-  const end = next === -1 ? doc.content.length : next;
 
   const head = doc.content.slice(0, start + 1);
   const tail = doc.content.slice(end);
