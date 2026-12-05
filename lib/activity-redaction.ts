@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { type AnyColumn, and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { list, task } from "@/db/schema";
 import { db } from "@/lib/db";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
@@ -24,6 +24,24 @@ const FAMILIES = [
     nameKeys: ["depends_on_task_title"],
   },
 ] as const;
+
+/**
+ * The meta text a free-text search over activity rows should match: the whole
+ * meta, except that link and dependency events leave out the names of the
+ * other task. Without this a viewer could find a row by typing the title of a
+ * task in a project they can't open, even though the title is stripped from
+ * what they get back. `meta` is a json column, hence the jsonb cast.
+ */
+export function searchableActivityMeta(
+  meta: AnyColumn,
+  eventType: AnyColumn
+): SQL {
+  const prefixes = FAMILIES.map((f) => f.prefix.replace(/_$/, "")).join("|");
+  const keys = FAMILIES.flatMap((f) => f.nameKeys)
+    .map((k) => `'${k}'`)
+    .join(",");
+  return sql`case when ${eventType} ~ ${sql.raw(`'^(${prefixes})_'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text else ${meta}::text end`;
+}
 
 function familyOf(eventType: string) {
   return FAMILIES.find((f) => eventType.startsWith(f.prefix));
