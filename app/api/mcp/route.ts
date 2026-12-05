@@ -1,6 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import {
   endConnectionSession,
+  findConnectionSession,
   newConnectionId,
   verifyConnectionId,
   withConnectionSession,
@@ -127,7 +128,7 @@ async function readLimitedText(
 }
 
 export function GET() {
-  return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+  return json({ error: "Method not allowed" }, 405, { Allow: "POST, DELETE" });
 }
 
 // The platform switch, then the Origin. Shared by POST and DELETE.
@@ -212,7 +213,9 @@ export async function DELETE(request: Request) {
     : null;
   if (uuid) {
     try {
-      await endConnectionSession(await withConnectionSession(actor, uuid));
+      // A lookup, never an insert: ending a connection that has no active
+      // session creates nothing and spends no session budget.
+      await endConnectionSession(await findConnectionSession(actor, uuid));
     } catch {
       return json({ error: "Internal error" }, 500);
     }
@@ -258,6 +261,7 @@ export async function POST(request: Request) {
   const messages = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
   const methods = messages.map(methodOf);
   let connectionId: string | null = null;
+  let sessionAttachFailed = false;
   if (methods.includes("initialize")) {
     connectionId = actor.tokenId ? newConnectionId(actor.tokenId) : null;
   } else if (methods.includes("tools/call") && actor.tokenId) {
@@ -266,7 +270,18 @@ export async function POST(request: Request) {
       actor.tokenId
     );
     if (uuid) {
-      actor = await withConnectionSession(actor, uuid);
+      try {
+        actor = await withConnectionSession(actor, uuid);
+      } catch (error) {
+        // The caller proved it holds a connection, but its session could not
+        // be looked up or created. Reads still run (as the token); write tools
+        // are refused so nothing is written under the wrong identity.
+        sessionAttachFailed = true;
+        console.error(
+          "[mcp] could not attach the agent session",
+          error instanceof Error ? error.name : "error"
+        );
+      }
     }
   }
 
@@ -278,7 +293,7 @@ export async function POST(request: Request) {
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
   });
-  const server = createMcpServer(actor);
+  const server = createMcpServer(actor, { sessionAttachFailed });
   try {
     await server.connect(transport);
     const response = await transport.handleRequest(request, { parsedBody });

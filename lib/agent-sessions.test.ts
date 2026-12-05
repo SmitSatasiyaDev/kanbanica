@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   consumeRateLimits: vi.fn(),
   refreshWorkspace: vi.fn(),
   lt: vi.fn(),
+  isNull: vi.fn(),
 }));
 
 vi.mock("@/lib/env", () => ({
@@ -22,13 +23,16 @@ vi.mock("@/lib/realtime/refresh", () => ({
 vi.mock("drizzle-orm", async (orig) => {
   const actual = await orig<typeof import("drizzle-orm")>();
   h.lt.mockImplementation(actual.lt);
-  return { ...actual, lt: h.lt };
+  h.isNull.mockImplementation(actual.isNull);
+  return { ...actual, lt: h.lt, isNull: h.isNull };
 });
 
 import { agent, taskAgentAssignee } from "@/db/schema";
+import { db } from "@/lib/db";
 import {
   defaultSessionName,
   endConnectionSession,
+  findConnectionSession,
   markSessionWrite,
   newConnectionId,
   SESSION_LABEL_ERROR,
@@ -45,6 +49,13 @@ import {
 } from "@/lib/agent-limits";
 import type { Actor } from "@/lib/services/actor";
 import { dbState } from "@/test/authz-mock";
+
+// Bidirectional and direction marks that can disguise a name.
+const RLO = String.fromCodePoint(0x20_2e);
+const LRE = String.fromCodePoint(0x20_2a);
+const LRI = String.fromCodePoint(0x20_66);
+const RLM = String.fromCodePoint(0x20_0f);
+const ALM = String.fromCodePoint(0x06_1c);
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 const UUID = "3fa2c1d4-0b7e-4c52-9a11-5e6f7a8b9c0d";
@@ -100,6 +111,24 @@ const setOf = (w: { args: unknown[] }) =>
 
 // Lets the fire-and-forget touch settle.
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// The shared db mock's `.returning()` resolves []. This stands in for the rows
+// a real database returns (an insert that won, an update that matched).
+function returningRows(op: "insert" | "update", rows: unknown[]) {
+  const fn = vi.mocked(db[op]);
+  const base = fn.getMockImplementation() as unknown as (
+    ...args: unknown[]
+  ) => Record<string, unknown>;
+  fn.mockImplementation(((...args: unknown[]) => {
+    const chain = base(...args);
+    const original = chain.returning as (...a: unknown[]) => unknown;
+    chain.returning = (...a: unknown[]) => {
+      original(...a);
+      return Promise.resolve(rows);
+    };
+    return chain;
+  }) as never);
+}
 
 beforeEach(() => {
   dbState.reset();
@@ -224,6 +253,7 @@ describe("withConnectionSession", () => {
 
   it("creates a session named after the token", async () => {
     dbState.selectQueue.push([]);
+    returningRows("insert", [{ id: "won" }]);
     const a = actor();
     const res = await withConnectionSession(a, UUID, NOW);
 
@@ -265,6 +295,7 @@ describe("withConnectionSession", () => {
 
   it("creates a session named after the named agent, copying parent, scope and workspace", async () => {
     dbState.selectQueue.push([]);
+    returningRows("insert", [{ id: "won" }]);
     const a = actor({
       scope: "read",
       workspaceId: "w1",
@@ -303,6 +334,7 @@ describe("withConnectionSession", () => {
       ],
       [{ workspaceId: "w1" }]
     );
+    returningRows("insert", [{ id: "won" }]);
     const res = await withConnectionSession(actor(), UUID, NOW);
 
     const ended = writesTo("update", agent);
@@ -343,6 +375,136 @@ describe("withConnectionSession", () => {
     expect(await withConnectionSession(a, UUID, NOW)).toBe(a);
     expect(writesTo("insert", agent)).toHaveLength(0);
   });
+
+  it("checks the hourly limit only when it is about to insert", async () => {
+    dbState.selectQueue.push([sessionRow()]);
+    await withConnectionSession(actor(), UUID, NOW);
+    expect(h.consumeRateLimits).not.toHaveBeenCalled();
+  });
+
+  it("inserts with ON CONFLICT DO NOTHING so a parallel first call cannot add a second row", async () => {
+    dbState.selectQueue.push([]);
+    returningRows("insert", [{ id: "won" }]);
+    await withConnectionSession(actor(), UUID, NOW);
+    const [insert] = writesTo("insert", agent);
+    expect(insert.args).toContain("onConflictDoNothing");
+  });
+
+  // A tiny in-memory stand-in for the unique index on active (token_id,
+  // connection_id): the first insert wins, later ones match nothing.
+  function fakeUniqueTable() {
+    const store: SessionStoreRow[] = [];
+    type SessionStoreRow = ReturnType<typeof sessionRow>;
+    vi.mocked(db.select).mockImplementation((() => {
+      const chain: Record<string, unknown> = {};
+      for (const m of ["from", "where", "orderBy", "limit"]) {
+        chain[m] = () => chain;
+      }
+      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's thenable query builder
+      chain.then = (resolve: (v: unknown) => unknown) =>
+        Promise.resolve([...store]).then(resolve);
+      return chain;
+    }) as never);
+    vi.mocked(db.insert).mockImplementation((() => {
+      let values: Record<string, unknown> = {};
+      const chain: Record<string, unknown> = {};
+      chain.values = (v: Record<string, unknown>) => {
+        values = v;
+        return chain;
+      };
+      chain.onConflictDoNothing = () => chain;
+      chain.returning = async () => {
+        if (store.length > 0) {
+          return [];
+        }
+        store.push(
+          sessionRow({
+            id: values.id,
+            name: values.name,
+            lastSeenAt: values.lastSeenAt,
+          })
+        );
+        return [{ id: values.id }];
+      };
+      return chain;
+    }) as never);
+    return store;
+  }
+
+  it("two parallel first calls of one connection end up with one row and the same session", async () => {
+    const store = fakeUniqueTable();
+    const [a, b] = await Promise.all([
+      withConnectionSession(actor(), UUID, NOW),
+      withConnectionSession(actor(), UUID, NOW),
+    ]);
+    expect(store).toHaveLength(1);
+    expect(a.session?.id).toBe(store[0].id);
+    expect(b.session?.id).toBe(store[0].id);
+    expect(a.session?.name).toBe(b.session?.name);
+  });
+
+  it("throws when the lookup fails, so the caller can fail closed", async () => {
+    vi.mocked(db.select).mockImplementation((() => {
+      throw new Error("db down");
+    }) as never);
+    await expect(withConnectionSession(actor(), UUID, NOW)).rejects.toThrow(
+      "db down"
+    );
+  });
+
+  it("throws when the insert fails", async () => {
+    dbState.selectQueue.push([]);
+    vi.mocked(db.insert).mockImplementation((() => {
+      throw new Error("db down");
+    }) as never);
+    await expect(withConnectionSession(actor(), UUID, NOW)).rejects.toThrow(
+      "db down"
+    );
+  });
+
+  it("throws when a lost insert race leaves no row to reuse", async () => {
+    dbState.selectQueue.push([], []);
+    // The insert matches nothing (conflict) and the re-select finds nothing.
+    await expect(withConnectionSession(actor(), UUID, NOW)).rejects.toThrow();
+  });
+});
+
+describe("findConnectionSession", () => {
+  it("returns the actor with the active session and writes nothing", async () => {
+    dbState.selectQueue.push([
+      sessionRow({ firstWriteAt: new Date("2026-12-05T11:00:00Z") }),
+    ]);
+    const res = await findConnectionSession(actor(), UUID);
+    expect(res.session).toMatchObject({ id: "se1", hasWritten: true });
+    expect(dbState.writes).toHaveLength(0);
+    expect(h.consumeRateLimits).not.toHaveBeenCalled();
+  });
+
+  it("returns the actor unchanged, with no insert and no rate limit, when there is none", async () => {
+    dbState.selectQueue.push([]);
+    const a = actor();
+    expect(await findConnectionSession(a, UUID)).toBe(a);
+    expect(dbState.writes).toHaveLength(0);
+    expect(h.consumeRateLimits).not.toHaveBeenCalled();
+  });
+
+  it("returns an idle but still active session so it can be ended, and does not touch it", async () => {
+    dbState.selectQueue.push([
+      sessionRow({
+        lastSeenAt: new Date(NOW.getTime() - SESSION_IDLE_END_MS - 1000),
+      }),
+    ]);
+    const res = await findConnectionSession(actor(), UUID);
+    expect(res.session?.id).toBe("se1");
+    await flush();
+    expect(dbState.writes).toHaveLength(0);
+  });
+
+  it("returns the actor unchanged without a token", async () => {
+    const a = actor({ tokenId: undefined });
+    expect(await findConnectionSession(a, UUID)).toBe(a);
+    expect(dbState.selectLog).toHaveLength(0);
+  });
 });
 
 describe("startNamedSession", () => {
@@ -367,6 +529,7 @@ describe("startNamedSession", () => {
   });
 
   it("renames in place before any write", async () => {
+    returningRows("update", [{ id: "se1" }]);
     const res = await startNamedSession(
       withSession({ hasWritten: false }),
       { name: "  Fix login bug ", label: " Reproducing it " },
@@ -387,9 +550,92 @@ describe("startNamedSession", () => {
       updatedAt: NOW,
     });
     expect(writesTo("insert", agent)).toHaveLength(0);
+    // Only a session that has not written is renamed in place.
+    expect(h.isNull).toHaveBeenCalledWith(agent.firstWriteAt);
+  });
+
+  it("falls through to end-and-restart when a concurrent write got in first", async () => {
+    // The update matches no row: first_write_at was set after the route read
+    // the session, so the in-place rename is refused and history is kept.
+    dbState.selectQueue.push(
+      [sessionRow({ firstWriteAt: new Date("2026-12-05T11:59:59Z") })],
+      []
+    );
+    const res = await startNamedSession(
+      withSession({ hasWritten: false }),
+      { name: "Fix login bug" },
+      NOW
+    );
+    expect(res).toMatchObject({
+      ok: true,
+      name: "Fix login bug",
+      renamed: false,
+    });
+    if (!("sessionId" in res)) {
+      throw new Error("expected a session");
+    }
+    expect(res.sessionId).not.toBe("se1");
+    const inserts = writesTo("insert", agent);
+    expect(inserts).toHaveLength(1);
+    expect(valuesOf(inserts[0])).toMatchObject({
+      name: "Fix login bug",
+      connectionId: UUID,
+    });
+    // The old row was ended, not renamed.
+    expect(
+      writesTo("update", agent).map(setOf).find((s) => "name" in s)
+    ).toMatchObject({ name: "Fix login bug" });
+    expect(
+      writesTo("update", agent).map(setOf)
+    ).toContainEqual({ endedAt: NOW, updatedAt: NOW });
+  });
+
+  it("strips control and bidi characters and collapses whitespace in the name and label", async () => {
+    returningRows("update", [{ id: "se1" }]);
+    const res = await startNamedSession(
+      withSession(),
+      {
+        name: `${RLO}fix\u0000  the\t\nlogin${LRI} bug${RLM} `,
+        label: `  step${LRE}  one\u0007\r\n two${ALM} `,
+      },
+      NOW
+    );
+    expect(res).toMatchObject({
+      ok: true,
+      name: "fix the login bug",
+      label: "step one two",
+    });
+    expect(setOf(writesTo("update", agent)[0])).toMatchObject({
+      name: "fix the login bug",
+      label: "step one two",
+    });
+  });
+
+  it("length-checks after cleaning, and a name of only control characters is refused", async () => {
+    // 60 real characters hidden among control characters is fine.
+    returningRows("update", [{ id: "se1" }]);
+    const padded = `${RLO}${"a".repeat(30)}\u0000   \t${"b".repeat(29)}`;
+    expect(
+      await startNamedSession(withSession(), { name: padded }, NOW)
+    ).toMatchObject({
+      ok: true,
+      name: `${"a".repeat(30)} ${"b".repeat(29)}`,
+    });
+    expect(
+      await startNamedSession(withSession(), { name: `${RLO}\u0000${RLM}` }, NOW)
+    ).toEqual({ error: SESSION_NAME_ERROR });
+    // A label of only control characters clears it.
+    expect(
+      await startNamedSession(
+        withSession({ label: "x" }),
+        { label: `${RLO}\u0007` },
+        NOW
+      )
+    ).toMatchObject({ ok: true, label: null });
   });
 
   it("keeps the current name when only a label is given, and an empty label clears it", async () => {
+    returningRows("update", [{ id: "se1" }]);
     const a = withSession({ label: "Old" });
     const kept = await startNamedSession(a, { label: "New" }, NOW);
     expect(kept).toMatchObject({

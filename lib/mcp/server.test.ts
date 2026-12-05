@@ -53,6 +53,8 @@ vi.mock("@/lib/agent-sessions", () => ({
   endConnectionSession: mocks.endConnectionSession,
   SESSION_UNAVAILABLE_ERROR:
     "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token.",
+  SESSION_ATTACH_ERROR:
+    "Could not attach this connection's agent session. Try again.",
   SESSION_NAME_ERROR: "Names are 1 to 60 characters.",
   SESSION_LABEL_ERROR: "Keep the label under 200 characters.",
 }));
@@ -158,8 +160,11 @@ const sessionActor: Actor = {
   },
 };
 
-async function connect(actor: Actor) {
-  const server = createMcpServer(actor);
+async function connect(
+  actor: Actor,
+  options?: Parameters<typeof createMcpServer>[1]
+) {
+  const server = createMcpServer(actor, options);
   const client = new Client({ name: "test", version: "1.0.0" });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
@@ -167,8 +172,13 @@ async function connect(actor: Actor) {
 }
 
 type Block = { type: string; text?: string; data?: string; mimeType?: string };
-async function call(actor: Actor, name: string, args: Record<string, unknown>) {
-  const client = await connect(actor);
+async function call(
+  actor: Actor,
+  name: string,
+  args: Record<string, unknown>,
+  options?: Parameters<typeof createMcpServer>[1]
+) {
+  const client = await connect(actor, options);
   const result = await client.callTool({ name, arguments: args });
   const content = result.content as Block[];
   return {
@@ -522,6 +532,59 @@ describe("agent sessions", () => {
     await call(sessionActor, name, args);
     expect(mocks.markSessionWrite).toHaveBeenCalledTimes(1);
     expect(mocks.markSessionWrite).toHaveBeenCalledWith(sessionActor);
+  });
+
+  describe("when the session could not be attached", () => {
+    const failed = { sessionAttachFailed: true };
+    const ATTACH_ERROR =
+      "Could not attach this connection's agent session. Try again.";
+
+    it.each(WRITE_CALLS)("%s is refused with a fixed message", async (name, args) => {
+      const res = await call(writeActor, name, args, failed);
+      expect(res).toMatchObject({ isError: true, text: ATTACH_ERROR });
+      expect(mocks.markSessionWrite).not.toHaveBeenCalled();
+      expect(mocks.createComment).not.toHaveBeenCalled();
+      expect(mocks.completeTask).not.toHaveBeenCalled();
+      // A refused write is not counted against the write limit either.
+      expect(mocks.consumeRateLimits).not.toHaveBeenCalled();
+    });
+
+    it("refuses start_session and end_session too", async () => {
+      for (const [name, args] of [
+        ["start_session", { name: "x" }],
+        ["end_session", {}],
+      ] as const) {
+        const res = await call(writeActor, name, args, failed);
+        expect(res).toMatchObject({ isError: true, text: ATTACH_ERROR });
+      }
+      expect(mocks.startNamedSession).not.toHaveBeenCalled();
+      expect(mocks.endConnectionSession).not.toHaveBeenCalled();
+    });
+
+    it("still runs read tools, unsessioned", async () => {
+      mocks.listWorkspaces.mockResolvedValue({
+        ok: true,
+        workspaces: [{ id: "w1", name: "Acme" }],
+      });
+      const res = await call(writeActor, "list_workspaces", {}, failed);
+      expect(res.isError).toBe(false);
+      expect(mocks.listWorkspaces).toHaveBeenCalledWith(writeActor);
+    });
+
+    it("a read-only token still gets the read-only message", async () => {
+      const res = await call(readActor, "add_comment", { taskId: "t1", text: "x" }, failed);
+      expect(res.text).toBe("This token is read-only.");
+    });
+
+    it("does nothing special when the flag is absent", async () => {
+      mocks.completeTask.mockResolvedValue({
+        ok: true,
+        status: { id: "c", name: "Done", type: "CLOSED" },
+        changed: true,
+      });
+      const res = await call(writeActor, "complete_task", { taskId: "t1" }, {});
+      expect(res.isError).toBe(false);
+    });
   });
 
   it("read tools never mark the session", async () => {

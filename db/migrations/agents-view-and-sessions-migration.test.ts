@@ -82,10 +82,16 @@ describe("agents view and sessions migration", () => {
     );
   });
 
+  it("indexes the assignee table by workspace, newest first", () => {
+    expect(sql()).toContain(
+      'CREATE INDEX "task_agent_assignee_workspace_created_idx" ON "task_agent_assignee" USING btree ("workspace_id","created_at" DESC NULLS LAST);'
+    );
+  });
+
   it("creates the three session indexes and the activity index", () => {
     const s = sql();
     expect(s).toMatch(
-      /CREATE INDEX "agent_session_connection_idx" ON "agent" USING btree \("token_id","connection_id"\) WHERE "agent"\."kind" = 'session'/
+      /CREATE UNIQUE INDEX "agent_session_connection_idx" ON "agent" USING btree \("token_id","connection_id"\) WHERE "agent"\."kind" = 'session' and "agent"\."ended_at" is null/
     );
     expect(s).toMatch(
       /CREATE INDEX "agent_session_idle_idx" ON "agent" USING btree \("last_seen_at"\) WHERE "agent"\."kind" = 'session' and "agent"\."ended_at" is null/

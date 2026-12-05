@@ -33,8 +33,9 @@ ALTER TABLE "task_agent_assignee" ADD CONSTRAINT "task_agent_assignee_workspace_
 CREATE UNIQUE INDEX "task_agent_assignee_task_agent_unique" ON "task_agent_assignee" USING btree ("task_id","agent_id");--> statement-breakpoint
 CREATE INDEX "task_agent_assignee_agent_id_idx" ON "task_agent_assignee" USING btree ("agent_id");--> statement-breakpoint
 CREATE INDEX "task_agent_assignee_workspace_id_idx" ON "task_agent_assignee" USING btree ("workspace_id");--> statement-breakpoint
+CREATE INDEX "task_agent_assignee_workspace_created_idx" ON "task_agent_assignee" USING btree ("workspace_id","created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "task_agent_assignee_working_idx" ON "task_agent_assignee" USING btree ("workspace_id","last_seen_at") WHERE "task_agent_assignee"."working_since" is not null;--> statement-breakpoint
-CREATE INDEX "agent_session_connection_idx" ON "agent" USING btree ("token_id","connection_id") WHERE "agent"."kind" = 'session';--> statement-breakpoint
+CREATE UNIQUE INDEX "agent_session_connection_idx" ON "agent" USING btree ("token_id","connection_id") WHERE "agent"."kind" = 'session' and "agent"."ended_at" is null;--> statement-breakpoint
 CREATE INDEX "agent_session_idle_idx" ON "agent" USING btree ("last_seen_at") WHERE "agent"."kind" = 'session' and "agent"."ended_at" is null;--> statement-breakpoint
 CREATE INDEX "agent_session_purge_idx" ON "agent" USING btree ("last_seen_at") WHERE "agent"."kind" = 'session' and "agent"."first_write_at" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX "agent_workspace_name_unique" ON "agent" USING btree ("workspace_id",lower("name")) WHERE "agent"."kind" = 'agent';
