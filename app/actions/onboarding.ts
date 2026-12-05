@@ -24,6 +24,9 @@ import { db } from "@/lib/db";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { parseThemeCookie, THEME_COOKIE } from "@/lib/theme";
 
+// The roles are the same as the default template's (lib/status-templates.ts):
+// without them the workspace's first project would start with a board that
+// agents and the landing-status rule can't read.
 const DEFAULT_STATUSES = [
   {
     name: "Todo",
@@ -31,6 +34,7 @@ const DEFAULT_STATUSES = [
     type: "OPEN" as const,
     dashboardCategory: "OPEN" as const,
     orderIndex: 0,
+    role: "todo" as const,
   },
   {
     name: "In Progress",
@@ -38,6 +42,7 @@ const DEFAULT_STATUSES = [
     type: "ACTIVE" as const,
     dashboardCategory: "WORKING" as const,
     orderIndex: 1,
+    role: "in_progress" as const,
   },
   {
     name: "Review",
@@ -45,6 +50,7 @@ const DEFAULT_STATUSES = [
     type: "ACTIVE" as const,
     dashboardCategory: "REVIEW" as const,
     orderIndex: 2,
+    role: "in_review" as const,
   },
   {
     name: "Done",
@@ -52,6 +58,7 @@ const DEFAULT_STATUSES = [
     type: "CLOSED" as const,
     dashboardCategory: "COMPLETED" as const,
     orderIndex: 3,
+    role: "done" as const,
   },
 ];
 

@@ -12,6 +12,7 @@ import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
 import { createProject } from "@/lib/services/project-create-service";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
+import type { StatusTemplateId } from "@/lib/status-templates";
 import { deleteStorageForTasks } from "@/lib/trash";
 
 type SpacePermission = "FULL_ACCESS" | "EDIT" | "VIEW";
@@ -54,6 +55,9 @@ export async function createSpace(
     isPrivate: boolean;
     logoEmoji?: string | null;
     copyStatusesFrom?: string | null;
+    // The statuses the first list starts with. Not together with
+    // copyStatusesFrom.
+    statusTemplate?: StatusTemplateId | null;
   }
 ): Promise<{ spaceId: string; listId: string } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });

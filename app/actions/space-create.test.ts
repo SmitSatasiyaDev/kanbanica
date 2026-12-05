@@ -61,6 +61,51 @@ describe("createSpace", () => {
     expect(res).toEqual({ spaceId: "p1", listId: "l1" });
   });
 
+  it("createSpace passes statusTemplate through", async () => {
+    h.createProject.mockResolvedValue({
+      ok: true,
+      workspaceId: "ws-1",
+      projectId: "p1",
+      listId: "l1",
+      listName: "List",
+      statuses: [],
+    });
+
+    const res = await createSpace("ws-1", {
+      name: "P",
+      color: "#3B82F6",
+      isPrivate: false,
+      statusTemplate: "full_workflow",
+    });
+
+    expect(h.createProject).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "web", userId: "u1" }),
+      expect.objectContaining({
+        workspaceId: "ws-1",
+        statusTemplate: "full_workflow",
+      })
+    );
+    expect(res).toEqual({ spaceId: "p1", listId: "l1" });
+  });
+
+  it("returns the service error when a template and a copy source are both given", async () => {
+    h.createProject.mockResolvedValue({
+      error: "Pass copyStatusesFrom or statusTemplate, not both.",
+    });
+
+    const res = await createSpace("ws-1", {
+      name: "P",
+      color: "#3B82F6",
+      isPrivate: false,
+      statusTemplate: "default",
+      copyStatusesFrom: "space-S",
+    });
+
+    expect(res).toEqual({
+      error: "Pass copyStatusesFrom or statusTemplate, not both.",
+    });
+  });
+
   it("ignores a workspaceId smuggled into the form data", async () => {
     h.createProject.mockResolvedValue({
       ok: true,

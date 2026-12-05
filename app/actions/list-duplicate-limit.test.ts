@@ -4,8 +4,17 @@ const h = vi.hoisted(() => ({
   requireTaskCapacity: vi.fn(),
   selectQueue: [] as unknown[][],
   inserts: [] as { table: unknown; values: unknown }[],
+  // Ids createId hands out first, in call order; it generates after that.
+  createIds: [] as string[],
 }));
 
+vi.mock("@paralleldrive/cuid2", async (orig) => {
+  const actual = await orig<typeof import("@paralleldrive/cuid2")>();
+  return {
+    ...actual,
+    createId: () => h.createIds.shift() ?? actual.createId(),
+  };
+});
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock("@/lib/auth", () => ({
   auth: { api: { getSession: vi.fn(async () => ({ user: { id: "u1" } })) } },
@@ -49,7 +58,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { duplicateList } from "@/app/actions/list";
-import { listStatus, task } from "@/db/schema";
+import { listStatus, task, taskExternalLink, taskLink } from "@/db/schema";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { authz, listRow } from "@/test/authz-mock";
 
@@ -98,6 +107,8 @@ beforeEach(() => {
   vi.mocked(refreshWorkspace).mockClear();
   h.selectQueue.length = 0;
   h.inserts.length = 0;
+  h.createIds.length = 0;
+  tx.select.mockClear();
   h.requireTaskCapacity.mockReset().mockResolvedValue({ seqBase: 10 });
 });
 
@@ -293,5 +304,157 @@ describe("duplicateList — task limit", () => {
       error: "List not found",
     });
     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+  });
+});
+
+describe("duplicateList — card model", () => {
+  const statusOf = (
+    id: string,
+    type: string,
+    orderIndex: number,
+    role: string | null
+  ) => ({
+    id,
+    listId: "l1",
+    name: id,
+    color: "#112233",
+    type,
+    dashboardCategory: "OPEN",
+    orderIndex,
+    role,
+  });
+  // The options that leave only the task_link read in the transaction.
+  const linksOnly = {
+    name: "Copy",
+    copyAssignees: false,
+    copyTags: false,
+    copyChecklists: false,
+    copyDependencies: false,
+  };
+  const insertedOf = (table: unknown) =>
+    h.inserts.find((i) => i.table === table)?.values as
+      | Record<string, unknown>[]
+      | undefined;
+
+  it("duplicateList copies roles and task types", async () => {
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [
+        statusOf("s-open", "OPEN", 1000, "todo"),
+        statusOf("s-plain", "ACTIVE", 2000, null),
+        statusOf("s-closed", "CLOSED", 3000, "cancelled"),
+      ],
+      [
+        mkTask("a", { type: "bug" }),
+        mkTask("b", { type: "epic" }),
+        mkTask("c", { type: "task" }),
+      ],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const statuses = insertedOf(listStatus) ?? [];
+    expect(statuses.map((s) => [s.name, s.role])).toEqual([
+      ["s-open", "todo"],
+      ["s-plain", null],
+      ["s-closed", "cancelled"],
+    ]);
+    const tasks = insertedOf(task) ?? [];
+    expect(Object.fromEntries(tasks.map((t) => [t.title, t.type]))).toEqual({
+      a: "bug",
+      b: "epic",
+      c: "task",
+    });
+  });
+
+  it("copies carry no externalRef", async () => {
+    seed([
+      mkTask("a", { externalRef: "KEY-1" }),
+      mkTask("b", { parentTaskId: "a", externalRef: "KEY-2" }),
+      mkTask("c"),
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const tasks = insertedOf(task) ?? [];
+    expect(tasks).toHaveLength(3);
+    expect(tasks.every((t) => t.externalRef === null)).toBe(true);
+  });
+
+  it("copies task_link rows between copied tasks only", async () => {
+    seed([mkTask("a"), mkTask("b")]);
+    h.selectQueue.push([
+      { taskId: "a", targetTaskId: "b", kind: "relates_to" },
+      { taskId: "b", targetTaskId: "a", kind: "duplicate_of" },
+      // One end is not in the copied set: left out.
+      { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
+      { taskId: "outside", targetTaskId: "b", kind: "duplicate_of" },
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+
+    const newIds = Object.fromEntries(
+      (insertedOf(task) ?? []).map((t) => [t.title, t.id])
+    );
+    const links = insertedOf(taskLink) ?? [];
+    expect(links).toHaveLength(2);
+    const related = links.find((l) => l.kind === "relates_to");
+    const dup = links.find((l) => l.kind === "duplicate_of");
+    expect(new Set([related?.taskId, related?.targetTaskId])).toEqual(
+      new Set([newIds.a, newIds.b])
+    );
+    // The duplicate points the same way as in the source: b is the duplicate.
+    expect(dup).toMatchObject({
+      taskId: newIds.b,
+      targetTaskId: newIds.a,
+    });
+    for (const l of links) {
+      expect(l).toMatchObject({
+        id: expect.any(String),
+        workspaceId: "ws-1",
+        createdBy: "u1",
+      });
+    }
+  });
+
+  it("a related pair is stored with the smaller new id first", async () => {
+    // The copy of a gets the larger id, so the pair has to swap.
+    h.createIds.push("list-new", "t-zzz", "t-aaa");
+    seed([mkTask("a"), mkTask("b")]);
+    h.selectQueue.push([{ taskId: "a", targetTaskId: "b", kind: "relates_to" }]);
+
+    await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+
+    const [link] = insertedOf(taskLink) ?? [];
+    expect(link).toMatchObject({
+      kind: "relates_to",
+      taskId: "t-aaa",
+      targetTaskId: "t-zzz",
+    });
+  });
+
+  it("an external link is not read or copied", async () => {
+    seed([mkTask("a"), mkTask("b")]);
+    h.selectQueue.push([]);
+
+    await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+
+    expect(insertedOf(taskLink)).toBeUndefined();
+    expect(insertedOf(taskExternalLink)).toBeUndefined();
+    // Only the task_link read ran in the transaction.
+    expect(tx.select).toHaveBeenCalledTimes(1);
+  });
+
+  it("no link rows are written when there are none between copied tasks", async () => {
+    seed([mkTask("a"), mkTask("b")]);
+    h.selectQueue.push([
+      { taskId: "a", targetTaskId: "outside", kind: "relates_to" },
+    ]);
+
+    await duplicateList("ws-1", "sp-1", "l1", linksOnly);
+
+    expect(insertedOf(taskLink)).toBeUndefined();
   });
 });

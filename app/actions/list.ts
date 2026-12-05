@@ -12,6 +12,7 @@ import {
   task,
   taskAssignee,
   taskDependency,
+  taskLink,
   taskTag,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
@@ -40,6 +41,8 @@ import {
   STATUS_ORDER_MISMATCH_ERROR,
   updateStatus,
 } from "@/lib/services/status-service";
+import type { StatusRole, StatusTemplateId } from "@/lib/status-templates";
+import { normalizeRelatedPair } from "@/lib/task-links";
 import { notDeleted } from "@/lib/task-visibility";
 import { deleteStorageForTasks } from "@/lib/trash";
 import { requireTaskCapacity } from "@/lib/workspace-limits";
@@ -49,7 +52,15 @@ import { requireTaskCapacity } from "@/lib/workspace-limits";
 export async function createList(
   _workspaceId: string,
   spaceId: string,
-  data: { name: string; color?: string; description?: string }
+  data: {
+    name: string;
+    color?: string;
+    description?: string;
+    // The statuses the list starts with: a template, or the statuses of
+    // another project's first list. Not both.
+    statusTemplate?: StatusTemplateId;
+    copyStatusesFrom?: string;
+  }
 ): Promise<{ listId: string } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
@@ -353,6 +364,7 @@ export async function duplicateList(
             type: s.type,
             dashboardCategory: s.dashboardCategory,
             orderIndex: s.orderIndex,
+            role: s.role,
           };
         })
       );
@@ -379,6 +391,9 @@ export async function duplicateList(
           : null,
         statusId: t.statusId ? (statusMap.get(t.statusId) ?? null) : null,
         title: t.title,
+        type: t.type,
+        // A ref is the original's own key: a copy gets none.
+        externalRef: null,
         description: opts.copyDescriptions ? t.description : null,
         priority: opts.copyPriorities ? t.priority : ("NONE" as const),
         reporterId: t.reporterId,
@@ -485,6 +500,39 @@ export async function duplicateList(
         );
       }
     }
+
+    // Related and duplicate links between two copied tasks come along, like
+    // dependencies. A link to a task outside the copy is left out, and external
+    // links are not copied: they point at the original's pull requests.
+    const links = await tx
+      .select()
+      .from(taskLink)
+      .where(inArray(taskLink.taskId, oldTaskIds));
+    const copiedLinks = links.filter(
+      (l) => taskMap.has(l.taskId) && taskMap.has(l.targetTaskId)
+    );
+    if (copiedLinks.length > 0) {
+      await tx.insert(taskLink).values(
+        copiedLinks.map((l) => {
+          const from = taskMap.get(l.taskId)!;
+          const to = taskMap.get(l.targetTaskId)!;
+          // A related pair is stored once, the smaller id first. The new ids
+          // can sort the other way round, so the pair is ordered again. A
+          // duplicate keeps its direction: the task is the duplicate.
+          const ends =
+            l.kind === "relates_to"
+              ? normalizeRelatedPair(from, to)
+              : { taskId: from, targetTaskId: to };
+          return {
+            id: createId(),
+            workspaceId: ctx.workspaceId,
+            ...ends,
+            kind: l.kind,
+            createdBy: session.user.id,
+          };
+        })
+      );
+    }
     return null;
   });
   if (duplicated) {
@@ -562,6 +610,7 @@ export async function createListStatus(
     color: string;
     type: "OPEN" | "ACTIVE" | "CLOSED";
     dashboardCategory?: "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+    role?: StatusRole | null;
   }
 ): Promise<{ statusId: string } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -576,6 +625,8 @@ export async function createListStatus(
   return { statusId: res.status.id };
 }
 
+// `roleCleared` is true when the type changed and the status's role did not fit
+// the new type, so it was cleared.
 export async function updateListStatus(
   _workspaceId: string,
   _spaceId: string,
@@ -586,8 +637,9 @@ export async function updateListStatus(
     color?: string;
     type?: "OPEN" | "ACTIVE" | "CLOSED";
     dashboardCategory?: "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+    role?: StatusRole | null;
   }
-): Promise<{ ok: true } | { error: string }> {
+): Promise<{ ok: true; roleCleared: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
     return { error: "Unauthorized" };
@@ -597,7 +649,7 @@ export async function updateListStatus(
   if ("error" in res) {
     return { error: res.error };
   }
-  return { ok: true };
+  return { ok: true, roleCleared: res.roleCleared };
 }
 
 export async function deleteListStatus(
@@ -751,6 +803,7 @@ export async function getListStatuses(
       type: "OPEN" | "ACTIVE" | "CLOSED";
       dashboardCategory: "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
       orderIndex: number;
+      role: StatusRole | null;
     }[]
   | { error: string }
 > {

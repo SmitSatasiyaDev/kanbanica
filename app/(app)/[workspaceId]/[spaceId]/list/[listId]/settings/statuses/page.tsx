@@ -29,6 +29,7 @@ export default async function ListStatusesSettingsPage({ params }: PageProps) {
       type: listStatus.type,
       dashboardCategory: listStatus.dashboardCategory,
       orderIndex: listStatus.orderIndex,
+      role: listStatus.role,
     })
     .from(listStatus)
     .where(eq(listStatus.listId, listId))
