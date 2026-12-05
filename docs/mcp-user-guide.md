@@ -115,7 +115,7 @@ These tools let an agent run a board: give cards a type and a reference key, tag
 
 **Tags.** `list_tags` shows the workspace's tags. `create_task` and `create_subtask` accept names of tags that already exist. `set_task_tags` adds and removes tags by name, and case does not matter. With `createMissing: true` it also creates new tags, except for a named agent, which can't create tags.
 
-**Links.** `link_tasks` links two tasks in the same workspace with one of four types: `blocks`, `blocked_by`, `relates_to` or `duplicate_of`. It needs Edit on the task and View on the other one, and linking twice changes nothing. A task can duplicate one task only, and that task can't itself be a duplicate. `get_task` shows the links. Tasks in projects you can't open are left out and counted in `hiddenCount`.
+**Links.** `link_tasks` links two tasks in the same workspace with one of four types: `blocks`, `blocked_by`, `relates_to` or `duplicate_of`. It needs Edit on the task and View on the other one, and linking twice changes nothing. A task can duplicate one task only, and that task can't itself be a duplicate. `get_task` shows the links. Tasks in projects you can't open are left out and counted in `hiddenCount`, blockers included.
 
 `add_external_link` attaches a pull request, branch, commit or any other web address to a task. GitHub and GitLab addresses are recognized, and adding the same address again updates the link. `remove_external_link` takes the `linkId` from `get_task`, or the address.
 
