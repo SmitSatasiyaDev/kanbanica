@@ -1,0 +1,2819 @@
+# Review package: 6d56ce0..bbbf81e
+
+## Commits
+bbbf81e feat(agents): agent management, agent tokens and avatars
+
+## Files changed
+ app/actions/agent.test.ts                          | 401 +++++++++++++++
+ app/actions/agent.ts                               | 332 +++++++++++++
+ app/actions/workspace-remove-member.test.ts        |  79 ++-
+ app/actions/workspace.ts                           |  17 +-
+ .../agents/[agentId]/avatar/route.test.ts          | 197 ++++++++
+ .../[workspaceId]/agents/[agentId]/avatar/route.ts | 153 ++++++
+ lib/agents.test.ts                                 | 539 +++++++++++++++++++++
+ lib/agents.ts                                      | 458 +++++++++++++++++
+ lib/api-token.test.ts                              | 158 +++++-
+ lib/api-token.ts                                   |  82 +++-
+ 10 files changed, 2402 insertions(+), 14 deletions(-)
+
+## Diff
+diff --git a/app/actions/agent.test.ts b/app/actions/agent.test.ts
+new file mode 100644
+index 0000000..9ce830c
+--- /dev/null
++++ b/app/actions/agent.test.ts
+@@ -0,0 +1,401 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  audit: vi.fn(),
++  mcpEnabled: vi.fn(),
++  membership: vi.fn(),
++  refresh: vi.fn(),
++  storageDelete: vi.fn(),
++  lib: {
++    listAgents: vi.fn(),
++    createAgent: vi.fn(),
++    updateAgent: vi.fn(),
++    issueAgentToken: vi.fn(),
++    revokeAgentToken: vi.fn(),
++    getAgentImage: vi.fn(),
++    deleteAgent: vi.fn(),
++  },
++}));
++
++vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/audit", () => ({ audit: h.audit }));
++vi.mock("@/lib/integration-settings", () => ({ isMcpEnabled: h.mcpEnabled }));
++vi.mock("@/lib/permissions", () => ({ getWorkspaceMembership: h.membership }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: h.refresh }));
++vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
++vi.mock("@/lib/db", () => ({ db: {} }));
++vi.mock("@/lib/agents", async (orig) => ({
++  ...(await orig<typeof import("@/lib/agents")>()),
++  ...h.lib,
++}));
++
++import {
++  createWorkspaceAgent,
++  deleteWorkspaceAgent,
++  listWorkspaceAgents,
++  regenerateAgentToken,
++  revokeWorkspaceAgentToken,
++  updateWorkspaceAgent,
++} from "@/app/actions/agent";
++import type { AgentErrorCode } from "@/lib/agents";
++import { AgentError } from "@/lib/agents";
++
++const PLAIN = "kbn_PLAINTEXTSECRETVALUE0123456789abcdefghijk";
++const PATHS = ["/ws-1/settings/agents"];
++
++const createInput = {
++  workspaceId: "ws-1",
++  name: "Release Bot",
++  scope: "write",
++  grants: [{ spaceId: "s1", level: "edit" }],
++  expiresInDays: 90,
++};
++const updateInput = {
++  workspaceId: "ws-1",
++  agentId: "ag1",
++  name: "Release Bot 2",
++  scope: "read",
++  grants: [],
++};
++const idsInput = { workspaceId: "ws-1", agentId: "ag1" };
++const regenInput = { ...idsInput, expiresInDays: 30 };
++
++const MESSAGES = {
++  invalid: "Please check the agent details and try again.",
++  disabled: "API access is turned off for this platform.",
++  admin: "Only workspace Owners and Admins can manage agents.",
++};
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.getSession.mockResolvedValue({ user: { id: "u1", email: "a@b.c" } });
++  h.mcpEnabled.mockResolvedValue(true);
++  h.membership.mockResolvedValue({ role: "ADMIN" });
++  h.lib.createAgent.mockResolvedValue({
++    agentId: "ag1",
++    token: PLAIN,
++    tokenPrefix: "PLAINTEX",
++  });
++  h.lib.issueAgentToken.mockResolvedValue({
++    token: PLAIN,
++    tokenPrefix: "PLAINTEX",
++  });
++  h.lib.updateAgent.mockResolvedValue(undefined);
++  h.lib.revokeAgentToken.mockResolvedValue(undefined);
++  h.lib.deleteAgent.mockResolvedValue(undefined);
++  h.lib.getAgentImage.mockResolvedValue(null);
++  h.lib.listAgents.mockResolvedValue([]);
++  h.storageDelete.mockResolvedValue(undefined);
++});
++
++// Every action, called with valid input. `lib` is the call that must stay
++// untouched when a gate refuses.
++const actions: [
++  string,
++  (input?: unknown) => Promise<unknown>,
++  unknown,
++  string,
++][] = [
++  [
++    "listWorkspaceAgents",
++    () => listWorkspaceAgents("ws-1"),
++    undefined,
++    "listAgents",
++  ],
++  ["createWorkspaceAgent", createWorkspaceAgent, createInput, "createAgent"],
++  ["updateWorkspaceAgent", updateWorkspaceAgent, updateInput, "updateAgent"],
++  ["regenerateAgentToken", regenerateAgentToken, regenInput, "issueAgentToken"],
++  [
++    "revokeWorkspaceAgentToken",
++    revokeWorkspaceAgentToken,
++    idsInput,
++    "revokeAgentToken",
++  ],
++  ["deleteWorkspaceAgent", deleteWorkspaceAgent, idsInput, "deleteAgent"],
++];
++
++describe.each(actions)("%s gates", (_name, run, input, libFn) => {
++  const lib = () => h.lib[libFn as keyof typeof h.lib];
++
++  it("requires a session", async () => {
++    h.getSession.mockResolvedValue(null);
++    expect(await run(input)).toEqual({ error: "Unauthorized" });
++    expect(lib()).not.toHaveBeenCalled();
++  });
++
++  it("is refused when MCP is disabled", async () => {
++    h.mcpEnabled.mockResolvedValue(false);
++    expect(await run(input)).toEqual({ error: MESSAGES.disabled });
++    expect(lib()).not.toHaveBeenCalled();
++  });
++
++  it("refuses a workspace member", async () => {
++    h.membership.mockResolvedValue({ role: "MEMBER" });
++    expect(await run(input)).toEqual({ error: MESSAGES.admin });
++    expect(lib()).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++
++  it("refuses a non-member", async () => {
++    h.membership.mockResolvedValue(null);
++    expect(await run(input)).toEqual({ error: MESSAGES.admin });
++    expect(lib()).not.toHaveBeenCalled();
++  });
++
++  it("allows an owner", async () => {
++    h.membership.mockResolvedValue({ role: "OWNER" });
++    expect(await run(input)).not.toHaveProperty("error");
++  });
++});
++
++describe("input validation", () => {
++  it.each([
++    { ...createInput, name: "   " },
++    { ...createInput, name: "x".repeat(61) },
++    { ...createInput, scope: "admin" },
++    { ...createInput, expiresInDays: 7 },
++    { ...createInput, grants: [{ spaceId: "s1", level: "owner" }] },
++    { ...createInput, grants: "all" },
++    { ...createInput, workspaceId: 5 },
++    null,
++  ])("createWorkspaceAgent rejects %#", async (bad) => {
++    expect(await createWorkspaceAgent(bad)).toEqual({
++      error: MESSAGES.invalid,
++    });
++    expect(h.lib.createAgent).not.toHaveBeenCalled();
++    expect(h.membership).not.toHaveBeenCalled();
++  });
++
++  it("updateWorkspaceAgent rejects an input without an agent id", async () => {
++    expect(await updateWorkspaceAgent({ workspaceId: "ws-1" })).toEqual({
++      error: MESSAGES.invalid,
++    });
++    expect(h.lib.updateAgent).not.toHaveBeenCalled();
++  });
++
++  it("regenerateAgentToken rejects a bad expiry", async () => {
++    expect(
++      await regenerateAgentToken({ ...idsInput, expiresInDays: 10 })
++    ).toEqual({ error: MESSAGES.invalid });
++    expect(h.lib.issueAgentToken).not.toHaveBeenCalled();
++  });
++
++  it("listWorkspaceAgents rejects an empty workspace id", async () => {
++    expect(await listWorkspaceAgents("")).toEqual({ error: MESSAGES.invalid });
++  });
++});
++
++describe("createWorkspaceAgent", () => {
++  it("passes the session user as owner and returns the token once", async () => {
++    const result = await createWorkspaceAgent(createInput);
++    expect(result).toEqual({
++      agentId: "ag1",
++      token: PLAIN,
++      prefix: "PLAINTEX",
++    });
++    expect(h.lib.createAgent).toHaveBeenCalledWith({
++      workspaceId: "ws-1",
++      ownerUserId: "u1",
++      name: "Release Bot",
++      scope: "write",
++      grants: [{ spaceId: "s1", level: "edit" }],
++      expiresInDays: 90,
++    });
++  });
++
++  it("audits agent.created without any token or hash key", async () => {
++    await createWorkspaceAgent(createInput);
++    expect(h.audit).toHaveBeenCalledTimes(1);
++    const [[entry]] = h.audit.mock.calls;
++    expect(entry).toMatchObject({
++      action: "agent.created",
++      entityType: "agent",
++      entityId: "ag1",
++      actorId: "u1",
++      metadata: {
++        workspaceId: "ws-1",
++        name: "Release Bot",
++        scope: "write",
++        grantCount: 1,
++      },
++    });
++    const keys = Object.keys(entry.metadata).join(",").toLowerCase();
++    expect(keys).not.toContain("token");
++    expect(keys).not.toContain("hash");
++    expect(JSON.stringify(entry)).not.toContain(PLAIN);
++  });
++
++  it("refreshes the agents settings page", async () => {
++    await createWorkspaceAgent(createInput);
++    expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
++  });
++
++  it("does not audit or refresh when the lib refuses", async () => {
++    h.lib.createAgent.mockRejectedValue(new AgentError("NAME_TAKEN"));
++    await createWorkspaceAgent(createInput);
++    expect(h.audit).not.toHaveBeenCalled();
++    expect(h.refresh).not.toHaveBeenCalled();
++  });
++
++  it.each([
++    ["NOT_FOUND", "Agent not found."],
++    ["NAME_TAKEN", "An agent with this name already exists in this workspace."],
++    [
++      "LIMIT_REACHED",
++      "This workspace already has 25 agents. Delete one first.",
++    ],
++    ["INVALID_GRANT", "Pick projects from this workspace."],
++    [
++      "OWNER_NOT_ELIGIBLE",
++      "You need to be an active member of this workspace, not a guest.",
++    ],
++  ] as [AgentErrorCode, string][])(
++    "maps %s to a fixed message",
++    async (code, message) => {
++      h.lib.createAgent.mockRejectedValue(new AgentError(code));
++      expect(await createWorkspaceAgent(createInput)).toEqual({
++        error: message,
++      });
++    }
++  );
++
++  it("hides unexpected errors behind a generic message", async () => {
++    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
++    h.lib.createAgent.mockRejectedValue(
++      new Error("connection refused 10.0.0.5")
++    );
++    expect(await createWorkspaceAgent(createInput)).toEqual({
++      error: "Something went wrong. Please try again.",
++    });
++    expect(spy).toHaveBeenCalled();
++    spy.mockRestore();
++  });
++});
++
++describe("updateWorkspaceAgent", () => {
++  it("updates, audits agent.updated and refreshes", async () => {
++    expect(await updateWorkspaceAgent(updateInput)).toEqual({ ok: true });
++    expect(h.lib.updateAgent).toHaveBeenCalledWith({
++      workspaceId: "ws-1",
++      agentId: "ag1",
++      name: "Release Bot 2",
++      scope: "read",
++      grants: [],
++    });
++    expect(h.audit.mock.calls[0][0]).toMatchObject({
++      action: "agent.updated",
++      entityType: "agent",
++      entityId: "ag1",
++      metadata: {
++        workspaceId: "ws-1",
++        name: "Release Bot 2",
++        scope: "read",
++        grantCount: 0,
++      },
++    });
++    expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
++  });
++
++  it("maps a lib error", async () => {
++    h.lib.updateAgent.mockRejectedValue(new AgentError("NOT_FOUND"));
++    expect(await updateWorkspaceAgent(updateInput)).toEqual({
++      error: "Agent not found.",
++    });
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++});
++
++describe("regenerateAgentToken", () => {
++  it("makes the session user the owner and returns the new token once", async () => {
++    expect(await regenerateAgentToken(regenInput)).toEqual({
++      token: PLAIN,
++      prefix: "PLAINTEX",
++    });
++    expect(h.lib.issueAgentToken).toHaveBeenCalledWith({
++      workspaceId: "ws-1",
++      agentId: "ag1",
++      ownerUserId: "u1",
++      expiresInDays: 30,
++    });
++    const [[entry]] = h.audit.mock.calls;
++    expect(entry).toMatchObject({
++      action: "agent.token_issued",
++      entityType: "agent",
++      entityId: "ag1",
++    });
++    expect(JSON.stringify(entry)).not.toContain(PLAIN);
++    expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
++  });
++});
++
++describe("revokeWorkspaceAgentToken", () => {
++  it("revokes, audits agent.token_revoked and refreshes", async () => {
++    expect(await revokeWorkspaceAgentToken(idsInput)).toEqual({ ok: true });
++    expect(h.lib.revokeAgentToken).toHaveBeenCalledWith("ws-1", "ag1");
++    expect(h.audit.mock.calls[0][0]).toMatchObject({
++      action: "agent.token_revoked",
++      entityType: "agent",
++      entityId: "ag1",
++    });
++    expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
++  });
++});
++
++describe("deleteWorkspaceAgent", () => {
++  it("deletes the stored avatar before the agent row", async () => {
++    const order: string[] = [];
++    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/a.webp");
++    h.storageDelete.mockImplementation(async () => {
++      order.push("storage");
++    });
++    h.lib.deleteAgent.mockImplementation(async () => {
++      order.push("row");
++    });
++
++    expect(await deleteWorkspaceAgent(idsInput)).toEqual({ ok: true });
++
++    expect(h.storageDelete).toHaveBeenCalledWith("avatars/agents/ag1/a.webp");
++    expect(order).toEqual(["storage", "row"]);
++    expect(h.audit.mock.calls[0][0]).toMatchObject({
++      action: "agent.deleted",
++      entityType: "agent",
++      entityId: "ag1",
++    });
++    expect(h.refresh).toHaveBeenCalledWith("ws-1", PATHS);
++  });
++
++  it("still deletes the agent when storage throws", async () => {
++    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/a.webp");
++    h.storageDelete.mockRejectedValue(new Error("disk gone"));
++    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
++    expect(await deleteWorkspaceAgent(idsInput)).toEqual({ ok: true });
++    expect(h.lib.deleteAgent).toHaveBeenCalledWith("ws-1", "ag1");
++    spy.mockRestore();
++  });
++
++  it("skips storage when the agent has no avatar", async () => {
++    expect(await deleteWorkspaceAgent(idsInput)).toEqual({ ok: true });
++    expect(h.storageDelete).not.toHaveBeenCalled();
++    expect(h.lib.deleteAgent).toHaveBeenCalled();
++  });
++
++  it("answers not found for an agent of another workspace", async () => {
++    h.lib.getAgentImage.mockRejectedValue(new AgentError("NOT_FOUND"));
++    expect(await deleteWorkspaceAgent(idsInput)).toEqual({
++      error: "Agent not found.",
++    });
++    expect(h.lib.deleteAgent).not.toHaveBeenCalled();
++  });
++});
++
++describe("listWorkspaceAgents", () => {
++  it("returns the workspace's agents", async () => {
++    h.lib.listAgents.mockResolvedValue([{ id: "ag1" }]);
++    expect(await listWorkspaceAgents("ws-1")).toEqual({
++      agents: [{ id: "ag1" }],
++    });
++    expect(h.lib.listAgents).toHaveBeenCalledWith("ws-1");
++  });
++});
+diff --git a/app/actions/agent.ts b/app/actions/agent.ts
+new file mode 100644
+index 0000000..3065dee
+--- /dev/null
++++ b/app/actions/agent.ts
+@@ -0,0 +1,332 @@
++"use server";
++
++import { headers } from "next/headers";
++import { z } from "zod";
++import type { AgentErrorCode, AgentSummary } from "@/lib/agents";
++import {
++  AGENT_GRANT_LEVELS,
++  AGENT_NAME_MAX_LENGTH,
++  AgentError,
++  createAgent,
++  deleteAgent,
++  getAgentImage,
++  issueAgentToken,
++  listAgents,
++  revokeAgentToken,
++  updateAgent,
++} from "@/lib/agents";
++import { audit } from "@/lib/audit";
++import { auth } from "@/lib/auth";
++import { isMcpEnabled } from "@/lib/integration-settings";
++import { getWorkspaceMembership } from "@/lib/permissions";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { storage } from "@/lib/storage";
++
++// Workspace agents (Workspace Settings -> Agents). Only workspace Owners and
++// Admins may use these. The plain token is returned by create and regenerate
++// once and is never logged, audited or stored.
++
++const idSchema = z.string().min(1).max(100);
++const expirySchema = z
++  .union([z.literal(30), z.literal(90), z.literal(365)])
++  .nullable();
++const grantsSchema = z
++  .array(
++    z.object({
++      spaceId: idSchema,
++      level: z.enum(AGENT_GRANT_LEVELS),
++    })
++  )
++  .max(500);
++const nameSchema = z.string().trim().min(1).max(AGENT_NAME_MAX_LENGTH);
++const scopeSchema = z.enum(["read", "write"]);
++
++const createSchema = z.object({
++  workspaceId: idSchema,
++  name: nameSchema,
++  scope: scopeSchema,
++  grants: grantsSchema,
++  expiresInDays: expirySchema,
++});
++const updateSchema = z.object({
++  workspaceId: idSchema,
++  agentId: idSchema,
++  name: nameSchema.optional(),
++  scope: scopeSchema.optional(),
++  grants: grantsSchema.optional(),
++});
++const regenerateSchema = z.object({
++  workspaceId: idSchema,
++  agentId: idSchema,
++  expiresInDays: expirySchema,
++});
++const agentIdsSchema = z.object({ workspaceId: idSchema, agentId: idSchema });
++
++const ERROR_MESSAGES = {
++  unauthorized: "Unauthorized",
++  invalid: "Please check the agent details and try again.",
++  disabled: "API access is turned off for this platform.",
++  notAdmin: "Only workspace Owners and Admins can manage agents.",
++  failed: "Something went wrong. Please try again.",
++} as const;
++
++const AGENT_ERROR_MESSAGES: Record<AgentErrorCode, string> = {
++  NOT_FOUND: "Agent not found.",
++  NAME_TAKEN: "An agent with this name already exists in this workspace.",
++  LIMIT_REACHED: "This workspace already has 25 agents. Delete one first.",
++  INVALID_GRANT: "Pick projects from this workspace.",
++  OWNER_NOT_ELIGIBLE:
++    "You need to be an active member of this workspace, not a guest.",
++};
++
++type Caller = { id: string; email: string };
++
++// Session, then the platform switch. Returns the caller or an error result.
++async function requireCaller(): Promise<Caller | { error: string }> {
++  const session = await auth.api.getSession({ headers: await headers() });
++  if (!session) {
++    return { error: ERROR_MESSAGES.unauthorized };
++  }
++  if (!(await isMcpEnabled())) {
++    return { error: ERROR_MESSAGES.disabled };
++  }
++  return { id: session.user.id, email: session.user.email };
++}
++
++async function isWorkspaceAdmin(userId: string, workspaceId: string) {
++  const membership = await getWorkspaceMembership(userId, workspaceId);
++  return membership?.role === "OWNER" || membership?.role === "ADMIN";
++}
++
++function toError(error: unknown): { error: string } {
++  if (error instanceof AgentError) {
++    return { error: AGENT_ERROR_MESSAGES[error.code] };
++  }
++  console.error("[agent] action failed", error);
++  return { error: ERROR_MESSAGES.failed };
++}
++
++function refreshAgents(workspaceId: string) {
++  return refreshWorkspace(workspaceId, [`/${workspaceId}/settings/agents`]);
++}
++
++export async function listWorkspaceAgents(
++  workspaceId: string
++): Promise<{ agents: AgentSummary[] } | { error: string }> {
++  const caller = await requireCaller();
++  if ("error" in caller) {
++    return caller;
++  }
++  const parsed = idSchema.safeParse(workspaceId);
++  if (!parsed.success) {
++    return { error: ERROR_MESSAGES.invalid };
++  }
++  if (!(await isWorkspaceAdmin(caller.id, parsed.data))) {
++    return { error: ERROR_MESSAGES.notAdmin };
++  }
++  try {
++    return { agents: await listAgents(parsed.data) };
++  } catch (error) {
++    return toError(error);
++  }
++}
++
++export async function createWorkspaceAgent(
++  input: unknown
++): Promise<
++  { agentId: string; token: string; prefix: string } | { error: string }
++> {
++  const caller = await requireCaller();
++  if ("error" in caller) {
++    return caller;
++  }
++  const parsed = createSchema.safeParse(input);
++  if (!parsed.success) {
++    return { error: ERROR_MESSAGES.invalid };
++  }
++  const { data } = parsed;
++  if (!(await isWorkspaceAdmin(caller.id, data.workspaceId))) {
++    return { error: ERROR_MESSAGES.notAdmin };
++  }
++
++  try {
++    const { agentId, token, tokenPrefix } = await createAgent({
++      ...data,
++      ownerUserId: caller.id,
++    });
++    await audit({
++      action: "agent.created",
++      actorEmail: caller.email,
++      actorId: caller.id,
++      description: `Created agent "${data.name}"`,
++      entityId: agentId,
++      entityType: "agent",
++      // Never include the token or its hash.
++      metadata: {
++        workspaceId: data.workspaceId,
++        name: data.name,
++        scope: data.scope,
++        grantCount: data.grants.length,
++      },
++    });
++    await refreshAgents(data.workspaceId);
++    return { agentId, token, prefix: tokenPrefix };
++  } catch (error) {
++    return toError(error);
++  }
++}
++
++export async function updateWorkspaceAgent(
++  input: unknown
++): Promise<{ ok: true } | { error: string }> {
++  const caller = await requireCaller();
++  if ("error" in caller) {
++    return caller;
++  }
++  const parsed = updateSchema.safeParse(input);
++  if (!parsed.success) {
++    return { error: ERROR_MESSAGES.invalid };
++  }
++  const { data } = parsed;
++  if (!(await isWorkspaceAdmin(caller.id, data.workspaceId))) {
++    return { error: ERROR_MESSAGES.notAdmin };
++  }
++
++  try {
++    await updateAgent(data);
++    await audit({
++      action: "agent.updated",
++      actorEmail: caller.email,
++      actorId: caller.id,
++      description: "Updated an agent",
++      entityId: data.agentId,
++      entityType: "agent",
++      metadata: {
++        workspaceId: data.workspaceId,
++        name: data.name,
++        scope: data.scope,
++        grantCount: data.grants?.length,
++      },
++    });
++    await refreshAgents(data.workspaceId);
++    return { ok: true };
++  } catch (error) {
++    return toError(error);
++  }
++}
++
++export async function regenerateAgentToken(
++  input: unknown
++): Promise<{ token: string; prefix: string } | { error: string }> {
++  const caller = await requireCaller();
++  if ("error" in caller) {
++    return caller;
++  }
++  const parsed = regenerateSchema.safeParse(input);
++  if (!parsed.success) {
++    return { error: ERROR_MESSAGES.invalid };
++  }
++  const { data } = parsed;
++  if (!(await isWorkspaceAdmin(caller.id, data.workspaceId))) {
++    return { error: ERROR_MESSAGES.notAdmin };
++  }
++
++  try {
++    // The caller becomes the agent's owner ("on behalf of").
++    const { token, tokenPrefix } = await issueAgentToken({
++      ...data,
++      ownerUserId: caller.id,
++    });
++    await audit({
++      action: "agent.token_issued",
++      actorEmail: caller.email,
++      actorId: caller.id,
++      description: "Issued a new agent token",
++      entityId: data.agentId,
++      entityType: "agent",
++      metadata: { workspaceId: data.workspaceId },
++    });
++    await refreshAgents(data.workspaceId);
++    return { token, prefix: tokenPrefix };
++  } catch (error) {
++    return toError(error);
++  }
++}
++
++export async function revokeWorkspaceAgentToken(
++  input: unknown
++): Promise<{ ok: true } | { error: string }> {
++  const caller = await requireCaller();
++  if ("error" in caller) {
++    return caller;
++  }
++  const parsed = agentIdsSchema.safeParse(input);
++  if (!parsed.success) {
++    return { error: ERROR_MESSAGES.invalid };
++  }
++  const { data } = parsed;
++  if (!(await isWorkspaceAdmin(caller.id, data.workspaceId))) {
++    return { error: ERROR_MESSAGES.notAdmin };
++  }
++
++  try {
++    await revokeAgentToken(data.workspaceId, data.agentId);
++    await audit({
++      action: "agent.token_revoked",
++      actorEmail: caller.email,
++      actorId: caller.id,
++      description: "Revoked an agent token",
++      entityId: data.agentId,
++      entityType: "agent",
++      metadata: { workspaceId: data.workspaceId },
++    });
++    await refreshAgents(data.workspaceId);
++    return { ok: true };
++  } catch (error) {
++    return toError(error);
++  }
++}
++
++export async function deleteWorkspaceAgent(
++  input: unknown
++): Promise<{ ok: true } | { error: string }> {
++  const caller = await requireCaller();
++  if ("error" in caller) {
++    return caller;
++  }
++  const parsed = agentIdsSchema.safeParse(input);
++  if (!parsed.success) {
++    return { error: ERROR_MESSAGES.invalid };
++  }
++  const { data } = parsed;
++  if (!(await isWorkspaceAdmin(caller.id, data.workspaceId))) {
++    return { error: ERROR_MESSAGES.notAdmin };
++  }
++
++  try {
++    // Delete the stored avatar first: once the row is gone the key is lost.
++    // A storage failure is non-fatal.
++    const image = await getAgentImage(data.workspaceId, data.agentId);
++    if (image) {
++      try {
++        await storage.delete(image);
++      } catch (error) {
++        console.error("[agent] failed to delete avatar file", error);
++      }
++    }
++    await deleteAgent(data.workspaceId, data.agentId);
++    await audit({
++      action: "agent.deleted",
++      actorEmail: caller.email,
++      actorId: caller.id,
++      description: "Deleted an agent",
++      entityId: data.agentId,
++      entityType: "agent",
++      metadata: { workspaceId: data.workspaceId },
++    });
++    await refreshAgents(data.workspaceId);
++    return { ok: true };
++  } catch (error) {
++    return toError(error);
++  }
++}
+diff --git a/app/actions/workspace-remove-member.test.ts b/app/actions/workspace-remove-member.test.ts
+index 7029835..c577d1a 100644
+--- a/app/actions/workspace-remove-member.test.ts
++++ b/app/actions/workspace-remove-member.test.ts
+@@ -4,20 +4,22 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
+ // workspace along with the workspace row, and tell other clients. The db mock
+ // hands back queued rows without reading the `where`, so the scoping is proven
+ // by recording the conditions the action builds.
+ 
+ const h = vi.hoisted(() => ({
+   getSession: vi.fn(),
+   refresh: vi.fn(),
+   and: vi.fn(),
+   eq: vi.fn(),
+   inArray: vi.fn(),
++  isNull: vi.fn(),
++  isNotNull: vi.fn(),
+ }));
+ 
+ vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: h.refresh }));
+ vi.mock("@/lib/email", () => ({ enqueueEmail: vi.fn() }));
+ vi.mock("@/lib/email/templates/workspace-invite", () => ({
+   workspaceInviteTemplate: vi.fn(async () => ({ html: "h", text: "t" })),
+ }));
+ vi.mock("@/lib/notifications/create-notification", () => ({
+@@ -32,25 +34,40 @@ vi.mock("@/lib/workspace-limits", () => ({ requireMemberCapacity: vi.fn() }));
+ vi.mock("@/lib/permissions", async () =>
+   (await import("@/test/authz-mock")).permissionsMock()
+ );
+ vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+ // Record the conditions the action builds; the real builders still run.
+ vi.mock("drizzle-orm", async (orig) => {
+   const actual = await orig<typeof import("drizzle-orm")>();
+   h.and.mockImplementation(actual.and);
+   h.eq.mockImplementation(actual.eq);
+   h.inArray.mockImplementation(actual.inArray);
+-  return { ...actual, and: h.and, eq: h.eq, inArray: h.inArray };
++  h.isNull.mockImplementation(actual.isNull);
++  h.isNotNull.mockImplementation(actual.isNotNull);
++  return {
++    ...actual,
++    and: h.and,
++    eq: h.eq,
++    inArray: h.inArray,
++    isNull: h.isNull,
++    isNotNull: h.isNotNull,
++  };
+ });
+ 
+ import { getTableName, type Table } from "drizzle-orm";
+-import { channel, channelMember, space, spaceMember } from "@/db/schema";
++import {
++  apiToken,
++  channel,
++  channelMember,
++  space,
++  spaceMember,
++} from "@/db/schema";
+ import { removeMember } from "@/app/actions/workspace";
+ import { db } from "@/lib/db";
+ import { authz, dbState } from "@/test/authz-mock";
+ 
+ const input = { workspaceId: "ws-1", memberId: "wm-T" };
+ 
+ const eqCalled = (col: unknown, val: unknown) =>
+   h.eq.mock.calls.some((c: unknown[]) => c[0] === col && c[1] === val);
+ const inArrayCalled = (col: unknown, vals: unknown[]) =>
+   h.inArray.mock.calls.some(
+@@ -86,39 +103,42 @@ function builtUserAndIds(
+   });
+ }
+ 
+ beforeEach(() => {
+   authz.reset();
+   dbState.reset();
+   h.refresh.mockReset();
+   h.and.mockClear();
+   h.eq.mockClear();
+   h.inArray.mockClear();
++  h.isNull.mockClear();
++  h.isNotNull.mockClear();
+   h.getSession.mockResolvedValue({ user: { id: "u1" } });
+   authz.memberships = { "ws-1": "OWNER" };
+ });
+ 
+ describe("removeMember", () => {
+   it("removing a member deletes their project and channel rows in this workspace only", async () => {
+     dbState.selectQueue.push(
+       [{ role: "MEMBER", userId: "u-T" }],
+       [{ id: "s1" }, { id: "s2" }],
+       [{ id: "c1" }],
+       [{ name: "W1" }]
+     );
+ 
+     expect(await removeMember(input)).toEqual({ ok: true });
+ 
+     expect(dbState.writes.map((w) => [w.op, getTableName(w.table as Table)])).toEqual([
+       ["delete", "workspace_member"],
+       ["delete", "space_member"],
+       ["delete", "channel_member"],
++      ["update", "api_token"],
+     ]);
+     expect(eqCalled(space.workspaceId, "ws-1")).toBe(true);
+     expect(eqCalled(channel.workspaceId, "ws-1")).toBe(true);
+     expect(eqCalled(spaceMember.userId, "u-T")).toBe(true);
+     expect(eqCalled(channelMember.userId, "u-T")).toBe(true);
+     expect(inArrayCalled(spaceMember.spaceId, ["s1", "s2"])).toBe(true);
+     expect(inArrayCalled(channelMember.channelId, ["c1"])).toBe(true);
+     expect(
+       builtUserAndIds(spaceMember.userId, "u-T", spaceMember.spaceId, [
+         "s1",
+@@ -139,20 +159,75 @@ describe("removeMember", () => {
+       [{ role: "MEMBER", userId: "u-T" }],
+       [],
+       [],
+       [{ name: "W1" }]
+     );
+ 
+     expect(await removeMember(input)).toEqual({ ok: true });
+ 
+     expect(dbState.writes.map((w) => [w.op, getTableName(w.table as Table)])).toEqual([
+       ["delete", "workspace_member"],
++      ["update", "api_token"],
++    ]);
++  });
++
++  it("revokes the removed user's agent tokens for this workspace in the same transaction", async () => {
++    dbState.selectQueue.push(
++      [{ role: "MEMBER", userId: "u-T" }],
++      [{ id: "s1" }],
++      [{ id: "c1" }],
++      [{ name: "W1" }]
++    );
++
++    expect(await removeMember(input)).toEqual({ ok: true });
++
++    const revoke = dbState.writes.find((w) => w.table === apiToken);
++    expect(revoke?.op).toBe("update");
++    const set = revoke?.args[revoke.args.indexOf("set") + 1] as Record<
++      string,
++      unknown
++    >;
++    expect(set.revokedAt).toBeInstanceOf(Date);
++    expect(set.updatedAt).toBeInstanceOf(Date);
++    // Scoped to this user's agent tokens in this workspace that are still live.
++    expect(eqCalled(apiToken.userId, "u-T")).toBe(true);
++    expect(eqCalled(apiToken.workspaceId, "ws-1")).toBe(true);
++    expect(
++      h.isNotNull.mock.calls.some((c: unknown[]) => c[0] === apiToken.agentId)
++    ).toBe(true);
++    expect(
++      h.isNull.mock.calls.some((c: unknown[]) => c[0] === apiToken.revokedAt)
++    ).toBe(true);
++    expect(
++      h.and.mock.calls.some(
++        (args: unknown[]) =>
++          args.length === 4 &&
++          args.some(
++            (a) =>
++              h.eq.mock.results.some((r) => r.value === a) &&
++              h.eq.mock.calls[
++                h.eq.mock.results.findIndex((r) => r.value === a)
++              ][0] === apiToken.userId
++          ) &&
++          args.some((a) =>
++            h.isNotNull.mock.results.some((r) => r.value === a)
++          ) &&
++          args.some((a) => h.isNull.mock.results.some((r) => r.value === a))
++      )
++    ).toBe(true);
++    // Same transaction as the membership delete.
++    expect(db.transaction).toHaveBeenCalledTimes(1);
++    expect(dbState.writes.map((w) => w.op)).toEqual([
++      "delete",
++      "delete",
++      "delete",
++      "update",
+     ]);
+   });
+ 
+   it("an invite row without a user deletes no project rows", async () => {
+     dbState.selectQueue.push([{ role: "MEMBER", userId: null }]);
+ 
+     expect(await removeMember(input)).toEqual({ ok: true });
+ 
+     expect(dbState.writes.map((w) => [w.op, getTableName(w.table as Table)])).toEqual([
+       ["delete", "workspace_member"],
+diff --git a/app/actions/workspace.ts b/app/actions/workspace.ts
+index 4b42b44..16c2d10 100644
+--- a/app/actions/workspace.ts
++++ b/app/actions/workspace.ts
+@@ -1,16 +1,17 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, asc, eq, inArray, ne } from "drizzle-orm";
++import { and, asc, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import {
++  apiToken,
+   channel,
+   channelMember,
+   space,
+   spaceMember,
+   user,
+   workspace,
+   workspaceMember,
+ } from "@/db/schema";
+ import { INVITE_LINK_ROLES, type InviteLinkRole } from "@/db/schema/workspace";
+ import { auth } from "@/lib/auth";
+@@ -1235,20 +1236,34 @@ export async function removeMember(data: {
+       await tx.delete(channelMember).where(
+         and(
+           eq(channelMember.userId, removedUserId),
+           inArray(
+             channelMember.channelId,
+             channelIds.map((c) => c.id)
+           )
+         )
+       );
+     }
++    // Cut off the agents this user owns here, so a rejoin does not revive them.
++    // An admin has to issue a new token.
++    const now = new Date();
++    await tx
++      .update(apiToken)
++      .set({ revokedAt: now, updatedAt: now })
++      .where(
++        and(
++          eq(apiToken.userId, removedUserId),
++          eq(apiToken.workspaceId, data.workspaceId),
++          isNotNull(apiToken.agentId),
++          isNull(apiToken.revokedAt)
++        )
++      );
+   });
+ 
+   // Notify the removed member so they understand why they lost access.
+   if (target[0].userId) {
+     const actorName =
+       session.user.name?.trim() || session.user.email || "Someone";
+     const [wsRow] = await db
+       .select({ name: workspace.name })
+       .from(workspace)
+       .where(eq(workspace.id, data.workspaceId))
+diff --git a/app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts b/app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts
+new file mode 100644
+index 0000000..951daf3
+--- /dev/null
++++ b/app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts
+@@ -0,0 +1,197 @@
++import { NextRequest } from "next/server";
++import sharp from "sharp";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  mcpEnabled: vi.fn(),
++  membership: vi.fn(),
++  rateLimit: vi.fn(),
++  refresh: vi.fn(),
++  upload: vi.fn(),
++  remove: vi.fn(),
++  lib: {
++    getAgentImage: vi.fn(),
++    setAgentImage: vi.fn(),
++  },
++}));
++
++vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/integration-settings", () => ({ isMcpEnabled: h.mcpEnabled }));
++vi.mock("@/lib/permissions", () => ({ getWorkspaceMembership: h.membership }));
++vi.mock("@/lib/rate-limit", () => ({ rateLimit: h.rateLimit }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: h.refresh }));
++vi.mock("@/lib/storage", () => ({
++  storage: { upload: h.upload, delete: h.remove },
++}));
++vi.mock("@/lib/db", () => ({ db: {} }));
++vi.mock("@/lib/agents", async (orig) => ({
++  ...(await orig<typeof import("@/lib/agents")>()),
++  ...h.lib,
++}));
++
++import { AgentError } from "@/lib/agents";
++import { DELETE, POST } from "./route";
++
++const ctx = {
++  params: Promise.resolve({ workspaceId: "ws-1", agentId: "ag1" }),
++};
++
++async function pngFile(type = "image/png", name = "a.png") {
++  const buf = await sharp({
++    create: { width: 8, height: 8, channels: 3, background: "#336699" },
++  })
++    .png()
++    .toBuffer();
++  return new File([new Uint8Array(buf)], name, { type });
++}
++
++function postWith(file: File | null) {
++  const form = new FormData();
++  if (file) {
++    form.set("image", file);
++  }
++  return new NextRequest("http://localhost/api/avatar", {
++    method: "POST",
++    body: form,
++  });
++}
++
++const deleteRequest = () =>
++  new NextRequest("http://localhost/api/avatar", { method: "DELETE" });
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.getSession.mockResolvedValue({ user: { id: "u1" } });
++  h.mcpEnabled.mockResolvedValue(true);
++  h.membership.mockResolvedValue({ role: "ADMIN" });
++  h.rateLimit.mockReturnValue({ ok: true, retryAfter: 0 });
++  h.lib.getAgentImage.mockResolvedValue(null);
++  h.lib.setAgentImage.mockResolvedValue(undefined);
++  h.upload.mockResolvedValue(undefined);
++  h.remove.mockResolvedValue(undefined);
++});
++
++describe.each([
++  ["POST", async () => POST(postWith(await pngFile()), ctx)],
++  ["DELETE", async () => DELETE(deleteRequest(), ctx)],
++] as const)("%s gates", (_method, call) => {
++  it("answers 401 without a session", async () => {
++    h.getSession.mockResolvedValue(null);
++    const res = await call();
++    expect(res.status).toBe(401);
++    expect(await res.json()).toEqual({ error: "Unauthorized" });
++  });
++
++  it("answers 404 when MCP is off", async () => {
++    h.mcpEnabled.mockResolvedValue(false);
++    const res = await call();
++    expect(res.status).toBe(404);
++    expect(await res.json()).toEqual({ error: "Not found" });
++  });
++
++  it("answers 403 for a workspace member", async () => {
++    h.membership.mockResolvedValue({ role: "MEMBER" });
++    const res = await call();
++    expect(res.status).toBe(403);
++    expect(await res.json()).toEqual({ error: "Forbidden" });
++    expect(h.lib.getAgentImage).not.toHaveBeenCalled();
++  });
++
++  it("answers 403 for someone outside the workspace", async () => {
++    h.membership.mockResolvedValue(null);
++    expect((await call()).status).toBe(403);
++  });
++
++  it("answers 404 for an agent of another workspace", async () => {
++    h.lib.getAgentImage.mockRejectedValue(new AgentError("NOT_FOUND"));
++    const res = await call();
++    expect(res.status).toBe(404);
++    expect(h.upload).not.toHaveBeenCalled();
++    expect(h.lib.setAgentImage).not.toHaveBeenCalled();
++  });
++});
++
++describe("POST", () => {
++  it("stores a resized WebP under the agent's avatar folder", async () => {
++    const res = await POST(postWith(await pngFile()), ctx);
++
++    expect(res.status).toBe(200);
++    const { image } = await res.json();
++    expect(image).toMatch(/^avatars\/agents\/ag1\/[0-9a-f-]{36}\.webp$/u);
++    expect(h.upload).toHaveBeenCalledTimes(1);
++    const [key, body, options] = h.upload.mock.calls[0];
++    expect(key).toBe(image);
++    expect(options).toEqual({ contentType: "image/webp" });
++    const meta = await sharp(body).metadata();
++    expect(meta).toMatchObject({ format: "webp", width: 256, height: 256 });
++    expect(h.lib.setAgentImage).toHaveBeenCalledWith("ws-1", "ag1", image);
++    expect(h.refresh).toHaveBeenCalledWith("ws-1");
++  });
++
++  it("deletes the old avatar and carries on when that fails", async () => {
++    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
++    h.remove.mockRejectedValue(new Error("gone"));
++    const res = await POST(postWith(await pngFile()), ctx);
++    expect(res.status).toBe(200);
++    expect(h.remove).toHaveBeenCalledWith("avatars/agents/ag1/old.webp");
++    expect(h.upload).toHaveBeenCalled();
++  });
++
++  it("rate limits per user", async () => {
++    h.rateLimit.mockReturnValue({ ok: false, retryAfter: 17 });
++    const res = await POST(postWith(await pngFile()), ctx);
++    expect(res.status).toBe(429);
++    expect(res.headers.get("Retry-After")).toBe("17");
++    expect(h.rateLimit).toHaveBeenCalledWith("agent-avatar:u1", 20, 60_000);
++    expect(h.upload).not.toHaveBeenCalled();
++  });
++
++  it("rejects a missing image", async () => {
++    const res = await POST(postWith(null), ctx);
++    expect(res.status).toBe(400);
++    expect(await res.json()).toEqual({ error: "No image provided" });
++  });
++
++  it("rejects a file type that is not an image", async () => {
++    const res = await POST(
++      postWith(new File(["x"], "a.svg", { type: "image/svg+xml" })),
++      ctx
++    );
++    expect(res.status).toBe(400);
++    expect(await res.json()).toEqual({
++      error: "Only JPEG, PNG, WebP, or GIF images are allowed",
++    });
++  });
++
++  it("rejects a file over 2 MB", async () => {
++    const big = new File([new Uint8Array(2 * 1024 * 1024 + 1)], "a.png", {
++      type: "image/png",
++    });
++    const res = await POST(postWith(big), ctx);
++    expect(res.status).toBe(400);
++    expect(await res.json()).toEqual({ error: "Image must be under 2 MB" });
++    expect(h.upload).not.toHaveBeenCalled();
++  });
++});
++
++describe("DELETE", () => {
++  it("deletes the stored file and clears the image", async () => {
++    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
++    const res = await DELETE(deleteRequest(), ctx);
++    expect(res.status).toBe(200);
++    expect(await res.json()).toEqual({ image: null });
++    expect(h.remove).toHaveBeenCalledWith("avatars/agents/ag1/old.webp");
++    expect(h.lib.setAgentImage).toHaveBeenCalledWith("ws-1", "ag1", null);
++    expect(h.refresh).toHaveBeenCalledWith("ws-1");
++  });
++
++  it("still clears the image when the stored file cannot be deleted", async () => {
++    h.lib.getAgentImage.mockResolvedValue("avatars/agents/ag1/old.webp");
++    h.remove.mockRejectedValue(new Error("gone"));
++    const res = await DELETE(deleteRequest(), ctx);
++    expect(res.status).toBe(200);
++    expect(h.lib.setAgentImage).toHaveBeenCalledWith("ws-1", "ag1", null);
++  });
++});
+diff --git a/app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.ts b/app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.ts
+new file mode 100644
+index 0000000..9327034
+--- /dev/null
++++ b/app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.ts
+@@ -0,0 +1,153 @@
++import { headers } from "next/headers";
++import type { NextRequest } from "next/server";
++import { NextResponse } from "next/server";
++import sharp from "sharp";
++import { AgentError, getAgentImage, setAgentImage } from "@/lib/agents";
++import { auth } from "@/lib/auth";
++import { isMcpEnabled } from "@/lib/integration-settings";
++import { getWorkspaceMembership } from "@/lib/permissions";
++import { rateLimit } from "@/lib/rate-limit";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { storage } from "@/lib/storage";
++
++// Agent avatar upload/removal. Same pipeline as the user avatar route
++// (app/api/user/avatar/route.ts): Sharp resizes to 256x256 WebP before storing.
++// Only workspace Owners and Admins may change an agent's avatar.
++
++const MAX_AVATAR_SIZE = 2 * 1024 * 1024; // 2 MB raw upload limit
++const ALLOWED_TYPES = new Set([
++  "image/jpeg",
++  "image/png",
++  "image/webp",
++  "image/gif",
++]);
++const AVATAR_DIMENSION = 256;
++
++type RouteContext = {
++  params: Promise<{ workspaceId: string; agentId: string }>;
++};
++
++type Allowed = { userId: string; workspaceId: string; agentId: string };
++
++// Session, MCP switch, Owner/Admin role, then the agent's current image key.
++// A response is returned when any of them refuses.
++async function authorize(
++  ctx: RouteContext
++): Promise<
++  { response: NextResponse } | { allowed: Allowed; image: string | null }
++> {
++  const session = await auth.api.getSession({ headers: await headers() });
++  if (!session) {
++    return {
++      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
++    };
++  }
++  if (!(await isMcpEnabled())) {
++    return {
++      response: NextResponse.json({ error: "Not found" }, { status: 404 }),
++    };
++  }
++  const { workspaceId, agentId } = await ctx.params;
++  const membership = await getWorkspaceMembership(session.user.id, workspaceId);
++  if (membership?.role !== "OWNER" && membership?.role !== "ADMIN") {
++    return {
++      response: NextResponse.json({ error: "Forbidden" }, { status: 403 }),
++    };
++  }
++  try {
++    const image = await getAgentImage(workspaceId, agentId);
++    return {
++      allowed: { userId: session.user.id, workspaceId, agentId },
++      image,
++    };
++  } catch (error) {
++    if (error instanceof AgentError && error.code === "NOT_FOUND") {
++      return {
++        response: NextResponse.json({ error: "Not found" }, { status: 404 }),
++      };
++    }
++    throw error;
++  }
++}
++
++async function removeStoredFile(key: string | null) {
++  if (!key) {
++    return;
++  }
++  try {
++    await storage.delete(key);
++  } catch {}
++}
++
++export async function POST(request: NextRequest, ctx: RouteContext) {
++  const result = await authorize(ctx);
++  if ("response" in result) {
++    return result.response;
++  }
++  const { allowed, image: oldKey } = result;
++
++  // Rate limit: 20 avatar uploads per user per minute.
++  const limit = rateLimit(`agent-avatar:${allowed.userId}`, 20, 60_000);
++  if (!limit.ok) {
++    return NextResponse.json(
++      { error: "Too many uploads. Please try again shortly." },
++      { status: 429, headers: { "Retry-After": String(limit.retryAfter) } }
++    );
++  }
++
++  let formData: FormData;
++  try {
++    formData = await request.formData();
++  } catch {
++    return NextResponse.json({ error: "Invalid form data" }, { status: 400 });
++  }
++
++  const file = formData.get("image");
++  if (!(file instanceof File)) {
++    return NextResponse.json({ error: "No image provided" }, { status: 400 });
++  }
++  if (!ALLOWED_TYPES.has(file.type)) {
++    return NextResponse.json(
++      { error: "Only JPEG, PNG, WebP, or GIF images are allowed" },
++      { status: 400 }
++    );
++  }
++  if (file.size > MAX_AVATAR_SIZE) {
++    return NextResponse.json(
++      { error: "Image must be under 2 MB" },
++      { status: 400 }
++    );
++  }
++
++  await removeStoredFile(oldKey);
++
++  const rawBuffer = Buffer.from(await file.arrayBuffer());
++  const processedBuffer = await sharp(rawBuffer)
++    .resize(AVATAR_DIMENSION, AVATAR_DIMENSION, {
++      fit: "cover",
++      position: "centre",
++    })
++    .webp({ quality: 85 })
++    .toBuffer();
++
++  const key = `avatars/agents/${allowed.agentId}/${crypto.randomUUID()}.webp`;
++  await storage.upload(key, processedBuffer, { contentType: "image/webp" });
++  await setAgentImage(allowed.workspaceId, allowed.agentId, key);
++  await refreshWorkspace(allowed.workspaceId);
++
++  return NextResponse.json({ image: key });
++}
++
++export async function DELETE(_request: NextRequest, ctx: RouteContext) {
++  const result = await authorize(ctx);
++  if ("response" in result) {
++    return result.response;
++  }
++  const { allowed, image } = result;
++
++  await removeStoredFile(image);
++  await setAgentImage(allowed.workspaceId, allowed.agentId, null);
++  await refreshWorkspace(allowed.workspaceId);
++
++  return NextResponse.json({ image: null });
++}
+diff --git a/lib/agents.test.ts b/lib/agents.test.ts
+new file mode 100644
+index 0000000..c3b568d
+--- /dev/null
++++ b/lib/agents.test.ts
+@@ -0,0 +1,539 @@
++import { createHash } from "node:crypto";
++import type { Table } from "drizzle-orm";
++import { getTableName } from "drizzle-orm";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  eligible: vi.fn(),
++  and: vi.fn(),
++  eq: vi.fn(),
++  ne: vi.fn(),
++}));
++
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++vi.mock("@/lib/api-token", async (orig) => ({
++  ...(await orig<typeof import("@/lib/api-token")>()),
++  tokenEligibleWorkspaces: h.eligible,
++}));
++// Record the conditions the lib builds; the real builders still run. The db
++// mock never evaluates WHERE, so scoping is asserted on the recorded calls.
++vi.mock("drizzle-orm", async (orig) => {
++  const actual = await orig<typeof import("drizzle-orm")>();
++  h.and.mockImplementation(actual.and);
++  h.eq.mockImplementation(actual.eq);
++  h.ne.mockImplementation(actual.ne);
++  return { ...actual, and: h.and, eq: h.eq, ne: h.ne };
++});
++
++import { agent, agentSpaceGrant, apiToken } from "@/db/schema";
++import {
++  AgentError,
++  createAgent,
++  deleteAgent,
++  getAgentImage,
++  issueAgentToken,
++  listAgents,
++  revokeAgentToken,
++  setAgentImage,
++  updateAgent,
++} from "@/lib/agents";
++import { db } from "@/lib/db";
++import { dbState } from "@/test/authz-mock";
++
++const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
++
++const tableOf = (w: { table: unknown }) => getTableName(w.table as Table);
++const writesTo = (op: string, table: Table) =>
++  dbState.writes.filter((w) => w.op === op && w.table === table);
++const valuesOf = (w: { args: unknown[] }) =>
++  w.args[w.args.indexOf("values") + 1] as Record<string, unknown>;
++const setOf = (w: { args: unknown[] }) =>
++  w.args[w.args.indexOf("set") + 1] as Record<string, unknown>;
++
++// Everything written through `.values()` and `.set()`, as one string.
++const writtenPayloads = () =>
++  JSON.stringify(
++    dbState.writes.map((w) =>
++      w.args.filter(
++        (_, i) => w.args[i - 1] === "values" || w.args[i - 1] === "set"
++      )
++    )
++  );
++
++// True when some `and(...)` was built from `eq(agent.id, id)` and
++// `eq(agent.workspaceId, workspaceId)`, i.e. the load is scoped to both.
++function loadScopedTo(agentId: string, workspaceId: string) {
++  const eqFor = (cond: unknown) => {
++    const i = h.eq.mock.results.findIndex((r) => r.value === cond);
++    return i === -1 ? null : h.eq.mock.calls[i];
++  };
++  return h.and.mock.calls.some((args: unknown[]) => {
++    const calls = args.map(eqFor).filter(Boolean) as unknown[][];
++    return (
++      calls.some((c) => c[0] === agent.id && c[1] === agentId) &&
++      calls.some((c) => c[0] === agent.workspaceId && c[1] === workspaceId)
++    );
++  });
++}
++
++const agentRow = (o: Record<string, unknown> = {}) => ({
++  id: "ag1",
++  workspaceId: "ws-1",
++  ownerUserId: "owner1",
++  name: "Release Bot",
++  image: null,
++  scope: "write",
++  createdAt: new Date("2026-01-01"),
++  updatedAt: new Date("2026-01-01"),
++  ...o,
++});
++
++const createInput = {
++  workspaceId: "ws-1",
++  ownerUserId: "owner1",
++  name: "Release Bot",
++  scope: "write" as const,
++  grants: [],
++  expiresInDays: 90 as const,
++};
++
++beforeEach(() => {
++  dbState.reset();
++  h.and.mockClear();
++  h.eq.mockClear();
++  h.ne.mockClear();
++  h.eligible.mockReset();
++  h.eligible.mockResolvedValue([{ id: "ws-1", name: "Acme" }]);
++});
++
++describe("createAgent", () => {
++  it("stores only the token hash and returns the plain token once", async () => {
++    dbState.selectQueue.push([{ n: 0 }], []);
++    const result = await createAgent(createInput);
++
++    expect(result.token.startsWith("kbn_")).toBe(true);
++    expect(result.tokenPrefix).toBe(result.token.slice(4, 12));
++    const [tokenWrite] = writesTo("insert", apiToken);
++    const row = valuesOf(tokenWrite);
++    expect(row.tokenHash).toBe(sha256(result.token));
++    expect(row).toMatchObject({
++      agentId: result.agentId,
++      userId: "owner1",
++      workspaceId: "ws-1",
++      scope: "write",
++      name: "Release Bot",
++      tokenPrefix: result.tokenPrefix,
++    });
++    expect(row).not.toHaveProperty("token");
++    // The scan sees the written hash, so a clean result is not an empty scan.
++    expect(writtenPayloads()).toContain(sha256(result.token));
++    expect(writtenPayloads()).not.toContain(result.token);
++  });
++
++  it("writes the agent, its grants and its token in one transaction", async () => {
++    dbState.selectQueue.push([{ n: 0 }], [], [{ id: "s1" }, { id: "s2" }]);
++    const { agentId } = await createAgent({
++      ...createInput,
++      name: "  Release Bot  ",
++      grants: [
++        { spaceId: "s1", level: "edit" },
++        { spaceId: "s2", level: "view" },
++      ],
++    });
++
++    expect(db.transaction).toHaveBeenCalledTimes(1);
++    expect(dbState.writes.map(tableOf)).toEqual([
++      "agent",
++      "agent_space_grant",
++      "api_token",
++    ]);
++    expect(valuesOf(dbState.writes[0])).toMatchObject({
++      id: agentId,
++      workspaceId: "ws-1",
++      ownerUserId: "owner1",
++      name: "Release Bot",
++      scope: "write",
++    });
++    expect(valuesOf(dbState.writes[1])).toEqual([
++      expect.objectContaining({ agentId, spaceId: "s1", level: "edit" }),
++      expect.objectContaining({ agentId, spaceId: "s2", level: "view" }),
++    ]);
++  });
++
++  it("sets the token expiry from the preset, or none for never", async () => {
++    dbState.selectQueue.push([{ n: 0 }], []);
++    await createAgent(createInput);
++    const expiresAt = valuesOf(writesTo("insert", apiToken)[0])
++      .expiresAt as Date;
++    const days = (expiresAt.getTime() - Date.now()) / 86_400_000;
++    expect(days).toBeGreaterThan(89.99);
++    expect(days).toBeLessThan(90.01);
++
++    dbState.reset();
++    dbState.selectQueue.push([{ n: 0 }], []);
++    await createAgent({ ...createInput, expiresInDays: null });
++    expect(valuesOf(writesTo("insert", apiToken)[0]).expiresAt).toBeNull();
++  });
++
++  it("refuses the 26th agent", async () => {
++    dbState.selectQueue.push([{ n: 25 }]);
++    await expect(createAgent(createInput)).rejects.toMatchObject({
++      code: "LIMIT_REACHED",
++    });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("allows the 25th agent", async () => {
++    dbState.selectQueue.push([{ n: 24 }], []);
++    await expect(createAgent(createInput)).resolves.toBeDefined();
++  });
++
++  it("refuses a name that differs only in case", async () => {
++    dbState.selectQueue.push([{ n: 1 }], [{ id: "ag0" }]);
++    await expect(
++      createAgent({ ...createInput, name: "RELEASE BOT" })
++    ).rejects.toMatchObject({ code: "NAME_TAKEN" });
++    // The check compares lower-cased names.
++    expect(h.eq.mock.calls.some((c: unknown[]) => c[1] === "release bot")).toBe(
++      true
++    );
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it.each([
++    [
++      "raw",
++      Object.assign(new Error("duplicate"), {
++        code: "23505",
++        constraint: "agent_workspace_name_unique",
++      }),
++    ],
++    [
++      "wrapped by drizzle",
++      Object.assign(new Error("Failed query"), {
++        cause: Object.assign(new Error("duplicate"), {
++          code: "23505",
++          constraint: "agent_workspace_name_unique",
++        }),
++      }),
++    ],
++  ])(
++    "maps a unique violation on the name index (%s) to NAME_TAKEN",
++    async (_label, dbError) => {
++      dbState.selectQueue.push([{ n: 0 }], []);
++      vi.mocked(db.insert).mockImplementationOnce(
++        () => ({ values: () => Promise.reject(dbError) }) as never
++      );
++      await expect(createAgent(createInput)).rejects.toMatchObject({
++        code: "NAME_TAKEN",
++      });
++    }
++  );
++
++  it("does not turn other database errors into NAME_TAKEN", async () => {
++    dbState.selectQueue.push([{ n: 0 }], []);
++    const boom = new Error("connection reset");
++    vi.mocked(db.insert).mockImplementationOnce(
++      () => ({ values: () => Promise.reject(boom) }) as never
++    );
++    await expect(createAgent(createInput)).rejects.toBe(boom);
++  });
++
++  it("refuses a grant for a project in another workspace", async () => {
++    // The space lookup finds only s1, so s9 belongs elsewhere.
++    dbState.selectQueue.push([{ n: 0 }], [], [{ id: "s1" }]);
++    await expect(
++      createAgent({
++        ...createInput,
++        grants: [
++          { spaceId: "s1", level: "view" },
++          { spaceId: "s9", level: "view" },
++        ],
++      })
++    ).rejects.toMatchObject({ code: "INVALID_GRANT" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses duplicate project grants", async () => {
++    dbState.selectQueue.push([{ n: 0 }], [], [{ id: "s1" }]);
++    await expect(
++      createAgent({
++        ...createInput,
++        grants: [
++          { spaceId: "s1", level: "view" },
++          { spaceId: "s1", level: "edit" },
++        ],
++      })
++    ).rejects.toMatchObject({ code: "INVALID_GRANT" });
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses an owner who is a guest in the workspace", async () => {
++    // tokenEligibleWorkspaces leaves out workspaces where the user is a guest.
++    h.eligible.mockResolvedValue([{ id: "ws-other", name: "Other" }]);
++    await expect(createAgent(createInput)).rejects.toMatchObject({
++      code: "OWNER_NOT_ELIGIBLE",
++    });
++    expect(h.eligible).toHaveBeenCalledWith("owner1");
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("allows an empty grant set", async () => {
++    dbState.selectQueue.push([{ n: 0 }], []);
++    await expect(createAgent(createInput)).resolves.toBeDefined();
++    expect(writesTo("insert", agentSpaceGrant)).toEqual([]);
++    // Only the agent row and its token are written.
++    expect(dbState.writes.map(tableOf)).toEqual(["agent", "api_token"]);
++  });
++});
++
++describe("issueAgentToken", () => {
++  it("revokes the active token and makes the issuer the owner", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    const result = await issueAgentToken({
++      workspaceId: "ws-1",
++      agentId: "ag1",
++      ownerUserId: "owner2",
++      expiresInDays: 30,
++    });
++
++    expect(db.transaction).toHaveBeenCalledTimes(1);
++    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
++      ["update", "api_token"],
++      ["insert", "api_token"],
++      ["update", "agent"],
++    ]);
++    expect(setOf(dbState.writes[0])).toHaveProperty("revokedAt");
++    expect(setOf(dbState.writes[0])).toHaveProperty("updatedAt");
++    const row = valuesOf(dbState.writes[1]);
++    expect(row).toMatchObject({
++      agentId: "ag1",
++      userId: "owner2",
++      workspaceId: "ws-1",
++      name: "Release Bot",
++      scope: "write",
++      tokenHash: sha256(result.token),
++    });
++    expect(result.tokenPrefix).toBe(result.token.slice(4, 12));
++    expect(setOf(dbState.writes[2])).toMatchObject({ ownerUserId: "owner2" });
++    expect(writtenPayloads()).not.toContain(result.token);
++  });
++
++  it("refuses an owner who is not an eligible member", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    h.eligible.mockResolvedValue([]);
++    await expect(
++      issueAgentToken({
++        workspaceId: "ws-1",
++        agentId: "ag1",
++        ownerUserId: "guest1",
++        expiresInDays: null,
++      })
++    ).rejects.toMatchObject({ code: "OWNER_NOT_ELIGIBLE" });
++    expect(dbState.writes).toEqual([]);
++  });
++});
++
++describe("revokeAgentToken", () => {
++  it("revokes the agent's active tokens", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    await revokeAgentToken("ws-1", "ag1");
++    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
++      ["update", "api_token"],
++    ]);
++    expect(setOf(dbState.writes[0])).toHaveProperty("revokedAt");
++  });
++});
++
++describe("updateAgent", () => {
++  it("replaces grants and leaves tokens alone", async () => {
++    dbState.selectQueue.push([agentRow()], [{ id: "s3" }]);
++    await updateAgent({
++      workspaceId: "ws-1",
++      agentId: "ag1",
++      scope: "read",
++      grants: [{ spaceId: "s3", level: "full_access" }],
++    });
++
++    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
++      ["update", "agent"],
++      ["delete", "agent_space_grant"],
++      ["insert", "agent_space_grant"],
++    ]);
++    expect(setOf(dbState.writes[0])).toMatchObject({ scope: "read" });
++    expect(setOf(dbState.writes[0])).toHaveProperty("updatedAt");
++    expect(valuesOf(dbState.writes[2])).toEqual([
++      expect.objectContaining({
++        agentId: "ag1",
++        spaceId: "s3",
++        level: "full_access",
++      }),
++    ]);
++    expect(dbState.writes.some((w) => tableOf(w) === "api_token")).toBe(false);
++  });
++
++  it("clears every grant when given an empty set", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    await updateAgent({ workspaceId: "ws-1", agentId: "ag1", grants: [] });
++    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
++      ["update", "agent"],
++      ["delete", "agent_space_grant"],
++    ]);
++  });
++
++  it("leaves grants alone when none are given", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    await updateAgent({ workspaceId: "ws-1", agentId: "ag1", scope: "read" });
++    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
++      ["update", "agent"],
++    ]);
++  });
++
++  it("refuses a rename onto another agent's name, ignoring itself", async () => {
++    dbState.selectQueue.push([agentRow()], [{ id: "ag2" }]);
++    await expect(
++      updateAgent({ workspaceId: "ws-1", agentId: "ag1", name: "Triage Bot" })
++    ).rejects.toMatchObject({ code: "NAME_TAKEN" });
++    expect(
++      h.ne.mock.calls.some(
++        (c: unknown[]) => c[0] === agent.id && c[1] === "ag1"
++      )
++    ).toBe(true);
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses a grant for a project in another workspace", async () => {
++    dbState.selectQueue.push([agentRow()], []);
++    await expect(
++      updateAgent({
++        workspaceId: "ws-1",
++        agentId: "ag1",
++        grants: [{ spaceId: "s9", level: "view" }],
++      })
++    ).rejects.toMatchObject({ code: "INVALID_GRANT" });
++    expect(dbState.writes).toEqual([]);
++  });
++});
++
++describe("image, delete and list", () => {
++  it("getAgentImage returns the stored key", async () => {
++    dbState.selectQueue.push([
++      agentRow({ image: "avatars/agents/ag1/x.webp" }),
++    ]);
++    expect(await getAgentImage("ws-1", "ag1")).toBe(
++      "avatars/agents/ag1/x.webp"
++    );
++  });
++
++  it("setAgentImage writes the key and clears it with null", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    await setAgentImage("ws-1", "ag1", "avatars/agents/ag1/y.webp");
++    expect(setOf(dbState.writes[0])).toMatchObject({
++      image: "avatars/agents/ag1/y.webp",
++    });
++
++    dbState.reset();
++    dbState.selectQueue.push([agentRow()]);
++    await setAgentImage("ws-1", "ag1", null);
++    expect(setOf(dbState.writes[0])).toMatchObject({ image: null });
++  });
++
++  it("deleteAgent deletes only the agent row (cascade does the rest)", async () => {
++    dbState.selectQueue.push([agentRow()]);
++    await deleteAgent("ws-1", "ag1");
++    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
++      ["delete", "agent"],
++    ]);
++  });
++
++  it("listAgents returns each agent with its grants and active token", async () => {
++    const created = new Date("2026-02-01");
++    dbState.selectQueue.push(
++      [
++        { ...agentRow(), ownerName: "Dana" },
++        {
++          ...agentRow({ id: "ag2", name: "Triage Bot", scope: "read" }),
++          ownerName: null,
++        },
++      ],
++      [{ agentId: "ag1", spaceId: "s1", level: "edit" }],
++      [
++        {
++          id: "t1",
++          agentId: "ag1",
++          tokenPrefix: "abcd1234",
++          expiresAt: null,
++          lastUsedAt: null,
++          createdAt: created,
++        },
++      ]
++    );
++
++    const list = await listAgents("ws-1");
++
++    expect(list).toHaveLength(2);
++    expect(list[0]).toMatchObject({
++      id: "ag1",
++      name: "Release Bot",
++      scope: "write",
++      ownerUserId: "owner1",
++      ownerName: "Dana",
++      grants: [{ spaceId: "s1", level: "edit" }],
++      token: {
++        id: "t1",
++        tokenPrefix: "abcd1234",
++        expiresAt: null,
++        lastUsedAt: null,
++        createdAt: created,
++      },
++    });
++    expect(list[1]).toMatchObject({
++      id: "ag2",
++      scope: "read",
++      ownerName: null,
++      grants: [],
++      token: null,
++    });
++    expect(JSON.stringify(list)).not.toContain("tokenHash");
++  });
++
++  it("listAgents makes no grant or token query for an empty workspace", async () => {
++    dbState.selectQueue.push([]);
++    expect(await listAgents("ws-1")).toEqual([]);
++    expect(db.select).toHaveBeenCalledTimes(1);
++  });
++});
++
++describe("NOT_FOUND for an agent of another workspace", () => {
++  const calls: [string, () => Promise<unknown>][] = [
++    [
++      "updateAgent",
++      () => updateAgent({ workspaceId: "ws-2", agentId: "ag1", name: "X" }),
++    ],
++    [
++      "issueAgentToken",
++      () =>
++        issueAgentToken({
++          workspaceId: "ws-2",
++          agentId: "ag1",
++          ownerUserId: "owner1",
++          expiresInDays: null,
++        }),
++    ],
++    ["revokeAgentToken", () => revokeAgentToken("ws-2", "ag1")],
++    ["getAgentImage", () => getAgentImage("ws-2", "ag1")],
++    ["setAgentImage", () => setAgentImage("ws-2", "ag1", null)],
++    ["deleteAgent", () => deleteAgent("ws-2", "ag1")],
++  ];
++
++  it.each(calls)("%s", async (_name, run) => {
++    h.eligible.mockResolvedValue([{ id: "ws-2", name: "Other" }]);
++    // The load is scoped to id AND workspace, so it finds nothing.
++    dbState.selectQueue.push([]);
++    const err: unknown = await run().catch((e) => e);
++    expect(err).toBeInstanceOf(AgentError);
++    expect((err as AgentError).code).toBe("NOT_FOUND");
++    expect(dbState.writes).toEqual([]);
++    expect(loadScopedTo("ag1", "ws-2")).toBe(true);
++  });
++});
+diff --git a/lib/agents.ts b/lib/agents.ts
+new file mode 100644
+index 0000000..f9181cd
+--- /dev/null
++++ b/lib/agents.ts
+@@ -0,0 +1,458 @@
++import { randomUUID } from "node:crypto";
++import {
++  and,
++  asc,
++  count,
++  desc,
++  eq,
++  inArray,
++  isNull,
++  ne,
++  sql,
++} from "drizzle-orm";
++import { agent, agentSpaceGrant, apiToken, space, user } from "@/db/schema";
++import type { TokenExpiryDays, TokenScope } from "@/lib/api-token";
++import {
++  generateToken,
++  hashToken,
++  TOKEN_PREFIX,
++  tokenEligibleWorkspaces,
++} from "@/lib/api-token";
++import { db } from "@/lib/db";
++import type { SpaceLevel } from "@/lib/permissions";
++
++// Workspace agents: named identities that act through their own API token on
++// behalf of an owner (see docs/mcp.md). Only workspace Owners and Admins manage
++// them; the server actions in app/actions/agent.ts do that check. Every
++// function here loads the agent by id AND workspace, so an id from another
++// workspace answers NOT_FOUND. The plain token leaves this module once, at
++// creation or re-issue, and is never stored: only its SHA-256 hash is.
++
++export const MAX_AGENTS_PER_WORKSPACE = 25;
++export const AGENT_NAME_MAX_LENGTH = 60;
++export const AGENT_GRANT_LEVELS = ["view", "edit", "full_access"] as const;
++
++const NAME_UNIQUE_CONSTRAINT = "agent_workspace_name_unique";
++
++export type AgentGrant = { spaceId: string; level: SpaceLevel };
++
++export type AgentErrorCode =
++  | "NOT_FOUND"
++  | "NAME_TAKEN"
++  | "LIMIT_REACHED"
++  | "INVALID_GRANT"
++  | "OWNER_NOT_ELIGIBLE";
++
++export class AgentError extends Error {
++  readonly code: AgentErrorCode;
++  constructor(code: AgentErrorCode, options?: { cause?: unknown }) {
++    super(code, options);
++    this.name = "AgentError";
++    this.code = code;
++  }
++}
++
++export interface AgentSummary {
++  createdAt: Date;
++  grants: AgentGrant[];
++  id: string;
++  image: string | null;
++  name: string;
++  ownerName: string | null;
++  ownerUserId: string;
++  scope: TokenScope;
++  // The active (not revoked) token. An expired one is still returned.
++  token: {
++    id: string;
++    tokenPrefix: string;
++    expiresAt: Date | null;
++    lastUsedAt: Date | null;
++    createdAt: Date;
++  } | null;
++}
++
++type AgentRow = typeof agent.$inferSelect;
++
++const toScope = (value: string): TokenScope =>
++  value === "write" ? "write" : "read";
++
++async function loadAgent(
++  workspaceId: string,
++  agentId: string
++): Promise<AgentRow> {
++  const [row] = await db
++    .select()
++    .from(agent)
++    .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)))
++    .limit(1);
++  if (!row) {
++    throw new AgentError("NOT_FOUND");
++  }
++  return row;
++}
++
++async function assertOwnerEligible(workspaceId: string, ownerUserId: string) {
++  const eligible = await tokenEligibleWorkspaces(ownerUserId);
++  if (!eligible.some((w) => w.id === workspaceId)) {
++    throw new AgentError("OWNER_NOT_ELIGIBLE");
++  }
++}
++
++// Names are unique per workspace ignoring case. The unique index is the
++// backstop for a race between this check and the write.
++async function assertNameFree(
++  workspaceId: string,
++  name: string,
++  excludeAgentId?: string
++) {
++  const conditions = [
++    eq(agent.workspaceId, workspaceId),
++    eq(sql`lower(${agent.name})`, name.toLowerCase()),
++  ];
++  if (excludeAgentId) {
++    conditions.push(ne(agent.id, excludeAgentId));
++  }
++  const [taken] = await db
++    .select({ id: agent.id })
++    .from(agent)
++    .where(and(...conditions))
++    .limit(1);
++  if (taken) {
++    throw new AgentError("NAME_TAKEN");
++  }
++}
++
++async function assertGrants(workspaceId: string, grants: AgentGrant[]) {
++  if (grants.length === 0) {
++    return;
++  }
++  const ids = grants.map((g) => g.spaceId);
++  if (
++    new Set(ids).size !== ids.length ||
++    grants.some((g) => !AGENT_GRANT_LEVELS.includes(g.level))
++  ) {
++    throw new AgentError("INVALID_GRANT");
++  }
++  const found = await db
++    .select({ id: space.id })
++    .from(space)
++    .where(and(eq(space.workspaceId, workspaceId), inArray(space.id, ids)));
++  if (found.length !== ids.length) {
++    throw new AgentError("INVALID_GRANT");
++  }
++}
++
++// A Postgres unique violation on the name index. Drizzle wraps driver errors
++// and keeps the original in `cause`.
++function isNameConflict(error: unknown): boolean {
++  let current: unknown = error;
++  for (let depth = 0; current && depth < 3; depth += 1) {
++    const e = current as {
++      code?: unknown;
++      constraint?: unknown;
++      constraint_name?: unknown;
++      cause?: unknown;
++    };
++    if (e.code === "23505") {
++      return (e.constraint ?? e.constraint_name) === NAME_UNIQUE_CONSTRAINT;
++    }
++    current = e.cause;
++  }
++  return false;
++}
++
++function grantRows(agentId: string, grants: AgentGrant[], now: Date) {
++  return grants.map((g) => ({
++    id: randomUUID(),
++    agentId,
++    spaceId: g.spaceId,
++    level: g.level,
++    createdAt: now,
++    updatedAt: now,
++  }));
++}
++
++// Only the hash goes in the row; the plain token is returned to the caller.
++function newTokenRow(
++  a: AgentRow,
++  ownerUserId: string,
++  expiresInDays: TokenExpiryDays,
++  now: Date
++) {
++  const token = generateToken();
++  const row = {
++    id: randomUUID(),
++    userId: ownerUserId,
++    agentId: a.id,
++    workspaceId: a.workspaceId,
++    name: a.name,
++    scope: a.scope,
++    tokenHash: hashToken(token),
++    tokenPrefix: token.slice(TOKEN_PREFIX.length, TOKEN_PREFIX.length + 8),
++    expiresAt:
++      expiresInDays === null
++        ? null
++        : new Date(now.getTime() + expiresInDays * 86_400_000),
++    createdAt: now,
++    updatedAt: now,
++  };
++  return { token, row };
++}
++
++/** The workspace's agents in name order, each with grants and its active token. */
++export async function listAgents(workspaceId: string): Promise<AgentSummary[]> {
++  const agents = await db
++    .select({
++      id: agent.id,
++      name: agent.name,
++      image: agent.image,
++      scope: agent.scope,
++      ownerUserId: agent.ownerUserId,
++      ownerName: user.name,
++      createdAt: agent.createdAt,
++    })
++    .from(agent)
++    .leftJoin(user, eq(agent.ownerUserId, user.id))
++    .where(eq(agent.workspaceId, workspaceId))
++    .orderBy(asc(sql`lower(${agent.name})`));
++  if (agents.length === 0) {
++    return [];
++  }
++  const ids = agents.map((a) => a.id);
++
++  const grantRowsFound = await db
++    .select({
++      agentId: agentSpaceGrant.agentId,
++      spaceId: agentSpaceGrant.spaceId,
++      level: agentSpaceGrant.level,
++    })
++    .from(agentSpaceGrant)
++    .where(inArray(agentSpaceGrant.agentId, ids));
++
++  const tokenRows = await db
++    .select({
++      id: apiToken.id,
++      agentId: apiToken.agentId,
++      tokenPrefix: apiToken.tokenPrefix,
++      expiresAt: apiToken.expiresAt,
++      lastUsedAt: apiToken.lastUsedAt,
++      createdAt: apiToken.createdAt,
++    })
++    .from(apiToken)
++    .where(and(inArray(apiToken.agentId, ids), isNull(apiToken.revokedAt)))
++    .orderBy(desc(apiToken.createdAt));
++
++  return agents.map((a) => {
++    const active = tokenRows.find((t) => t.agentId === a.id);
++    return {
++      id: a.id,
++      name: a.name,
++      image: a.image,
++      scope: toScope(a.scope),
++      ownerUserId: a.ownerUserId,
++      ownerName: a.ownerName,
++      grants: grantRowsFound
++        .filter((g) => g.agentId === a.id)
++        .map((g) => ({ spaceId: g.spaceId, level: g.level as SpaceLevel })),
++      token: active
++        ? {
++            id: active.id,
++            tokenPrefix: active.tokenPrefix,
++            expiresAt: active.expiresAt,
++            lastUsedAt: active.lastUsedAt,
++            createdAt: active.createdAt,
++          }
++        : null,
++      createdAt: a.createdAt,
++    };
++  });
++}
++
++/** Creates an agent, its grants and its first token. Returns the plain token once. */
++export async function createAgent(i: {
++  workspaceId: string;
++  ownerUserId: string;
++  name: string;
++  scope: TokenScope;
++  grants: AgentGrant[];
++  expiresInDays: TokenExpiryDays;
++}): Promise<{ agentId: string; token: string; tokenPrefix: string }> {
++  await assertOwnerEligible(i.workspaceId, i.ownerUserId);
++
++  const name = i.name.trim();
++  const [existing] = await db
++    .select({ n: count() })
++    .from(agent)
++    .where(eq(agent.workspaceId, i.workspaceId));
++  if ((existing?.n ?? 0) >= MAX_AGENTS_PER_WORKSPACE) {
++    throw new AgentError("LIMIT_REACHED");
++  }
++  await assertNameFree(i.workspaceId, name);
++  await assertGrants(i.workspaceId, i.grants);
++
++  const now = new Date();
++  const agentId = randomUUID();
++  const row: AgentRow = {
++    id: agentId,
++    workspaceId: i.workspaceId,
++    ownerUserId: i.ownerUserId,
++    name,
++    image: null,
++    scope: i.scope,
++    createdAt: now,
++    updatedAt: now,
++  };
++  const { token, row: tokenRow } = newTokenRow(
++    row,
++    i.ownerUserId,
++    i.expiresInDays,
++    now
++  );
++
++  try {
++    await db.transaction(async (tx) => {
++      await tx.insert(agent).values(row);
++      if (i.grants.length > 0) {
++        await tx
++          .insert(agentSpaceGrant)
++          .values(grantRows(agentId, i.grants, now));
++      }
++      await tx.insert(apiToken).values(tokenRow);
++    });
++  } catch (error) {
++    if (isNameConflict(error)) {
++      throw new AgentError("NAME_TAKEN", { cause: error });
++    }
++    throw error;
++  }
++
++  return { agentId, token, tokenPrefix: tokenRow.tokenPrefix };
++}
++
++/** Renames, changes scope, or replaces the whole grant set. Never touches tokens. */
++export async function updateAgent(i: {
++  workspaceId: string;
++  agentId: string;
++  name?: string;
++  scope?: TokenScope;
++  grants?: AgentGrant[];
++}): Promise<void> {
++  await loadAgent(i.workspaceId, i.agentId);
++
++  const name = i.name?.trim();
++  if (name !== undefined) {
++    await assertNameFree(i.workspaceId, name, i.agentId);
++  }
++  if (i.grants) {
++    await assertGrants(i.workspaceId, i.grants);
++  }
++
++  const now = new Date();
++  try {
++    await db.transaction(async (tx) => {
++      await tx
++        .update(agent)
++        .set({
++          ...(name !== undefined && { name }),
++          ...(i.scope !== undefined && { scope: i.scope }),
++          updatedAt: now,
++        })
++        .where(
++          and(eq(agent.id, i.agentId), eq(agent.workspaceId, i.workspaceId))
++        );
++      if (i.grants) {
++        await tx
++          .delete(agentSpaceGrant)
++          .where(eq(agentSpaceGrant.agentId, i.agentId));
++        if (i.grants.length > 0) {
++          await tx
++            .insert(agentSpaceGrant)
++            .values(grantRows(i.agentId, i.grants, now));
++        }
++      }
++    });
++  } catch (error) {
++    if (isNameConflict(error)) {
++      throw new AgentError("NAME_TAKEN", { cause: error });
++    }
++    throw error;
++  }
++}
++
++/**
++ * Revokes the agent's active token, issues a new one and makes `ownerUserId`
++ * the agent's owner, all in one transaction. Returns the plain token once.
++ */
++export async function issueAgentToken(i: {
++  workspaceId: string;
++  agentId: string;
++  ownerUserId: string;
++  expiresInDays: TokenExpiryDays;
++}): Promise<{ token: string; tokenPrefix: string }> {
++  const current = await loadAgent(i.workspaceId, i.agentId);
++  await assertOwnerEligible(i.workspaceId, i.ownerUserId);
++
++  const now = new Date();
++  const { token, row } = newTokenRow(
++    current,
++    i.ownerUserId,
++    i.expiresInDays,
++    now
++  );
++
++  await db.transaction(async (tx) => {
++    await tx
++      .update(apiToken)
++      .set({ revokedAt: now, updatedAt: now })
++      .where(and(eq(apiToken.agentId, i.agentId), isNull(apiToken.revokedAt)));
++    await tx.insert(apiToken).values(row);
++    await tx
++      .update(agent)
++      .set({ ownerUserId: i.ownerUserId, updatedAt: now })
++      .where(eq(agent.id, i.agentId));
++  });
++
++  return { token, tokenPrefix: row.tokenPrefix };
++}
++
++export async function revokeAgentToken(
++  workspaceId: string,
++  agentId: string
++): Promise<void> {
++  await loadAgent(workspaceId, agentId);
++  const now = new Date();
++  await db
++    .update(apiToken)
++    .set({ revokedAt: now, updatedAt: now })
++    .where(and(eq(apiToken.agentId, agentId), isNull(apiToken.revokedAt)));
++}
++
++export async function getAgentImage(
++  workspaceId: string,
++  agentId: string
++): Promise<string | null> {
++  return (await loadAgent(workspaceId, agentId)).image;
++}
++
++export async function setAgentImage(
++  workspaceId: string,
++  agentId: string,
++  key: string | null
++): Promise<void> {
++  await loadAgent(workspaceId, agentId);
++  await db
++    .update(agent)
++    .set({ image: key, updatedAt: new Date() })
++    .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)));
++}
++
++/** Hard delete. The FK cascade removes the agent's grants and tokens. */
++export async function deleteAgent(
++  workspaceId: string,
++  agentId: string
++): Promise<void> {
++  await loadAgent(workspaceId, agentId);
++  await db
++    .delete(agent)
++    .where(and(eq(agent.id, agentId), eq(agent.workspaceId, workspaceId)));
++}
+diff --git a/lib/api-token.test.ts b/lib/api-token.test.ts
+index 0ee2e85..4c6f879 100644
+--- a/lib/api-token.test.ts
++++ b/lib/api-token.test.ts
+@@ -1,27 +1,34 @@
+ import { createHash } from "node:crypto";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+-const { selectMock, insertMock, updateMock, valuesMock, setMock } = vi.hoisted(
+-  () => ({
++const { selectMock, insertMock, updateMock, valuesMock, setMock, isNullMock } =
++  vi.hoisted(() => ({
+     selectMock: vi.fn(),
+     insertMock: vi.fn(),
+     updateMock: vi.fn(),
+     valuesMock: vi.fn(),
+     setMock: vi.fn(),
+-  })
+-);
++    isNullMock: vi.fn(),
++  }));
+ 
+ vi.mock("@/lib/db", () => ({
+   db: { select: selectMock, insert: insertMock, update: updateMock },
+ }));
++// Record the conditions the lib builds; the real builders still run.
++vi.mock("drizzle-orm", async (orig) => {
++  const actual = await orig<typeof import("drizzle-orm")>();
++  isNullMock.mockImplementation(actual.isNull);
++  return { ...actual, isNull: isNullMock };
++});
+ 
++import { apiToken } from "@/db/schema";
+ import {
+   ApiTokenError,
+   createApiToken,
+   generateToken,
+   hashToken,
+   listApiTokens,
+   resolveApiToken,
+   revokeApiToken,
+   tokenEligibleWorkspaces,
+ } from "@/lib/api-token";
+@@ -274,20 +281,163 @@ describe("resolveApiToken", () => {
+       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+       setMock.mockReturnValue({ where: () => Promise.reject(new Error("db")) });
+       queueSelects([row({ lastUsedAt: null })]);
+       await expect(resolveApiToken("kbn_x")).resolves.not.toBeNull();
+       await new Promise((r) => setTimeout(r, 0));
+       errorSpy.mockRestore();
+     });
+   });
+ });
+ 
++describe("resolveApiToken for agent tokens", () => {
++  // The token row is owned by the agent's owner; the agent columns come from
++  // the left join on `agent`.
++  function agentRow(overrides: Record<string, unknown> = {}) {
++    return {
++      id: "t1",
++      userId: "owner1",
++      scope: "write",
++      workspaceId: "ws-1",
++      lastUsedAt: new Date(),
++      expiresAt: null,
++      revokedAt: null,
++      name: "Ann",
++      email: "ann@example.com",
++      banned: false,
++      banExpires: null,
++      agentId: "ag1",
++      agentName: "Release Bot",
++      agentImage: null,
++      agentWorkspaceId: "ws-1",
++      agentScope: "write",
++      ...overrides,
++    };
++  }
++
++  it("resolves an agent token to an Actor carrying the agent and its grants", async () => {
++    queueSelects([agentRow()], [{ spaceId: "s1", level: "edit" }]);
++    expect(await resolveApiToken("kbn_agent")).toEqual({
++      userId: "owner1",
++      name: "Ann",
++      email: "ann@example.com",
++      source: "mcp",
++      tokenId: "t1",
++      scope: "write",
++      workspaceId: "ws-1",
++      agent: {
++        id: "ag1",
++        name: "Release Bot",
++        image: null,
++        workspaceId: "ws-1",
++        grants: { s1: "edit" },
++      },
++    });
++  });
++
++  it("reads the agent scope live", async () => {
++    queueSelects([agentRow({ scope: "write", agentScope: "read" })], []);
++    const actor = await resolveApiToken("kbn_agent");
++    expect(actor?.scope).toBe("read");
++  });
++
++  it("pins an agent actor to the agent's workspace", async () => {
++    queueSelects(
++      [agentRow({ workspaceId: "ws-stale", agentWorkspaceId: "ws-1" })],
++      []
++    );
++    const actor = await resolveApiToken("kbn_agent");
++    expect(actor?.workspaceId).toBe("ws-1");
++    expect(actor?.agent?.workspaceId).toBe("ws-1");
++  });
++
++  it("gives an agent with no grants an empty grant map", async () => {
++    queueSelects([agentRow()], []);
++    expect((await resolveApiToken("kbn_agent"))?.agent?.grants).toEqual({});
++  });
++
++  it("rejects an agent token whose agent row is gone", async () => {
++    queueSelects([agentRow({ agentName: null, agentScope: null })]);
++    expect(await resolveApiToken("kbn_agent")).toBeNull();
++    // No grant lookup and no last_used_at write for a rejected token.
++    expect(selectMock).toHaveBeenCalledTimes(1);
++    expect(updateMock).not.toHaveBeenCalled();
++  });
++
++  it("rejects an agent token whose owner is banned", async () => {
++    queueSelects([agentRow({ banned: true, banExpires: null })]);
++    expect(await resolveApiToken("kbn_agent")).toBeNull();
++    expect(selectMock).toHaveBeenCalledTimes(1);
++  });
++
++  it("rejects a revoked or expired agent token", async () => {
++    queueSelects([agentRow({ revokedAt: new Date() })]);
++    expect(await resolveApiToken("kbn_agent")).toBeNull();
++    queueSelects([agentRow({ expiresAt: new Date(Date.now() - 1000) })]);
++    expect(await resolveApiToken("kbn_agent")).toBeNull();
++  });
++
++  it("personal tokens make no grant query", async () => {
++    queueSelects([
++      {
++        id: "t1",
++        userId: "u1",
++        scope: "write",
++        workspaceId: null,
++        lastUsedAt: new Date(),
++        expiresAt: null,
++        revokedAt: null,
++        name: "Ann",
++        email: "ann@example.com",
++        banned: false,
++        banExpires: null,
++        agentId: null,
++        agentName: null,
++        agentImage: null,
++        agentWorkspaceId: null,
++        agentScope: null,
++      },
++    ]);
++    const actor = await resolveApiToken("kbn_personal");
++    expect(selectMock).toHaveBeenCalledTimes(1);
++    expect(actor).not.toHaveProperty("agent");
++  });
++});
++
++describe("personal token functions exclude agent tokens", () => {
++  const filteredOnAgentId = () =>
++    isNullMock.mock.calls.some((c: unknown[]) => c[0] === apiToken.agentId);
++
++  it("createApiToken does not count agent tokens toward the cap", async () => {
++    queueSelects([{ id: "w1", name: "Acme" }], [{ n: 0 }]);
++    await createApiToken({
++      userId: "u1",
++      name: "Laptop",
++      scope: "write",
++      workspaceId: null,
++      expiresInDays: 30,
++    });
++    expect(filteredOnAgentId()).toBe(true);
++  });
++
++  it("listApiTokens does not list agent tokens", async () => {
++    queueSelects([]);
++    await listApiTokens("u1");
++    expect(filteredOnAgentId()).toBe(true);
++  });
++
++  it("revokeApiToken cannot revoke an agent token", async () => {
++    queueSelects([]);
++    expect(await revokeApiToken("u1", "t1")).toBe(false);
++    expect(filteredOnAgentId()).toBe(true);
++  });
++});
++
+ describe("revokeApiToken", () => {
+   it("revokes the user's own token", async () => {
+     queueSelects([{ id: "t1", revokedAt: null }]);
+     expect(await revokeApiToken("u1", "t1")).toBe(true);
+     expect(setMock.mock.calls[0][0]).toHaveProperty("revokedAt");
+   });
+ 
+   it("refuses a token that does not belong to the user", async () => {
+     // The ownership query (id AND user_id) finds nothing for another user.
+     queueSelects([]);
+diff --git a/lib/api-token.ts b/lib/api-token.ts
+index a461cd0..4f8a2af 100644
+--- a/lib/api-token.ts
++++ b/lib/api-token.ts
+@@ -1,19 +1,29 @@
+ import { createHash, randomBytes, randomUUID } from "node:crypto";
+ import { and, count, desc, eq, gt, isNull, lt, ne, or } from "drizzle-orm";
+-import { apiToken, user, workspace, workspaceMember } from "@/db/schema";
++import {
++  agent,
++  agentSpaceGrant,
++  apiToken,
++  user,
++  workspace,
++  workspaceMember,
++} from "@/db/schema";
+ import { db } from "@/lib/db";
+-import type { Actor } from "@/lib/services/actor";
++import type { SpaceLevel } from "@/lib/permissions";
++import type { Actor, ActorAgent } from "@/lib/services/actor";
+ 
+ // Personal API tokens for the MCP endpoint. The plain token is returned once at
+ // creation and never stored; only its SHA-256 hash is. Token auth is separate
+-// from session auth: nothing here touches Better Auth.
++// from session auth: nothing here touches Better Auth. Agent tokens (rows with
++// `agent_id`) live in the same table and resolve here too, but the personal
++// create/list/revoke functions never see them (lib/agents.ts manages those).
+ 
+ export const TOKEN_PREFIX = "kbn_";
+ export const MAX_ACTIVE_TOKENS_PER_USER = 20;
+ export const TOKEN_SCOPES = ["read", "write"] as const;
+ export type TokenScope = (typeof TOKEN_SCOPES)[number];
+ export const TOKEN_EXPIRY_DAYS = [30, 90, 365] as const;
+ export type TokenExpiryDays = (typeof TOKEN_EXPIRY_DAYS)[number] | null;
+ 
+ // `last_used_at` is written at most once per this window per token.
+ const LAST_USED_THROTTLE_MS = 60_000;
+@@ -113,20 +123,21 @@ export async function createApiToken(
+     throw new ApiTokenError("WORKSPACE_NOT_ELIGIBLE");
+   }
+ 
+   const now = new Date();
+   const [active] = await db
+     .select({ n: count() })
+     .from(apiToken)
+     .where(
+       and(
+         eq(apiToken.userId, input.userId),
++        isNull(apiToken.agentId),
+         isNull(apiToken.revokedAt),
+         or(isNull(apiToken.expiresAt), gt(apiToken.expiresAt, now))
+       )
+     );
+   if ((active?.n ?? 0) >= MAX_ACTIVE_TOKENS_PER_USER) {
+     throw new ApiTokenError("TOKEN_LIMIT_REACHED");
+   }
+ 
+   const token = generateToken();
+   const expiresAt =
+@@ -151,42 +162,53 @@ export async function createApiToken(
+     })
+     .returning();
+ 
+   return { token, row };
+ }
+ 
+ /**
+  * Resolves a presented token to an Actor, or null when it is unknown, revoked,
+  * expired, or its owner is banned. The ban is read live on every call because
+  * banning a user does not delete their sessions.
++ *
++ * An agent token resolves to the owner's Actor plus `agent` (id, name, image
++ * and the project grants, loaded here once so services run no grant query).
++ * Scope and workspace come from the agent row, live, not from the token row.
++ * Personal tokens make no extra query.
+  */
+ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
+   if (!rawToken.startsWith(TOKEN_PREFIX)) {
+     return null;
+   }
+ 
+   const [row] = await db
+     .select({
+       id: apiToken.id,
+       userId: apiToken.userId,
+       scope: apiToken.scope,
+       workspaceId: apiToken.workspaceId,
+       lastUsedAt: apiToken.lastUsedAt,
+       expiresAt: apiToken.expiresAt,
+       revokedAt: apiToken.revokedAt,
+       name: user.name,
+       email: user.email,
+       banned: user.banned,
+       banExpires: user.banExpires,
++      agentId: apiToken.agentId,
++      agentName: agent.name,
++      agentImage: agent.image,
++      agentWorkspaceId: agent.workspaceId,
++      agentScope: agent.scope,
+     })
+     .from(apiToken)
+     .innerJoin(user, eq(apiToken.userId, user.id))
++    .leftJoin(agent, eq(apiToken.agentId, agent.id))
+     .where(eq(apiToken.tokenHash, hashToken(rawToken)))
+     .limit(1);
+ 
+   if (!row) {
+     return null;
+   }
+ 
+   const now = new Date();
+   if (row.revokedAt) {
+     return null;
+@@ -194,30 +216,64 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
+   if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) {
+     return null;
+   }
+   if (
+     row.banned &&
+     (!row.banExpires || row.banExpires.getTime() > now.getTime())
+   ) {
+     return null;
+   }
+ 
++  let actorAgent: ActorAgent | undefined;
++  if (row.agentId) {
++    // The agent row is gone: refuse rather than fall back to personal-token
++    // behavior.
++    if (
++      row.agentName === null ||
++      row.agentWorkspaceId === null ||
++      row.agentScope === null
++    ) {
++      return null;
++    }
++    const grantRows = await db
++      .select({
++        spaceId: agentSpaceGrant.spaceId,
++        level: agentSpaceGrant.level,
++      })
++      .from(agentSpaceGrant)
++      .where(eq(agentSpaceGrant.agentId, row.agentId));
++    const grants: Record<string, SpaceLevel> = {};
++    for (const g of grantRows) {
++      grants[g.spaceId] = g.level as SpaceLevel;
++    }
++    actorAgent = {
++      id: row.agentId,
++      name: row.agentName,
++      image: row.agentImage,
++      workspaceId: row.agentWorkspaceId,
++      grants,
++    };
++  }
++
+   touchLastUsed(row.id, row.lastUsedAt, now);
+ 
+   return {
+     userId: row.userId,
+     name: row.name ?? null,
+     email: row.email,
+     source: "mcp",
+     tokenId: row.id,
+-    scope: row.scope === "write" ? "write" : "read",
+-    workspaceId: row.workspaceId,
++    // An agent's scope and workspace are read live from its own row.
++    scope:
++      (actorAgent ? row.agentScope : row.scope) === "write" ? "write" : "read",
++    workspaceId: actorAgent ? actorAgent.workspaceId : row.workspaceId,
++    ...(actorAgent && { agent: actorAgent }),
+   };
+ }
+ 
+ // Fire-and-forget. The WHERE clause repeats the throttle so concurrent
+ // requests (or several app instances) still write at most once per window.
+ function touchLastUsed(tokenId: string, lastUsedAt: Date | null, now: Date) {
+   if (
+     lastUsedAt &&
+     now.getTime() - lastUsedAt.getTime() < LAST_USED_THROTTLE_MS
+   ) {
+@@ -245,21 +301,27 @@ function touchLastUsed(tokenId: string, lastUsedAt: Date | null, now: Date) {
+  * returns true.
+  */
+ export async function revokeApiToken(
+   userId: string,
+   tokenId: string
+ ): Promise<boolean> {
+   const now = new Date();
+   const [owned] = await db
+     .select({ id: apiToken.id, revokedAt: apiToken.revokedAt })
+     .from(apiToken)
+-    .where(and(eq(apiToken.id, tokenId), eq(apiToken.userId, userId)))
++    .where(
++      and(
++        eq(apiToken.id, tokenId),
++        eq(apiToken.userId, userId),
++        isNull(apiToken.agentId)
++      )
++    )
+     .limit(1);
+   if (!owned) {
+     return false;
+   }
+   if (owned.revokedAt) {
+     return true;
+   }
+   await db
+     .update(apiToken)
+     .set({ revokedAt: now, updatedAt: now })
+@@ -282,13 +344,19 @@ export async function listApiTokens(
+       tokenPrefix: apiToken.tokenPrefix,
+       scope: apiToken.scope,
+       workspaceId: apiToken.workspaceId,
+       workspaceName: workspace.name,
+       lastUsedAt: apiToken.lastUsedAt,
+       expiresAt: apiToken.expiresAt,
+       createdAt: apiToken.createdAt,
+     })
+     .from(apiToken)
+     .leftJoin(workspace, eq(apiToken.workspaceId, workspace.id))
+-    .where(and(eq(apiToken.userId, userId), isNull(apiToken.revokedAt)))
++    .where(
++      and(
++        eq(apiToken.userId, userId),
++        isNull(apiToken.agentId),
++        isNull(apiToken.revokedAt)
++      )
++    )
+     .orderBy(desc(apiToken.createdAt));
+ }

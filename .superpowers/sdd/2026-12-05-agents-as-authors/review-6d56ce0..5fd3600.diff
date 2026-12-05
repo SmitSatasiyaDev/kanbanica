@@ -1,0 +1,2083 @@
+# Review package: 6d56ce0..5fd3600
+
+## Commits
+5fd3600 feat(agents): cap agent access by project grants
+
+## Files changed
+ app/api/mcp/route.test.ts                   |   1 +
+ lib/mcp/server.test.ts                      |  59 +++++++
+ lib/mcp/server.ts                           |  14 +-
+ lib/services/actor-access.test.ts           | 253 ++++++++++++++++++++++++++++
+ lib/services/actor-access.ts                | 149 ++++++++++++++++
+ lib/services/attachment-service.ts          |  16 +-
+ lib/services/comment-service.ts             |  15 +-
+ lib/services/notification-service.ts        |   4 +-
+ lib/services/project-create-service.test.ts |  63 +++++++
+ lib/services/project-create-service.ts      |   6 +
+ lib/services/project-service.ts             |  10 +-
+ lib/services/status-service.test.ts         |  44 +++++
+ lib/services/status-service.ts              |   7 +-
+ lib/services/task-context.test.ts           |  37 ++++
+ lib/services/task-context.ts                |  13 +-
+ lib/services/task-service-write.test.ts     |  67 +++++++-
+ lib/services/task-service.ts                |  46 +++--
+ lib/services/workspace-gate.ts              |  18 +-
+ 18 files changed, 755 insertions(+), 67 deletions(-)
+
+## Diff
+diff --git a/app/api/mcp/route.test.ts b/app/api/mcp/route.test.ts
+index bc1a7e3..38b568d 100644
+--- a/app/api/mcp/route.test.ts
++++ b/app/api/mcp/route.test.ts
+@@ -25,20 +25,21 @@ vi.mock("@/lib/services/notification-service", () => ({
+ vi.mock("@/lib/services/project-service", () => ({
+   getCurrentSprint: vi.fn(),
+   getListLocation: vi.fn(),
+   listLists: vi.fn(),
+   listMembers: vi.fn(),
+   listProjects: vi.fn(),
+ }));
+ vi.mock("@/lib/services/project-create-service", () => ({
+   createProject: vi.fn(),
+   createList: vi.fn(),
++  AGENT_PROJECT_ERROR: "Agents can't create projects.",
+ }));
+ vi.mock("@/lib/services/status-service", () => ({
+   listStatuses: vi.fn(),
+   createStatus: vi.fn(),
+   updateStatus: vi.fn(),
+   deleteStatus: vi.fn(),
+   COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
+   COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
+   COPY_SOURCE_NO_CLOSED:
+     "That project's first list has no closed status, so its statuses can't be copied",
+diff --git a/lib/mcp/server.test.ts b/lib/mcp/server.test.ts
+index de49476..bda50cc 100644
+--- a/lib/mcp/server.test.ts
++++ b/lib/mcp/server.test.ts
+@@ -89,20 +89,21 @@ vi.mock("@/lib/services/status-service", () => ({
+     "That project's first list has no closed status, so its statuses can't be copied",
+   DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
+   STATUS_IN_USE_CODE: "STATUS_IN_USE",
+   LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
+   STATUS_USED_BY_HIDDEN_TASKS_ERROR:
+     "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
+ }));
+ vi.mock("@/lib/services/project-create-service", () => ({
+   createProject: mocks.createProject,
+   createList: mocks.createList,
++  AGENT_PROJECT_ERROR: "Agents can't create projects.",
+ }));
+ vi.mock("@/lib/services/comment-service", () => ({
+   createComment: mocks.createComment,
+ }));
+ vi.mock("@/lib/services/attachment-service", () => ({
+   checkUploadAccess: mocks.checkUploadAccess,
+   storeUploadedBytes: mocks.storeUploadedBytes,
+   deleteStoredFiles: mocks.deleteStoredFiles,
+   uploadAttachment: mocks.uploadAttachment,
+   readAttachment: mocks.readAttachment,
+@@ -117,20 +118,30 @@ import { createMcpServer } from "@/lib/mcp/server";
+ const writeActor: Actor = {
+   userId: "u1",
+   name: "Dana",
+   email: "dana@example.com",
+   source: "mcp",
+   tokenId: "tok1",
+   scope: "write",
+   workspaceId: null,
+ };
+ const readActor: Actor = { ...writeActor, scope: "read" };
++const agentActor: Actor = {
++  ...writeActor,
++  agent: {
++    id: "ag1",
++    name: "Bot",
++    image: null,
++    workspaceId: "w1",
++    grants: { s1: "edit" },
++  },
++};
+ 
+ async function connect(actor: Actor) {
+   const server = createMcpServer(actor);
+   const client = new Client({ name: "test", version: "1.0.0" });
+   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+   return client;
+ }
+ 
+ type Block = { type: string; text?: string; data?: string; mimeType?: string };
+@@ -372,24 +383,36 @@ describe("errors", () => {
+       ok: true,
+       status: { id: "c", name: "Done", type: "CLOSED" },
+       changed: true,
+     });
+     await call(writeActor, "complete_task", { taskId: "secret-task-id" });
+     const info = vi.mocked(console.info);
+     expect(info).toHaveBeenCalledTimes(1);
+     const line = String(info.mock.calls[0][0]);
+     expect(line).toContain("tool=complete_task");
+     expect(line).toContain("token=tok1");
++    expect(line).toContain("agent=- ");
+     expect(line).toContain("user=u1");
+     expect(line).toContain("result=ok");
+     expect(line).not.toContain("secret-task-id");
+   });
++
++  it("names the agent in the log line of an agent call", async () => {
++    mocks.completeTask.mockResolvedValue({
++      ok: true,
++      status: { id: "c", name: "Done", type: "CLOSED" },
++      changed: true,
++    });
++    await call(agentActor, "complete_task", { taskId: "t1" });
++    const line = String(vi.mocked(console.info).mock.calls[0][0]);
++    expect(line).toContain("token=tok1 agent=ag1 user=u1");
++  });
+ });
+ 
+ describe("reads", () => {
+   it("get_task returns Markdown in labelled fields", async () => {
+     mocks.getTask.mockResolvedValue({
+       ok: true,
+       task: {
+         id: "t1",
+         seqNumber: 123,
+         workspaceId: "w1",
+@@ -1621,20 +1644,56 @@ describe("add_comment mentions", () => {
+   it("a bare @name stays plain text and triggers no lookup", async () => {
+     mocks.createComment.mockResolvedValue({ ok: true, commentId: "c1" });
+     await call(writeActor, "add_comment", { taskId: "t1", text: "hi @Eli" });
+     expect(mocks.resolveTaskMentionTargets).not.toHaveBeenCalled();
+     expect(
+       JSON.stringify(mocks.createComment.mock.calls[0][2].body)
+     ).not.toContain("mention");
+   });
+ });
+ 
++describe("agent tokens", () => {
++  it("list_notifications and mark_notifications_read refuse agent tokens", async () => {
++    const list = await call(agentActor, "list_notifications", {});
++    const mark = await call(agentActor, "mark_notifications_read", {
++      all: true,
++    });
++
++    expect(list).toMatchObject({
++      isError: true,
++      text: "Agents have no inbox.",
++    });
++    expect(mark).toMatchObject({
++      isError: true,
++      text: "Agents have no inbox.",
++    });
++    expect(mocks.listNotifications).not.toHaveBeenCalled();
++    expect(mocks.markNotificationsRead).not.toHaveBeenCalled();
++  });
++
++  it("create_project passes the agent refusal through", async () => {
++    mocks.createProject.mockResolvedValue({
++      error: "Agents can't create projects.",
++    });
++
++    const res = await call(agentActor, "create_project", {
++      workspaceId: "w1",
++      name: "P",
++    });
++
++    expect(res).toMatchObject({
++      isError: true,
++      text: "Agents can't create projects.",
++    });
++  });
++});
++
+ describe("mark_notifications_read", () => {
+   it("passes ids and returns the count", async () => {
+     mocks.markNotificationsRead.mockResolvedValue({ ok: true, marked: 2 });
+     const res = await call(writeActor, "mark_notifications_read", {
+       ids: ["n1", "n2"],
+     });
+     expect(JSON.parse(res.text)).toEqual({ marked: 2 });
+     expect(mocks.markNotificationsRead).toHaveBeenCalledWith(writeActor, {
+       ids: ["n1", "n2"],
+       all: undefined,
+diff --git a/lib/mcp/server.ts b/lib/mcp/server.ts
+index f434c1f..56d5358 100644
+--- a/lib/mcp/server.ts
++++ b/lib/mcp/server.ts
+@@ -28,20 +28,21 @@ import {
+ import {
+   type CommentWithReplies,
+   createComment,
+   type InlineImageInput,
+ } from "@/lib/services/comment-service";
+ import {
+   listNotifications,
+   markNotificationsRead,
+ } from "@/lib/services/notification-service";
+ import {
++  AGENT_PROJECT_ERROR,
+   createList,
+   createProject,
+ } from "@/lib/services/project-create-service";
+ import {
+   getCurrentSprint,
+   getListLocation,
+   listLists,
+   listMembers,
+   listProjects,
+ } from "@/lib/services/project-service";
+@@ -191,22 +192,27 @@ const SAFE_ERRORS = new Map<string, string>([
+   ["List not found", "List not found"],
+   [
+     "Color must be a hex value like #3B82F6",
+     "Color must be a hex value like #3B82F6",
+   ],
+   [LAST_CLOSED_STATUS_ERROR, LAST_CLOSED_STATUS_ERROR],
+   [STATUS_USED_BY_HIDDEN_TASKS_ERROR, STATUS_USED_BY_HIDDEN_TASKS_ERROR],
+   [COPY_SOURCE_NOT_FOUND, COPY_SOURCE_NOT_FOUND],
+   [COPY_SOURCE_NO_LIST, COPY_SOURCE_NO_LIST],
+   [COPY_SOURCE_NO_CLOSED, COPY_SOURCE_NO_CLOSED],
++  [AGENT_PROJECT_ERROR, AGENT_PROJECT_ERROR],
+ ]);
+ 
++// An agent has no inbox of its own, and its owner's notifications are not its
++// to read or mark.
++const AGENT_NO_INBOX_ERROR = "Agents have no inbox.";
++
+ // update_status and delete_status take a statusId, so the shared "Status not
+ // found" entry (which talks about a task's list) does not fit them.
+ const STATUS_ID_NOT_FOUND = "Status not found";
+ const STATUS_ID_NOT_FOUND_MESSAGE =
+   "Status not found. Use list_statuses to see valid ids.";
+ 
+ // Shown when the database that holds the rate limits cannot be reached.
+ const RATE_UNAVAILABLE =
+   "Writes are paused because the rate limiter is unavailable. Try again shortly.";
+ 
+@@ -503,21 +509,21 @@ export function createMcpServer(actor: Actor): McpServer {
+             : await writeBlocked(actor, def.creates === true);
+           result = blocked
+             ? errorResult(blocked)
+             : await def.run(rawArgs as z.infer<z.ZodObject<S>>);
+         }
+       } catch {
+         result = errorResult(GENERIC_ERROR);
+       }
+       // One line per call. Never the arguments or file bytes.
+       console.info(
+-        `[mcp] tool=${name} token=${actor.tokenId ?? "-"} user=${actor.userId} ms=${Date.now() - started} result=${result.isError ? "error" : "ok"}`
++        `[mcp] tool=${name} token=${actor.tokenId ?? "-"} agent=${actor.agent?.id ?? "-"} user=${actor.userId} ms=${Date.now() - started} result=${result.isError ? "error" : "ok"}`
+       );
+       return result;
+     };
+ 
+     server.registerTool(
+       name,
+       {
+         description: def.description,
+         ...(def.shape ? { inputSchema: def.shape } : {}),
+         annotations: def.readOnly
+@@ -947,20 +953,23 @@ export function createMcpServer(actor: Actor): McpServer {
+       cursor: cursorField,
+       limit: z
+         .number()
+         .int()
+         .min(1)
+         .max(200)
+         .optional()
+         .describe("Default 50, max 200."),
+     },
+     run: async (args) => {
++      if (actor.agent) {
++        return errorResult(AGENT_NO_INBOX_ERROR);
++      }
+       const res = await listNotifications(actor, {
+         unreadOnly: args.unreadOnly ?? true,
+         workspaceId: args.workspaceId,
+         cursor: args.cursor,
+         limit: args.limit,
+       });
+       if ("error" in res) {
+         return serviceError(res);
+       }
+       return jsonResult({
+@@ -1668,20 +1677,23 @@ export function createMcpServer(actor: Actor): McpServer {
+     idempotent: true,
+     shape: {
+       ids: z.array(z.string()).max(200).optional(),
+       all: z.boolean().optional().describe("Mark every unread notification."),
+       workspaceId: z
+         .string()
+         .optional()
+         .describe("With all: only this workspace."),
+     },
+     run: async (args) => {
++      if (actor.agent) {
++        return errorResult(AGENT_NO_INBOX_ERROR);
++      }
+       const res = await markNotificationsRead(actor, {
+         ids: args.ids,
+         all: args.all,
+         workspaceId: args.workspaceId,
+       });
+       if ("error" in res) {
+         return serviceError(res);
+       }
+       return jsonResult({ marked: res.marked });
+     },
+diff --git a/lib/services/actor-access.test.ts b/lib/services/actor-access.test.ts
+new file mode 100644
+index 0000000..bfccffd
+--- /dev/null
++++ b/lib/services/actor-access.test.ts
+@@ -0,0 +1,253 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++vi.mock("@/lib/permissions", async () => {
++  const actual =
++    await vi.importActual<typeof import("@/lib/permissions")>(
++      "@/lib/permissions"
++    );
++  return {
++    hasPermissionLevel: actual.hasPermissionLevel,
++    getSpacePermission: vi.fn(),
++    canAccessSpace: vi.fn(),
++    getAccessibleSpaceIds: vi.fn(),
++    checkSpaceAccess: vi.fn(),
++    requireViewAccess: vi.fn(),
++    requireEditAccess: vi.fn(),
++  };
++});
++
++import {
++  canAccessSpace,
++  checkSpaceAccess,
++  getAccessibleSpaceIds,
++  getSpacePermission,
++  requireEditAccess,
++  requireViewAccess,
++} from "@/lib/permissions";
++import type { Actor } from "@/lib/services/actor";
++import { webActor } from "@/lib/services/actor";
++import {
++  actorAccessibleSpaceIds,
++  actorCanAccessSpace,
++  actorCheckSpaceAccess,
++  actorRequireEditAccess,
++  actorRequireViewAccess,
++  actorSpacePermission,
++  agentMaySee,
++  capByAgent,
++} from "@/lib/services/actor-access";
++
++const web = webActor({ user: { id: "owner", name: "O", email: "o@x.io" } });
++
++function agentActor(
++  grants: Record<string, "view" | "edit" | "full_access">
++): Actor {
++  return {
++    ...web,
++    source: "mcp",
++    tokenId: "tok",
++    workspaceId: "ws-1",
++    agent: {
++      id: "ag-1",
++      name: "Bot",
++      image: null,
++      workspaceId: "ws-1",
++      grants,
++    },
++  };
++}
++
++const permissionFns = [
++  getSpacePermission,
++  canAccessSpace,
++  getAccessibleSpaceIds,
++  checkSpaceAccess,
++  requireViewAccess,
++  requireEditAccess,
++];
++
++beforeEach(() => {
++  for (const fn of permissionFns) {
++    vi.mocked(fn).mockReset();
++  }
++});
++
++describe("web actor", () => {
++  it("each wrapper calls lib/permissions once with the user id and returns its result", async () => {
++    vi.mocked(getSpacePermission).mockResolvedValue("edit");
++    vi.mocked(canAccessSpace).mockResolvedValue(true);
++    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["s1", "s2"]);
++    vi.mocked(checkSpaceAccess).mockResolvedValue("forbidden");
++    vi.mocked(requireViewAccess).mockResolvedValue({ error: "Forbidden" });
++    vi.mocked(requireEditAccess).mockResolvedValue(null);
++
++    expect(await actorSpacePermission(web, "ws-1", "s1")).toBe("edit");
++    expect(getSpacePermission).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1",
++      "s1"
++    );
++
++    expect(await actorCanAccessSpace(web, "ws-1", "s1")).toBe(true);
++    expect(canAccessSpace).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1",
++      "s1"
++    );
++
++    expect(await actorAccessibleSpaceIds(web, "ws-1", true)).toEqual([
++      "s1",
++      "s2",
++    ]);
++    expect(getAccessibleSpaceIds).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1",
++      true
++    );
++
++    expect(await actorCheckSpaceAccess(web, "ws-1", "s1", "edit")).toBe(
++      "forbidden"
++    );
++    expect(checkSpaceAccess).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1",
++      "s1",
++      "edit"
++    );
++
++    expect(await actorRequireViewAccess(web, "ws-1", "s1")).toEqual({
++      error: "Forbidden",
++    });
++    expect(requireViewAccess).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1",
++      "s1"
++    );
++
++    expect(await actorRequireEditAccess(web, "ws-1", "s1")).toBeNull();
++    expect(requireEditAccess).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1",
++      "s1"
++    );
++  });
++
++  it("agentMaySee and capByAgent leave a web actor untouched", () => {
++    expect(agentMaySee(web, "s1")).toBe(true);
++    expect(capByAgent(web, "s1", "edit")).toBe("edit");
++    expect(capByAgent(web, "s1", null)).toBeNull();
++  });
++});
++
++describe("agent actor", () => {
++  it("without a grant: not_found / false / null / Forbidden, and lib/permissions is not called", async () => {
++    const agent = agentActor({ s2: "full_access" });
++
++    expect(agentMaySee(agent, "s1")).toBe(false);
++    expect(capByAgent(agent, "s1", "full_access")).toBeNull();
++    expect(await actorSpacePermission(agent, "ws-1", "s1")).toBeNull();
++    expect(await actorCanAccessSpace(agent, "ws-1", "s1")).toBe(false);
++    expect(await actorCheckSpaceAccess(agent, "ws-1", "s1", "view")).toBe(
++      "not_found"
++    );
++    expect(await actorRequireViewAccess(agent, "ws-1", "s1")).toEqual({
++      error: "Forbidden",
++    });
++    expect(await actorRequireEditAccess(agent, "ws-1", "s1")).toEqual({
++      error: "Forbidden",
++    });
++
++    for (const fn of permissionFns) {
++      expect(fn).not.toHaveBeenCalled();
++    }
++  });
++
++  it("a name from Object.prototype is not a grant", async () => {
++    const agent = agentActor({});
++
++    expect(agentMaySee(agent, "toString")).toBe(false);
++    expect(
++      await actorCheckSpaceAccess(agent, "ws-1", "constructor", "view")
++    ).toBe("not_found");
++  });
++
++  it("view grant caps an Admin owner: view ok, edit forbidden", async () => {
++    const agent = agentActor({ s1: "view" });
++    vi.mocked(getSpacePermission).mockResolvedValue("full_access");
++    vi.mocked(checkSpaceAccess).mockResolvedValue("ok");
++    vi.mocked(requireViewAccess).mockResolvedValue(null);
++    vi.mocked(requireEditAccess).mockResolvedValue(null);
++
++    expect(await actorSpacePermission(agent, "ws-1", "s1")).toBe("view");
++    expect(await actorCheckSpaceAccess(agent, "ws-1", "s1", "view")).toBe("ok");
++    expect(await actorCheckSpaceAccess(agent, "ws-1", "s1", "edit")).toBe(
++      "forbidden"
++    );
++    expect(await actorRequireViewAccess(agent, "ws-1", "s1")).toBeNull();
++    expect(await actorRequireEditAccess(agent, "ws-1", "s1")).toEqual({
++      error: "Forbidden",
++    });
++  });
++
++  it("full_access grant never exceeds an edit owner", async () => {
++    const agent = agentActor({ s1: "full_access" });
++    vi.mocked(getSpacePermission).mockResolvedValue("edit");
++    vi.mocked(checkSpaceAccess).mockResolvedValue("forbidden");
++    vi.mocked(requireEditAccess).mockResolvedValue(null);
++
++    expect(await actorSpacePermission(agent, "ws-1", "s1")).toBe("edit");
++    expect(
++      await actorCheckSpaceAccess(agent, "ws-1", "s1", "full_access")
++    ).toBe("forbidden");
++    expect(await actorRequireEditAccess(agent, "ws-1", "s1")).toBeNull();
++    expect(getSpacePermission).toHaveBeenCalledWith("owner", "ws-1", "s1");
++  });
++
++  it("agent grant on a project the owner can't see is not_found", async () => {
++    const agent = agentActor({ s1: "full_access" });
++    vi.mocked(canAccessSpace).mockResolvedValue(false);
++    vi.mocked(getSpacePermission).mockResolvedValue(null);
++    vi.mocked(checkSpaceAccess).mockResolvedValue("not_found");
++    vi.mocked(requireViewAccess).mockResolvedValue({ error: "Forbidden" });
++
++    expect(await actorCanAccessSpace(agent, "ws-1", "s1")).toBe(false);
++    expect(await actorSpacePermission(agent, "ws-1", "s1")).toBeNull();
++    expect(await actorCheckSpaceAccess(agent, "ws-1", "s1", "view")).toBe(
++      "not_found"
++    );
++    expect(await actorRequireViewAccess(agent, "ws-1", "s1")).toEqual({
++      error: "Forbidden",
++    });
++  });
++
++  it("public project, owner without a row: view ok, edit forbidden even with an edit grant", async () => {
++    const agent = agentActor({ s1: "edit" });
++    vi.mocked(canAccessSpace).mockResolvedValue(true);
++    vi.mocked(getSpacePermission).mockResolvedValue(null);
++    vi.mocked(checkSpaceAccess).mockImplementation(async (_u, _w, _s, min) =>
++      min === "view" ? "ok" : "forbidden"
++    );
++    vi.mocked(requireViewAccess).mockResolvedValue(null);
++    vi.mocked(requireEditAccess).mockResolvedValue({ error: "Forbidden" });
++
++    expect(await actorCanAccessSpace(agent, "ws-1", "s1")).toBe(true);
++    expect(await actorCheckSpaceAccess(agent, "ws-1", "s1", "view")).toBe("ok");
++    expect(await actorCheckSpaceAccess(agent, "ws-1", "s1", "edit")).toBe(
++      "forbidden"
++    );
++    expect(await actorRequireEditAccess(agent, "ws-1", "s1")).toEqual({
++      error: "Forbidden",
++    });
++  });
++
++  it("accessible ids are the owner's ids that have a grant", async () => {
++    const agent = agentActor({ s2: "view", s4: "edit" });
++    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["s1", "s2", "s3"]);
++
++    expect(await actorAccessibleSpaceIds(agent, "ws-1")).toEqual(["s2"]);
++    expect(getAccessibleSpaceIds).toHaveBeenCalledExactlyOnceWith(
++      "owner",
++      "ws-1"
++    );
++  });
++});
+diff --git a/lib/services/actor-access.ts b/lib/services/actor-access.ts
+new file mode 100644
+index 0000000..fc8a3cd
+--- /dev/null
++++ b/lib/services/actor-access.ts
+@@ -0,0 +1,149 @@
++import type { SpaceAccess, SpaceLevel } from "@/lib/permissions";
++import {
++  canAccessSpace,
++  checkSpaceAccess,
++  getAccessibleSpaceIds,
++  getSpacePermission,
++  hasPermissionLevel,
++  requireEditAccess,
++  requireViewAccess,
++} from "@/lib/permissions";
++import type { Actor } from "@/lib/services/actor";
++
++// Space access for an Actor. A web or personal-token actor gets exactly what
++// lib/permissions answers for its user id (one call, result unchanged). An agent
++// actor gets the same answer for its owner, capped by the agent's grant for that
++// project: min(owner's live level, grant). No grant means the project is
++// invisible ("not found"), and no lib/permissions call is made for it.
++
++function grantOf(actor: Actor, spaceId: string): SpaceLevel | undefined {
++  const grants = actor.agent?.grants;
++  return grants && Object.hasOwn(grants, spaceId) ? grants[spaceId] : undefined;
++}
++
++// True for every non-agent actor; for an agent, only for projects it holds a
++// grant on. Pure: no query.
++export function agentMaySee(actor: Actor, spaceId: string): boolean {
++  return !actor.agent || grantOf(actor, spaceId) !== undefined;
++}
++
++// min(level, the agent's grant). Null without a grant or without a level.
++// Non-agents keep `level` as is.
++export function capByAgent(
++  actor: Actor,
++  spaceId: string,
++  level: SpaceLevel | null
++): SpaceLevel | null {
++  if (!actor.agent) {
++    return level;
++  }
++  const grant = grantOf(actor, spaceId);
++  if (!grant || level === null) {
++    return null;
++  }
++  return hasPermissionLevel(level, grant) ? grant : level;
++}
++
++export async function actorSpacePermission(
++  actor: Actor,
++  workspaceId: string,
++  spaceId: string
++): Promise<SpaceLevel | null> {
++  if (!actor.agent) {
++    return getSpacePermission(actor.userId, workspaceId, spaceId);
++  }
++  if (!agentMaySee(actor, spaceId)) {
++    return null;
++  }
++  return capByAgent(
++    actor,
++    spaceId,
++    await getSpacePermission(actor.userId, workspaceId, spaceId)
++  );
++}
++
++export async function actorCanAccessSpace(
++  actor: Actor,
++  workspaceId: string,
++  spaceId: string
++): Promise<boolean> {
++  if (!actor.agent) {
++    return canAccessSpace(actor.userId, workspaceId, spaceId);
++  }
++  if (!agentMaySee(actor, spaceId)) {
++    return false;
++  }
++  return canAccessSpace(actor.userId, workspaceId, spaceId);
++}
++
++// The owner's accessible project ids that the agent also holds a grant on.
++export async function actorAccessibleSpaceIds(
++  actor: Actor,
++  workspaceId: string,
++  archivedOnly?: boolean
++): Promise<string[]> {
++  // The third argument is only passed when given, so web callers keep the exact
++  // call they made before.
++  const ownerIds =
++    archivedOnly === undefined
++      ? await getAccessibleSpaceIds(actor.userId, workspaceId)
++      : await getAccessibleSpaceIds(actor.userId, workspaceId, archivedOnly);
++  if (!actor.agent) {
++    return ownerIds;
++  }
++  return ownerIds.filter((id) => agentMaySee(actor, id));
++}
++
++export async function actorCheckSpaceAccess(
++  actor: Actor,
++  workspaceId: string,
++  spaceId: string,
++  minLevel: SpaceLevel
++): Promise<SpaceAccess> {
++  if (!actor.agent) {
++    return checkSpaceAccess(actor.userId, workspaceId, spaceId, minLevel);
++  }
++  const grant = grantOf(actor, spaceId);
++  if (!grant) {
++    return "not_found";
++  }
++  const result = await checkSpaceAccess(
++    actor.userId,
++    workspaceId,
++    spaceId,
++    minLevel
++  );
++  if (result === "ok" && !hasPermissionLevel(grant, minLevel)) {
++    return "forbidden";
++  }
++  return result;
++}
++
++export async function actorRequireViewAccess(
++  actor: Actor,
++  workspaceId: string,
++  spaceId: string
++): Promise<{ error: string } | null> {
++  if (!actor.agent) {
++    return requireViewAccess(actor.userId, workspaceId, spaceId);
++  }
++  if (!agentMaySee(actor, spaceId)) {
++    return { error: "Forbidden" };
++  }
++  return requireViewAccess(actor.userId, workspaceId, spaceId);
++}
++
++export async function actorRequireEditAccess(
++  actor: Actor,
++  workspaceId: string,
++  spaceId: string
++): Promise<{ error: string } | null> {
++  if (!actor.agent) {
++    return requireEditAccess(actor.userId, workspaceId, spaceId);
++  }
++  const grant = grantOf(actor, spaceId);
++  if (!grant || !hasPermissionLevel(grant, "edit")) {
++    return { error: "Forbidden" };
++  }
++  return requireEditAccess(actor.userId, workspaceId, spaceId);
++}
+diff --git a/lib/services/attachment-service.ts b/lib/services/attachment-service.ts
+index 2dbf24d..2b90c37 100644
+--- a/lib/services/attachment-service.ts
++++ b/lib/services/attachment-service.ts
+@@ -1,28 +1,28 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { eq } from "drizzle-orm";
+ import { taskAssignee, taskAttachment } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+-import {
+-  canAccessSpace,
+-  getWorkspaceMembership,
+-  requireViewAccess,
+-} from "@/lib/permissions";
++import { getWorkspaceMembership } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   type Actor,
+   actorDisplayName,
+   READ_ONLY_ERROR,
+   withActorSource,
+ } from "@/lib/services/actor";
++import {
++  actorCanAccessSpace,
++  actorRequireViewAccess,
++} from "@/lib/services/actor-access";
+ import {
+   resolveTaskContext,
+   type TaskContext,
+ } from "@/lib/services/task-context";
+ import { MAX_FILE_SIZE, storage } from "@/lib/storage";
+ 
+ // `code` lets the web route pick an HTTP status; callers that only show text
+ // can ignore it.
+ export type AttachmentErrorCode =
+   | "not_found"
+@@ -55,21 +55,21 @@ export async function checkUploadAccess(
+   if (actor.scope === "read") {
+     return { error: READ_ONLY_ERROR, code: "read_only" };
+   }
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found", code: "not_found" };
+   }
+ 
+   const [membership, accessible] = await Promise.all([
+     getWorkspaceMembership(actor.userId, ctx.workspaceId),
+-    canAccessSpace(actor.userId, ctx.workspaceId, ctx.spaceId),
++    actorCanAccessSpace(actor, ctx.workspaceId, ctx.spaceId),
+   ]);
+   // Only Edit / Full Access / Admin / Owner can upload; guests cannot.
+   if (!membership || !accessible || membership.role === "GUEST") {
+     return { error: "Forbidden", code: "forbidden" };
+   }
+   return { ok: true, ctx };
+ }
+ 
+ // ─── Storage helpers ──────────────────────────────────────────────────────────
+ 
+@@ -277,22 +277,22 @@ export async function readAttachment(
+     .limit(1);
+   if (!row) {
+     return { error: "Attachment not found" };
+   }
+ 
+   // Access follows the attachment's task; no access looks like a missing file.
+   const ctx = await resolveTaskContext(row.taskId, actor);
+   if (!ctx) {
+     return { error: "Attachment not found" };
+   }
+-  const permErr = await requireViewAccess(
+-    actor.userId,
++  const permErr = await actorRequireViewAccess(
++    actor,
+     ctx.workspaceId,
+     ctx.spaceId
+   );
+   if (permErr) {
+     return { error: "Attachment not found" };
+   }
+ 
+   const limit =
+     row.mimeType.startsWith("image/") || opts.maxNonImageBytes === undefined
+       ? opts.maxBytes
+diff --git a/lib/services/comment-service.ts b/lib/services/comment-service.ts
+index 7ad0f9a..b68512e 100644
+--- a/lib/services/comment-service.ts
++++ b/lib/services/comment-service.ts
+@@ -4,28 +4,29 @@ import {
+   comment,
+   commentReaction,
+   taskAttachment,
+   taskWatcher,
+   user,
+ } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import { extractInlineAttachmentIds, extractMentionIds } from "@/lib/notes";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+-import { canAccessSpace, getWorkspaceMembership } from "@/lib/permissions";
++import { getWorkspaceMembership } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   type Actor,
+   actorDisplayName,
+   READ_ONLY_ERROR,
+   withActorSource,
+ } from "@/lib/services/actor";
++import { actorCanAccessSpace } from "@/lib/services/actor-access";
+ import { deleteStoredFiles } from "@/lib/services/attachment-service";
+ import {
+   resolveTaskContext,
+   type TaskContext,
+   taskRevalidatePaths,
+ } from "@/lib/services/task-context";
+ import { storage } from "@/lib/storage";
+ 
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+@@ -69,25 +70,25 @@ export type InlineImageInput = {
+   size: number;
+   alt?: string;
+ };
+ 
+ export type CommentServiceError = { error: string };
+ 
+ // ─── Helpers ──────────────────────────────────────────────────────────────────
+ 
+ // Comments use "Unauthorized" when the caller cannot see the task's project.
+ async function requireSpaceAccess(
+-  userId: string,
++  actor: Actor,
+   workspaceId: string,
+   spaceId: string
+ ): Promise<CommentServiceError | null> {
+-  const accessible = await canAccessSpace(userId, workspaceId, spaceId);
++  const accessible = await actorCanAccessSpace(actor, workspaceId, spaceId);
+   if (!accessible) {
+     return { error: "Unauthorized" };
+   }
+   return null;
+ }
+ 
+ // `taskId` lets an open task detail view skip refetching for other tasks. The
+ // location always comes from the task's own context.
+ function revalidateTask(ctx: TaskContext) {
+   void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
+@@ -346,25 +347,21 @@ export async function listComments(
+   actor: Actor,
+   taskId: string,
+   opts: { limit?: number } = {}
+ ): Promise<{ ok: true; comments: CommentWithReplies[] } | CommentServiceError> {
+   // Access is checked against the space the task is really in.
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+ 
+-  const err = await requireSpaceAccess(
+-    actor.userId,
+-    ctx.workspaceId,
+-    ctx.spaceId
+-  );
++  const err = await requireSpaceAccess(actor, ctx.workspaceId, ctx.spaceId);
+   if (err) {
+     return err;
+   }
+ 
+   return { ok: true, comments: await loadComments(taskId, opts) };
+ }
+ 
+ // ─── createComment ────────────────────────────────────────────────────────────
+ 
+ export type CreateCommentInput = {
+@@ -403,21 +400,21 @@ async function createCommentInner(
+ 
+   const { body, parentCommentId, inlineImages } = input;
+ 
+   // The real location comes from the task row.
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+   const { workspaceId, spaceId } = ctx;
+ 
+-  const err = await requireSpaceAccess(actor.userId, workspaceId, spaceId);
++  const err = await requireSpaceAccess(actor, workspaceId, spaceId);
+   if (err) {
+     return err;
+   }
+ 
+   if (inlineImages?.length) {
+     // Upload rule: images need an ACTIVE, non-guest member (same as the
+     // attachments upload route).
+     const membership = await getWorkspaceMembership(actor.userId, workspaceId);
+     if (!membership || membership.role === "GUEST") {
+       return { error: "Forbidden" };
+diff --git a/lib/services/notification-service.ts b/lib/services/notification-service.ts
+index b854965..d657111 100644
+--- a/lib/services/notification-service.ts
++++ b/lib/services/notification-service.ts
+@@ -3,22 +3,22 @@ import {
+   desc,
+   eq,
+   inArray,
+   isNotNull,
+   or,
+   type SQL,
+   sql,
+ } from "drizzle-orm";
+ import { list, notification, sprint, task } from "@/db/schema";
+ import { db } from "@/lib/db";
+-import { getAccessibleSpaceIds } from "@/lib/permissions";
+ import { type Actor, READ_ONLY_ERROR } from "@/lib/services/actor";
++import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+ import {
+   encodeCursor,
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+ } from "@/lib/services/cursor";
+ import {
+   allowedWorkspaces,
+   effectiveTaskSpaceId,
+ } from "@/lib/services/task-context";
+@@ -64,21 +64,21 @@ export async function listNotifications(
+   if (opts.cursor && !after) {
+     return { error: INVALID_CURSOR_ERROR };
+   }
+   const workspaces = await allowedWorkspaces(actor, opts.workspaceId);
+   if (workspaces.length === 0) {
+     return { ok: true, items: [], nextCursor: null };
+   }
+   const workspaceIds = workspaces.map((w) => w.workspaceId);
+ 
+   const spaceLists = await Promise.all(
+-    workspaceIds.map((id) => getAccessibleSpaceIds(actor.userId, id))
++    workspaceIds.map((id) => actorAccessibleSpaceIds(actor, id))
+   );
+   const spaceIds = [...new Set(spaceLists.flat())];
+ 
+   const visible: SQL[] = [eq(notification.entityType, "WORKSPACE")];
+   if (spaceIds.length > 0) {
+     const taskVisible = and(
+       eq(notification.entityType, "TASK"),
+       isNotNull(task.id),
+       notDeleted(),
+       inArray(effectiveTaskSpaceId, spaceIds)
+diff --git a/lib/services/project-create-service.test.ts b/lib/services/project-create-service.test.ts
+index 3ab505f..85533fa 100644
+--- a/lib/services/project-create-service.test.ts
++++ b/lib/services/project-create-service.test.ts
+@@ -5,36 +5,43 @@ vi.mock("@/lib/permissions", async () =>
+ );
+ vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+ 
+ import { list, listStatus, space, spaceMember } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR, webActor } from "@/lib/services/actor";
+ import {
++  AGENT_PROJECT_ERROR,
+   createList,
+   createProject,
+   nextListOrderIndex,
+   PROJECT_ADMIN_ERROR,
+ } from "@/lib/services/project-create-service";
+ import {
+   COPY_SOURCE_NOT_FOUND,
+   DEFAULT_STATUSES,
+ } from "@/lib/services/status-service";
+ import { authz, dbState, spaceRow } from "@/test/authz-mock";
+ 
+ const web = webActor({
+   user: { id: "u1", name: "Dana", email: "d@x.io" },
+ });
+ const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
+ const mcpRead: Actor = { ...mcp, scope: "read" };
++const agentWith = (
++  grants: Record<string, "view" | "edit" | "full_access">
++): Actor => ({
++  ...mcp,
++  agent: { id: "ag-1", name: "Bot", image: null, workspaceId: "ws-1", grants },
++});
+ 
+ const projectInput = {
+   workspaceId: "ws-1",
+   name: "Roadmap",
+   color: "#3B82F6",
+   isPrivate: false,
+ };
+ const ownSpace = () => spaceRow({ workspaceId: "ws-1", spaceId: "space-A" });
+ 
+ beforeEach(() => {
+@@ -48,20 +55,34 @@ beforeEach(() => {
+ 
+ describe("createProject", () => {
+   it("refuses a read token", async () => {
+     const res = await createProject(mcpRead, projectInput);
+ 
+     expect(res).toEqual({ error: READ_ONLY_ERROR });
+     expect(dbState.writes).toEqual([]);
+     expect(db.select).not.toHaveBeenCalled();
+   });
+ 
++  it("createProject refuses an agent before any query", async () => {
++    authz.memberships = { "ws-1": "OWNER" };
++
++    const res = await createProject(
++      agentWith({ "space-A": "full_access" }),
++      projectInput
++    );
++
++    expect(res).toEqual({ error: AGENT_PROJECT_ERROR });
++    expect(AGENT_PROJECT_ERROR).toBe("Agents can't create projects.");
++    expect(db.select).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++
+   it("refuses a MEMBER", async () => {
+     authz.memberships = { "ws-1": "MEMBER" };
+ 
+     const res = await createProject(web, projectInput);
+ 
+     expect(res).toEqual({ error: PROJECT_ADMIN_ERROR });
+     expect(dbState.writes).toEqual([]);
+   });
+ 
+   it("MCP: token restricted to another workspace", async () => {
+@@ -283,20 +304,62 @@ describe("createList", () => {
+     dbState.selectQueue.push([ownSpace()]);
+ 
+     const res = await createList(web, "space-A", { name: "Backlog" });
+ 
+     expect(res).toEqual({
+       error: "You need Full Access to create lists in this space",
+     });
+     expect(dbState.writes).toEqual([]);
+   });
+ 
++  it("createList by an agent with an edit grant is refused; with full_access it succeeds", async () => {
++    dbState.selectQueue.push([ownSpace()]);
++
++    const refused = await createList(
++      agentWith({ "space-A": "edit" }),
++      "space-A",
++      { name: "Backlog" }
++    );
++
++    expect(refused).toEqual({
++      error: "You need Full Access to create lists in this space",
++    });
++    expect(dbState.writes).toEqual([]);
++
++    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
++
++    const created = await createList(
++      agentWith({ "space-A": "full_access" }),
++      "space-A",
++      { name: "Backlog" }
++    );
++
++    expect(created).toMatchObject({ ok: true, projectId: "space-A" });
++    expect(dbState.writes.map((w) => [w.op, w.table])).toEqual([
++      ["insert", list],
++      ["insert", listStatus],
++    ]);
++  });
++
++  it("createList by an agent without a grant on the project gets not found", async () => {
++    dbState.selectQueue.push([ownSpace()]);
++
++    const res = await createList(
++      agentWith({ "space-other": "full_access" }),
++      "space-A",
++      { name: "Backlog" }
++    );
++
++    expect(res).toEqual({ error: "Project not found" });
++    expect(dbState.writes).toEqual([]);
++  });
++
+   it("hides a project in another workspace", async () => {
+     dbState.selectQueue.push([spaceRow()]);
+ 
+     const res = await createList(web, "space-V", { name: "Backlog" });
+ 
+     expect(res).toEqual({ error: "Project not found" });
+     expect(dbState.writes).toEqual([]);
+     expect(refreshWorkspace).not.toHaveBeenCalled();
+   });
+ 
+diff --git a/lib/services/project-create-service.ts b/lib/services/project-create-service.ts
+index c4933e0..7d0fb34 100644
+--- a/lib/services/project-create-service.ts
++++ b/lib/services/project-create-service.ts
+@@ -15,20 +15,23 @@ import type {
+ import {
+   DEFAULT_STATUSES,
+   DUPLICATE_NAME_CODE,
+   statusRowsFor,
+   statusSeedsFromProject,
+ } from "@/lib/services/status-service";
+ import { allowedWorkspaces } from "@/lib/services/task-context";
+ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ 
+ export const PROJECT_ADMIN_ERROR = "Only Admin and Owner can create Spaces";
++// Creating a project is workspace-level, not project-scoped, so no project
++// grant can cover it.
++export const AGENT_PROJECT_ERROR = "Agents can't create projects.";
+ const PROJECT_NOT_FOUND = "Project not found";
+ const WORKSPACE_NOT_FOUND = "Workspace not found";
+ const FULL_ACCESS_ERROR = "You need Full Access to create lists in this space";
+ const FIRST_LIST_NAME = "List";
+ 
+ export type CreateProjectInput = {
+   workspaceId: string;
+   name: string;
+   color: string;
+   isPrivate: boolean;
+@@ -85,20 +88,23 @@ export async function createProject(
+       projectId: string;
+       listId: string;
+       listName: string;
+       statuses: StatusView[];
+     }
+   | StatusServiceError
+ > {
+   if (actor.scope === "read") {
+     return { error: READ_ONLY_ERROR };
+   }
++  if (actor.agent) {
++    return { error: AGENT_PROJECT_ERROR };
++  }
+   const { workspaceId } = input;
+ 
+   const role = await workspaceRoleOf(actor, workspaceId);
+   if (actor.source === "mcp" && !role) {
+     return { error: WORKSPACE_NOT_FOUND };
+   }
+   if (role !== "OWNER" && role !== "ADMIN") {
+     return { error: PROJECT_ADMIN_ERROR };
+   }
+ 
+diff --git a/lib/services/project-service.ts b/lib/services/project-service.ts
+index 80f8cf2..2620583 100644
+--- a/lib/services/project-service.ts
++++ b/lib/services/project-service.ts
+@@ -14,22 +14,22 @@ import {
+   listStatus,
+   space,
+   sprint,
+   task,
+   taskAssignee,
+   taskSprint,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
+ import { db } from "@/lib/db";
+-import { getAccessibleSpaceIds } from "@/lib/permissions";
+ import type { Actor } from "@/lib/services/actor";
++import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+ import {
+   encodeCursor,
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+ } from "@/lib/services/cursor";
+ import { allowedWorkspaces } from "@/lib/services/task-context";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ export type ProjectServiceError = { error: string };
+@@ -59,22 +59,22 @@ async function viewableProject(
+     .from(space)
+     .where(eq(space.id, projectId))
+     .limit(1);
+   if (!found) {
+     return null;
+   }
+   if ((await allowedWorkspaces(actor, found.workspaceId)).length === 0) {
+     return null;
+   }
+   const [open, archived] = await Promise.all([
+-    getAccessibleSpaceIds(actor.userId, found.workspaceId),
+-    getAccessibleSpaceIds(actor.userId, found.workspaceId, true),
++    actorAccessibleSpaceIds(actor, found.workspaceId),
++    actorAccessibleSpaceIds(actor, found.workspaceId, true),
+   ]);
+   return open.includes(found.id) || archived.includes(found.id) ? found : null;
+ }
+ 
+ // Where a list lives, for creating a task in it. Null when the list is missing
+ // or its project is outside what this actor may use. Whether the list is
+ // archived is checked by `createTask`.
+ export async function getListLocation(
+   actor: Actor,
+   listId: string
+@@ -122,23 +122,23 @@ export async function listProjects(
+   | { ok: true; items: ProjectItem[]; nextCursor: string | null }
+   | ProjectServiceError
+ > {
+   const after = opts.cursor ? readCursor("projects", opts.cursor) : null;
+   if (opts.cursor && !after) {
+     return { error: INVALID_CURSOR_ERROR };
+   }
+   const workspaces = await allowedWorkspaces(actor, opts.workspaceId);
+   const idLists = await Promise.all(
+     workspaces.flatMap((w) => [
+-      getAccessibleSpaceIds(actor.userId, w.workspaceId),
++      actorAccessibleSpaceIds(actor, w.workspaceId),
+       ...(opts.includeArchived
+-        ? [getAccessibleSpaceIds(actor.userId, w.workspaceId, true)]
++        ? [actorAccessibleSpaceIds(actor, w.workspaceId, true)]
+         : []),
+     ])
+   );
+   const ids = [...new Set(idLists.flat())];
+   if (ids.length === 0) {
+     return { ok: true, items: [], nextCursor: null };
+   }
+ 
+   const conditions: SQL[] = [inArray(space.id, ids)];
+   if (after) {
+diff --git a/lib/services/status-service.test.ts b/lib/services/status-service.test.ts
+index 4877be6..08735b0 100644
+--- a/lib/services/status-service.test.ts
++++ b/lib/services/status-service.test.ts
+@@ -39,20 +39,26 @@ import {
+   statusSeedsFromProject,
+   updateStatus,
+ } from "@/lib/services/status-service";
+ import { authz, dbState, listRow, statusRow } from "@/test/authz-mock";
+ 
+ const web = webActor({
+   user: { id: "u1", name: "Dana", email: "d@x.io" },
+ });
+ const mcp: Actor = { ...web, source: "mcp", tokenId: "tok" };
+ const mcpRead: Actor = { ...mcp, scope: "read" };
++const agentWith = (
++  grants: Record<string, "view" | "edit" | "full_access">
++): Actor => ({
++  ...mcp,
++  agent: { id: "ag-1", name: "Bot", image: null, workspaceId: "ws-1", grants },
++});
+ 
+ const ownList = () =>
+   listRow({ workspaceId: "ws-1", spaceId: "space-A", listId: "list-A" });
+ const ownStatus = (type: "OPEN" | "ACTIVE" | "CLOSED" = "OPEN") =>
+   statusRow({
+     workspaceId: "ws-1",
+     spaceId: "space-A",
+     listId: "list-A",
+     statusId: "st-A",
+     type,
+@@ -142,20 +148,36 @@ describe("listStatuses", () => {
+     expect(res).toEqual({ error: "List not found" });
+   });
+ 
+   it("token restricted to another workspace gets not found", async () => {
+     dbState.selectQueue.push([ownList()], [viewRow()]);
+ 
+     const res = await listStatuses({ ...mcp, workspaceId: "ws-9" }, "list-A");
+ 
+     expect(res).toEqual({ error: "List not found" });
+   });
++
++  it("an agent sees the statuses only of a project it holds a grant on", async () => {
++    dbState.selectQueue.push([ownList()]);
++    const denied = await listStatuses(
++      agentWith({ "space-other": "full_access" }),
++      "list-A"
++    );
++    expect(denied).toEqual({ error: "List not found" });
++
++    dbState.selectQueue.push([ownList()], [viewRow()]);
++    const allowed = await listStatuses(
++      agentWith({ "space-A": "view" }),
++      "list-A"
++    );
++    expect(allowed).toMatchObject({ ok: true, listId: "list-A" });
++  });
+ });
+ 
+ describe("createStatus", () => {
+   const input = { name: "QA", color: "#112233", type: "OPEN" as const };
+ 
+   it("refuses a read token before any query", async () => {
+     const res = await createStatus(mcpRead, "list-A", input);
+ 
+     expect(res).toEqual({ error: READ_ONLY_ERROR });
+     expect(db.select).not.toHaveBeenCalled();
+@@ -238,20 +260,31 @@ describe("createStatus", () => {
+       ...input,
+       color: "blue",
+     });
+ 
+     expect(res).toEqual({ error: "Color must be a hex value like #3B82F6" });
+     expect(dbState.writes).toEqual([]);
+   });
+ });
+ 
+ describe("updateStatus", () => {
++  it("an edit grant is not enough for an agent although the owner has full access", async () => {
++    dbState.selectQueue.push([ownStatus()]);
++
++    const res = await updateStatus(agentWith({ "space-A": "edit" }), "st-A", {
++      name: "Renamed",
++    });
++
++    expect(res).toEqual({ error: "You need Full Access to manage statuses" });
++    expect(dbState.writes).toEqual([]);
++  });
++
+   it("hides a status in another workspace", async () => {
+     dbState.selectQueue.push([statusRow()]);
+ 
+     const res = await updateStatus(web, "status-V", { name: "x" });
+ 
+     expect(res).toEqual({ error: "Status not found" });
+     expect(dbState.writes).toEqual([]);
+   });
+ 
+   it("refuses to change the last CLOSED status", async () => {
+@@ -427,20 +460,31 @@ describe("statusSeedsFromProject", () => {
+ 
+   it("refuses a project in another workspace", async () => {
+     authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
+ 
+     const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+ 
+     expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+     expect(db.select).not.toHaveBeenCalled();
+   });
+ 
++  it("refuses a source project the agent holds no grant on", async () => {
++    const res = await statusSeedsFromProject(
++      agentWith({ "space-A": "full_access" }),
++      "ws-1",
++      "space-S"
++    );
++
++    expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
+   it("refuses an archived project", async () => {
+     authz.archived = ["space-S"];
+ 
+     const res = await statusSeedsFromProject(web, "ws-1", "space-S");
+ 
+     expect(res).toEqual({ error: COPY_SOURCE_NOT_FOUND });
+     expect(db.select).not.toHaveBeenCalled();
+   });
+ 
+   it("refuses a project with no active list", async () => {
+diff --git a/lib/services/status-service.ts b/lib/services/status-service.ts
+index 8941776..a5a5c1d 100644
+--- a/lib/services/status-service.ts
++++ b/lib/services/status-service.ts
+@@ -1,18 +1,18 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, asc, count, eq, isNotNull, max, ne, or, sql } from "drizzle-orm";
+ import { list, listStatus, task } from "@/db/schema";
+ import { db } from "@/lib/db";
+-import { canAccessSpace } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+ import { READ_ONLY_ERROR } from "@/lib/services/actor";
++import { actorCanAccessSpace } from "@/lib/services/actor-access";
+ import {
+   resolveListContext,
+   resolveStatusContext,
+ } from "@/lib/services/resource-context";
+ import { authorizeWithGate } from "@/lib/services/workspace-gate";
+ import { normalizeHexColor } from "@/lib/status-color";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ export type StatusType = "OPEN" | "ACTIVE" | "CLOSED";
+ export type DashboardCategory = "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+@@ -145,27 +145,28 @@ async function hasOtherClosedStatus(
+         ne(listStatus.id, exceptStatusId)
+       )
+     );
+   return remaining > 0;
+ }
+ 
+ // ─── statusSeedsFromProject ───────────────────────────────────────────────────
+ 
+ // Seeds for a new list taken from the source project's first active list (the
+ // sidebar order), renumbered 1000, 2000, ... The caller needs View on the
+-// source (canAccessSpace: same workspace, not archived, visible to them).
++// source (actorCanAccessSpace: same workspace, not archived, visible to them,
++// and for an agent also granted).
+ export async function statusSeedsFromProject(
+   actor: Actor,
+   workspaceId: string,
+   sourceProjectId: string
+ ): Promise<{ ok: true; seeds: StatusSeed[] } | StatusServiceError> {
+-  if (!(await canAccessSpace(actor.userId, workspaceId, sourceProjectId))) {
++  if (!(await actorCanAccessSpace(actor, workspaceId, sourceProjectId))) {
+     return { error: COPY_SOURCE_NOT_FOUND };
+   }
+ 
+   const [source] = await db
+     .select({ id: list.id })
+     .from(list)
+     .where(and(eq(list.spaceId, sourceProjectId), eq(list.isArchived, false)))
+     .orderBy(asc(list.orderIndex), asc(list.createdAt), asc(list.id))
+     .limit(1);
+   if (!source) {
+diff --git a/lib/services/task-context.test.ts b/lib/services/task-context.test.ts
+index 1dfe1ac..a1d4780 100644
+--- a/lib/services/task-context.test.ts
++++ b/lib/services/task-context.test.ts
+@@ -194,20 +194,57 @@ describe("resolveTaskContext with an actor", () => {
+     expect(await resolveTaskContext("t1", mcpActor())).toBeNull();
+   });
+ 
+   it("MCP: allows an active non-guest member", async () => {
+     h.selectQueue.push([row()], [{ role: "ADMIN", status: "ACTIVE" }]);
+     expect(await resolveTaskContext("t1", mcpActor())).toMatchObject({
+       workspaceId: "ws-1",
+     });
+   });
+ 
++  describe("agent actor", () => {
++    const agentActor = (
++      grants: Record<string, "view" | "edit" | "full_access">
++    ): Actor =>
++      mcpActor({
++        workspaceId: "ws-1",
++        agent: {
++          id: "ag-1",
++          name: "Bot",
++          image: null,
++          workspaceId: "ws-1",
++          grants,
++        },
++      });
++
++    it("agent without a grant on the task's project resolves to null", async () => {
++      h.selectQueue.push([row()], [{ role: "ADMIN", status: "ACTIVE" }]);
++      expect(
++        await resolveTaskContext("t1", agentActor({ "sp-task": "full_access" }))
++      ).toBeNull();
++    });
++
++    it("agent with a grant resolves", async () => {
++      h.selectQueue.push([row()], [{ role: "MEMBER", status: "ACTIVE" }]);
++      expect(
++        await resolveTaskContext("t1", agentActor({ "sp-list": "view" }))
++      ).toMatchObject({ taskId: "t1", spaceId: "sp-list" });
++    });
++
++    it("agent whose owner is a GUEST resolves to null", async () => {
++      h.selectQueue.push([row()], [{ role: "GUEST", status: "ACTIVE" }]);
++      expect(
++        await resolveTaskContext("t1", agentActor({ "sp-list": "full_access" }))
++      ).toBeNull();
++    });
++  });
++
+   it("resolveCommentContext passes the actor on to the task lookup", async () => {
+     h.selectQueue.push(
+       [
+         {
+           commentId: "c1",
+           taskId: "t1",
+           authorId: "u9",
+           parentCommentId: null,
+           isDeleted: false,
+         },
+diff --git a/lib/services/task-context.ts b/lib/services/task-context.ts
+index e1e10d9..3dc7ec1 100644
+--- a/lib/services/task-context.ts
++++ b/lib/services/task-context.ts
+@@ -1,15 +1,16 @@
+ import { and, eq, sql } from "drizzle-orm";
+ import { comment, list, task, workspace, workspaceMember } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import type { Actor } from "@/lib/services/actor";
++import { agentMaySee } from "@/lib/services/actor-access";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+ // Where a task really lives. Actions derive this from the task row and use it
+ // for permission checks, notifications, activity logs and cache refreshes,
+ // instead of trusting the workspace / space / list ids a client sends along.
+ export type TaskContext = {
+   taskId: string;
+   workspaceId: string;
+   spaceId: string;
+   listId: string | null;
+@@ -30,24 +31,24 @@ export type CommentContext = TaskContext & {
+ // alone misses tasks whose own space column is null (subtasks) and trusts a
+ // stale value on tasks moved to a list in another project.
+ export const effectiveTaskSpaceId = sql<
+   string | null
+ >`coalesce(${list.spaceId}, ${task.spaceId})`;
+ 
+ // Resolves a task to its real location, or null when the task cannot be used:
+ // missing, in the Trash, has no space, or its workspace is being deleted.
+ //
+ // When an `actor` is given, the task is also hidden (null) when the actor's
+-// token is restricted to another workspace, or when an MCP actor is not an
+-// ACTIVE member of the task's workspace or is only a GUEST there (guests get no
+-// token access). Web callers may omit the actor; project-level permission is
+-// still checked by the caller.
++// token is restricted to another workspace, when an MCP actor is not an ACTIVE
++// member of the task's workspace or is only a GUEST there (guests get no token
++// access), or when an agent holds no grant on the task's project. Web callers
++// may omit the actor; project-level permission is still checked by the caller.
+ //
+ // A task's space comes from its list when it has one, otherwise from
+ // `task.spaceId` (same rule as `getTaskLocation`). The list is LEFT joined on
+ // purpose: tasks created in the Sprint view have no list, and `listId`,
+ // `spaceId` and `statusId` are all nullable.
+ export async function resolveTaskContext(
+   taskId: string,
+   actor?: Actor
+ ): Promise<TaskContext | null> {
+   const [row] = await db
+@@ -96,20 +97,24 @@ export async function resolveTaskContext(
+     }
+     if (actor.source === "mcp") {
+       const membership = await getWorkspaceMembership(
+         actor.userId,
+         row.workspaceId
+       );
+       if (!membership || membership.role === "GUEST") {
+         return null;
+       }
+     }
++    // An agent only reaches projects it holds a grant on.
++    if (!agentMaySee(actor, spaceId)) {
++      return null;
++    }
+   }
+ 
+   return {
+     taskId: row.taskId,
+     workspaceId: row.workspaceId,
+     spaceId,
+     listId: row.listId,
+     statusId: row.statusId,
+     title: row.title,
+   };
+diff --git a/lib/services/task-service-write.test.ts b/lib/services/task-service-write.test.ts
+index 74c4bfa..1e8eb9a 100644
+--- a/lib/services/task-service-write.test.ts
++++ b/lib/services/task-service-write.test.ts
+@@ -1,12 +1,12 @@
+ import { PgDialect } from "drizzle-orm/pg-core";
+-import { beforeEach, describe, expect, it, vi } from "vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import type { Actor } from "@/lib/services/actor";
+ 
+ const h = vi.hoisted(() => ({
+   selectQueue: [] as unknown[][],
+   wheres: [] as unknown[],
+   limits: [] as number[],
+   txInserts: [] as { table: unknown; values: unknown }[],
+   inserts: [] as unknown[],
+   deletes: [] as unknown[],
+   order: [] as string[],
+@@ -109,29 +109,32 @@ vi.mock("@/lib/db", () => ({
+     insert: vi.fn(() => writeChain(h.inserts)),
+     update: vi.fn(() => writeChain([])),
+     delete: vi.fn(() => {
+       const chain = writeChain(h.deletes);
+       return chain;
+     }),
+     transaction: vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)),
+   },
+ }));
+ 
++import { db } from "@/lib/db";
++import { hasPermissionLevel } from "@/lib/permissions";
+ import { encodeCursor } from "@/lib/services/cursor";
+ import {
+   createSubtask,
+   createTask,
+   listDescriptionAttachments,
+   listMyTasks,
+   resolveProjectUsers,
+   resolveTaskMentionTargets,
+   searchTasks,
++  setTaskStatus,
+   updateTask,
+ } from "@/lib/services/task-service";
+ 
+ const dialect = new PgDialect();
+ const render = (q: unknown) =>
+   dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+ 
+ const actor = (over: Partial<Actor> = {}): Actor => ({
+   userId: "u1",
+   name: "Dana",
+@@ -596,20 +599,82 @@ describe("updateTask", () => {
+ 
+   it("notifies watchers of a changed due date", async () => {
+     h.selectQueue.push(existing(), [{ userId: "u2" }]);
+     await updateTask(actor(), "t1", { dueDateEnd: "2026-11-05" });
+     const sent = h.createNotifications.mock.calls[0][0];
+     expect(sent.triggerType).toBe("task_due_date_changed");
+     expect(sent.recipientIds).toEqual(["u2"]);
+   });
+ });
+ 
++describe("agent access cap", () => {
++  const agentActor = (
++    grants: Record<string, "view" | "edit" | "full_access">
++  ) =>
++    actor({
++      agent: {
++        id: "ag-1",
++        name: "Bot",
++        image: null,
++        workspaceId: "ws-1",
++        grants,
++      },
++    });
++
++  // The permissions mock stubs hasPermissionLevel; the cap needs the real one.
++  beforeEach(async () => {
++    const actual =
++      await vi.importActual<typeof import("@/lib/permissions")>(
++        "@/lib/permissions"
++      );
++    vi.mocked(hasPermissionLevel).mockImplementation(actual.hasPermissionLevel);
++  });
++  afterEach(() => {
++    vi.mocked(hasPermissionLevel).mockReset();
++  });
++
++  it("setTaskStatus by an agent with a view grant is refused although the owner is Admin", async () => {
++    // The owner passes the edit check (Admin); only the grant says view.
++    h.requireEditAccess.mockResolvedValue(null);
++
++    const res = await setTaskStatus(
++      agentActor({ "sp-1": "view" }),
++      "t1",
++      "s2",
++      {
++        sameListOnly: true,
++      }
++    );
++
++    expect(res).toEqual({ error: "Forbidden" });
++    expect(db.update).not.toHaveBeenCalled();
++    expect(h.writeActivityLog).not.toHaveBeenCalled();
++  });
++
++  it("setTaskStatus by an agent with an edit grant gets past the permission check", async () => {
++    h.requireEditAccess.mockResolvedValue(null);
++
++    const res = await setTaskStatus(
++      agentActor({ "sp-1": "edit" }),
++      "t1",
++      "s2",
++      {
++        sameListOnly: true,
++      }
++    );
++
++    // No status row is queued, so it stops at the status lookup.
++    expect(res).toEqual({ error: "Status not found" });
++    expect(h.requireEditAccess).toHaveBeenCalledWith("u1", "ws-1", "sp-1");
++  });
++});
++
+ describe("mention and attachment lookups", () => {
+   it("only active members who can see the project are returned", async () => {
+     // Three ids asked for; the database knows two active members.
+     h.selectQueue.push([
+       { userId: "u2", name: "Eli", email: "e@x.io" },
+       { userId: "u5", name: "Outsider", email: "o@x.io" },
+     ]);
+     h.canSee = new Set(["u2"]);
+     const found = await resolveProjectUsers("ws-1", "sp-1", ["u2", "u5", "u8"]);
+     expect([...found.keys()]).toEqual(["u2"]);
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index 20420b3..0955f34 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -36,34 +36,36 @@ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import { isOptionalDay } from "@/lib/due-date";
+ import {
+   extractInlineAttachmentIds,
+   extractMentionIds,
+   toTiptapDoc,
+ } from "@/lib/notes";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import {
+   canAccessSpace,
+-  getAccessibleSpaceIds,
+-  getSpacePermission,
+   getWorkspaceMembership,
+   hasPermissionLevel,
+-  requireEditAccess,
+-  requireViewAccess,
+ } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   type Actor,
+   actorDisplayName,
+   READ_ONLY_ERROR,
+   withActorSource,
+ } from "@/lib/services/actor";
++import {
++  actorAccessibleSpaceIds,
++  actorRequireEditAccess,
++  actorRequireViewAccess,
++  actorSpacePermission,
++} from "@/lib/services/actor-access";
+ import {
+   type CommentPageKey,
+   type CommentWithReplies,
+   loadCommentsPage,
+ } from "@/lib/services/comment-service";
+ import {
+   encodeCursor,
+   INVALID_CURSOR_ERROR,
+   pageOf,
+   readCursor,
+@@ -232,21 +234,21 @@ export async function listMyTasks(
+     (w) =>
+       (!onlyWorkspaceId || w.workspaceId === onlyWorkspaceId) &&
+       !(actor.source === "mcp" && w.role === "GUEST")
+   );
+   if (workspaces.length === 0) {
+     return { ok: true, tasks: [] };
+   }
+ 
+   // Union of accessible space ids across those workspaces.
+   const spaceIdLists = await Promise.all(
+-    workspaces.map((w) => getAccessibleSpaceIds(actor.userId, w.workspaceId))
++    workspaces.map((w) => actorAccessibleSpaceIds(actor, w.workspaceId))
+   );
+   const accessibleSpaceIds = [...new Set(spaceIdLists.flat())];
+   if (accessibleSpaceIds.length === 0) {
+     return { ok: true, tasks: [] };
+   }
+ 
+   // Tasks assigned to me in accessible spaces, not archived
+   const assignedTaskIds = await db
+     .select({ taskId: taskAssignee.taskId })
+     .from(taskAssignee)
+@@ -537,22 +539,22 @@ export async function searchTasks(
+     return { error: "Search text must be at least 2 characters." };
+   }
+   const after = opts.cursor ? readCursor("search", opts.cursor) : null;
+   if (opts.cursor && !after) {
+     return { error: INVALID_CURSOR_ERROR };
+   }
+   if (!(await actorCanUseWorkspace(actor, opts.workspaceId))) {
+     return { error: "Workspace not found" };
+   }
+ 
+-  const accessibleSpaceIds = await getAccessibleSpaceIds(
+-    actor.userId,
++  const accessibleSpaceIds = await actorAccessibleSpaceIds(
++    actor,
+     opts.workspaceId
+   );
+   if (accessibleSpaceIds.length === 0) {
+     return { ok: true, tasks: [] };
+   }
+ 
+   const pageSize = clampLimit(
+     opts.limit,
+     DEFAULT_SEARCH_LIMIT,
+     MAX_SEARCH_LIMIT
+@@ -586,32 +588,28 @@ export async function searchTasks(
+ export async function loadTaskDetail(actor: Actor, taskId: string) {
+   // The real location comes from the task row, so access to one project never
+   // opens a task in another.
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+   const { workspaceId, spaceId } = ctx;
+ 
+   // No access looks the same as a missing task, so ids can't be probed.
+-  const permErr = await requireViewAccess(actor.userId, workspaceId, spaceId);
++  const permErr = await actorRequireViewAccess(actor, workspaceId, spaceId);
+   if (permErr) {
+     return { error: "Task not found" };
+   }
+ 
+   // Whether the viewer can edit (add/remove dependencies). View-only users see
+   // dependencies but no add/remove controls; the server still enforces this.
+-  const permission = await getSpacePermission(
+-    actor.userId,
+-    workspaceId,
+-    spaceId
+-  );
++  const permission = await actorSpacePermission(actor, workspaceId, spaceId);
+   const canEdit = permission !== null && hasPermissionLevel(permission, "edit");
+ 
+   const [t] = await db
+     .select()
+     .from(task)
+     .where(and(eq(task.id, taskId), notDeleted()))
+     .limit(1);
+   if (!t) {
+     return { error: "Task not found" };
+   }
+@@ -958,22 +956,22 @@ export async function listTaskStatuses(
+   | {
+       ok: true;
+       statuses: { id: string; name: string; type: string; color: string }[];
+     }
+   | TaskServiceError
+ > {
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+-  const permErr = await requireViewAccess(
+-    actor.userId,
++  const permErr = await actorRequireViewAccess(
++    actor,
+     ctx.workspaceId,
+     ctx.spaceId
+   );
+   if (permErr) {
+     return { error: "Task not found" };
+   }
+   if (!ctx.listId) {
+     return { error: NO_LIST_ERROR };
+   }
+ 
+@@ -1018,21 +1016,21 @@ export async function setTaskStatus(
+     return { error: READ_ONLY_ERROR };
+   }
+ 
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+   const { workspaceId, spaceId } = ctx;
+ 
+   // Changing a status is an edit: view-only members cannot do it.
+-  const permErr = await requireEditAccess(actor.userId, workspaceId, spaceId);
++  const permErr = await actorRequireEditAccess(actor, workspaceId, spaceId);
+   if (permErr) {
+     return permErr;
+   }
+ 
+   if (opts.sameListOnly && !ctx.listId) {
+     return { error: NO_LIST_ERROR };
+   }
+ 
+   // The target status must exist and belong to the task's own list
+   // (`sameListOnly`) or to a list in the task's own space.
+@@ -1181,25 +1179,21 @@ export async function assignTask(
+     return { error: READ_ONLY_ERROR };
+   }
+ 
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+   const { workspaceId, spaceId } = ctx;
+   const targetUserId = opts.userId ?? actor.userId;
+ 
+-  const permission = await getSpacePermission(
+-    actor.userId,
+-    workspaceId,
+-    spaceId
+-  );
++  const permission = await actorSpacePermission(actor, workspaceId, spaceId);
+   if (permission === null || !hasPermissionLevel(permission, "edit")) {
+     return { error: "Forbidden" };
+   }
+ 
+   if (opts.unassign) {
+     await db
+       .delete(taskAssignee)
+       .where(
+         and(
+           eq(taskAssignee.taskId, taskId),
+@@ -1510,21 +1504,21 @@ export async function createTask(
+   data: CreateTaskInput
+ ): Promise<CreateResult> {
+   if (actor.scope === "read") {
+     return { error: READ_ONLY_ERROR };
+   }
+   const { workspaceId, spaceId } = data;
+   if (!(await actorCanUseWorkspace(actor, workspaceId))) {
+     return { error: "Workspace not found" };
+   }
+ 
+-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
++  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
+   if (err) {
+     return err;
+   }
+ 
+   const title = data.title.trim();
+   if (!title) {
+     return { error: "Task title is required" };
+   }
+   if (!(isOptionalDay(data.dueDateStart) && isOptionalDay(data.dueDateEnd))) {
+     return { error: "Invalid due date" };
+@@ -1782,21 +1776,21 @@ export async function createSubtask(
+   ) {
+     return { error: "Parent task not found" };
+   }
+   const { spaceId: parentSpaceId, ...parentTask } = parentRow;
+   const spaceId =
+     parentSpaceId ?? (await resolveTaskContext(parentTaskId))?.spaceId;
+   if (!spaceId) {
+     return { error: "Parent task not found" };
+   }
+ 
+-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
++  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
+   if (err) {
+     return err;
+   }
+   if (parentTask.parentTaskId) {
+     return { error: "Cannot nest subtasks more than one level" };
+   }
+   if (!(isOptionalDay(data.dueDateStart) && isOptionalDay(data.dueDateEnd))) {
+     return { error: "Invalid due date" };
+   }
+ 
+@@ -1933,21 +1927,21 @@ export async function updateTask(
+   }
+ 
+   // The real location comes from the task row (open panels can hold stale ids
+   // after a move).
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+   const { workspaceId, spaceId, listId } = ctx;
+ 
+-  const err = await requireEditAccess(actor.userId, workspaceId, spaceId);
++  const err = await actorRequireEditAccess(actor, workspaceId, spaceId);
+   if (err) {
+     return err;
+   }
+ 
+   if (!(isOptionalDay(data.dueDateStart) && isOptionalDay(data.dueDateEnd))) {
+     return { error: "Invalid due date" };
+   }
+ 
+   const [existing] = await db
+     .select({
+@@ -2171,22 +2165,22 @@ export type TaskCard = {
+ // A short summary of one task the actor can view (what a tool returns after it
+ // creates or changes a task). Listless tasks have no status or list.
+ export async function getTaskCard(
+   actor: Actor,
+   taskId: string
+ ): Promise<TaskServiceError | { ok: true; card: TaskCard }> {
+   const ctx = await resolveTaskContext(taskId, actor);
+   if (!ctx) {
+     return { error: "Task not found" };
+   }
+-  const permErr = await requireViewAccess(
+-    actor.userId,
++  const permErr = await actorRequireViewAccess(
++    actor,
+     ctx.workspaceId,
+     ctx.spaceId
+   );
+   if (permErr) {
+     return { error: "Task not found" };
+   }
+   const [row] = await db
+     .select({
+       id: task.id,
+       seqNumber: task.seqNumber,
+diff --git a/lib/services/workspace-gate.ts b/lib/services/workspace-gate.ts
+index 836bbe9..f4b721b 100644
+--- a/lib/services/workspace-gate.ts
++++ b/lib/services/workspace-gate.ts
+@@ -1,43 +1,45 @@
+ import type { SpaceLevel } from "@/lib/permissions";
+-import { checkSpaceAccess, getWorkspaceMembership } from "@/lib/permissions";
++import { getWorkspaceMembership } from "@/lib/permissions";
+ import type { Actor } from "@/lib/services/actor";
++import { actorCheckSpaceAccess } from "@/lib/services/actor-access";
+ import type { Denied, SpaceRef } from "@/lib/services/resource-context";
+ 
+ // Whether the actor may use this workspace at all. Web actors fall back to the
+ // existing space-based checks; MCP actors need an ACTIVE non-guest membership
+ // and must be inside their token's workspace restriction.
+ export async function actorCanUseWorkspace(
+   actor: Actor,
+   workspaceId: string
+ ): Promise<boolean> {
+   if (actor.workspaceId && actor.workspaceId !== workspaceId) {
+     return false;
+   }
+   if (actor.source === "mcp") {
+     const membership = await getWorkspaceMembership(actor.userId, workspaceId);
+     return !!membership && membership.role !== "GUEST";
+   }
+   return true;
+ }
+ 
+-// Checks the token's workspace rules first, then the space permission. A gate
+-// failure answers "not_found" even when the permission check would say
+-// "forbidden", so a token cannot probe for resources it may not use. `ctx` is
+-// a resolved location (resolveSpaceContext / resolveListContext /
+-// resolveStatusContext); null means the resource is missing.
++// Checks the token's workspace rules first, then the space permission (for an
++// agent: the owner's permission capped by the agent's grant). A gate failure
++// answers "not_found" even when the permission check would say "forbidden", so
++// a token cannot probe for resources it may not use. `ctx` is a resolved
++// location (resolveSpaceContext / resolveListContext / resolveStatusContext);
++// null means the resource is missing.
+ export async function authorizeWithGate<T extends SpaceRef>(
+   actor: Actor,
+   ctx: T | null,
+   minLevel: SpaceLevel
+ ): Promise<{ ctx: T } | Denied> {
+   if (!ctx || !(await actorCanUseWorkspace(actor, ctx.workspaceId))) {
+     return { denied: "not_found" };
+   }
+-  const result = await checkSpaceAccess(
+-    actor.userId,
++  const result = await actorCheckSpaceAccess(
++    actor,
+     ctx.workspaceId,
+     ctx.spaceId,
+     minLevel
+   );
+   return result === "ok" ? { ctx } : { denied: result };
+ }
