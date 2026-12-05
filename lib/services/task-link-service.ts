@@ -34,6 +34,7 @@ import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
 import {
   DUPLICATE_ALREADY_ERROR,
   DUPLICATE_CHAIN_ERROR,
+  DUPLICATE_HAS_DUPLICATES_ERROR,
   EXTERNAL_LINK_LIMIT_ERROR,
   EXTERNAL_LINK_NOT_FOUND,
   EXTERNAL_URL_ERROR,
@@ -299,6 +300,17 @@ async function linkDependency(
   return { ok: true, changed: true };
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Takes a transaction-scoped advisory lock per task, in id order so two
+// requests that touch the same pair can't deadlock. Links and external links
+// use the same lock, so every add to one task runs one after the other.
+async function lockTasks(tx: Tx, taskIds: string[]) {
+  for (const id of [...new Set(taskIds)].sort()) {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${id}))`);
+  }
+}
+
 async function linkCard(
   actor: Actor,
   ctx: TaskContext,
@@ -313,54 +325,6 @@ async function linkCard(
       : { taskId: ctx.taskId, targetTaskId: target.taskId };
 
   const ends = [ctx.taskId, target.taskId];
-  const rows = await db
-    .select({
-      taskId: taskLink.taskId,
-      targetTaskId: taskLink.targetTaskId,
-      kind: taskLink.kind,
-    })
-    .from(taskLink)
-    .where(
-      or(inArray(taskLink.taskId, ends), inArray(taskLink.targetTaskId, ends))
-    );
-
-  if (kind === "relates_to") {
-    const same = rows.some(
-      (r) =>
-        r.kind === "relates_to" &&
-        r.taskId === pair.taskId &&
-        r.targetTaskId === pair.targetTaskId
-    );
-    if (same) {
-      return { ok: true, changed: false };
-    }
-  } else {
-    const own = rows.find(
-      (r) => r.kind === "duplicate_of" && r.taskId === ctx.taskId
-    );
-    if (own) {
-      return own.targetTaskId === target.taskId
-        ? { ok: true, changed: false }
-        : { error: DUPLICATE_ALREADY_ERROR };
-    }
-    // The original can't itself be a duplicate: that stops chains and cycles.
-    if (
-      rows.some((r) => r.kind === "duplicate_of" && r.taskId === target.taskId)
-    ) {
-      return { error: DUPLICATE_CHAIN_ERROR };
-    }
-  }
-
-  // A link touches both tasks, so neither may be at the cap.
-  for (const end of ends) {
-    const touching = rows.filter(
-      (r) => r.taskId === end || r.targetTaskId === end
-    ).length;
-    if (touching >= MAX_TASK_LINKS_PER_TASK) {
-      return { error: LINK_LIMIT_ERROR };
-    }
-  }
-
   const now = new Date();
   const values = {
     id: crypto.randomUUID(),
@@ -372,26 +336,95 @@ async function linkCard(
     createdAt: now,
     updatedAt: now,
   };
-  let inserted: { id: string }[];
+
+  let outcome: { ok: true; changed: boolean } | TaskServiceError;
   try {
-    inserted =
-      kind === "relates_to"
-        ? await db
-            .insert(taskLink)
-            .values(values)
-            .onConflictDoNothing()
-            .returning({ id: taskLink.id })
-        : // No ON CONFLICT here: the partial unique index (one original per
-          // duplicate) must raise so a different target can be told apart
-          // from a retry of the same link.
-          await db
-            .insert(taskLink)
-            .values(values)
-            .returning({ id: taskLink.id });
+    outcome = await db.transaction(async (tx) => {
+      // Both tasks are locked before anything is counted, so two adds that
+      // touch the same task run one after the other and the cap holds.
+      await lockTasks(tx, ends);
+      const rows = await tx
+        .select({
+          taskId: taskLink.taskId,
+          targetTaskId: taskLink.targetTaskId,
+          kind: taskLink.kind,
+        })
+        .from(taskLink)
+        .where(
+          or(
+            inArray(taskLink.taskId, ends),
+            inArray(taskLink.targetTaskId, ends)
+          )
+        );
+
+      if (kind === "relates_to") {
+        const same = rows.some(
+          (r) =>
+            r.kind === "relates_to" &&
+            r.taskId === pair.taskId &&
+            r.targetTaskId === pair.targetTaskId
+        );
+        if (same) {
+          return { ok: true as const, changed: false };
+        }
+      } else {
+        const own = rows.find(
+          (r) => r.kind === "duplicate_of" && r.taskId === ctx.taskId
+        );
+        if (own) {
+          return own.targetTaskId === target.taskId
+            ? { ok: true as const, changed: false }
+            : { error: DUPLICATE_ALREADY_ERROR };
+        }
+        // No chains, in either direction: the original can't itself be a
+        // duplicate, and a task that has duplicates can't become one.
+        if (
+          rows.some(
+            (r) => r.kind === "duplicate_of" && r.taskId === target.taskId
+          )
+        ) {
+          return { error: DUPLICATE_CHAIN_ERROR };
+        }
+        if (
+          rows.some(
+            (r) => r.kind === "duplicate_of" && r.targetTaskId === ctx.taskId
+          )
+        ) {
+          return { error: DUPLICATE_HAS_DUPLICATES_ERROR };
+        }
+      }
+
+      // A link touches both tasks, so neither may be at the cap.
+      for (const end of ends) {
+        const touching = rows.filter(
+          (r) => r.taskId === end || r.targetTaskId === end
+        ).length;
+        if (touching >= MAX_TASK_LINKS_PER_TASK) {
+          return { error: LINK_LIMIT_ERROR };
+        }
+      }
+
+      const inserted =
+        kind === "relates_to"
+          ? await tx
+              .insert(taskLink)
+              .values(values)
+              .onConflictDoNothing()
+              .returning({ id: taskLink.id })
+          : // No ON CONFLICT here: the partial unique index (one original per
+            // duplicate) must raise so a different target can be told apart
+            // from a retry of the same link.
+            await tx
+              .insert(taskLink)
+              .values(values)
+              .returning({ id: taskLink.id });
+      return { ok: true as const, changed: inserted.length > 0 };
+    });
   } catch (error) {
     if (kind !== "duplicate_of" || !isUniqueViolation(error)) {
       throw error;
     }
+    // The transaction is rolled back; read the winner outside it.
     const [winner] = await db
       .select({ targetTaskId: taskLink.targetTaskId })
       .from(taskLink)
@@ -403,8 +436,8 @@ async function linkCard(
       ? { ok: true, changed: false }
       : { error: DUPLICATE_ALREADY_ERROR };
   }
-  if (inserted.length === 0) {
-    return { ok: true, changed: false };
+  if ("error" in outcome || !outcome.changed) {
+    return outcome;
   }
 
   const number = await taskNumber(target.taskId);
@@ -605,108 +638,129 @@ export async function addExternalLink(
 
   // The same url, or the same object under another spelling (the provider's
   // own key), is one link.
-  const matches = await db
-    .select(externalColumns)
-    .from(taskExternalLink)
-    .where(
-      and(
-        eq(taskExternalLink.taskId, taskId),
-        parsed.externalId
-          ? or(
-              eq(taskExternalLink.url, parsed.url),
-              eq(taskExternalLink.externalId, parsed.externalId)
-            )
-          : eq(taskExternalLink.url, parsed.url)
-      )
-    );
-  const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
-
-  if (existing) {
-    const newKind = input.kind ?? existing.kind;
-    if (input.state && newKind !== "pull_request") {
-      return { error: PR_STATE_KIND_ERROR };
-    }
-    const patch = changedFields(existing, newKind, input);
-    if (patch === null) {
-      return { ok: true, created: false, link: externalView(existing) };
-    }
-    await db
-      .update(taskExternalLink)
-      .set({ ...patch.set, updatedAt: new Date() })
-      .where(eq(taskExternalLink.id, existing.id));
-    const link = { ...existing, ...patch.set };
-    await writeActivityLog(
-      taskId,
-      actor.userId,
-      "external_link_updated",
-      externalMeta(actor, link)
-    );
-    refreshTasks(ctx);
-    return { ok: true, created: false, link: externalView(link) };
-  }
-
-  const [{ n }] = await db
-    .select({ n: count() })
-    .from(taskExternalLink)
-    .where(eq(taskExternalLink.taskId, taskId));
-  if (n >= MAX_EXTERNAL_LINKS_PER_TASK) {
-    return { error: EXTERNAL_LINK_LIMIT_ERROR };
-  }
-
-  const now = new Date();
-  const row: ExternalRow = {
-    id: crypto.randomUUID(),
-    kind,
-    url: parsed.url,
-    title: cleanTitle(input.title),
-    state: input.state ?? null,
-    provider: parsed.provider,
-    createdAt: now,
-  };
-  const inserted = await db
-    .insert(taskExternalLink)
-    .values({
-      ...row,
-      workspaceId: ctx.workspaceId,
-      taskId,
-      externalId: parsed.externalId,
-      createdBy: actor.userId,
-      createdByAgentId: actorAgentId(actor) ?? null,
-      updatedAt: now,
-    })
-    .onConflictDoNothing()
-    .returning({
-      id: taskExternalLink.id,
-      createdAt: taskExternalLink.createdAt,
-    });
-  if (inserted.length === 0) {
-    // A parallel request added the same url first: that row is the link.
-    const [winner] = await db
+  // Everything from the lookup to the insert runs under the task's lock (the
+  // one linkCard takes), so the count and the insert can't interleave with
+  // another add to this task. The activity row and the refresh come after the
+  // commit.
+  type ExternalOutcome =
+    | TaskServiceError
+    | {
+        link: ExternalRow;
+        created: boolean;
+        event: "external_link_added" | "external_link_updated" | null;
+      };
+  const outcome: ExternalOutcome = await db.transaction(async (tx) => {
+    await lockTasks(tx, [taskId]);
+    const matches = await tx
       .select(externalColumns)
       .from(taskExternalLink)
       .where(
         and(
           eq(taskExternalLink.taskId, taskId),
-          eq(taskExternalLink.url, parsed.url)
+          parsed.externalId
+            ? or(
+                eq(taskExternalLink.url, parsed.url),
+                eq(taskExternalLink.externalId, parsed.externalId)
+              )
+            : eq(taskExternalLink.url, parsed.url)
         )
-      )
-      .limit(1);
-    return winner
-      ? { ok: true, created: false, link: externalView(winner) }
-      : { error: EXTERNAL_LINK_NOT_FOUND };
-  }
+      );
+    const existing = matches.find((m) => m.url === parsed.url) ?? matches[0];
 
-  await writeActivityLog(
-    taskId,
-    actor.userId,
-    "external_link_added",
-    externalMeta(actor, row)
-  );
-  refreshTasks(ctx);
+    if (existing) {
+      const newKind = input.kind ?? existing.kind;
+      if (input.state && newKind !== "pull_request") {
+        return { error: PR_STATE_KIND_ERROR };
+      }
+      const patch = changedFields(existing, newKind, input);
+      if (patch === null) {
+        return { link: existing, created: false, event: null };
+      }
+      await tx
+        .update(taskExternalLink)
+        .set({ ...patch.set, updatedAt: new Date() })
+        .where(eq(taskExternalLink.id, existing.id));
+      return {
+        link: { ...existing, ...patch.set },
+        created: false,
+        event: "external_link_updated" as const,
+      };
+    }
+
+    const [{ n }] = await tx
+      .select({ n: count() })
+      .from(taskExternalLink)
+      .where(eq(taskExternalLink.taskId, taskId));
+    if (n >= MAX_EXTERNAL_LINKS_PER_TASK) {
+      return { error: EXTERNAL_LINK_LIMIT_ERROR };
+    }
+
+    const now = new Date();
+    const row: ExternalRow = {
+      id: crypto.randomUUID(),
+      kind,
+      url: parsed.url,
+      title: cleanTitle(input.title),
+      state: input.state ?? null,
+      provider: parsed.provider,
+      createdAt: now,
+    };
+    const inserted = await tx
+      .insert(taskExternalLink)
+      .values({
+        ...row,
+        workspaceId: ctx.workspaceId,
+        taskId,
+        externalId: parsed.externalId,
+        createdBy: actor.userId,
+        createdByAgentId: actorAgentId(actor) ?? null,
+        updatedAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({
+        id: taskExternalLink.id,
+        createdAt: taskExternalLink.createdAt,
+      });
+    if (inserted.length === 0) {
+      // Not expected under the lock; if another writer got there first, that
+      // row is the link.
+      const [winner] = await tx
+        .select(externalColumns)
+        .from(taskExternalLink)
+        .where(
+          and(
+            eq(taskExternalLink.taskId, taskId),
+            eq(taskExternalLink.url, parsed.url)
+          )
+        )
+        .limit(1);
+      return winner
+        ? { link: winner, created: false, event: null }
+        : { error: EXTERNAL_LINK_NOT_FOUND };
+    }
+    return {
+      link: { ...row, createdAt: inserted[0].createdAt ?? now },
+      created: true,
+      event: "external_link_added" as const,
+    };
+  });
+
+  if ("error" in outcome) {
+    return { error: outcome.error };
+  }
+  if (outcome.event) {
+    await writeActivityLog(
+      taskId,
+      actor.userId,
+      outcome.event,
+      externalMeta(actor, outcome.link)
+    );
+    refreshTasks(ctx);
+  }
   return {
     ok: true,
-    created: true,
-    link: externalView({ ...row, createdAt: inserted[0].createdAt ?? now }),
+    created: outcome.created,
+    link: externalView(outcome.link),
   };
 }
 

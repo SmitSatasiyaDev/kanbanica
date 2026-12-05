@@ -39,6 +39,8 @@ export const DUPLICATE_ALREADY_ERROR =
   "This task is already marked as a duplicate of another task. Unlink it first.";
 export const DUPLICATE_CHAIN_ERROR =
   "That task is itself a duplicate. Link to the original task instead.";
+export const DUPLICATE_HAS_DUPLICATES_ERROR =
+  "This task has duplicates of its own, so it can't be marked as a duplicate.";
 export const LINK_LIMIT_ERROR = "A task can have at most 100 links.";
 export const EXTERNAL_URL_ERROR =
   "url must be an http or https URL of at most 2000 characters, with no user name or password.";

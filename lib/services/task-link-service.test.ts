@@ -6,6 +6,7 @@ import type { TaskContext } from "@/lib/services/task-context";
 import {
   DUPLICATE_ALREADY_ERROR,
   DUPLICATE_CHAIN_ERROR,
+  DUPLICATE_HAS_DUPLICATES_ERROR,
   EXTERNAL_LINK_LIMIT_ERROR,
   EXTERNAL_LINK_NOT_FOUND,
   EXTERNAL_URL_ERROR,
@@ -30,6 +31,9 @@ const h = vi.hoisted(() => ({
   updateQueue: [] as unknown[],
   deletes: [] as { table: unknown; where: unknown }[],
   deleteQueue: [] as unknown[],
+  // What ran, in order: "begin", "lock", "select", "insert".
+  order: [] as string[],
+  locks: [] as unknown[],
   // Edit level per space id (absent: no access).
   perms: {} as Record<string, "view" | "edit" | "full_access">,
   // Spaces the actor can view (absent: visible).
@@ -83,6 +87,7 @@ vi.mock("@/lib/services/task-context", async (importOriginal) => {
 });
 
 function selectChain() {
+  h.order.push("select");
   const rows = h.selectQueue.shift() ?? [];
   const chain: Record<string, unknown> = {};
   for (const m of [
@@ -121,6 +126,7 @@ vi.mock("@/lib/db", () => ({
       const chain: Record<string, unknown> = {};
       chain.values = (values: unknown) => {
         h.inserts.push({ table, values });
+        h.order.push("insert");
         return chain;
       };
       chain.onConflictDoNothing = () => chain;
@@ -159,6 +165,20 @@ vi.mock("@/lib/db", () => ({
       chain.then = (resolve: (v: unknown) => unknown) =>
         next(h.deleteQueue).then(resolve);
       return chain;
+    }),
+    // The transaction runs its callback on this same mock, so the queued
+    // results and the recorded order cover work inside and outside it.
+    execute: vi.fn(async (query: unknown) => {
+      h.order.push("lock");
+      h.locks.push(query);
+      return [];
+    }),
+    transaction: vi.fn(async function (
+      this: unknown,
+      fn: (tx: unknown) => Promise<unknown>
+    ) {
+      h.order.push("begin");
+      return await fn(this);
     }),
   },
 }));
@@ -226,6 +246,8 @@ beforeEach(() => {
   h.updateQueue.length = 0;
   h.deletes.length = 0;
   h.deleteQueue.length = 0;
+  h.order.length = 0;
+  h.locks.length = 0;
   h.perms = { "sp-1": "edit", "sp-2": "edit" };
   h.hidden = [];
   h.accessible = { "ws-1": ["sp-1", "sp-2"] };
@@ -673,6 +695,42 @@ describe("linkTasks: duplicate_of", () => {
     expect(h.inserts).toHaveLength(0);
   });
 
+  it("a task that has duplicates of its own can't be marked as a duplicate", async () => {
+    // t3 is already marked as a duplicate of t1; t1 can't become one.
+    h.selectQueue.push([
+      { taskId: "t3", targetTaskId: "t1", kind: "duplicate_of" },
+    ]);
+
+    expect(
+      await linkTasks(actor(), {
+        taskId: "t1",
+        targetTaskId: "t2",
+        type: "duplicate_of",
+      })
+    ).toEqual({ error: DUPLICATE_HAS_DUPLICATES_ERROR });
+    expect(DUPLICATE_HAS_DUPLICATES_ERROR).toBe(
+      "This task has duplicates of its own, so it can't be marked as a duplicate."
+    );
+    expect(h.inserts).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a relates_to link doesn't count as having duplicates", async () => {
+    h.selectQueue.push(
+      [{ taskId: "t1", targetTaskId: "t3", kind: "relates_to" }],
+      targetNumber()
+    );
+    h.insertQueue.push([{ id: "l-1" }]);
+
+    expect(
+      await linkTasks(actor(), {
+        taskId: "t1",
+        targetTaskId: "t2",
+        type: "duplicate_of",
+      })
+    ).toEqual({ ok: true, changed: true });
+  });
+
   it("a unique violation from a parallel request reads as already marked", async () => {
     const violation = Object.assign(new Error("duplicate key"), {
       code: "23505",
@@ -719,6 +777,68 @@ describe("linkTasks: duplicate_of", () => {
         type: "duplicate_of",
       })
     ).rejects.toThrow("connection lost");
+  });
+});
+
+describe("adds serialize per task", () => {
+  const lockedIds = () =>
+    h.locks.map((q) => {
+      const rendered = render(q);
+      expect(rendered.sql).toContain("pg_advisory_xact_lock(hashtext(");
+      return rendered.params[0];
+    });
+
+  it("a link locks both tasks, in id order, before it counts", async () => {
+    h.selectQueue.push([], targetNumber());
+    h.insertQueue.push([{ id: "l-1" }]);
+
+    // The caller names t2 first; the locks still go t1 then t2.
+    await linkTasks(actor(), {
+      taskId: "t2",
+      targetTaskId: "t1",
+      type: "relates_to",
+    });
+
+    expect(lockedIds()).toEqual(["t1", "t2"]);
+    // begin, both locks, then the count (select), then the insert.
+    expect(h.order.slice(0, 5)).toEqual([
+      "begin",
+      "lock",
+      "lock",
+      "select",
+      "insert",
+    ]);
+  });
+
+  it("an external link locks its task before it looks up and counts", async () => {
+    h.selectQueue.push([], [{ n: 0 }]);
+    h.insertQueue.push([{ id: "e1" }]);
+
+    await addExternalLink(actor(), "t1", { url: "https://example.com/a" });
+
+    expect(lockedIds()).toEqual(["t1"]);
+    expect(h.order).toEqual(["begin", "lock", "select", "select", "insert"]);
+  });
+
+  it("the lock is a transaction lock, so a refusal releases it with the rollback", async () => {
+    h.selectQueue.push([], [{ n: 50 }]);
+
+    expect(
+      await addExternalLink(actor(), "t1", { url: "https://example.com/a" })
+    ).toEqual({ error: EXTERNAL_LINK_LIMIT_ERROR });
+    expect(render(h.locks[0]).sql).toContain("pg_advisory_xact_lock");
+    expect(h.order).not.toContain("insert");
+  });
+
+  it("a dependency link takes no lock", async () => {
+    h.selectQueue.push([]);
+    h.insertQueue.push([{ id: "d1" }]);
+    await linkTasks(actor(), {
+      taskId: "t1",
+      targetTaskId: "t2",
+      type: "blocked_by",
+    });
+    expect(h.locks).toHaveLength(0);
   });
 });
 
