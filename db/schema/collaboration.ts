@@ -10,6 +10,9 @@ export const comment = pgTable(
       .references(() => task.id, { onDelete: "cascade" }),
     parentCommentId: text("parent_comment_id"),
     authorId: text("author_id").notNull(),
+    // Set when an agent wrote the comment (authorId then holds the agent's
+    // owner). Plain text, no FK: a deleted agent leaves "Deleted agent" behind.
+    agentId: text("agent_id"),
     body: json("body").notNull(),
     isDeleted: boolean("is_deleted").notNull().default(false),
     isResolved: boolean("is_resolved").notNull().default(false),
@@ -40,6 +43,9 @@ export const activityLog = pgTable(
       .notNull()
       .references(() => task.id, { onDelete: "cascade" }),
     userId: text("user_id").notNull(),
+    // Set when an agent caused the event (userId then holds its owner). Plain
+    // text, no FK. Written via meta.agentId, see lib/activity-log.ts.
+    agentId: text("agent_id"),
     eventType: text("event_type").notNull(),
     meta: json("meta").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

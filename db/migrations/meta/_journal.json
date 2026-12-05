@@ -309,6 +309,13 @@
       "when": 1796124106774,
       "tag": "0043_membership_orphans",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796473830021,
+      "tag": "0044_agents_as_authors",
+      "breakpoints": true
     }
   ]
 }

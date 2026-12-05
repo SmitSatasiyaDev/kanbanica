@@ -26,6 +26,9 @@ export const task = pgTable(
     description: json("description"),
     priority: priorityEnum("priority").notNull().default("NONE"),
     reporterId: text("reporter_id").notNull(),
+    // Set when an agent created the task (reporterId then holds its owner).
+    // Plain text, no FK.
+    reporterAgentId: text("reporter_agent_id"),
     // Calendar days (`YYYY-MM-DD`), not instants: a due date has no time and no
     // timezone. "Overdue" is `dueDateEnd < today` where today comes from the
     // viewer's timezone (`lib/due-date.ts`).

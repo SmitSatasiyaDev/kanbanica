@@ -53,6 +53,26 @@ export type ActivityEventType =
 
 export type ActivityMeta = Record<string, unknown>;
 
+// An agent actor's id travels in meta (see withActorSource in
+// lib/services/actor.ts) and is stored in the activity_log.agent_id column, not
+// in the meta JSON.
+export const AGENT_META_KEY = "agentId";
+
+// Moves a non-empty string meta.agentId into its own column value. Anything
+// else (no key, non-string or empty value) passes through untouched, so rows from web and personal
+// token actors are stored exactly as before.
+function splitAgentId(meta: ActivityMeta): {
+  meta: ActivityMeta;
+  agentId?: string;
+} {
+  const value = meta[AGENT_META_KEY];
+  if (typeof value !== "string" || value === "") {
+    return { meta };
+  }
+  const { [AGENT_META_KEY]: _lifted, ...rest } = meta;
+  return { meta: rest, agentId: value };
+}
+
 export async function writeActivityLog(
   taskId: string,
   userId: string,
@@ -60,12 +80,14 @@ export async function writeActivityLog(
   meta: ActivityMeta = {}
 ): Promise<void> {
   try {
+    const split = splitAgentId(meta);
     await db.insert(activityLog).values({
       id: createId(),
       taskId,
       userId,
       eventType,
-      meta,
+      meta: split.meta,
+      ...(split.agentId ? { agentId: split.agentId } : {}),
     });
   } catch {
     // Activity logging is fire-and-forget — never block the main action
@@ -89,13 +111,17 @@ export async function writeActivityLogBulk(
   }
   try {
     await db.insert(activityLog).values(
-      entries.map((e) => ({
-        id: createId(),
-        taskId: e.taskId,
-        userId: e.userId,
-        eventType: e.eventType,
-        meta: e.meta ?? {},
-      }))
+      entries.map((e) => {
+        const split = splitAgentId(e.meta ?? {});
+        return {
+          id: createId(),
+          taskId: e.taskId,
+          userId: e.userId,
+          eventType: e.eventType,
+          meta: split.meta,
+          ...(split.agentId ? { agentId: split.agentId } : {}),
+        };
+      })
     );
   } catch {
     // Activity logging is fire-and-forget — never block the main action

@@ -17,6 +17,9 @@ export const notification = pgTable(
     workspaceId: text("workspace_id").notNull(),
     recipientId: text("recipient_id").notNull(),
     actorId: text("actor_id"),
+    // Set when an agent triggered the notification (actorId then holds its
+    // owner). Plain text, no FK.
+    actorAgentId: text("actor_agent_id"),
     triggerType: text("trigger_type").notNull(),
     entityType: notificationEntityTypeEnum("entity_type").notNull(),
     entityId: text("entity_id").notNull(),
