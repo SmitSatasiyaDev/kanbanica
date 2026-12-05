@@ -961,9 +961,15 @@ function CardContent({
             )}
             <TaskLinkIndicators summary={task.linkSummary} />
             <TrackedTimeBadge seconds={task.trackedSeconds} />
-            {task.epic && <EpicChip epic={task.epic} />}
             {task.externalRef && <ExternalRefChip value={task.externalRef} />}
           </div>
+          {/* On its own row: next to the number, ref and link indicators the
+              chip left one of them alone on a second line. */}
+          {task.epic && (
+            <div className="flex min-w-0">
+              <EpicChip epic={task.epic} />
+            </div>
+          )}
           {/* Assignee / Due Date / Priority — persistent quick-edit controls,
               not just quick-SET. Each stays clickable whether the value is
               set or not, so a card never needs to be opened just to change
@@ -1931,9 +1937,14 @@ export function BoardView({
   );
   const hasEpics = epicOptions.length > 1;
   const activeEpicFilter = React.useMemo(() => {
+    // "No epic" is always an option, so without any epic the whole pick is
+    // stale, "No epic" included.
+    if (!hasEpics) {
+      return [];
+    }
     const known = new Set(epicOptions.map((o) => o.value));
     return epicFilter.filter((v) => known.has(v));
-  }, [epicOptions, epicFilter]);
+  }, [hasEpics, epicOptions, epicFilter]);
 
   // Apply persisted view prefs after mount (avoids SSR/client hydration mismatch).
   // `prefsHydrated` gates the persist effect so we never overwrite saved prefs
@@ -2009,6 +2020,13 @@ export function BoardView({
     linkFilter,
     customFieldFilters,
   ]);
+
+  // Drops a stale Epic pick from the state, so it is not saved with the prefs.
+  React.useEffect(() => {
+    if (prefsHydrated && activeEpicFilter.length !== epicFilter.length) {
+      setEpicFilter(activeEpicFilter);
+    }
+  }, [prefsHydrated, activeEpicFilter, epicFilter]);
 
   // ── Filters (built-in + custom fields) ────────────────────────────────────
   // Option lists shared between the standalone toolbar buttons above and the

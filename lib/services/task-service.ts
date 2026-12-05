@@ -1012,6 +1012,19 @@ export type FullTask = TaskDetail & {
 
 const TASK_COMMENT_LIMIT = 20;
 
+// The workspace's card key prefix (KAN in KAN-123), or null when it has none.
+// One select; the callers read it after their own selects so none moves.
+export async function loadCardKeyPrefix(
+  workspaceId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
+    .from(workspace)
+    .where(eq(workspace.id, workspaceId))
+    .limit(1);
+  return row?.cardKeyPrefix ?? null;
+}
+
 // One task with its detail, the last 20 comments and its attachment list.
 // Found by id, or by the per-workspace task number shown in the UI (`#123`).
 //
@@ -1093,15 +1106,13 @@ export async function getTask(
 
   // The workspace's card key prefix (KAN in KAN-123), read last so no earlier
   // select moves. Null when the workspace has none.
-  const [prefixRow] = await db
-    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
-    .from(workspace)
-    .where(eq(workspace.id, (detail as TaskDetail).task.workspaceId))
-    .limit(1);
+  const cardKeyPrefix = await loadCardKeyPrefix(
+    (detail as TaskDetail).task.workspaceId
+  );
 
   return {
     ...(detail as TaskDetail),
-    cardKeyPrefix: prefixRow?.cardKeyPrefix ?? null,
+    cardKeyPrefix,
     comments: commentPage.comments,
     commentsNextCursor: commentPage.nextKey
       ? encodeCursor("comments", {

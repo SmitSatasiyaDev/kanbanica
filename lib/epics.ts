@@ -18,6 +18,9 @@ export type EpicMember = {
   title: string;
   status: { name: string; color: string; type: string } | null;
   projectId: string;
+  // The project's name. Members are already limited to projects the viewer
+  // can open, so this never names one they can't.
+  projectName: string;
 };
 
 // The task detail lists at most this many members; the rest are paged through

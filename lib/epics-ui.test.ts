@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  cardEpicFields,
+  distinctEpicIds,
   epicChipLabel,
+  epicChipTitle,
   epicFacetOptions,
   epicFullLabel,
   epicHiddenText,
@@ -39,6 +42,47 @@ describe("epicChipLabel", () => {
     expect(epicFullLabel({ seqNumber: 3, title: "x".repeat(40) })).toBe(
       `#3 ${"x".repeat(40)}`
     );
+  });
+});
+
+describe("epicChipTitle", () => {
+  it("cuts only the title, keeping short ones whole", () => {
+    expect(epicChipTitle("Checkout")).toBe("Checkout");
+    expect(epicChipTitle("x".repeat(30))).toBe(`${"x".repeat(24)}…`);
+  });
+});
+
+describe("cardEpicFields", () => {
+  const epic = { id: "e1", seqNumber: 5, title: "Checkout" };
+  const summaries = new Map([["e1", epic]]);
+
+  it("gives the epic and its own id when the viewer can see it", () => {
+    expect(cardEpicFields("e1", summaries)).toEqual({ epic, epicId: "e1" });
+  });
+
+  it("a raw id with no summary reads as no epic and is not passed on", () => {
+    const res = cardEpicFields("hidden-epic", summaries);
+    expect(res).toEqual({ epic: null, epicId: null });
+    expect(JSON.stringify(res)).not.toContain("hidden-epic");
+  });
+
+  it("a card with no epic gives nulls", () => {
+    expect(cardEpicFields(null, summaries)).toEqual({
+      epic: null,
+      epicId: null,
+    });
+  });
+
+  it("collects each raw epic id once", () => {
+    expect(
+      distinctEpicIds([
+        { epicId: "e1" },
+        { epicId: null },
+        { epicId: "e2" },
+        { epicId: "e1" },
+      ])
+    ).toEqual(["e1", "e2"]);
+    expect(distinctEpicIds([{ epicId: null }])).toEqual([]);
   });
 });
 

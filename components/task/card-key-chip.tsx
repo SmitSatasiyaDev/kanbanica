@@ -35,7 +35,7 @@ export function CardKeyChip({
         <button
           aria-label={`Copy key ${value}`}
           className={cn(
-            "inline-flex min-h-7 items-center gap-1 rounded-md px-1.5 font-mono text-xs text-base-content transition-colors hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
+            "inline-flex min-h-9 items-center sm:min-h-7 gap-1 rounded-md px-1.5 font-mono text-xs text-base-content transition-colors hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
             className
           )}
           onClick={() => void copy()}

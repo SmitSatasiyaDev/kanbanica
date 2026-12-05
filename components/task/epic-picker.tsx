@@ -5,6 +5,7 @@ import * as React from "react";
 import { searchEpicsAction } from "@/app/actions/epic";
 import { EpicChip } from "@/components/task/epic-chip";
 import { TaskTypeIcon } from "@/components/task/task-type-badge";
+import { Button } from "@/components/ui/button";
 import {
   Combobox,
   ComboboxEmpty,
@@ -97,10 +98,10 @@ export function EpicPicker({
       <PopoverTrigger asChild>
         <button
           aria-label={
-            value ? `Epic: #${value.seqNumber} ${value.title}` : "Epic"
+            value ? `Epic: #${value.seqNumber} ${value.title}` : "Epic: No epic"
           }
           className={cn(
-            "select flex h-11 w-auto max-w-full items-center justify-between gap-1.5 rounded-md border border-base-300 bg-none bg-transparent px-2 py-0 text-xs outline-none transition-[color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 sm:h-7",
+            "select flex h-11 w-auto max-w-full items-center justify-between gap-1.5 rounded-md border border-base-300 bg-none bg-transparent px-2 py-0 text-xs outline-none transition-[color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 sm:h-7",
             className
           )}
           type="button"
@@ -152,8 +153,11 @@ function EpicPickerList({
   const [query, setQuery] = React.useState("");
   const [results, setResults] = React.useState<EpicRef[] | null>(null);
   const [failed, setFailed] = React.useState(false);
+  // Bumped by "Try again" to run the search once more.
+  const [attempt, setAttempt] = React.useState(0);
   const debouncedQuery = useDebouncedValue(query, SEARCH_DELAY_MS);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` only re-runs the search
   React.useEffect(() => {
     let active = true;
     searchEpicsAction(workspaceId, debouncedQuery.trim())
@@ -176,7 +180,7 @@ function EpicPickerList({
     return () => {
       active = false;
     };
-  }, [debouncedQuery, workspaceId]);
+  }, [debouncedQuery, workspaceId, attempt]);
 
   const searching = query.trim().length >= MIN_QUERY_LENGTH;
   const listed = results ?? [];
@@ -221,8 +225,19 @@ function EpicPickerList({
           </ComboboxOption>
         )}
         {failed ? (
-          <ComboboxEmpty className="px-3 text-xs text-base-content/60">
-            Couldn't load epics. Close this list and try again.
+          <ComboboxEmpty className="flex flex-col items-center gap-2 px-3 text-xs text-base-content/60">
+            Couldn't load epics.
+            <Button
+              className="h-9 sm:h-7"
+              onClick={() => {
+                setFailed(false);
+                setAttempt((n) => n + 1);
+              }}
+              size="xs"
+              variant="outline"
+            >
+              Try again
+            </Button>
           </ComboboxEmpty>
         ) : null}
         {!failed && results === null && (

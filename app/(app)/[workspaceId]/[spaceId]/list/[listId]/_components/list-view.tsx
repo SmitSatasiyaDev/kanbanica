@@ -2201,9 +2201,20 @@ export function ListView({
   );
   const hasEpics = epicOptions.length > 1;
   const activeEpicFilter = React.useMemo(() => {
+    // "No epic" is always an option, so without any epic the whole pick is
+    // stale, "No epic" included.
+    if (!hasEpics) {
+      return [];
+    }
     const known = new Set(epicOptions.map((o) => o.value));
     return epicFilter.filter((v) => known.has(v));
-  }, [epicOptions, epicFilter]);
+  }, [hasEpics, epicOptions, epicFilter]);
+  // Drops a stale pick from the state, so it is not saved with the prefs.
+  React.useEffect(() => {
+    if (prefsHydrated && activeEpicFilter.length !== epicFilter.length) {
+      setEpicFilter(activeEpicFilter);
+    }
+  }, [prefsHydrated, activeEpicFilter, epicFilter]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
@@ -3950,15 +3961,18 @@ export function ListView({
         </div>
       </DndContext>
 
-      {/* Floating Action Button (FAB) for mobile task creation */}
-      <button
-        className="md:hidden fixed bottom-6 right-6 z-40 flex size-14 items-center justify-center rounded-full bg-primary text-white shadow-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer"
-        onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
-        title="Create Task"
-        type="button"
-      >
-        <PlusIcon className="size-6 font-bold" />
-      </button>
+      {/* Floating Action Button (FAB) for mobile task creation. Hidden while
+          the Filters sheet is open: it sat over the sheet's Apply button. */}
+      {!mobileFiltersOpen && (
+        <button
+          className="md:hidden fixed bottom-6 right-6 z-40 flex size-14 items-center justify-center rounded-full bg-primary text-white shadow-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer"
+          onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
+          title="Create Task"
+          type="button"
+        >
+          <PlusIcon className="size-6 font-bold" />
+        </button>
+      )}
 
       {/* Bulk action bar */}
       {selectedIds.size > 0 && (

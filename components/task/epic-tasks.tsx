@@ -79,9 +79,10 @@ export function EpicTasks({
                   key={member.id}
                 >
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {/* 36px to tap below sm, like the other mobile targets. */}
                     <Link
                       className={cn(
-                        "flex min-w-0 flex-1 basis-40 items-baseline gap-2 rounded-sm hover:underline",
+                        "flex min-h-9 min-w-0 flex-1 basis-40 items-center gap-2 rounded-sm hover:underline sm:min-h-0 sm:items-baseline",
                         FOCUS_RING
                       )}
                       href={`/${workspaceId}/task/${member.id}`}
@@ -91,7 +92,14 @@ export function EpicTasks({
                       </span>
                       <span className="truncate text-sm">{member.title}</span>
                     </Link>
-                    <StatusPill status={member.status} />
+                    <span className="flex min-w-0 shrink-0 items-center gap-2">
+                      <StatusPill status={member.status} />
+                      {member.projectName && (
+                        <span className="max-w-40 truncate text-2xs text-base-content/60">
+                          {member.projectName}
+                        </span>
+                      )}
+                    </span>
                   </div>
                 </li>
               ))}

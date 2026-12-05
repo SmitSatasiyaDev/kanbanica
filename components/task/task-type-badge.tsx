@@ -48,7 +48,8 @@ export const TASK_TYPE_COLOR: Record<TaskType, string> = {
   spike: "text-info",
   // A fixed semantic token, so Epic doesn't change with the workspace accent
   // and stays apart from Feature (success). Warning is 3:1 or more on
-  // base-100 in both themes.
+  // base-100 in both themes (3.19:1 on white), but not on the grey chip fill
+  // (base-200) in the light theme: the epic chip darkens its icon there.
   epic: "text-warning",
 };
 

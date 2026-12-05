@@ -29,7 +29,6 @@ import {
   taskTag,
   taskWatcher,
   user,
-  workspace,
   workspaceMember,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
@@ -78,6 +77,7 @@ import {
   createTask as createTaskCore,
   findRefClash,
   isExternalRefConflict,
+  loadCardKeyPrefix,
   loadTaskDetail,
   setTaskStatus,
   unarchiveTask as unarchiveTaskCore,
@@ -200,19 +200,20 @@ export async function getTaskDetail(
   if ("error" in detail) {
     return { error: detail.error };
   }
-  const { ok: _ok, ...rest } = detail;
+  // `task` is the full row, so it carries `epic_id`: the raw id of an epic the
+  // viewer may not be able to open. The viewer's epic is `epic` (loadTaskEpic
+  // checked it); the raw column never goes to the browser.
+  const { ok: _ok, task: fullRow, ...rest } = detail;
+  const { epicId: _rawEpicId, ...taskForBrowser } = fullRow;
   // The workspace's card key prefix (KAN in KAN-123) for the key chip, read
   // after the service's own selects so none of them moves. Null when the
   // workspace has none. It is not a secret: every member sees keys.
-  const [prefixRow] = await db
-    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
-    .from(workspace)
-    .where(eq(workspace.id, detail.task.workspaceId))
-    .limit(1);
+  const cardKeyPrefix = await loadCardKeyPrefix(fullRow.workspaceId);
   return {
     ...rest,
+    task: taskForBrowser,
     currentUserId: session.user.id,
-    cardKeyPrefix: prefixRow?.cardKeyPrefix ?? null,
+    cardKeyPrefix,
   };
 }
 

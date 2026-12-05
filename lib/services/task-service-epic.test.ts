@@ -374,6 +374,7 @@ describe("loadTaskDetail and epics", () => {
             statusColor: "#0a0",
             statusType: "CLOSED",
             projectId: "sp-1",
+            projectName: "Alpha",
           },
         ]
       )
@@ -391,6 +392,7 @@ describe("loadTaskDetail and epics", () => {
           title: "One",
           status: { name: "Done", color: "#0a0", type: "CLOSED" },
           projectId: "sp-1",
+          projectName: "Alpha",
         },
       ],
     });

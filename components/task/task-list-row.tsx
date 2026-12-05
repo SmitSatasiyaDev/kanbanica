@@ -1565,15 +1565,19 @@ export function TaskListRow({
             className="shrink-0"
             seconds={task.trackedSeconds}
           />
-          {/* The epic chip follows the ref chip's rule: hidden until the name
-              cell is 28rem wide, so the title keeps its room. The epic stays
-              on the task panel and page, and its full title is in the
-              tooltip. */}
+          {/* Until the name cell is 28rem wide the title needs its room, so
+              the epic shows as its icon and number only (an indicator like
+              the link count); from 28rem it shows the title too, cut before
+              the row title is. The whole title is in the tooltip. Only one
+              of the two is displayed, so only one takes focus. */}
           {task.epic && (
-            <EpicChip
-              className="hidden @md:inline-flex max-w-44 shrink-[5]"
-              epic={task.epic}
-            />
+            <>
+              <EpicChip className="@md:hidden" compact epic={task.epic} />
+              <EpicChip
+                className="hidden @md:inline-flex max-w-44 shrink-[5]"
+                epic={task.epic}
+              />
+            </>
           )}
           {/* Hidden on every row until the name cell is 28rem wide, because
               the title would otherwise shrink to a few letters; the ref stays

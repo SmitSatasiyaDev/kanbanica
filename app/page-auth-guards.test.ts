@@ -105,20 +105,20 @@ describe("workspace layout and list page queries", () => {
     expect(source).not.toContain("asc(list.orderIndex)");
   });
 
-  it("the list page loads the viewer's projects with its other queries, and the link and agent reads together", () => {
+  it("the list page loads the viewer's projects with its other queries, and the link, agent and epic reads together", () => {
     const source = read(
       "app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx"
     );
     // Inside the Promise.all of the task-dependent reads...
     const batch = source.slice(
       source.indexOf("subtaskCountRows,"),
-      source.indexOf("const [agentsByTaskId, linkSummaries]")
+      source.indexOf("const [agentsByTaskId, linkSummaries, epicsById]")
     );
     expect(batch).toContain("getAccessibleSpaceIds(");
     // ...and not awaited again on its own.
     expect(source.match(/getAccessibleSpaceIds\(/g)).toHaveLength(1);
     expect(source).toMatch(
-      /const \[agentsByTaskId, linkSummaries\] = await Promise\.all\(\[\s*loadAgentAssigneesByTask\(taskIds\),\s*loadLinkSummaries\(taskIds, accessibleSpaceIds, spaceId\),\s*\]\)/
+      /const \[agentsByTaskId, linkSummaries, epicsById\] = await Promise\.all\(\[\s*loadAgentAssigneesByTask\(taskIds\),\s*loadLinkSummaries\(taskIds, accessibleSpaceIds, spaceId\),\s*loadEpicSummaries\(/
     );
   });
 });

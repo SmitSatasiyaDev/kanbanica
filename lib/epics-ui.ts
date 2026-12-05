@@ -8,15 +8,37 @@ import { NO_EPIC_FILTER_VALUE } from "@/lib/filters/task-filter";
 // A chip on a row or card shows the title cut to this many characters.
 export const EPIC_CHIP_TITLE_LENGTH = 24;
 
-// "#12 Checkout": the epic's number and its title, cut on whole characters
-// (never half of a surrogate pair) and ended with an ellipsis when cut.
+// The title as a chip shows it: cut on whole characters (never half of a
+// surrogate pair) and ended with an ellipsis when cut.
+export function epicChipTitle(title: string) {
+  const chars = Array.from(title);
+  return chars.length > EPIC_CHIP_TITLE_LENGTH
+    ? `${chars.slice(0, EPIC_CHIP_TITLE_LENGTH).join("").trimEnd()}…`
+    : title;
+}
+
+// "#12 Checkout": the epic's number and its cut title.
 export function epicChipLabel(epic: Pick<EpicRef, "seqNumber" | "title">) {
-  const chars = Array.from(epic.title);
-  const title =
-    chars.length > EPIC_CHIP_TITLE_LENGTH
-      ? `${chars.slice(0, EPIC_CHIP_TITLE_LENGTH).join("").trimEnd()}…`
-      : epic.title;
-  return `#${epic.seqNumber} ${title}`;
+  return `#${epic.seqNumber} ${epicChipTitle(epic.title)}`;
+}
+
+// What a card carries about its epic, from the raw `epic_id` column and the
+// summaries the viewer may see (`loadEpicSummaries`). A raw id with no summary
+// (trashed, not an epic, or in a project the viewer can't open) is no epic.
+// The raw id is never part of the result: `epicId` is the visible epic's own.
+export function cardEpicFields(
+  rawEpicId: string | null,
+  summaries: ReadonlyMap<string, EpicRef>
+): { epic: EpicRef | null; epicId: string | null } {
+  const epic = rawEpicId ? (summaries.get(rawEpicId) ?? null) : null;
+  return { epic, epicId: epic?.id ?? null };
+}
+
+// The distinct raw epic ids on these cards, for one `loadEpicSummaries` call.
+export function distinctEpicIds(cards: { epicId: string | null }[]): string[] {
+  return [
+    ...new Set(cards.flatMap((c) => (c.epicId !== null ? [c.epicId] : []))),
+  ];
 }
 
 // The accessible name and tooltip: the whole title, never cut.
