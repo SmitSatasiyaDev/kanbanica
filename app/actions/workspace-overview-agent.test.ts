@@ -43,8 +43,9 @@ const baseRow = {
 };
 
 // With no tasks, sprints or status changes the overview runs these selects in
-// order: tasks, spaces, sprints, status changes, members, then recent activity.
-const EMPTY_SELECTS_BEFORE_ACTIVITY = 5;
+// order: tasks, spaces, sprints, lists (first list per project), status changes,
+// members, then recent activity.
+const EMPTY_SELECTS_BEFORE_ACTIVITY = 6;
 
 beforeEach(() => {
   authz.reset();

@@ -553,6 +553,7 @@ describe("agent sessions", () => {
     ],
     ["update_status", { statusId: "st1", name: "X" }],
     ["delete_status", { statusId: "st1" }],
+    ["reorder_statuses", { listId: "l1", statusIds: ["st1"] }],
     ["start_work", { taskId: "t1" }],
     ["stop_work", { taskId: "t1" }],
   ];

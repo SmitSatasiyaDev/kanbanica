@@ -781,7 +781,8 @@ describe("named agents are filtered by kind", () => {
   });
 
   it("issueAgentToken filters the load, the row lock and the owner update by kind", async () => {
-    dbState.selectQueue.push([agentRow()], [{ n: 0 }], [agentRow()]);
+    // The load, the row lock, then the grant count of the audit info.
+    dbState.selectQueue.push([agentRow()], [agentRow()], [{ n: 0 }]);
     await issueAgentToken({
       workspaceId: "ws-1",
       agentId: "ag1",
