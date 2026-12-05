@@ -1,0 +1,607 @@
+# Review package: cf3b932..wt-14fw2
+
+## Commits
+2f25029 docs(0.14): final fix wave 2 report
+8b3cd8f fix(0.14): final fix wave 2, activity search id, docs and test
+
+## Files changed
+ .../final-fix-wave-2-report.md                     | 35 ++++++++++++++++++++++
+ app/actions/space-activity-search.test.ts          |  8 ++---
+ app/actions/task-limit-enforcement.test.ts         | 32 ++++++++++++++++++++
+ ...2-06-bug-activity-meta-keeps-hidden-epic-ids.md | 13 ++++++++
+ ...06-bug-enforced-template-blocks-web-subtasks.md | 14 +++++++++
+ ...github-webhook-moves-cards-in-archived-lists.md | 13 ++++++++
+ ...06-bug-merge-fallback-picks-cancelled-status.md | 13 ++++++++
+ ...06-bug-required-date-field-blocks-web-create.md | 13 ++++++++
+ ...solution-activity-meta-keeps-hidden-epic-ids.md | 21 +++++++++++++
+ ...lution-enforced-template-blocks-web-subtasks.md | 20 +++++++++++++
+ ...github-webhook-moves-cards-in-archived-lists.md | 16 ++++++++++
+ ...lution-merge-fallback-picks-cancelled-status.md | 18 +++++++++++
+ ...lution-required-date-field-blocks-web-create.md | 15 ++++++++++
+ docs/mcp.md                                        |  2 +-
+ docs/task-model.md                                 |  4 +--
+ lib/activity-redaction.pg.test.ts                  | 15 ++++++----
+ lib/activity-redaction.ts                          | 18 ++++++-----
+ lib/services/epic-service.ts                       |  8 ++---
+ 18 files changed, 254 insertions(+), 24 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/final-fix-wave-2-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/final-fix-wave-2-report.md
+new file mode 100644
+index 0000000..205611c
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/final-fix-wave-2-report.md
+@@ -0,0 +1,35 @@
++# 0.14.0 final fix wave 2: report
++
++Branch `wt-14fw2`, from `feat/pm-integrations` (cf3b932). Work commit: 8b3cd8f. Not pushed, not merged.
++
++## Items
++
++1. **Bug docs.** Five pairs in `docs/bugs/`, dated 2026-12-06, titles matching:
++   - `required-date-field-blocks-web-create` (`prepareCustomFieldValues`)
++   - `github-webhook-moves-cards-in-archived-lists` (`findCards`, `moveCard`)
++   - `merge-fallback-picks-cancelled-status` (`doneStatus` `excludeCancelled`)
++   - `activity-meta-keeps-hidden-epic-ids` (`redactEpicActivity`, and the search text from item 3)
++   - `enforced-template-blocks-web-subtasks` (create modal subtask mode, web `createSubtask` fields)
++2. **Stale docs.** `docs/mcp.md` (the epic bullet) and `docs/task-model.md` (the Activity paragraph and the search paragraph near the end) now say readers replace a hidden epic's id with `"hidden"` and that the search matches an epic's id, title and number only while the epic is visible.
++3. **`searchableActivityMeta`** (`lib/activity-redaction.ts`): the hidden side's `from`/`to` key now goes with its title and number (`array['from','from_title','from_number']`). Comment updated. Tests: `app/actions/space-activity-search.test.ts` (rendered SQL) and `lib/activity-redaction.pg.test.ts` (real Postgres: a hidden epic's id is not searchable, a visible one's is, and with the private project open it is searchable again; the old "ids still match" line for `arp-e-vis` with no project open now expects only the duplicate row).
++4. **`lib/services/epic-service.ts`**: the long comment above `redactEpicActivity` is rewrapped. Text unchanged.
++5. **`app/actions/task-limit-enforcement.test.ts`**: new case "passes the create form's description and assignees to the subtask". It runs the real service on the mocked db and checks the task row holds the description and the watcher and assignee rows name the new task and user. The permissions mock gained `canAccessSpace` (the assignee check needs it).
++
++## Tests and results (Docker node:24-bookworm-slim, worktree mounted, volume `kbn-14fw2-nm`)
++
++- Red first for item 3: `pnpm vitest run app/actions/space-activity-search.test.ts` failed on the new `array['from','from_title','from_number']` expectation, then passed after the change.
++- Item 5 mutation check: with `description` removed from the action's call to the service the new test failed; with only `assigneeIds` removed it failed again; restored, it passes (`git diff` of `app/actions/task.ts` is empty).
++- `pnpm vitest run lib/activity-redaction.pg.test.ts` with a throwaway postgres:16 (migrations applied, `ACTIVITY_REDACTION_PG_TEST=1`): 1 passed.
++- `pnpm vitest run app/actions lib/activity-redaction lib/services/epic-service.test.ts lib/services/custom-field-service.test.ts`: 51 files passed, 1 skipped; 668 tests passed.
++- `pnpm typecheck`: clean.
++- `pnpm test` (full): 4830 passed, 17 skipped, no failures.
++- `biome check --linter-enabled=false` on the touched TS files: one format diagnostic, in the `lib/activity-redaction.pg.test.ts` import block, which this change did not touch. Nothing in the changed lines.
++
++Cleanup: the postgres container, its network and the `kbn-14fw2-nm` volume are removed.
++
++## Concerns
++
++- The merge-fallback bug text in the brief says a merge "could file a card under a `cancelled`-role status". At the base (cf3b932) the webhook already refused a Cancelled target (`3febf7d`), so the real symptom there was a missed move: a list ordered Cancelled, then a role-less CLOSED status got no move. The first webhook version did file such cards as Cancelled. The bug doc says both.
++- `app/actions/sprint.ts` (~622) still calls `doneStatus(db, listId)` without `excludeCancelled`, so "mark all done" can fall back to a Cancelled status when a list has no `done` role. Not in this round's scope; I did not change it.
++- The brief's "~1005" for the test in `task-limit-enforcement.test.ts` does not match that file (254 lines at the base); I added the case in the existing `createSubtask` describe block.
++- This report is in the worktree copy of `.superpowers` (committed after 8b3cd8f), because the shared-checkout path is not writable from the worktree.
+diff --git a/app/actions/space-activity-search.test.ts b/app/actions/space-activity-search.test.ts
+index 5d8718c..c6825a5 100644
+--- a/app/actions/space-activity-search.test.ts
++++ b/app/actions/space-activity-search.test.ts
+@@ -52,27 +52,27 @@ describe("getSpaceActivity search", () => {
+     // ...and every other event's meta is searched whole, as before.
+     expect(where.sql).toMatch(/else "activity_log"\."meta"::text end ILIKE/);
+   });
+ 
+   it("matches an epic_changed row's epic titles only for epics the viewer can open", async () => {
+     await getSpaceActivity("ws-1", "sp-1", { search: "Secret epic" });
+ 
+     const where = renderedWhere();
+     // The viewer's own projects bound the "can open" test.
+     expect(where.params).toContain("sp-1");
+-    // Each side's stored title and number stay in the searched text only when
+-    // that side's epic is live, an epic and in one of those projects...
++    // Each side's stored id, title and number stay in the searched text only
++    // when that side's epic is live, an epic and in one of those projects...
+     expect(where.sql).toContain(
+       `when "activity_log"."event_type" = 'epic_changed' then`
+     );
+-    expect(where.sql).toContain(`array['from_title','from_number']`);
+-    expect(where.sql).toContain(`array['to_title','to_number']`);
++    expect(where.sql).toContain(`array['from','from_title','from_number']`);
++    expect(where.sql).toContain(`array['to','to_title','to_number']`);
+     expect(where.sql).toContain(`"meta"::jsonb->>'from'`);
+     expect(where.sql).toContain(`"meta"::jsonb->>'to'`);
+     expect(where.sql).toContain(`"epic_row"."type" = 'epic'`);
+   });
+ 
+   it("counts the project being read as open even when it is archived", async () => {
+     // getAccessibleSpaceIds leaves archived projects out; the search must
+     // still match the epic titles of the reader's own project.
+     authz.archived = ["sp-1"];
+     vi.mocked(canAccessSpace).mockResolvedValue(true);
+diff --git a/app/actions/task-limit-enforcement.test.ts b/app/actions/task-limit-enforcement.test.ts
+index b02be78..ed0c612 100644
+--- a/app/actions/task-limit-enforcement.test.ts
++++ b/app/actions/task-limit-enforcement.test.ts
+@@ -5,20 +5,21 @@ const h = vi.hoisted(() => ({
+   requireEditAccess: vi.fn(),
+   requireTaskCapacity: vi.fn(),
+   selectQueue: [] as unknown[][],
+   txInsert: vi.fn(),
+   order: [] as string[],
+ }));
+ 
+ vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+ vi.mock("@/lib/permissions", () => ({
++  canAccessSpace: vi.fn(async () => true),
+   requireEditAccess: h.requireEditAccess,
+   requireViewAccess: vi.fn(),
+   requireFullAccess: vi.fn(),
+   getWorkspaceMembership: vi.fn(),
+ }));
+ vi.mock("@/lib/workspace-limits", () => ({
+   requireTaskCapacity: h.requireTaskCapacity,
+ }));
+ vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+@@ -162,20 +163,51 @@ describe("createSubtask", () => {
+       dueDateEnd: "2026-12-31",
+     });
+ 
+     expect(res).toHaveProperty("taskId");
+     expect(h.txInsert.mock.calls[0][0]).toMatchObject({
+       priority: "HIGH",
+       dueDateEnd: "2026-12-31",
+     });
+   });
+ 
++  it("passes the create form's description and assignees to the subtask", async () => {
++    // The parent, then the workspace members that the assignee check looks up.
++    h.selectQueue.push(...parent(), [
++      { userId: "u2", name: "Sam", email: "sam@x.io" },
++    ]);
++    const description = {
++      type: "doc",
++      content: [
++        { type: "paragraph", content: [{ type: "text", text: "Steps" }] },
++      ],
++    };
++
++    const res = await createSubtask("ws-1", "sp-1", "p1", "Sub", {
++      description,
++      assigneeIds: ["u2"],
++    });
++
++    expect(res).toHaveProperty("taskId");
++    const inserts = h.txInsert.mock.calls.map(([values]) => values);
++    // The task row carries the description...
++    expect(inserts[0]).toMatchObject({ parentTaskId: "p1", description });
++    // ...and the assignee and watcher rows name the same task and user.
++    const taskId = (inserts[0] as { id: string }).id;
++    expect(inserts).toContainEqual([{ taskId, userId: "u2" }]);
++    expect(
++      inserts.filter(
++        (v) => Array.isArray(v) && v[0]?.taskId === taskId && v[0]?.userId
++      )
++    ).toHaveLength(2);
++  });
++
+   it("workspace mismatch: parent from another workspace is rejected before any gate", async () => {
+     h.selectQueue.push(...parent({ workspaceId: "other-ws" }));
+ 
+     expect(await createSubtask("ws-1", "sp-1", "p1", "Sub")).toEqual({
+       error: "Parent task not found",
+     });
+     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+     expect(h.txInsert).not.toHaveBeenCalled();
+   });
+ });
+diff --git a/docs/bugs/2026-12-06-bug-activity-meta-keeps-hidden-epic-ids.md b/docs/bugs/2026-12-06-bug-activity-meta-keeps-hidden-epic-ids.md
+new file mode 100644
+index 0000000..6db193e
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-activity-meta-keeps-hidden-epic-ids.md
+@@ -0,0 +1,13 @@
++# Bug: epic activity still carries the id of an epic the viewer can't open
++
++## Symptom
++
++An `epic_changed` row stores `{ from, to, from_title, from_number, to_title, to_number }`. The activity readers dropped the title and number for a viewer who can't open that epic, but `from` and `to` stayed in the meta they returned. The task activity, the project activity and the workspace overview therefore handed such a viewer the id of an epic in a project they can't open.
++
++## Where
++
++`redactEpicActivity` in `lib/services/epic-service.ts`, used by `getTaskActivity` (`app/actions/task.ts`), `getSpaceActivity` (`app/actions/space-activity.ts`) and the recent activity of `app/actions/workspace-overview.ts`.
++
++## Root cause
++
++The redaction deleted the `*_title` and `*_number` keys of a hidden side and left the id key alone. Nothing in the feed text needs the id of a hidden epic, but the reader still sent it. The project activity search had the same gap: it left a hidden epic's title and number out of the searched text but still matched its id.
+diff --git a/docs/bugs/2026-12-06-bug-enforced-template-blocks-web-subtasks.md b/docs/bugs/2026-12-06-bug-enforced-template-blocks-web-subtasks.md
+new file mode 100644
+index 0000000..4251fd1
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-enforced-template-blocks-web-subtasks.md
+@@ -0,0 +1,14 @@
++# Bug: an enforced card template blocks every subtask created on the web, with no way to meet it
++
++## Symptom
++
++When the card template for the type `task` was enforced and required a section, Priority, an Assignee, a Due date or a custom field, adding a subtask on the web always failed with the template's "Required: ..." refusal. The Board card's "Add subtask" popover and the task page's subtask field only took a title, and nothing else on the web created a subtask, so the requirements could not be filled in.
++
++## Where
++
++- `createSubtask` in `app/actions/task.ts` (the web action) and the entry points that call it: the Board card popover (`app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx`) and the task page (`app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx`).
++- The create dialog, `components/task/create-task-modal.tsx`, which had no subtask mode.
++
++## Root cause
++
++Card templates (0.14.0) made the service's `createSubtask` apply the template of the subtask's own type, which is right. The web side was not updated to match. The web action took only a title, status, type, reference, tags and custom fields, so even a caller that wanted to send a description, priority, due date or assignees could not. The only full create form was top-level only, so a refused quick subtask had nowhere to go.
+diff --git a/docs/bugs/2026-12-06-bug-github-webhook-moves-cards-in-archived-lists.md b/docs/bugs/2026-12-06-bug-github-webhook-moves-cards-in-archived-lists.md
+new file mode 100644
+index 0000000..7c32dfa
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-github-webhook-moves-cards-in-archived-lists.md
+@@ -0,0 +1,13 @@
++# Bug: a GitHub webhook moves and notifies cards in an archived list or project
++
++## Symptom
++
++A pull request that named a card key moved the card, wrote the status activity row and sent the status notification even when the card sat in an archived list or in an archived project. A person editing the same card on the web is refused there, so the webhook was the one writer that changed archived work.
++
++## Where
++
++`findCards` and `moveCard` in `lib/services/git-effects-service.ts`.
++
++## Root cause
++
++`findCards` read the card's own `isArchived` flag but not the archive flags of its list or its project, and `moveCard` only refused a card whose own flag was set. Archiving a list or a project does not set the flag on each card in it, so the cards in an archived container passed the check and moved.
+diff --git a/docs/bugs/2026-12-06-bug-merge-fallback-picks-cancelled-status.md b/docs/bugs/2026-12-06-bug-merge-fallback-picks-cancelled-status.md
+new file mode 100644
+index 0000000..9e31f48
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-merge-fallback-picks-cancelled-status.md
+@@ -0,0 +1,13 @@
++# Bug: a merge in a list with no `done` status picks the Cancelled status as its fallback
++
++## Symptom
++
++When a pull request was merged and the card's list had no status with the role `done`, the merge target was the first CLOSED status in board order, whatever its role. In a list ordered Cancelled, then Shipped (a CLOSED status with no role), that was Cancelled. In the first version of the webhook the card was filed as Cancelled. A later fix (`3febf7d`) refused a Cancelled target, but only after the pick, so the merge then moved nothing even though Shipped was a valid place for a finished card.
++
++## Where
++
++`doneStatus` in `lib/status-landing.ts`, used by the merge target in `moveFor` (`lib/services/git-effects-service.ts`).
++
++## Root cause
++
++`doneStatus` has one fallback, the first CLOSED status, and no way to leave a role out. The webhook checked the role of the single row it got back instead of asking for the right row, so the pick and the rule disagreed: a card was either filed as Cancelled or left open, never filed under the next CLOSED status.
+diff --git a/docs/bugs/2026-12-06-bug-required-date-field-blocks-web-create.md b/docs/bugs/2026-12-06-bug-required-date-field-blocks-web-create.md
+new file mode 100644
+index 0000000..4228947
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-required-date-field-blocks-web-create.md
+@@ -0,0 +1,13 @@
++# Bug: a required DATE custom field blocks creating a task or subtask on the web
++
++## Symptom
++
++When a card template required a DATE custom field, the create dialog could not create the card. The user picked a date, pressed Create, and got "DATE values are written as YYYY-MM-DD." The same happened for a subtask created through the same dialog. A DATE field that was not required but was filled in failed the same way.
++
++## Where
++
++`prepareCustomFieldValues` in `lib/services/custom-field-service.ts`, called by `createTask` and `createSubtask` in `lib/services/task-service.ts`. The web create dialog (`components/task/create-task-modal.tsx`) sends each value as the field editor produces it: an ISO instant for a DATE, option ids for selects.
++
++## Root cause
++
++Create-time values went through `coerceMcpValue` (`lib/custom-fields/mcp-values.ts`) for every actor. That function exists for MCP callers, who write labels, `YYYY-MM-DD` and "me", and it rejects anything that is not a plain day for a DATE field. `setCustomFieldValue` already limited the coercion to MCP actors, but the create-time path did not, so a web actor's ISO instant was refused before the validator ever saw it.
+diff --git a/docs/bugs/2026-12-06-solution-activity-meta-keeps-hidden-epic-ids.md b/docs/bugs/2026-12-06-solution-activity-meta-keeps-hidden-epic-ids.md
+new file mode 100644
+index 0000000..b44a952
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-activity-meta-keeps-hidden-epic-ids.md
+@@ -0,0 +1,21 @@
++# Solution: a hidden epic's id becomes "hidden" in the readers and leaves the search text
++
++## What changed
++
++`redactEpicActivity` (`lib/services/epic-service.ts`) replaces the `from` or `to` string id of a side the viewer can't open with the constant `"hidden"` (`HIDDEN_EPIC_ID`), next to the title and number it already removes. A null side stays null. The placeholder is a non-empty string because the feed text only tests whether a side is set, so "added this to an epic" still reads the same.
++
++`searchableActivityMeta` (`lib/activity-redaction.ts`) leaves the hidden side's `from` or `to` id out of the searched text too, with its title and number, using the same visibility test. A visible epic's id, title and number still match.
++
++`docs/mcp.md` and `docs/task-model.md` now say the readers replace the id with `"hidden"` and that the search matches an epic's id, title and number only while the epic is visible.
++
++## Files touched
++
++- `lib/services/epic-service.ts`
++- `lib/activity-redaction.ts`
++- `lib/services/epic-service.test.ts`, `app/actions/epic-activity-redaction.test.ts` (three readers expect `"hidden"`)
++- `app/actions/space-activity-search.test.ts` (rendered SQL), `lib/activity-redaction.pg.test.ts` (opt-in, real Postgres)
++- `docs/mcp.md`, `docs/task-model.md`
++
++## Why it works
++
++What a viewer can read back and what they can search by are now the same: nothing in either names an epic they can't open. The feed text is unchanged because it never read the id.
+diff --git a/docs/bugs/2026-12-06-solution-enforced-template-blocks-web-subtasks.md b/docs/bugs/2026-12-06-solution-enforced-template-blocks-web-subtasks.md
+new file mode 100644
+index 0000000..c332305
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-enforced-template-blocks-web-subtasks.md
+@@ -0,0 +1,20 @@
++# Solution: a subtask mode in the create dialog and the fields to fill a template
++
++## What changed
++
++- The create dialog (`components/task/create-task-modal.tsx`) takes `subtaskOf` (the parent's id and title) and `initialTitle`. In subtask mode it calls `createSubtask`, shows "Subtask of" and the parent's title above the title, fixes the list to the parent's, and hides the Epic row. The Required block, the custom field editors and the section rule are the same code as for a top-level create.
++- A "More options" link (`components/task/subtask-more-options.tsx`) sits in the Board card's Add subtask popover and under the task page's subtask field. A quick subtask that an enforced template refuses (`isTemplateRefusal`, `lib/card-template-ui.ts`) shows the toast and then opens the dialog with the typed title.
++- The web `createSubtask` action (`app/actions/task.ts`) now accepts `description`, `priority`, `dueDateEnd` and `assigneeIds` and passes each one to the service by name. A client still can't send other fields.
++- `docs/task-model.md` has a "Subtasks on the web" paragraph.
++
++## Files touched
++
++- `components/task/create-task-modal.tsx`, `components/task/subtask-more-options.tsx`
++- `app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx`, `app/(app)/[workspaceId]/task/[taskId]/_components/task-detail-page.tsx`
++- `app/actions/task.ts`, `app/actions/task-limit-enforcement.test.ts` (the priority and due date, then the description and assignees reach the service)
++- `lib/card-template-ui.ts`, `lib/card-template-ui.test.ts`
++- `docs/task-model.md`
++
++## Why it works
++
++The template is still checked once, in the service, for every route. The web now has a way to supply what the template asks for: the same form a top-level card uses, opened for a subtask, plus an action that forwards the fields the form collects. The quick fields keep working when the template is off or does not apply to subtasks of that type.
+diff --git a/docs/bugs/2026-12-06-solution-github-webhook-moves-cards-in-archived-lists.md b/docs/bugs/2026-12-06-solution-github-webhook-moves-cards-in-archived-lists.md
+new file mode 100644
+index 0000000..7e0cd92
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-github-webhook-moves-cards-in-archived-lists.md
+@@ -0,0 +1,16 @@
++# Solution: the webhook leaves cards in archived lists and projects where they are
++
++## What changed
++
++`findCards` (`lib/services/git-effects-service.ts`) now joins `space` on the card's effective project id and selects `list.isArchived` and `space.isArchived`. `moveCard` returns false when the card, its list or its project is archived. The links of the card are still recorded, as for any matched card. No move means no status activity row and no notification. `docs/git-integration.md` (section 3.2 and the "card does not change" list) says so.
++
++## Files touched
++
++- `lib/services/git-effects-service.ts`
++- `lib/services/git-effects-service.test.ts` (archived list, archived project, merge in an archived project)
++- `lib/services/git-effects-service.pg.test.ts` (opt-in: the real join; archived project, archived list, then live again and the card moves)
++- `docs/git-integration.md`
++
++## Why it works
++
++The webhook now applies the same rule as a web write: a card in an archived container is read-only. The check sits before the status lookup, so nothing downstream (the row-locked status change, the activity row, the notification) runs for such a card. Un-archiving the list or project makes the next event move the card again.
+diff --git a/docs/bugs/2026-12-06-solution-merge-fallback-picks-cancelled-status.md b/docs/bugs/2026-12-06-solution-merge-fallback-picks-cancelled-status.md
+new file mode 100644
+index 0000000..776c55e
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-merge-fallback-picks-cancelled-status.md
+@@ -0,0 +1,18 @@
++# Solution: the merge target leaves out Cancelled statuses
++
++## What changed
++
++`doneStatus` (`lib/status-landing.ts`) takes an option, `{ excludeCancelled }`. With it the fallback is the first CLOSED status whose role is not `cancelled`; a CLOSED status with no role counts. The `done` status still wins when there is one, and a list with no other CLOSED status answers null. The webhook's merge target asks for it, so a merge with no `done` status files the card under the first non-Cancelled CLOSED status, and a list whose only CLOSED status is Cancelled gets no move. The default for every other caller (such as the web "complete" action) is unchanged. `docs/git-integration.md` (the move table and its rules) says so.
++
++## Files touched
++
++- `lib/status-landing.ts`
++- `lib/services/git-effects-service.ts`
++- `lib/status-landing.test.ts` (renders the where clause, with and without the option)
++- `lib/services/git-effects-service.test.ts` (the call carries the option; a null answer means no move)
++- `lib/services/git-effects-service.pg.test.ts` (opt-in: a merge files a card under a role-less "Shipped" when the `done` status is relabeled `cancelled`)
++- `docs/git-integration.md`
++
++## Why it works
++
++The role rule is part of the query, so the database returns the right row in board order and the code no longer has to guess what to do with a wrong one. A merge can never file a card as Cancelled, and it no longer gives up when a usable CLOSED status exists after a Cancelled one.
+diff --git a/docs/bugs/2026-12-06-solution-required-date-field-blocks-web-create.md b/docs/bugs/2026-12-06-solution-required-date-field-blocks-web-create.md
+new file mode 100644
+index 0000000..2cb52c8
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-required-date-field-blocks-web-create.md
+@@ -0,0 +1,15 @@
++# Solution: only MCP actors get their custom field values coerced at create
++
++## What changed
++
++`prepareCustomFieldValues` now calls `coerceMcpValue` only when `actor.source === "mcp"`. For any other actor the raw value goes straight to `validateCustomFieldValue`, which is what `setCustomFieldValue` already did for a web actor. Resolving the field references, the duplicate and archived checks, and the 50-entry cap are unchanged.
++
++## Files touched
++
++- `lib/services/custom-field-service.ts`
++- `lib/services/custom-field-service.test.ts` (a web actor's ISO instant and option ids pass as they are; a web actor's labels are not coerced)
++- `lib/services/task-service-web-date.test.ts` (new: the real hook through `createTask` and `createSubtask`; a web actor with an ISO instant on a required DATE field stores the value; an MCP actor with the same instant is still refused and nothing is written)
++
++## Why it works
++
++The validator is the one place that knows what a stored value looks like, and it already accepts the ISO instant the field editor sends. The coercion is a convenience for MCP callers, so it stays on that path. An MCP caller keeps the `YYYY-MM-DD` rule, and a web caller can no longer be refused for sending what the web editors produce.
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 72cbb54..97e5816 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -1146,21 +1146,21 @@ Template bodies are checked with the description allowlist, which accepts `textA
+ ### 17.7 Epics
+ 
+ An epic is a top-level task of type `epic`. A card can belong to one epic through `epic_id` (§ Epics in `docs/task-model.md`). The hierarchy is epic, then card, then subtask.
+ 
+ - **`create_task`** takes `epicId`. **`update_task`** takes `epicId`, or `null` to remove the task from its epic. `create_subtask` has no `epicId`.
+ - Rules: the task must be top-level and not an epic, and needs Edit on its project. The epic must be a live, top-level task of type `epic` in the same workspace, and the caller needs View on the epic's project. An archived epic is refused. A project different from the epic's is fine.
+ - Errors: "Epic not found" (missing, trashed, or in a project the caller can't open), "That task is not an epic. Set its type to epic first.", "A subtask can't belong to an epic. Put its parent task in the epic.", "An epic can't belong to an epic.", "That epic is archived. Unarchive it first." and, on a type change, "Remove its tasks from the epic first, or keep the type epic."
+ - Every check runs before the first write, so a bad `epicId` changes nothing, not even the description snapshot. The membership write is last.
+ - **`get_task`** adds `key` (the card key, `KAN-123`, or `null` when the workspace has no prefix), `epic` (`{ id, number, numberLabel, title }` or `null`) and, on an epic, `epicProgress` (`{ total, closed, hiddenCount }`, else `null`). `total` and `closed` count live, non-archived members in projects the caller can open, and `closed` means a CLOSED status. `hiddenCount` counts the members the caller can't open. `get_task` never returns the raw `epicId`. An epic in the Trash, a task that is no longer an epic, or an epic in a project the caller can't open reads as no epic.
+ - **`list_tasks`** takes `epicId`: an epic id for its members, or `"none"` for tasks in no epic. Its items carry `epicId` (`null` for an epic the caller can't see). This is how an agent lists an epic's tasks, with paging.
+-- Each change writes an `epic_changed` activity row on the member (`{ from, to, from_title, from_number, to_title, to_number }`, with the agent's id) and notifies nobody. The readers drop the title and number of an epic the viewer can't open, and the project activity search does not match them.
++- Each change writes an `epic_changed` activity row on the member (`{ from, to, from_title, from_number, to_title, to_number }`, with the agent's id) and notifies nobody. The readers drop the title and number of an epic the viewer can't open and replace its id with `"hidden"`, and the project activity search does not match the id, title or number.
+ - Duplicating a task or a list keeps the epic membership of the copies, within what the copier can see (§ Epics in `docs/task-model.md`).
+ 
+ ### 17.8 Gates, limits and fixed errors
+ 
+ All six tools go through `define()` like every tool. After the scope check, a write tool is refused for a connection whose session could not be attached (§14.1), then counted against `mcp:write` (60 a minute). None of the six counts against `mcp:create` or `mcp:create-hour`. `create_task` and `create_subtask` keep their existing create budgets. A named agent may call all six within its grants (`archive_task`, `mark_duplicate` and `set_custom_field` need Edit, `list_card_templates` and `list_custom_fields` need View). The agent refusals of §13 don't apply.
+ 
+ New fixed texts, each in `SAFE_ERRORS` or built in `lib/mcp/server.ts`:
+ 
+ | Text | When |
+ |---|---|
+diff --git a/docs/task-model.md b/docs/task-model.md
+index e0b79bc..ea613a7 100644
+--- a/docs/task-model.md
++++ b/docs/task-model.md
+@@ -233,21 +233,21 @@ A card belongs to an epic through `task.epic_id`. The hierarchy is epic, then ca
+ - The epic is a live (not in the Trash), top-level task of type `epic` in the same workspace. The target of `epicId` must be one: "Epic not found" for a missing, trashed or hidden task, "That task is not an epic. Set its type to epic first." for another type.
+ - An archived epic is refused: "That epic is archived. Unarchive it first."
+ - A member and its epic may sit in different projects. Putting a card in an epic needs Edit on the card's project and View on the epic's project.
+ - A task that has an `epic_id` can't become an epic ("An epic can't belong to an epic."). An epic with members can't change type: "Remove its tasks from the epic first, or keep the type epic." Archived members count as members. Trashed ones don't, so an epic with only trashed members can change type, and the same update clears those members' `epic_id`.
+ - Every check runs before the first write of an update. The membership write is the last one, so a bad `epicId` changes nothing, not even the description snapshot.
+ 
+ **What readers show.** A card's `epic_id` only counts while it points at a live top-level task of type `epic` in a project the viewer can open. A trashed epic, a task that is no longer an epic, or an epic in a project the viewer can't open reads as "no epic", and the raw id is never sent to the browser or to MCP. Every reader decides the project from the list's project (`effectiveTaskSpaceId`), never from `task.spaceId` alone. The helpers are `loadTaskEpic`, `loadEpicSummaries`, `epicIsVisibleSql` and `noEpicSql`. This also settles a race between creating a member and changing the epic's type, without a lock. Restoring an epic from the Trash brings its members back.
+ 
+ **Progress.** An epic's `epicProgress` is `{ total, closed, hiddenCount }`: `total` and `closed` count the live, non-archived members in projects the viewer can open (`closed` is a CLOSED status), and `hiddenCount` counts the others. An owner and a viewer with fewer projects see different totals.
+ 
+-**Activity.** A change writes `epic_changed` on the member with `{ from, to, from_title, from_number, to_title, to_number }` (the epic ids and their titles and numbers), stamped with the agent's id for an agent, and notifies nobody. The activity text reads "added this to epic #12 Checkout", "moved this from epic #3 Signup to #12 Checkout" or "removed this from epic #12 Checkout". The feeds drop the title and number of an epic the viewer can't open, so the text falls back to "added this to an epic", and the project activity search matches an epic's title only while the epic is visible. The member, the old epic and the new epic are each refreshed once.
++**Activity.** A change writes `epic_changed` on the member with `{ from, to, from_title, from_number, to_title, to_number }` (the epic ids and their titles and numbers), stamped with the agent's id for an agent, and notifies nobody. The activity text reads "added this to epic #12 Checkout", "moved this from epic #3 Signup to #12 Checkout" or "removed this from epic #12 Checkout". The feeds drop the title and number of an epic the viewer can't open and replace its id with `"hidden"`, so the text falls back to "added this to an epic", and the project activity search matches an epic's id, title and number only while the epic is visible. The member, the old epic and the new epic are each refreshed once.
+ 
+ **Copies.** `duplicateTask` keeps `epic_id` when the person duplicating can see the epic, and subtasks never get one. `duplicateList` points a copied card at the copied epic when the epic is in the copy, and keeps an epic outside the copy only when the copier can see it. CSV import and export don't touch epics.
+ 
+ **On the web.**
+ 
+ - On a card, an "Epic" row with a picker (search by title or `#number`; the first row is "Remove from epic" while an epic is set, "No epic" otherwise). Editors get the picker. Others see the epic as a link, or nothing when it is hidden. It is hidden for a subtask and for an epic.
+ - On an epic, an "Epic tasks" section: a progress bar with "N of M closed", one row per member with number, title, status and project name (up to 200 members, then "Showing 200 of N"), and "+N in projects you can't open".
+ - A chip on List rows and Board cards: the epic icon and `#12 Title`, with the title cut at 24 characters and the full title in a tooltip. Narrow List rows show the number only.
+ - An "Epic" facet in the List and Board filters, with "No epic". It is hidden when no card on the page has an epic, and it is saved in the view preferences.
+ - The create-task dialog has an Epic row.
+@@ -328,21 +328,21 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
+ | `description_updated` | none for a full edit. 0.13.0 partial edits add `{ edit: "append" }` or `{ edit: "section", heading, outcome }` | the task |
+ | `epic_changed` | `{ from, to, from_title, from_number, to_title, to_number }` (0.14.0) | the member |
+ | `marked_duplicate` | `{ duplicateOfTaskId, target_title, target_number }` (0.14.0) | the duplicate |
+ | `custom_field_value_set`, `custom_field_value_cleared` | `{ fieldId, fieldName }` (written over MCP only when the value changed; the web still logs every save) | the task |
+ | `task_archived`, `task_unarchived` | none (0.14.0: written only when the row changed) | the task |
+ 
+ Link rows name the other task with `target_title` and `target_number`. Dependency rows name it with `depends_on_task_title` alone. Each writes its name keys only when the other task is in the same project as the task. Otherwise the keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop the name keys when the viewer can't open the other task's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match `target_title`, `target_number` or `depends_on_task_title` on `link_*` and `dependency_*` rows. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
+ 
+ `marked_duplicate` follows the same rule: it writes the original's `target_title` and `target_number` only when the original is in the same project as the duplicate. `redactHiddenActivityTargets` strips both keys on read when the viewer can't open the original's project. The viewer's own project counts as open even when it is archived.
+ 
+-The project activity search is stricter than the display for these three families. It never matches the other task's name keys on `link_*`, `dependency_*` and `marked_duplicate` rows, not even when the other task is in the same project and the feed shows its title. So a viewer can read a title in the feed but can't find the row by typing it. For `epic_changed` the search matches an epic's title and number only while the epic is visible to the viewer (live, a top-level epic, in a project they can open), the same test the readers use (`redactEpicActivity`, `searchableActivityMeta`). See `docs/bugs/2026-12-06-bug-activity-search-finds-hidden-epic-titles.md`.
++The project activity search is stricter than the display for these three families. It never matches the other task's name keys on `link_*`, `dependency_*` and `marked_duplicate` rows, not even when the other task is in the same project and the feed shows its title. So a viewer can read a title in the feed but can't find the row by typing it. For `epic_changed` the search matches an epic's id, title and number only while the epic is visible to the viewer (live, a top-level epic, in a project they can open), the same test the readers use (`redactEpicActivity`, `searchableActivityMeta`). See `docs/bugs/2026-12-06-bug-activity-search-finds-hidden-epic-titles.md`.
+ 
+ Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
+ 
+ ## Description edits (0.13.0)
+ 
+ A description is a Tiptap document. The column holds an object (MCP writes one) or a JSON string (the web editor saves one), and every reader goes through `asDoc` (`lib/description-sections.ts`). A partial edit changes part of it without the caller sending the rest. The MCP tool is `edit_task_description`. Release 0.13.0 has no web control for it.
+ 
+ The merge rules are pure (`lib/description-sections.ts`). The service (`updateTaskDescription`, `lib/services/task-description-service.ts`) reads the row, merges and writes.
+ 
+ - **Whole-document append.** The blocks go after the last one. A document that is one empty paragraph is replaced instead.
+diff --git a/lib/activity-redaction.pg.test.ts b/lib/activity-redaction.pg.test.ts
+index a83cd3e..69ef707 100644
+--- a/lib/activity-redaction.pg.test.ts
++++ b/lib/activity-redaction.pg.test.ts
+@@ -159,26 +159,31 @@ describe.skipIf(!enabled)("searchableActivityMeta on a real Postgres", () => {
+     // The hidden epic's title is not searchable, the visible one's is.
+     expect(await hits("Hidden payroll", open)).toEqual(["arp-a-other"]);
+     expect(await hits("Visible roadmap", open)).toEqual(["arp-a-epic"]);
+     // Opening the private project makes its epic's title searchable again.
+     expect(await hits("Hidden payroll", ["arp-sp-a", "arp-sp-b"])).toEqual([
+       "arp-a-epic",
+       "arp-a-other",
+     ]);
+     // A trashed epic reads as hidden.
+     expect(await hits("Trashed plan", open)).toEqual([]);
+-    // No project open: every epic title is out; ids and other keys still match.
++    // No project open: every epic title and epic id is out of an epic change.
++    // Other rows keep their ids.
+     expect(await hits("Visible roadmap", [])).toEqual([]);
+-    expect(await hits("arp-e-vis", [])).toEqual([
+-      "arp-a-dup-vis",
+-      "arp-a-epic",
+-    ]);
++    expect(await hits("arp-e-vis", [])).toEqual(["arp-a-dup-vis"]);
++    // The id of an epic the viewer can't open is not searchable either; the
++    // id of one they can open is.
++    expect(await hits("arp-e-hid", open)).not.toContain("arp-a-epic");
++    expect(await hits("arp-e-vis", open)).toContain("arp-a-epic");
++    expect(await hits("arp-e-hid", ["arp-sp-a", "arp-sp-b"])).toContain(
++      "arp-a-epic"
++    );
+     // The link rule from 0.12 still holds.
+     expect(await hits("Secret link", open)).toEqual([]);
+     expect(await hits("arp-e-hid", open)).toContain("arp-a-link");
+     // A marked_duplicate row follows the same rule: the original's title is not
+     // searchable, its id and the other keys still are. Another event type with
+     // the same start is not touched.
+     expect(await hits("Secret original", open)).toEqual(["arp-a-dup-other"]);
+     expect(await hits("Public original", open)).toEqual([]);
+     expect(await hits("arp-e-hid", open)).toContain("arp-a-dup-hid");
+     expect(await hits("arp-e-vis", open)).toContain("arp-a-dup-vis");
+diff --git a/lib/activity-redaction.ts b/lib/activity-redaction.ts
+index a716221..2d7b75f 100644
+--- a/lib/activity-redaction.ts
++++ b/lib/activity-redaction.ts
+@@ -39,42 +39,44 @@ const FAMILIES: readonly Family[] = [
+     idKey: "duplicateOfTaskId",
+     nameKeys: ["target_title", "target_number"],
+   },
+ ];
+ 
+ /**
+  * The meta text a free-text search over activity rows should match: the whole
+  * meta, except that
+  * - link, dependency and `marked_duplicate` events leave out the names of the
+  *   other task, and
+- * - an `epic_changed` event leaves out the title and number of each epic the
+- *   viewer can't open now (`accessibleSpaceIds` are their projects; see
+- *   `redactEpicActivity`, which strips the same keys from what they get back).
++ * - an `epic_changed` event leaves out the id, title and number of each epic
++ *   the viewer can't open now (`accessibleSpaceIds` are their projects; see
++ *   `redactEpicActivity`, which strips the same keys from what they get back
++ *   and puts "hidden" in place of the id).
+  * Without this a viewer could find a row by typing the title of a task or epic
+- * in a project they can't open, even though the title is stripped from what
+- * they get back. `meta` is a json column, hence the jsonb cast.
++ * (or the id of an epic) in a project they can't open, even though it is
++ * stripped from what they get back. `meta` is a json column, hence the jsonb
++ * cast.
+  */
+ export function searchableActivityMeta(
+   meta: AnyColumn,
+   eventType: AnyColumn,
+   accessibleSpaceIds: readonly string[]
+ ): SQL {
+   const families = FAMILIES.map((f) =>
+     f.exact ? `${f.prefix}$` : f.prefix
+   ).join("|");
+   const keys = [...new Set(FAMILIES.flatMap((f) => f.nameKeys))]
+     .map((k) => `'${k}'`)
+     .join(",");
+-  // For one side of an epic change: keep its title and number only while that
+-  // side's epic is one the viewer can open.
++  // For one side of an epic change: keep its id, title and number only while
++  // that side's epic is one the viewer can open.
+   const epicSide = (side: "from" | "to") =>
+-    sql`(case when ${epicIsVisibleSql(accessibleSpaceIds, sql`${meta}::jsonb->>${sql.raw(`'${side}'`)}`)} then array[]::text[] else ${sql.raw(`array['${side}_title','${side}_number']`)} end)`;
++    sql`(case when ${epicIsVisibleSql(accessibleSpaceIds, sql`${meta}::jsonb->>${sql.raw(`'${side}'`)}`)} then array[]::text[] else ${sql.raw(`array['${side}','${side}_title','${side}_number']`)} end)`;
+   return sql`case when ${eventType} ~ ${sql.raw(`'^(${families})'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text when ${eventType} = 'epic_changed' then (${meta}::jsonb - ${epicSide("from")} - ${epicSide("to")})::text else ${meta}::text end`;
+ }
+ 
+ function familyOf(eventType: string) {
+   return FAMILIES.find((f) =>
+     f.exact ? eventType === f.prefix : eventType.startsWith(f.prefix)
+   );
+ }
+ 
+ function asMeta(meta: unknown): Record<string, unknown> | null {
+diff --git a/lib/services/epic-service.ts b/lib/services/epic-service.ts
+index 7a9f322..3632081 100644
+--- a/lib/services/epic-service.ts
++++ b/lib/services/epic-service.ts
+@@ -126,24 +126,24 @@ export async function loadEpicSummaries(
+ }
+ 
+ type ActivityRow = { eventType: string; meta: unknown };
+ 
+ // Stands in for the id of an epic the viewer can't open (see redactEpicActivity).
+ const HIDDEN_EPIC_ID = "hidden";
+ 
+ // An `epic_changed` row stores the epic's number and title when it is written.
+ // Readers drop them again, and replace the epic id with "hidden", for an epic
+ // the viewer cannot see now (a private project, a trashed epic, or one that
+-// moved to a private project), so the feed reads "added this to an epic". One lookup for the whole page, none when no
+-// row is an epic change. `accessible` is the viewer's project ids, or a
+-// function that reads them only when needed. Returns copies; the rows that
+-// came in are not changed.
++// moved to a private project), so the feed reads "added this to an epic". One
++// lookup for the whole page, none when no row is an epic change. `accessible`
++// is the viewer's project ids, or a function that reads them only when needed.
++// Returns copies; the rows that came in are not changed.
+ export async function redactEpicActivity<T extends ActivityRow>(
+   rows: T[],
+   accessible: readonly string[] | (() => Promise<readonly string[]>)
+ ): Promise<T[]> {
+   const metaOf = (row: T) => row.meta as Record<string, unknown> | null;
+   const changes = rows.filter(
+     (row) => row.eventType === "epic_changed" && metaOf(row)
+   );
+   if (changes.length === 0) {
+     return rows;

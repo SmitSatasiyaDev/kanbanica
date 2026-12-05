@@ -1,0 +1,2927 @@
+# Review package: 00ebf83..6a995c1
+
+## Commits
+6a995c1 feat(github): repository bindings, webhook secrets and card key prefix
+
+## Files changed
+ .../agent-memory/anthology-implementer/MEMORY.md   |   1 +
+ .../project-db-mock-returning-always-empty.md      |   9 +
+ .env.example                                       |   6 +
+ .../2026-12-05-pm-features-0.14/task-7-report.md   | 136 ++++
+ DEPLOYMENT.md                                      |   1 +
+ app/actions/git-integration-scope.test.ts          | 209 +++++
+ app/actions/git-integration.ts                     | 226 ++++++
+ app/actions/integrations.test.ts                   |  90 +++
+ app/actions/integrations.ts                        |  13 +-
+ app/setup/setup-wizard.tsx                         |   1 +
+ db/schema/git.ts                                   |   2 +-
+ lib/env.ts                                         |   7 +
+ lib/git/binding-types.ts                           |  23 +
+ lib/git/card-keys.test.ts                          |  88 ++
+ lib/git/card-keys.ts                               |  82 ++
+ lib/git/github-repo.test.ts                        |  50 ++
+ lib/git/github-repo.ts                             |  31 +
+ lib/integration-settings.test.ts                   |  79 +-
+ lib/integration-settings.ts                        |  29 +
+ lib/services/git-binding-service.test.ts           | 891 +++++++++++++++++++++
+ lib/services/git-binding-service.ts                | 573 +++++++++++++
+ 21 files changed, 2541 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/.claude/agent-memory/anthology-implementer/MEMORY.md b/.claude/agent-memory/anthology-implementer/MEMORY.md
+index dead62c..d862b49 100644
+--- a/.claude/agent-memory/anthology-implementer/MEMORY.md
++++ b/.claude/agent-memory/anthology-implementer/MEMORY.md
+@@ -2,17 +2,18 @@
+ ## project
+ - [Agent actors in task-service write tests need the real level ladder](project-write-test-agent-actor-setup.md) — task-service-write.test.ts: an agent actor is refused unless the describe restores t…
+ - [Agents assign themselves; people only remove](project-agent-assignment-self-only.md) — Agent assignment rules and the test gotchas they cause (assignee select order, targetAgentId, tool counts)
+ - [Assert SQL guards by rendering the where clause](project-testing-drizzle-where-clauses.md) — The shared db mock never evaluates WHERE; spy on and() and render with PgDialect to assert guards
+ - [Biome baseline findings in service tests](project-biome-baseline-noise.md) — Existing service and test files already fail some biome style rules; do not chase them in new files
+ - [MCP connection sessions ride on a route-issued Mcp-Session-Id](project-mcp-connection-sessions.md) — How agent sessions get identity: stateless transport ignores the header, the route signs and ve…
+ - [MCP server tests: mock new services with orig spread](project-mcp-server-test-mocks.md) — How lib/mcp/server.test.ts and app/api/mcp/route.test.ts mock services, and where tool counts live
+ - [No named regex groups: tsconfig target is ES2017](project-tsconfig-es2017-no-named-groups.md) — Biome asks for named capture groups but tsc rejects them with TS1503 at target ES2017
+ - [Owner cut-offs end agent claims in the same transaction](project-agent-owner-cutoffs.md) — removeMember, changeMemberRole (to GUEST) and purgeUser clear working claims through lib/agent-owner-clea…
+ - [Raw sql params fail on postgres-js (Date, array); mocks do not catch it](project-raw-sql-date-params-and-db-mock-gaps.md) — Binding a Date or a JS array inside a raw sql template throws on postgre…
++- [Shared db mock .returning() always resolves empty; claim-style writes need an in-file fake](project-db-mock-returning-always-empty.md) — test/authz-mock.ts writes resolve [] on returning(); servic…
+ - [Status and project writes lock a parent row](project-status-and-project-row-locks.md) — Status writes lock the list row FOR NO KEY UPDATE, createProject locks the workspace row FOR UPDATE; status …
+ - [Task description is an object or a JSON string](project-description-storage-shape.md) — The web editor saves a JSON string and MCP saves an object; read both through asDoc
+ - [Verify a migration on a real 0N-1 database; new-column indexes cannot lead the file](project-migration-ordering-and-upgrade-check.md) — How to check a hand-ordered migration against a seeded previ…
+ - [Waiting queue is derived from activity_log, decided in SQL](project-waiting-queue-read-model.md) — How lib/services/waiting-queue.ts decides who a task waits on, which status paths feed it, and ho…
+ - [Working now is a claim on task_agent_assignee, kept alive by call heartbeats](project-agent-working-now-claim.md) — start_work/stop_work/touchWork/endWorkOnClose semantics and the test tables a ne…
+ - [list_tasks service builds subqueries as raw sql and renders the where in tests](project-list-tasks-service-query-design.md) — lib/services/task-list-service.ts: why assignee/tag filters are raw sq…
+ - [loadTaskDetail ends with link selects, and loadTaskLinks needs the effective project](project-task-detail-link-selects.md) — Where loadTaskLinks sits in the detail select order, why it looks up ea…
+diff --git a/.claude/agent-memory/anthology-implementer/project-db-mock-returning-always-empty.md b/.claude/agent-memory/anthology-implementer/project-db-mock-returning-always-empty.md
+new file mode 100644
+index 0000000..a702057
+--- /dev/null
++++ b/.claude/agent-memory/anthology-implementer/project-db-mock-returning-always-empty.md
+@@ -0,0 +1,9 @@
++---
++name: 'Shared db mock .returning() always resolves empty; claim-style writes need an in-file fake'
++description: 'test/authz-mock.ts writes resolve [] on returning(); services that branch on returned rows (claim, takeover) need their own db fake plus a real Postgres check'
++metadata:
++  type: project
++  modified: 2026-12-05
++---
++
++test/authz-mock.ts dbMock records writes but every .returning() resolves []. A service that decides on the returned rows (lib/services/git-binding-service.ts claimDelivery: insert onConflictDoNothing, then a takeover update) cannot be tested with it. Build a small db fake inside the test file with a returning queue, a select queue, and where/set capture, then render recorded where clauses with PgDialect and assert the SQL text and params. Why: the mock hides true/false outcomes of conflict handling, and the 0.14.0 binding service needed them. How to apply: also run the real statements once on a throwaway postgres:16 (parallel connects, parallel claims) and delete the temp test afterwards; row-lock claims such as the 20-binding cap only show under real concurrency.
+diff --git a/.env.example b/.env.example
+index 94b2fb0..1ab55bc 100644
+--- a/.env.example
++++ b/.env.example
+@@ -10,14 +10,20 @@ APP_SECRET=replace-with-at-least-32-random-characters
+ 
+ # Public base URL of this instance (used in auth links, invites, file URLs).
+ # No trailing slash. Deprecated alias (still supported): NEXT_PUBLIC_APP_URL
+ APP_URL=http://localhost:3000
+ 
+ # Everything else (SMTP, Google OAuth, file storage, Web Push, branding) is
+ # optional and can instead be set from the app itself — the setup wizard's
+ # /setup step (skippable, revisit any time), or later from Settings →
+ # Integrations. See docs/integrations.md and docs/credentials/ for details.
+ 
++# Optional: let workspaces connect GitHub repositories (pull request and branch
++# links on cards). Off by default: the webhook receiver answers 404. A value
++# saved in Orbit -> Settings -> GitHub webhooks wins over this one. It needs a
++# public APP_URL that GitHub can reach.
++# GITHUB_WEBHOOKS_ENABLED=true
++
+ # --- Docker Compose only: which host address the app port is published on.
+ # Default is 127.0.0.1 (reachable from this host only, i.e. your reverse proxy).
+ # Set 0.0.0.0 to expose the app directly without a proxy (IPv4 only).
+ # APP_BIND=0.0.0.0
+\ No newline at end of file
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md
+new file mode 100644
+index 0000000..df8639e
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md
+@@ -0,0 +1,136 @@
++# Task 7 report: GitHub bindings, webhook secrets, platform switch, card key prefix (backend)
++
++Branch `wt-14-task7`, based on 00ebf83 (Task 1 on `feat/pm-integrations`). No push.
++
++## Result
++
++- Full run in Docker: `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 211 files passed (1 skipped), 3855 tests passed (1 skipped).
++- 54 tests are new or changed in the six files this task touches. Each was written first and failed first. Red/green teeth were checked by breaking five guards on purpose (PF-25 source check, PF-09 keep-current, the workspace row lock, the grace-window expiry check, the session check) and watching the matching tests fail; the guards were restored.
++- Real Postgres check (throwaway postgres:16 on its own network, all 48 migrations applied, container and network removed, temp test deleted): 25 parallel `connectRepository` calls for distinct repositories gave exactly 20 successes and 5 "at most 20" refusals (PF-36 lock works); 5 parallel connects of one repository gave exactly one; `claimDelivery` was true once for 10 parallel calls on one new delivery, false for a repeat, false for the same body under another delivery id, true for the same delivery id on another binding, true once for 5 parallel takeovers of a 3-minute-old unfinished claim, false for a finished claim; `releaseDelivery` leaves a finished claim and deletes an open one; two parallel `regenerateWebhookSecret` calls left both handed-out secrets valid (current plus previous); `loadBindingForWebhook` returned null for a DELETING workspace; deleting a binding removed its delivery rows.
++- Biome on the touched files: no new findings beyond the repo's baseline (`useImportsFirst` after `vi.mock`, `noAwaitInLoops` in tests, pre-existing `useUnicodeRegex` in `app/actions/integrations.ts` and `lib/env.ts`).
++- No schema change: `db/schema/git.ts` has a comment-only fix (the webhook URL path, per the Task 1 review). `pnpm db:generate` is unaffected, 0047 is untouched.
++
++## Deviations from the brief (all forced by a ruling)
++
++1. `claimDelivery(bindingId, deliveryId, bodySha256)` takes a third argument. PF-04 made `body_sha256` NOT NULL with a unique index, so the claim needs the hash. The brief's two-argument form cannot be written.
++2. `touchBindingDelivery(bindingId, at, deliveryId?)` takes an optional third argument. PF-05: when the id is given the same call also sets `completed_at = at` on that claim. Without it (ping) only `last_delivery_at` is set.
++3. `regenerateWebhookSecret` returns `previousActiveUntil: string | null`. PF-09: when the current secret is unreadable it is not kept as previous, so there is no grace time to report.
++4. `regenerateWebhookSecret`, `revokePreviousSecret` and `removeRepository` also return `repo: string` (the lowercase `owner/name`). The action layer needs it for the PF-24 audit row and the service is the only place that read the row. The actions do not pass `repo` to the client.
++5. `app/setup/setup-wizard.tsx` got `github: { enabled: false }` in `EMPTY_INTEGRATION_SETTINGS`. The summary type gained `github`, so typecheck needs it. One line, outside the brief's file list.
++
++## Exact exports for later tasks
++
++### `lib/git/binding-types.ts` (pure, client-safe, import with `import type` where only types are used)
++```ts
++export const MAX_REPOSITORIES_PER_WORKSPACE = 20;
++export const SECRET_GRACE_MS = 86_400_000;
++export type RepoBindingView = {
++  id: string; repoFullName: string; autoStatus: boolean; webhookUrl: string;
++  lastDeliveryAt: string | null; secretReadable: boolean;
++  previousSecretActiveUntil: string | null; createdAt: string;
++};
++```
++`webhookUrl` is `${APP_URL without trailing slash}/api/integrations/github/${id}/webhook`. A view never holds a secret or a ciphertext.
++
++### `lib/git/card-keys.ts` (pure)
++```ts
++export const CARD_KEY_PREFIX_PATTERN = /^[A-Z]{2,10}$/u;
++export const CARD_KEY_PREFIX_ERROR = "The card key prefix is 2 to 10 letters A to Z, for example KAN.";
++export const MAX_CARD_KEYS = 10;
++export function normalizeCardKeyPrefix(raw: string): string | null;       // trim, uppercase, test pattern
++export function formatCardKey(prefix: string, seqNumber: number): string;  // `${prefix}-${seq}`
++export function extractCardKeys(prefix: string, texts: string[], max?: number): number[];
++export function extractClosingKeys(prefix: string, text: string): number[];
++```
++- `extractCardKeys`: `\bPREFIX-(\d{1,9})\b`, case-insensitive, over every text; distinct, first-seen order, leading zeros parsed away, key 0 ignored, at most `max` (default 10). A prefix that is not 2 to 10 letters returns `[]`.
++- `extractClosingKeys`: `\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:]*PREFIX-(\d{1,9})\b`, same shape, capped at 10. The caller passes the PR body only.
++- Each text is cut at 100 000 characters before matching.
++- The two patterns deliberately have no `u` flag: with `u` and `i` together U+212A (Kelvin sign) folds to `k`. A test pins that.
++
++### `lib/git/github-repo.ts` (pure)
++```ts
++export function normalizeRepoFullName(raw: string): string | null;
++```
++`owner/name`, `https://github.com/owner/name`, with an optional trailing `/` and `.git`. Lowercased. Each part is 1 to 100 of `[A-Za-z0-9_.-]`, never only dots. `http://`, other hosts and three segments give null.
++
++### `lib/services/git-binding-service.ts`
++```ts
++export type { RepoBindingView };
++export { MAX_REPOSITORIES_PER_WORKSPACE, SECRET_GRACE_MS };
++export const SECRET_CHANGES_PER_HOUR = 20;
++export const CLAIM_LEASE_MS = 120_000;
++export function generateWebhookSecret(): string;     // randomBytes(32).toString("base64url"), 43 chars
++export function listRepoBindings(actor, workspaceId): Promise<{ ok: true; bindings: RepoBindingView[] } | { error }>;
++export function connectRepository(actor, workspaceId, repo): Promise<{ ok: true; binding: RepoBindingView; secret: string } | { error }>;
++export function regenerateWebhookSecret(actor, bindingId): Promise<{ ok: true; secret: string; previousActiveUntil: string | null; repo: string } | { error }>;
++export function revokePreviousSecret(actor, bindingId): Promise<{ ok: true; repo: string } | { error }>;
++export function setAutoStatus(actor, bindingId, on: boolean): Promise<{ ok: true } | { error }>;
++export function removeRepository(actor, bindingId): Promise<{ ok: true; repo: string } | { error }>;
++export function setCardKeyPrefix(actor, workspaceId, prefix: string | null): Promise<{ ok: true; prefix: string | null } | { error }>;
++export type WebhookBinding = { id: string; workspaceId: string; repoFullName: string; autoStatus: boolean; cardKeyPrefix: string | null; secrets: string[] };
++export function loadBindingForWebhook(id: string): Promise<WebhookBinding | null | "unreadable">;
++export function claimDelivery(bindingId: string, deliveryId: string, bodySha256: string): Promise<boolean>;
++export function releaseDelivery(bindingId: string, deliveryId: string): Promise<void>;
++export function touchBindingDelivery(bindingId: string, at: Date, deliveryId?: string): Promise<void>;
++```
++
++Behavior Task 8 and the UI tasks rely on:
++- Every function except the four webhook ones refuses `actor.source !== "web"` with `"Forbidden"` before any read (PF-25). A web actor needs `actorWorkspaceRole` OWNER or ADMIN, else `"Forbidden"`. Binding-id calls take the workspace from the binding row. A caller with no role in that workspace, or an unknown id, gets `"Repository not found"`. `listRepoBindings` is Owner/Admin only too.
++- `connectRepository` order: role, switch (`isGithubWebhooksEnabled`, else `"GitHub webhooks are turned off for this instance."`), `normalizeRepoFullName` (else `"Enter the repository as owner/name, for example acme/web."`), `github-secret:<userId>` (20 per hour, fail closed, `"Too many secret changes. Try again later."`), then one transaction that locks the workspace row `FOR UPDATE` (PF-36), refuses a duplicate (`"That repository is already connected to this workspace."`) or the 21st (`"A workspace can connect at most 20 repositories."`), and inserts. `auto_status` is true. The secret is stored as `encryptSecret(secret)` only.
++- `regenerateWebhookSecret`: role, switch, rate limit, then a transaction that locks the binding row. The current ciphertext becomes previous with `previous_secret_expires_at = now + 24 h`, unless the current secret cannot be decrypted, in which case previous is cleared (PF-09). Regenerating again replaces previous.
++- `revokePreviousSecret`, `setAutoStatus` and `removeRepository` work while the switch is off. Remove cascades the delivery log.
++- `setCardKeyPrefix`: `null` or a blank string clears it; otherwise `normalizeCardKeyPrefix`, else `CARD_KEY_PREFIX_ERROR`. Not gated by the switch. It calls `refreshWorkspace(workspaceId)` (the layout); the binding writes call `refreshWorkspace(ws, ["/<ws>/settings/integrations"])`.
++- `loadBindingForWebhook`: joins the workspace and keeps only `status = 'ACTIVE'`. `secrets` is the current secret first, then the previous one while its grace period lasts. It returns `"unreadable"` only when the CURRENT secret fails to decrypt; a failing previous secret is dropped silently (PF-09). It logs nothing. Task 8 must log `[github] secret unreadable binding=<id>` itself (Ruling 14).
++- `listRepoBindings` / `RepoBindingView.secretReadable` reflects the current secret only. `previousSecretActiveUntil` is null once the grace time has passed.
++- `claimDelivery(bindingId, deliveryId, bodySha256)` returns true when the caller should apply the event:
++  1. `insert ... on conflict do nothing returning`: a new row is true; a repeat of the delivery id, or of the same body under another delivery id, conflicts and is false.
++  2. On conflict, one update takes over the SAME delivery id when `completed_at is null` and `received_at < now - 2 min` (`CLAIM_LEASE_MS`), setting `received_at = now`. Anything else is false.
++- `releaseDelivery` deletes only an unfinished claim of that binding (never a completed one).
++- `touchBindingDelivery(bindingId, at, deliveryId?)` sets `last_delivery_at`; with a delivery id it also sets that claim's `completed_at`, in one transaction. Call it with the id after a successful apply, without it for a `ping`. It does not call `refreshWorkspace`: `last_delivery_at` is telemetry like `api_token.last_used_at` (PF-32; Task 13 adds the HMAC route exception to the CLAUDE.md block).
++
++### `lib/integration-settings.ts`
++```ts
++export function resolveGithubWebhooks(dbValue: boolean | null | undefined, envValue: boolean | undefined): boolean; // dbValue ?? envValue ?? false
++export function isGithubWebhooksEnabled(): Promise<boolean>;     // DB column -> GITHUB_WEBHOOKS_ENABLED -> off
++// getIntegrationSettingsSummary().github = { enabled: boolean }   // the effective value
++```
++`lib/env.ts`: `GITHUB_WEBHOOKS_ENABLED: z.preprocess((v) => v === "true" || v === "1", z.boolean())`.
++
++### `app/actions/integrations.ts`
++`saveIntegrationSettingsAction({ github: { enabled } })`: a non-boolean gives `{ error: "Invalid GitHub webhooks setting." }`; a boolean writes `integration_settings.github_webhooks_enabled` and audits the section `github (webhooks on|off)`. Admin only, as the other sections.
++
++### `app/actions/git-integration.ts` ("use server"; every action returns `{ error: "Unauthorized" }` without a session, `{ error: "Invalid request" }` on malformed ids or types)
++```ts
++listRepoBindingsAction(workspaceId): { ok: true; bindings: RepoBindingView[] } | { error }
++connectRepositoryAction(workspaceId, repo): { ok: true; binding: RepoBindingView; secret: string } | { error }
++regenerateWebhookSecretAction(bindingId): { ok: true; secret: string; previousActiveUntil: string | null } | { error }
++revokePreviousSecretAction(bindingId): { ok: true } | { error }
++setAutoStatusAction(bindingId, on: boolean): { ok: true } | { error }
++removeRepositoryAction(bindingId): { ok: true } | { error }
++setCardKeyPrefixAction(workspaceId, prefix: string | null): { ok: true; prefix: string | null } | { error }
++```
++Audit (PF-24, only on success, never the secret): `github.binding.connected`, `github.binding.secret_regenerated`, `github.binding.previous_secret_revoked`, `github.binding.removed`, each with `actorId`, `actorEmail`, `entityType: "git_repository_link"`, `entityId: <bindingId>`, `metadata: { repo }`.
++
++## Files
++
++- Created: `lib/git/binding-types.ts`, `lib/git/card-keys.ts` (+ test), `lib/git/github-repo.ts` (+ test), `lib/services/git-binding-service.ts` (+ test), `app/actions/git-integration.ts`, `app/actions/git-integration-scope.test.ts`, `app/actions/integrations.test.ts`.
++- Modified: `lib/env.ts`, `lib/integration-settings.ts` (+ test), `app/actions/integrations.ts`, `app/setup/setup-wizard.tsx` (one line), `db/schema/git.ts` (comment only), `.env.example`, `DEPLOYMENT.md` (env table row, PF-33).
++
++## Notes for other tasks
++
++- Task 8: use `claimDelivery(id, deliveryId, sha256Hex(rawBody))`, then `touchBindingDelivery(id, new Date(), deliveryId)` after the apply, and `releaseDelivery` on a throw. The 7-day stale rule in step 13 and the per-IP and per-binding limits are yours. The `unreadable` log line is yours too.
++- Task 11 (Integrations page): import `RepoBindingView` and `MAX_REPOSITORIES_PER_WORKSPACE` from `lib/git/binding-types.ts` with `import type` / plain import (no db). Show the secret from the connect/regenerate result once. PF-36: add "Repository renamed? Remove and connect it again" to the page.
++- Task 12 (Orbit page): save with `saveIntegrationSettingsAction({ github: { enabled } })`, read the effective value from `getIntegrationSettingsSummary().github.enabled`.
++- Task 13: PF-32 (HMAC route exception, telemetry note), PF-33 rest (SETUP.md, CLAUDE.md), PF-36 Troubleshooting line for the rename case. `DEPLOYMENT.md` already carries the `GITHUB_WEBHOOKS_ENABLED` row, including the public `APP_URL` and 2 MiB proxy note.
++
++## Concerns
++
++- `lib/services/git-binding-service.test.ts` uses its own in-file db fake (the shared `test/authz-mock.ts` `.returning()` always resolves empty, which hides the claim outcomes). The real-SQL behavior was checked once on Postgres as described above; no gated pg test is committed.
++- Takeover of an unfinished claim matches the delivery id only (GitHub keeps the id on a redelivery). A replay of the same body under a fresh id while the original claim is still unfinished and stale answers `duplicate`.
++
++## Worth remembering (project map lines for the lead)
++
++- `lib/git/` (pure): `card-keys.ts` (`formatCardKey`, `extractCardKeys`, `extractClosingKeys`, prefix pattern), `github-repo.ts` (`normalizeRepoFullName`), `binding-types.ts` (`RepoBindingView`, limits).
++- `lib/services/git-binding-service.ts`: GitHub repository bindings per workspace (Owner/Admin web actors only, encrypted per-binding webhook secret shown once, 24-hour rotation grace, 20 per workspace under the workspace row lock), card key prefix, and the receiver's delivery log (`loadBindingForWebhook`, `claimDelivery`, `releaseDelivery`, `touchBindingDelivery`). Web actions in `app/actions/git-integration.ts` (audit `github.binding.*`).
++- `lib/integration-settings.ts` `isGithubWebhooksEnabled()`: `integration_settings.github_webhooks_enabled` (nullable) -> `GITHUB_WEBHOOKS_ENABLED` -> off.
++- Cleanup duty: any new write that returns a binding secret must stay web-only and call `audit()` in the action layer; never log or return a ciphertext.
+diff --git a/DEPLOYMENT.md b/DEPLOYMENT.md
+index e183bd9..103a0df 100644
+--- a/DEPLOYMENT.md
++++ b/DEPLOYMENT.md
+@@ -129,20 +129,21 @@ Complete list of variables. Most are validated by `lib/env.ts`; `NEXT_PUBLIC_SHO
+ 
+ | Variable | Required? | Default | Purpose |
+ |----------|-----------|---------|---------|
+ | `DATABASE_URL` | ✅ always | — | PostgreSQL connection string (Docker: host `postgres`, port `5432`). |
+ | `APP_SECRET` | ✅ always | — | Better Auth signing secret; 32+ chars (`openssl rand -hex 32`). Also keys the encryption of secrets saved in Settings → Integrations; rotating it signs everyone out and makes those unreadable. Decryption then throws, and the Orbit Integrations page and `/login` fail, so you can't just re-enter them in the UI. Restore the old `APP_SECRET`, or clear the encrypted columns with SQL and then re-enter the values in Orbit (SQL in [docs/integrations.md](./docs/integrations.md#5-secrets-and-app_secret)). A production server warns when it is shorter than 32 characters. |
+ | `APP_URL` | ✅ always | — | Public URL; used for auth, invite links, email content, file URLs. **Runtime** — change it and restart, no rebuild. (`NEXT_PUBLIC_APP_URL` is the deprecated old name and still works.) |
+ | `NODE_ENV` | — | `development` | Set to `production` in prod (compose/images already do). |
+ | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | optional | `SMTP_PORT=587` | Magic-link + notification email. When SMTP is unconfigured, emails are logged to the server console instead of sent, in production too, and the logged text contains working sign-in, reset and invite links. Treat worker logs as sensitive. **Also switches signup email-verification on** — see [Authentication](#authentication). Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
+ | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | — | Optional Google OAuth login. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority but needs a restart to activate. |
+ | `ALLOW_PASSWORD_SIGNUP` | optional | `false` | Opens account creation to anyone, by every method (password, magic link and Google), not only `/signup`. Off = invite-only: a new account needs a workspace invitation or invite link. Existing users always sign in. A value saved in Orbit → Settings → Authentication wins over this variable; this one only applies while that switch has never been saved. |
++| `GITHUB_WEBHOOKS_ENABLED` | optional | `false` | Lets workspace Owners and Admins connect GitHub repositories (Settings → Integrations) so pull requests and branches link to cards. Off = the webhook receiver answers 404 and the Integrations page is hidden; saved repositories are kept. A value saved in Orbit → Settings → GitHub webhooks wins over this variable; this one only applies while that switch has never been saved. Webhooks need a public `APP_URL` that GitHub can reach and a proxy that passes POST bodies up to 2 MiB. |
+ | `AUTO_PROMOTE_FIRST_ADMIN` | optional | `false` | Promotes the first user created through Better Auth's create hook to platform admin. On an empty instance there is no UI path to that, because every sign-in page redirects to `/setup` — see [§5 Create your first admin](#5-create-your-first-admin). |
+ | `EMAIL_WEBHOOK_SECRET` | optional | — | Auth for the SMTP provider delivery webhook. |
+ | `STORAGE_DRIVER` | optional | `local` | `local` (./uploads volume) or `s3` / `r2`. Configurable in-app instead (Settings → Integrations); a saved in-app value there takes priority and applies with no restart. |
+ | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | needed if `STORAGE_DRIVER=s3\|r2` and not configured in-app | MinIO-style defaults | Object-storage credentials. `S3_ENDPOINT` for R2/MinIO; omit for AWS S3. |
+ | `S3_PUBLIC_URL` | optional | — | CDN/public origin for serving stored files. |
+ | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` / `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | optional | — | Web Push (`npx web-push generate-vapid-keys`). |
+ | `NEXT_PUBLIC_SUPPORT_EMAIL` | optional | `support@kanbanica.com` | Override the support email shown in the UI. **Client.** |
+ | `NEXT_PUBLIC_MARKETING_DOMAIN` | optional | `kanbanica.com` | Override the marketing domain shown in the UI. **Client.** |
+ | `NEXT_PUBLIC_SHOW_LANDING_PAGE` | optional | `false` | Serve the marketing landing page at `/` for logged-out visitors. Unset (default) redirects `/` → `/login` — the usual choice for a self-hosted instance. **Client.** |
+ | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker only | `kanbanica` | Provision the bundled Postgres; must match `DATABASE_URL`. |
+diff --git a/app/actions/git-integration-scope.test.ts b/app/actions/git-integration-scope.test.ts
+new file mode 100644
+index 0000000..f4898ac
+--- /dev/null
++++ b/app/actions/git-integration-scope.test.ts
+@@ -0,0 +1,209 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The binding actions are thin: a session (else "Unauthorized"), a web actor for
++// the service, and an audit row for the four secret-bearing writes. The service
++// holds the permission checks and has its own tests.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  audit: vi.fn(),
++  listRepoBindings: vi.fn(),
++  connectRepository: vi.fn(),
++  regenerateWebhookSecret: vi.fn(),
++  revokePreviousSecret: vi.fn(),
++  setAutoStatus: vi.fn(),
++  removeRepository: vi.fn(),
++  setCardKeyPrefix: vi.fn(),
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/audit", () => ({ audit: h.audit }));
++vi.mock("@/lib/services/git-binding-service", () => ({
++  listRepoBindings: h.listRepoBindings,
++  connectRepository: h.connectRepository,
++  regenerateWebhookSecret: h.regenerateWebhookSecret,
++  revokePreviousSecret: h.revokePreviousSecret,
++  setAutoStatus: h.setAutoStatus,
++  removeRepository: h.removeRepository,
++  setCardKeyPrefix: h.setCardKeyPrefix,
++}));
++
++import {
++  connectRepositoryAction,
++  listRepoBindingsAction,
++  regenerateWebhookSecretAction,
++  removeRepositoryAction,
++  revokePreviousSecretAction,
++  setAutoStatusAction,
++  setCardKeyPrefixAction,
++} from "@/app/actions/git-integration";
++
++const SECRET = "s3cr3t-value-that-must-never-be-audited-0123456789";
++const session = { user: { id: "u1", name: "Dana", email: "dana@example.com" } };
++const view = {
++  id: "b1",
++  repoFullName: "acme/web",
++  autoStatus: true,
++  webhookUrl: "https://kanban.test/api/integrations/github/b1/webhook",
++  lastDeliveryAt: null,
++  secretReadable: true,
++  previousSecretActiveUntil: null,
++  createdAt: "2026-12-05T12:00:00.000Z",
++};
++
++const calls: [string, () => Promise<unknown>][] = [
++  ["listRepoBindingsAction", () => listRepoBindingsAction("ws-1")],
++  [
++    "connectRepositoryAction",
++    () => connectRepositoryAction("ws-1", "acme/web"),
++  ],
++  ["regenerateWebhookSecretAction", () => regenerateWebhookSecretAction("b1")],
++  ["revokePreviousSecretAction", () => revokePreviousSecretAction("b1")],
++  ["setAutoStatusAction", () => setAutoStatusAction("b1", false)],
++  ["removeRepositoryAction", () => removeRepositoryAction("b1")],
++  ["setCardKeyPrefixAction", () => setCardKeyPrefixAction("ws-1", "KAN")],
++];
++
++beforeEach(() => {
++  for (const fn of Object.values(h)) {
++    fn.mockReset();
++  }
++  h.getSession.mockResolvedValue(session);
++  h.listRepoBindings.mockResolvedValue({ ok: true, bindings: [view] });
++  h.connectRepository.mockResolvedValue({
++    ok: true,
++    binding: view,
++    secret: SECRET,
++  });
++  h.regenerateWebhookSecret.mockResolvedValue({
++    ok: true,
++    secret: SECRET,
++    previousActiveUntil: "2026-12-06T12:00:00.000Z",
++    repo: "acme/web",
++  });
++  h.revokePreviousSecret.mockResolvedValue({ ok: true, repo: "acme/web" });
++  h.setAutoStatus.mockResolvedValue({ ok: true });
++  h.removeRepository.mockResolvedValue({ ok: true, repo: "acme/web" });
++  h.setCardKeyPrefix.mockResolvedValue({ ok: true, prefix: "KAN" });
++});
++
++describe("git integration actions", () => {
++  it("each action is Unauthorized without a session", async () => {
++    h.getSession.mockResolvedValue(null);
++    for (const [, call] of calls) {
++      expect(await call()).toEqual({ error: "Unauthorized" });
++    }
++    for (const name of [
++      "listRepoBindings",
++      "connectRepository",
++      "regenerateWebhookSecret",
++      "revokePreviousSecret",
++      "setAutoStatus",
++      "removeRepository",
++      "setCardKeyPrefix",
++    ] as const) {
++      expect(h[name]).not.toHaveBeenCalled();
++    }
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++
++  it("each action passes a web actor for the signed-in user and the caller's ids", async () => {
++    const actor = expect.objectContaining({
++      userId: "u1",
++      source: "web",
++      scope: "write",
++      workspaceId: null,
++    });
++    await listRepoBindingsAction("ws-1");
++    expect(h.listRepoBindings).toHaveBeenCalledWith(actor, "ws-1");
++    await connectRepositoryAction("ws-1", "acme/web");
++    expect(h.connectRepository).toHaveBeenCalledWith(actor, "ws-1", "acme/web");
++    await regenerateWebhookSecretAction("b1");
++    expect(h.regenerateWebhookSecret).toHaveBeenCalledWith(actor, "b1");
++    await revokePreviousSecretAction("b1");
++    expect(h.revokePreviousSecret).toHaveBeenCalledWith(actor, "b1");
++    await setAutoStatusAction("b1", false);
++    expect(h.setAutoStatus).toHaveBeenCalledWith(actor, "b1", false);
++    await removeRepositoryAction("b1");
++    expect(h.removeRepository).toHaveBeenCalledWith(actor, "b1");
++    await setCardKeyPrefixAction("ws-1", "KAN");
++    expect(h.setCardKeyPrefix).toHaveBeenCalledWith(actor, "ws-1", "KAN");
++    await setCardKeyPrefixAction("ws-1", null);
++    expect(h.setCardKeyPrefix).toHaveBeenLastCalledWith(actor, "ws-1", null);
++  });
++
++  it("malformed input is refused before the service is called", async () => {
++    expect(await connectRepositoryAction("", "acme/web")).toEqual({
++      error: "Invalid request",
++    });
++    expect(await connectRepositoryAction("ws-1", "a".repeat(301))).toEqual({
++      error: "Invalid request",
++    });
++    expect(
++      await setAutoStatusAction("b1", "yes" as unknown as boolean)
++    ).toEqual({ error: "Invalid request" });
++    expect(
++      await setCardKeyPrefixAction("ws-1", 5 as unknown as string)
++    ).toEqual({ error: "Invalid request" });
++    expect(
++      await regenerateWebhookSecretAction(undefined as unknown as string)
++    ).toEqual({ error: "Invalid request" });
++    expect(h.connectRepository).not.toHaveBeenCalled();
++    expect(h.setAutoStatus).not.toHaveBeenCalled();
++    expect(h.setCardKeyPrefix).not.toHaveBeenCalled();
++    expect(h.regenerateWebhookSecret).not.toHaveBeenCalled();
++  });
++
++  it("connect and regenerate return the secret to the caller, once", async () => {
++    expect(await connectRepositoryAction("ws-1", "acme/web")).toEqual({
++      ok: true,
++      binding: view,
++      secret: SECRET,
++    });
++    // `repo` is for the audit row only.
++    expect(await regenerateWebhookSecretAction("b1")).toEqual({
++      ok: true,
++      secret: SECRET,
++      previousActiveUntil: "2026-12-06T12:00:00.000Z",
++    });
++  });
++
++  it("audits connect, regenerate, revoke-previous and remove, never with the secret", async () => {
++    await connectRepositoryAction("ws-1", "acme/web");
++    await regenerateWebhookSecretAction("b1");
++    await revokePreviousSecretAction("b1");
++    await removeRepositoryAction("b1");
++
++    expect(h.audit.mock.calls.map(([input]) => input.action)).toEqual([
++      "github.binding.connected",
++      "github.binding.secret_regenerated",
++      "github.binding.previous_secret_revoked",
++      "github.binding.removed",
++    ]);
++    for (const [input] of h.audit.mock.calls) {
++      expect(input).toMatchObject({
++        actorId: "u1",
++        actorEmail: "dana@example.com",
++        entityId: "b1",
++        entityType: "git_repository_link",
++        metadata: { repo: "acme/web" },
++      });
++      expect(JSON.stringify(input)).not.toContain(SECRET);
++    }
++  });
++
++  it("does not audit a refused write, a toggle or a prefix change", async () => {
++    h.connectRepository.mockResolvedValue({ error: "Forbidden" });
++    h.regenerateWebhookSecret.mockResolvedValue({ error: "Forbidden" });
++    h.revokePreviousSecret.mockResolvedValue({ error: "Forbidden" });
++    h.removeRepository.mockResolvedValue({ error: "Forbidden" });
++    await connectRepositoryAction("ws-1", "acme/web");
++    await regenerateWebhookSecretAction("b1");
++    await revokePreviousSecretAction("b1");
++    await removeRepositoryAction("b1");
++    await setAutoStatusAction("b1", true);
++    await setCardKeyPrefixAction("ws-1", "KAN");
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++});
+diff --git a/app/actions/git-integration.ts b/app/actions/git-integration.ts
+new file mode 100644
+index 0000000..37dbdde
+--- /dev/null
++++ b/app/actions/git-integration.ts
+@@ -0,0 +1,226 @@
++"use server";
++
++import { headers } from "next/headers";
++import { z } from "zod";
++import { audit } from "@/lib/audit";
++import { auth } from "@/lib/auth";
++import type { RepoBindingView } from "@/lib/git/binding-types";
++import { webActor } from "@/lib/services/actor";
++import {
++  connectRepository,
++  listRepoBindings,
++  regenerateWebhookSecret,
++  removeRepository,
++  revokePreviousSecret,
++  setAutoStatus,
++  setCardKeyPrefix,
++} from "@/lib/services/git-binding-service";
++
++// GitHub repository bindings (Workspace Settings -> Integrations) and the card
++// key prefix. Only workspace Owners and Admins pass the service. The plain
++// webhook secret is returned by connect and regenerate once and is never
++// logged, audited or stored.
++
++const idSchema = z.string().min(1).max(100);
++const repoSchema = z.string().max(300);
++const prefixSchema = z.string().max(50).nullable();
++
++const UNAUTHORIZED = { error: "Unauthorized" } as const;
++const INVALID = { error: "Invalid request" } as const;
++
++async function getSession() {
++  return await auth.api.getSession({ headers: await headers() });
++}
++
++type SessionUser = NonNullable<Awaited<ReturnType<typeof getSession>>>["user"];
++
++// One audit row for a secret-bearing write. The repository name only: never the
++// secret, a ciphertext or the webhook URL.
++async function auditBinding(
++  user: SessionUser,
++  action: string,
++  description: string,
++  bindingId: string,
++  repo: string
++) {
++  await audit({
++    action: `github.binding.${action}`,
++    actorEmail: user.email,
++    actorId: user.id,
++    description: `${description} ${repo}`,
++    entityId: bindingId,
++    entityType: "git_repository_link",
++    metadata: { repo },
++  });
++}
++
++export async function listRepoBindingsAction(
++  workspaceId: string
++): Promise<{ ok: true; bindings: RepoBindingView[] } | { error: string }> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const id = idSchema.safeParse(workspaceId);
++  if (!id.success) {
++    return INVALID;
++  }
++  return await listRepoBindings(webActor(session), id.data);
++}
++
++export async function connectRepositoryAction(
++  workspaceId: string,
++  repo: string
++): Promise<
++  { ok: true; binding: RepoBindingView; secret: string } | { error: string }
++> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const ids = z
++    .object({ workspaceId: idSchema, repo: repoSchema })
++    .safeParse({ workspaceId, repo });
++  if (!ids.success) {
++    return INVALID;
++  }
++  const result = await connectRepository(
++    webActor(session),
++    ids.data.workspaceId,
++    ids.data.repo
++  );
++  if ("ok" in result) {
++    await auditBinding(
++      session.user,
++      "connected",
++      "Connected GitHub repository",
++      result.binding.id,
++      result.binding.repoFullName
++    );
++  }
++  return result;
++}
++
++export async function regenerateWebhookSecretAction(
++  bindingId: string
++): Promise<
++  | { ok: true; secret: string; previousActiveUntil: string | null }
++  | { error: string }
++> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const id = idSchema.safeParse(bindingId);
++  if (!id.success) {
++    return INVALID;
++  }
++  const result = await regenerateWebhookSecret(webActor(session), id.data);
++  if (!("ok" in result)) {
++    return result;
++  }
++  await auditBinding(
++    session.user,
++    "secret_regenerated",
++    "Regenerated the webhook secret of",
++    id.data,
++    result.repo
++  );
++  return {
++    ok: true,
++    secret: result.secret,
++    previousActiveUntil: result.previousActiveUntil,
++  };
++}
++
++export async function revokePreviousSecretAction(
++  bindingId: string
++): Promise<{ ok: true } | { error: string }> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const id = idSchema.safeParse(bindingId);
++  if (!id.success) {
++    return INVALID;
++  }
++  const result = await revokePreviousSecret(webActor(session), id.data);
++  if (!("ok" in result)) {
++    return result;
++  }
++  await auditBinding(
++    session.user,
++    "previous_secret_revoked",
++    "Stopped accepting the old webhook secret of",
++    id.data,
++    result.repo
++  );
++  return { ok: true };
++}
++
++export async function setAutoStatusAction(
++  bindingId: string,
++  on: boolean
++): Promise<{ ok: true } | { error: string }> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const input = z
++    .object({ bindingId: idSchema, on: z.boolean() })
++    .safeParse({ bindingId, on });
++  if (!input.success) {
++    return INVALID;
++  }
++  return await setAutoStatus(
++    webActor(session),
++    input.data.bindingId,
++    input.data.on
++  );
++}
++
++export async function removeRepositoryAction(
++  bindingId: string
++): Promise<{ ok: true } | { error: string }> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const id = idSchema.safeParse(bindingId);
++  if (!id.success) {
++    return INVALID;
++  }
++  const result = await removeRepository(webActor(session), id.data);
++  if (!("ok" in result)) {
++    return result;
++  }
++  await auditBinding(
++    session.user,
++    "removed",
++    "Removed GitHub repository",
++    id.data,
++    result.repo
++  );
++  return { ok: true };
++}
++
++export async function setCardKeyPrefixAction(
++  workspaceId: string,
++  prefix: string | null
++): Promise<{ ok: true; prefix: string | null } | { error: string }> {
++  const session = await getSession();
++  if (!session) {
++    return UNAUTHORIZED;
++  }
++  const input = z
++    .object({ workspaceId: idSchema, prefix: prefixSchema })
++    .safeParse({ workspaceId, prefix });
++  if (!input.success) {
++    return INVALID;
++  }
++  return await setCardKeyPrefix(
++    webActor(session),
++    input.data.workspaceId,
++    input.data.prefix
++  );
++}
+diff --git a/app/actions/integrations.test.ts b/app/actions/integrations.test.ts
+new file mode 100644
+index 0000000..ca8c72c
+--- /dev/null
++++ b/app/actions/integrations.test.ts
+@@ -0,0 +1,90 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  requireAdmin: vi.fn(),
++  audit: vi.fn(),
++  revalidatePath: vi.fn(),
++  values: vi.fn(),
++  onConflictDoUpdate: vi.fn(),
++}));
++
++vi.mock("next/cache", () => ({ revalidatePath: h.revalidatePath }));
++vi.mock("web-push", () => ({ generateVAPIDKeys: vi.fn() }));
++vi.mock("@/lib/authz", () => ({ requireAdmin: h.requireAdmin }));
++vi.mock("@/lib/audit", () => ({ audit: h.audit }));
++vi.mock("@/lib/crypto", () => ({ encryptSecret: (v: string) => `enc:${v}` }));
++vi.mock("@/lib/smtp/client", () => ({ testSmtpConnection: vi.fn() }));
++vi.mock("@/lib/storage", () => ({ testStorageConnection: vi.fn() }));
++vi.mock("@/lib/integration-settings", () => ({
++  getSmtpSettings: vi.fn(),
++  getStorageSettings: vi.fn(),
++}));
++vi.mock("@/lib/db", () => ({
++  db: {
++    insert: () => ({ values: h.values }),
++    transaction: vi.fn(),
++  },
++}));
++
++import { saveIntegrationSettingsAction } from "@/app/actions/integrations";
++
++beforeEach(() => {
++  h.requireAdmin.mockReset();
++  h.audit.mockReset();
++  h.revalidatePath.mockReset();
++  h.values.mockReset();
++  h.onConflictDoUpdate.mockReset();
++  h.requireAdmin.mockResolvedValue({
++    user: { id: "admin-1", email: "admin@example.com" },
++  });
++  h.values.mockReturnValue({ onConflictDoUpdate: h.onConflictDoUpdate });
++  h.onConflictDoUpdate.mockResolvedValue(undefined);
++});
++
++describe("saveIntegrationSettingsAction github section", () => {
++  it("github.enabled must be boolean", async () => {
++    for (const bad of ["true", 1, null, undefined, {}]) {
++      const result = await saveIntegrationSettingsAction({
++        github: { enabled: bad },
++      });
++      expect(result).toEqual({ error: "Invalid GitHub webhooks setting." });
++    }
++    expect(h.values).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++
++  it("saves the switch in its own column and audits it as on or off", async () => {
++    expect(
++      await saveIntegrationSettingsAction({ github: { enabled: true } })
++    ).toEqual({ ok: true });
++    expect(h.values).toHaveBeenCalledWith(
++      expect.objectContaining({ id: "default", githubWebhooksEnabled: true })
++    );
++    expect(h.audit).toHaveBeenLastCalledWith(
++      expect.objectContaining({
++        action: "integration_settings.updated",
++        description: "Updated integration settings: github (webhooks on)",
++        metadata: { sections: ["github (webhooks on)"] },
++      })
++    );
++
++    await saveIntegrationSettingsAction({ github: { enabled: false } });
++    expect(h.values).toHaveBeenLastCalledWith(
++      expect.objectContaining({ githubWebhooksEnabled: false })
++    );
++    expect(h.audit).toHaveBeenLastCalledWith(
++      expect.objectContaining({
++        description: "Updated integration settings: github (webhooks off)",
++      })
++    );
++    expect(h.revalidatePath).toHaveBeenCalledWith("/orbit/integrations");
++  });
++
++  it("is admin only", async () => {
++    h.requireAdmin.mockRejectedValue(new Error("Forbidden"));
++    await expect(
++      saveIntegrationSettingsAction({ github: { enabled: true } })
++    ).rejects.toThrow("Forbidden");
++    expect(h.values).not.toHaveBeenCalled();
++  });
++});
+diff --git a/app/actions/integrations.ts b/app/actions/integrations.ts
+index fbdf0cd..e68fc51 100644
+--- a/app/actions/integrations.ts
++++ b/app/actions/integrations.ts
+@@ -39,20 +39,21 @@ function secretField(incoming: unknown): string | null | undefined {
+ 
+ /** Drops keys whose resolved value is undefined, so drizzle only touches submitted fields. */
+ function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
+   return Object.fromEntries(
+     Object.entries(obj).filter(([, v]) => v !== undefined)
+   ) as Partial<T>;
+ }
+ 
+ interface SaveInput {
+   auth?: { passwordSignupEnabled?: unknown };
++  github?: { enabled?: unknown };
+   google?: { clientId?: unknown; clientSecret?: unknown };
+   mcp?: { enabled?: unknown };
+   notifications?: { emailsEnabled?: unknown };
+   smtp?: {
+     host?: unknown;
+     port?: unknown;
+     user?: unknown;
+     pass?: unknown;
+     from?: unknown;
+   };
+@@ -62,21 +63,21 @@ interface SaveInput {
+     region?: unknown;
+     bucket?: unknown;
+     publicUrl?: unknown;
+     accessKeyId?: unknown;
+     secretAccessKey?: unknown;
+   };
+   webPush?: { publicKey?: unknown; subject?: unknown; privateKey?: unknown };
+ }
+ 
+ /**
+- * Partial update, one section (smtp/google/storage/webPush/notifications/auth/mcp) at a time.
++ * Partial update, one section (smtp/google/storage/webPush/notifications/auth/mcp/github) at a time.
+  * Within a section: key omitted = unchanged, "" = clear, non-empty = set
+  * (encrypted for secret fields).
+  */
+ export async function saveIntegrationSettingsAction(
+   body: SaveInput
+ ): Promise<{ ok: true } | { error: string }> {
+   const admin = await requireAdmin();
+ 
+   const updates: Record<string, unknown> = {};
+   const auditSections: string[] = [];
+@@ -168,20 +169,30 @@ export async function saveIntegrationSettingsAction(
+   if (body.auth) {
+     if (typeof body.auth.passwordSignupEnabled !== "boolean") {
+       return { error: "Invalid sign-up setting." };
+     }
+     updates.passwordSignupEnabled = body.auth.passwordSignupEnabled;
+     auditSections.push(
+       `auth (password sign-up ${body.auth.passwordSignupEnabled ? "on" : "off"})`
+     );
+   }
+ 
++  if (body.github) {
++    if (typeof body.github.enabled !== "boolean") {
++      return { error: "Invalid GitHub webhooks setting." };
++    }
++    updates.githubWebhooksEnabled = body.github.enabled;
++    auditSections.push(
++      `github (webhooks ${body.github.enabled ? "on" : "off"})`
++    );
++  }
++
+   if (body.mcp) {
+     if (typeof body.mcp.enabled !== "boolean") {
+       return { error: "Invalid API access setting." };
+     }
+     updates.mcpEnabled = body.mcp.enabled;
+     auditSections.push(`mcp (API access ${body.mcp.enabled ? "on" : "off"})`);
+   }
+ 
+   if (body.notifications) {
+     if (typeof body.notifications.emailsEnabled !== "boolean") {
+diff --git a/app/setup/setup-wizard.tsx b/app/setup/setup-wizard.tsx
+index 0df5e37..8359fbf 100644
+--- a/app/setup/setup-wizard.tsx
++++ b/app/setup/setup-wizard.tsx
+@@ -44,20 +44,21 @@ import {
+ import { cn } from "@/lib/utils";
+ 
+ const MIN_PASSWORD_LENGTH = 8;
+ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+ 
+ // Nothing in integration_settings has ever been saved yet at this point in a
+ // first-run wizard — no need to fetch current values like /orbit/integrations
+ // does, every field starts blank.
+ const EMPTY_INTEGRATION_SETTINGS: IntegrationSettingsSummary = {
+   auth: { passwordSignupEnabled: false },
++  github: { enabled: false },
+   mcp: { enabled: true },
+   notifications: { emailsEnabled: true },
+   smtp: { host: "", port: 587, user: "", from: "", hasPassword: false },
+   google: { clientId: "", hasClientSecret: false },
+   storage: {
+     driver: "local",
+     endpoint: "",
+     region: "",
+     bucket: "",
+     publicUrl: "",
+diff --git a/db/schema/git.ts b/db/schema/git.ts
+index e6ec851..87b7196 100644
+--- a/db/schema/git.ts
++++ b/db/schema/git.ts
+@@ -6,21 +6,21 @@ import {
+   pgTable,
+   primaryKey,
+   text,
+   timestamp,
+   unique,
+   uniqueIndex,
+ } from "drizzle-orm/pg-core";
+ import { workspace } from "./workspace";
+ 
+ // A GitHub repository bound to a workspace. A signed webhook from the
+-// repository reaches the app at /api/webhooks/github/<id>; the secret is
++// repository reaches the app at /api/integrations/github/<id>/webhook; the secret is
+ // AES-256-GCM ciphertext (lib/crypto.ts), shown once in plain text at
+ // creation and never returned again. `repo_full_name` is stored lowercase
+ // (`owner/repo`). `created_by` is plain text, no FK, so it is safe when
+ // orphaned. Text plus CHECK for the provider, not a pgEnum.
+ export const gitRepositoryLink = pgTable(
+   "git_repository_link",
+   {
+     id: text("id").primaryKey(),
+     workspaceId: text("workspace_id")
+       .notNull()
+diff --git a/lib/env.ts b/lib/env.ts
+index d599773..ea4a41f 100644
+--- a/lib/env.ts
++++ b/lib/env.ts
+@@ -63,20 +63,27 @@ const envSchema = z.object({
+   // Kanbanica is invite-based: leaving this unset (and the Orbit switch unset
+   // or off) makes the instance invite-only for every method. A new account,
+   // by password, magic link, sign-in code or Google, then needs a workspace
+   // invitation or an invite link. Existing users can always sign in.
+   // Self-hosters set ALLOW_PASSWORD_SIGNUP=true to turn registration on for
+   // every method, not just password.
+   ALLOW_PASSWORD_SIGNUP: z.preprocess(
+     (v) => v === "true" || v === "1",
+     z.boolean()
+   ),
++  // GitHub webhooks (PR and branch links on cards). EXPLICIT OPT-IN, default
++  // false: the receiver answers 404 until an admin turns it on in Orbit or sets
++  // GITHUB_WEBHOOKS_ENABLED=true here. A value saved in Orbit wins over this.
++  GITHUB_WEBHOOKS_ENABLED: z.preprocess(
++    (v) => v === "true" || v === "1",
++    z.boolean()
++  ),
+   STORAGE_DRIVER: z.enum(["local", "s3", "r2"]).default("local"),
+   S3_ENDPOINT: z.string().min(1).default("http://localhost:9000"),
+   S3_REGION: z.string().min(1).default("auto"),
+   S3_BUCKET: z.string().min(1).default("kanbanica"),
+   S3_ACCESS_KEY_ID: z.string().min(1).default("minioadmin"),
+   S3_SECRET_ACCESS_KEY: z.string().min(1).default("minioadmin"),
+   S3_PUBLIC_URL: optionalString,
+   VAPID_PUBLIC_KEY: optionalString,
+   VAPID_PRIVATE_KEY: optionalString,
+   VAPID_SUBJECT: optionalString,
+diff --git a/lib/git/binding-types.ts b/lib/git/binding-types.ts
+new file mode 100644
+index 0000000..3abf3a0
+--- /dev/null
++++ b/lib/git/binding-types.ts
+@@ -0,0 +1,23 @@
++// Client-safe types and limits for GitHub repository bindings. No db import, so
++// a client component can `import type` from here without pulling the service in.
++
++export const MAX_REPOSITORIES_PER_WORKSPACE = 20;
++
++// How long the previous webhook secret keeps working after a rotation.
++export const SECRET_GRACE_MS = 86_400_000;
++
++// One bound repository as the Integrations page sees it. It never holds a
++// secret or a ciphertext: `secretReadable` says whether the current secret can
++// still be decrypted (false after APP_SECRET was rotated).
++export type RepoBindingView = {
++  id: string;
++  repoFullName: string;
++  autoStatus: boolean;
++  webhookUrl: string;
++  lastDeliveryAt: string | null;
++  secretReadable: boolean;
++  // ISO time until which the previous secret still works; null when there is
++  // none or it has expired.
++  previousSecretActiveUntil: string | null;
++  createdAt: string;
++};
+diff --git a/lib/git/card-keys.test.ts b/lib/git/card-keys.test.ts
+new file mode 100644
+index 0000000..03ebb83
+--- /dev/null
++++ b/lib/git/card-keys.test.ts
+@@ -0,0 +1,88 @@
++import { describe, expect, it } from "vitest";
++import {
++  CARD_KEY_PREFIX_ERROR,
++  CARD_KEY_PREFIX_PATTERN,
++  extractCardKeys,
++  extractClosingKeys,
++  formatCardKey,
++  MAX_CARD_KEYS,
++  normalizeCardKeyPrefix,
++} from "@/lib/git/card-keys";
++
++describe("card keys", () => {
++  it("matches KAN-12 in feature/kan-12-login, a title and a body", () => {
++    expect(extractCardKeys("KAN", ["feature/kan-12-login"])).toEqual([12]);
++    expect(extractCardKeys("KAN", ["Fix the login (KAN-7)"])).toEqual([7]);
++    expect(
++      extractCardKeys("KAN", ["Title", "Body mentions kan-3 and KAN-4."])
++    ).toEqual([3, 4]);
++    expect(
++      extractCardKeys("KAN", ["feature/kan-12-login", "KAN-12 again"])
++    ).toEqual([12]);
++  });
++
++  it("does not match XKAN-12, KAN-12a or KAN-", () => {
++    expect(extractCardKeys("KAN", ["XKAN-12"])).toEqual([]);
++    expect(extractCardKeys("KAN", ["KAN-12a"])).toEqual([]);
++    expect(extractCardKeys("KAN", ["KAN-"])).toEqual([]);
++    expect(extractCardKeys("KAN", ["KAN-1234567890"])).toEqual([]);
++    expect(extractCardKeys("KAN", ["OTHER-12"])).toEqual([]);
++  });
++
++  it("does not match a key written with the Kelvin sign (U+212A) for K", () => {
++    const kelvin = String.fromCodePoint(0x21_2a);
++    expect(kelvin).not.toBe("K");
++    expect(extractCardKeys("KAN", [`${kelvin}AN-12`])).toEqual([]);
++    expect(extractClosingKeys("KAN", `fixes ${kelvin}AN-12`)).toEqual([]);
++  });
++
++  it("drops leading zeros and duplicates and caps at 10", () => {
++    expect(extractCardKeys("KAN", ["KAN-007 KAN-7 kan-0007"])).toEqual([7]);
++    const many = Array.from({ length: 15 }, (_, i) => `KAN-${i + 1}`).join(" ");
++    const keys = extractCardKeys("KAN", [many]);
++    expect(keys).toHaveLength(MAX_CARD_KEYS);
++    expect(keys).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
++    expect(extractCardKeys("KAN", [many], 3)).toEqual([1, 2, 3]);
++  });
++
++  it("ignores key zero", () => {
++    expect(extractCardKeys("KAN", ["KAN-0 KAN-00"])).toEqual([]);
++  });
++
++  it("returns nothing for a prefix that is not 2 to 10 letters", () => {
++    expect(extractCardKeys("K", ["K-1"])).toEqual([]);
++    expect(extractCardKeys("KA.", ["KA.-1"])).toEqual([]);
++    expect(extractCardKeys("", ["-1"])).toEqual([]);
++  });
++
++  it("closing keywords: Fixes KAN-3, closes: kan-4, resolved KAN-5", () => {
++    expect(
++      extractClosingKeys("KAN", "Fixes KAN-3, closes: kan-4, resolved KAN-5")
++    ).toEqual([3, 4, 5]);
++    expect(extractClosingKeys("KAN", "Closed KAN-9 and fix KAN-10")).toEqual([
++      9, 10,
++    ]);
++    expect(extractClosingKeys("KAN", "related to KAN-3")).toEqual([]);
++    expect(extractClosingKeys("KAN", "prefixes KAN-3")).toEqual([]);
++    expect(extractClosingKeys("KAN", "fixes XKAN-3")).toEqual([]);
++  });
++
++  it("a prefix needs 2 to 10 letters", () => {
++    expect(normalizeCardKeyPrefix(" kan ")).toBe("KAN");
++    expect(normalizeCardKeyPrefix("AB")).toBe("AB");
++    expect(normalizeCardKeyPrefix("ABCDEFGHIJ")).toBe("ABCDEFGHIJ");
++    expect(normalizeCardKeyPrefix("A")).toBeNull();
++    expect(normalizeCardKeyPrefix("ABCDEFGHIJK")).toBeNull();
++    expect(normalizeCardKeyPrefix("KA1")).toBeNull();
++    expect(normalizeCardKeyPrefix("K N")).toBeNull();
++    expect(normalizeCardKeyPrefix("")).toBeNull();
++    expect(CARD_KEY_PREFIX_PATTERN.test("KAN")).toBe(true);
++    expect(CARD_KEY_PREFIX_ERROR).toBe(
++      "The card key prefix is 2 to 10 letters A to Z, for example KAN."
++    );
++  });
++
++  it("formats a key as PREFIX-number", () => {
++    expect(formatCardKey("KAN", 123)).toBe("KAN-123");
++  });
++});
+diff --git a/lib/git/card-keys.ts b/lib/git/card-keys.ts
+new file mode 100644
+index 0000000..85f4d64
+--- /dev/null
++++ b/lib/git/card-keys.ts
+@@ -0,0 +1,82 @@
++// Card keys: `${prefix}-${seqNumber}`, for example KAN-123. Pure and
++// client-safe: no db import.
++
++export const CARD_KEY_PREFIX_PATTERN = /^[A-Z]{2,10}$/u;
++export const CARD_KEY_PREFIX_ERROR =
++  "The card key prefix is 2 to 10 letters A to Z, for example KAN.";
++
++// At most this many distinct keys are read from one event.
++export const MAX_CARD_KEYS = 10;
++
++// A GitHub PR body is at most 65 536 characters; anything longer is cut before
++// matching so a hostile payload cannot make the scan long.
++const MAX_TEXT_LENGTH = 100_000;
++
++// Trims, uppercases and tests the pattern. Null when it is not 2 to 10 letters.
++export function normalizeCardKeyPrefix(raw: string): string | null {
++  const prefix = raw.trim().toUpperCase();
++  return CARD_KEY_PREFIX_PATTERN.test(prefix) ? prefix : null;
++}
++
++export function formatCardKey(prefix: string, seqNumber: number): string {
++  return `${prefix}-${seqNumber}`;
++}
++
++// Neither pattern below has the u flag: with u and i together, U+212A (Kelvin
++// sign) would fold to `k` and match a key written with look-alike letters.
++function keyPattern(prefix: string): RegExp {
++  // biome-ignore lint/style/useUnicodeRegex: ASCII only, see above
++  return new RegExp(String.raw`\b${prefix}-(\d{1,9})\b`, "gi");
++}
++
++function closingKeyPattern(prefix: string): RegExp {
++  // biome-ignore lint/style/useUnicodeRegex: ASCII only, see above
++  return new RegExp(
++    String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:]*${prefix}-(\d{1,9})\b`,
++    "gi"
++  );
++}
++
++function matchAll(
++  prefix: string,
++  texts: string[],
++  build: (prefix: string) => RegExp,
++  max: number
++): number[] {
++  // The prefix goes into a regular expression, so only a valid one is used.
++  if (!CARD_KEY_PREFIX_PATTERN.test(prefix.toUpperCase())) {
++    return [];
++  }
++  const seen = new Set<number>();
++  for (const text of texts) {
++    const pattern = build(prefix.toUpperCase());
++    for (const match of text.slice(0, MAX_TEXT_LENGTH).matchAll(pattern)) {
++      const seq = Number.parseInt(match[1], 10);
++      if (seq >= 1) {
++        seen.add(seq);
++      }
++      if (seen.size >= max) {
++        return [...seen];
++      }
++    }
++  }
++  return [...seen];
++}
++
++// Every distinct card number written as a key in the given texts (head branch
++// name, PR title, PR body): case-insensitive, `\bKAN-(\d{1,9})\b`, leading zeros
++// dropped, key 0 ignored, first-seen order, at most `max` (default 10).
++export function extractCardKeys(
++  prefix: string,
++  texts: string[],
++  max: number = MAX_CARD_KEYS
++): number[] {
++  return matchAll(prefix, texts, keyPattern, max);
++}
++
++// Keys that follow a closing keyword (close, closes, closed, fix, fixes, fixed,
++// resolve, resolves, resolved), for text where those words mean "done" (the PR
++// body). The same shape as extractCardKeys otherwise.
++export function extractClosingKeys(prefix: string, text: string): number[] {
++  return matchAll(prefix, [text], closingKeyPattern, MAX_CARD_KEYS);
++}
+diff --git a/lib/git/github-repo.test.ts b/lib/git/github-repo.test.ts
+new file mode 100644
+index 0000000..25892d3
+--- /dev/null
++++ b/lib/git/github-repo.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, it } from "vitest";
++import { normalizeRepoFullName } from "@/lib/git/github-repo";
++
++describe("normalizeRepoFullName", () => {
++  it("accepts owner/name and repo URLs with .git", () => {
++    expect(normalizeRepoFullName("Acme/Web")).toBe("acme/web");
++    expect(normalizeRepoFullName("  acme/web  ")).toBe("acme/web");
++    expect(normalizeRepoFullName("https://github.com/Acme/Web")).toBe(
++      "acme/web"
++    );
++    expect(normalizeRepoFullName("https://github.com/acme/web.git")).toBe(
++      "acme/web"
++    );
++    expect(normalizeRepoFullName("https://github.com/acme/web/")).toBe(
++      "acme/web"
++    );
++    expect(normalizeRepoFullName("acme/my_repo.v2-x")).toBe(
++      "acme/my_repo.v2-x"
++    );
++  });
++
++  it("rejects spaces, three segments and 101-character parts", () => {
++    expect(normalizeRepoFullName("acme /web")).toBeNull();
++    expect(normalizeRepoFullName("acme/we b")).toBeNull();
++    expect(normalizeRepoFullName("acme/web/extra")).toBeNull();
++    expect(
++      normalizeRepoFullName("https://github.com/acme/web/tree/main")
++    ).toBeNull();
++    expect(normalizeRepoFullName(`${"a".repeat(101)}/web`)).toBeNull();
++    expect(normalizeRepoFullName(`acme/${"a".repeat(101)}`)).toBeNull();
++    expect(normalizeRepoFullName(`${"a".repeat(100)}/${"b".repeat(100)}`)).toBe(
++      `${"a".repeat(100)}/${"b".repeat(100)}`
++    );
++  });
++
++  it("rejects empty, dot-only and foreign-host input", () => {
++    expect(normalizeRepoFullName("")).toBeNull();
++    expect(normalizeRepoFullName("acme")).toBeNull();
++    expect(normalizeRepoFullName("acme/")).toBeNull();
++    expect(normalizeRepoFullName("/web")).toBeNull();
++    expect(normalizeRepoFullName("acme/..")).toBeNull();
++    expect(normalizeRepoFullName("./web")).toBeNull();
++    expect(normalizeRepoFullName("acme/.git")).toBeNull();
++    expect(normalizeRepoFullName("https://gitlab.com/acme/web")).toBeNull();
++    expect(
++      normalizeRepoFullName("https://github.com.evil.io/acme/web")
++    ).toBeNull();
++    expect(normalizeRepoFullName("http://github.com/acme/web")).toBeNull();
++  });
++});
+diff --git a/lib/git/github-repo.ts b/lib/git/github-repo.ts
+new file mode 100644
+index 0000000..ebf6de9
+--- /dev/null
++++ b/lib/git/github-repo.ts
+@@ -0,0 +1,31 @@
++// Pure and client-safe: no db import.
++
++const PART = /^[A-Za-z0-9_.-]{1,100}$/u;
++const URL_PREFIX = "https://github.com/";
++
++// Accepts `owner/name` or `https://github.com/owner/name(.git)` (one trailing
++// slash allowed) and returns the lowercase `owner/name`, or null when the input
++// is anything else. A part is 1 to 100 characters of letters, digits, `_`, `.`
++// and `-`; a part made only of dots is refused.
++export function normalizeRepoFullName(raw: string): string | null {
++  let value = raw.trim();
++  if (value.toLowerCase().startsWith(URL_PREFIX)) {
++    value = value.slice(URL_PREFIX.length);
++  }
++  if (value.endsWith("/")) {
++    value = value.slice(0, -1);
++  }
++  if (value.toLowerCase().endsWith(".git")) {
++    value = value.slice(0, -4);
++  }
++  const parts = value.split("/");
++  if (parts.length !== 2) {
++    return null;
++  }
++  for (const part of parts) {
++    if (!PART.test(part) || /^\.+$/u.test(part)) {
++      return null;
++    }
++  }
++  return value.toLowerCase();
++}
+diff --git a/lib/integration-settings.test.ts b/lib/integration-settings.test.ts
+index 2e7f864..e17af5d 100644
+--- a/lib/integration-settings.test.ts
++++ b/lib/integration-settings.test.ts
+@@ -1,18 +1,89 @@
+-import { describe, expect, it, vi } from "vitest";
++import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+-vi.mock("@/lib/db", () => ({ db: {} }));
+-vi.mock("@/lib/env", () => ({ env: {} }));
++const h = vi.hoisted(() => ({
++  rows: [] as Record<string, unknown>[],
++  env: {} as Record<string, unknown>,
++}));
+ 
+-import { resolvePasswordSignup } from "@/lib/integration-settings";
++vi.mock("react", async (orig) => ({
++  ...(await orig<typeof import("react")>()),
++  // The real cache() memoizes per request; the tests change the row between calls.
++  cache: <T>(fn: T) => fn,
++}));
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: () => ({
++      from: () => ({ where: () => ({ limit: async () => h.rows }) }),
++    }),
++  },
++}));
++vi.mock("@/lib/env", () => ({ env: h.env }));
++
++import {
++  getIntegrationSettingsSummary,
++  isGithubWebhooksEnabled,
++  resolvePasswordSignup,
++} from "@/lib/integration-settings";
++
++beforeEach(() => {
++  h.rows = [];
++  for (const key of Object.keys(h.env)) {
++    delete h.env[key];
++  }
++});
+ 
+ describe("resolvePasswordSignup", () => {
+   it("uses the .env flag until an admin has set the switch", () => {
+     expect(resolvePasswordSignup(null, true)).toBe(true);
+     expect(resolvePasswordSignup(undefined, false)).toBe(false);
+   });
+ 
+   it("lets the admin switch override .env in both directions", () => {
+     expect(resolvePasswordSignup(true, false)).toBe(true);
+     expect(resolvePasswordSignup(false, true)).toBe(false);
+   });
+ });
++
++describe("github webhooks switch", () => {
++  it("github switch: DB true/false wins, null falls back to GITHUB_WEBHOOKS_ENABLED, then off", async () => {
++    // DB true wins over a false .env.
++    h.rows = [{ githubWebhooksEnabled: true }];
++    h.env.GITHUB_WEBHOOKS_ENABLED = false;
++    expect(await isGithubWebhooksEnabled()).toBe(true);
++
++    // DB false wins over a true .env.
++    h.rows = [{ githubWebhooksEnabled: false }];
++    h.env.GITHUB_WEBHOOKS_ENABLED = true;
++    expect(await isGithubWebhooksEnabled()).toBe(false);
++
++    // null (never set) falls back to .env.
++    h.rows = [{ githubWebhooksEnabled: null }];
++    h.env.GITHUB_WEBHOOKS_ENABLED = true;
++    expect(await isGithubWebhooksEnabled()).toBe(true);
++
++    // The row was never written: .env decides.
++    h.rows = [];
++    h.env.GITHUB_WEBHOOKS_ENABLED = true;
++    expect(await isGithubWebhooksEnabled()).toBe(true);
++
++    // Nothing anywhere: off.
++    h.rows = [];
++    h.env.GITHUB_WEBHOOKS_ENABLED = false;
++    expect(await isGithubWebhooksEnabled()).toBe(false);
++    h.env.GITHUB_WEBHOOKS_ENABLED = undefined;
++    expect(await isGithubWebhooksEnabled()).toBe(false);
++  });
++
++  it("the summary carries the effective value, not only the DB column", async () => {
++    h.rows = [{ githubWebhooksEnabled: null }];
++    h.env.GITHUB_WEBHOOKS_ENABLED = true;
++    expect((await getIntegrationSettingsSummary()).github).toEqual({
++      enabled: true,
++    });
++
++    h.rows = [{ githubWebhooksEnabled: false }];
++    expect((await getIntegrationSettingsSummary()).github).toEqual({
++      enabled: false,
++    });
++  });
++});
+diff --git a/lib/integration-settings.ts b/lib/integration-settings.ts
+index fe7f456..064b112 100644
+--- a/lib/integration-settings.ts
++++ b/lib/integration-settings.ts
+@@ -213,24 +213,47 @@ export function resolvePasswordSignup(
+  * set) → `ALLOW_PASSWORD_SIGNUP` → closed. Resolved per call, no restart.
+  */
+ export async function isPasswordSignupEnabled(): Promise<boolean> {
+   const row = await getRow();
+   return resolvePasswordSignup(
+     row?.passwordSignupEnabled,
+     env.ALLOW_PASSWORD_SIGNUP
+   );
+ }
+ 
++/** DB override (when set) wins; otherwise the `.env` flag. Pure, for testing. */
++export function resolveGithubWebhooks(
++  dbValue: boolean | null | undefined,
++  envValue: boolean | undefined
++): boolean {
++  return dbValue ?? envValue ?? false;
++}
++
++/**
++ * Platform-wide switch for the GitHub webhook receiver and the workspace
++ * Integrations page. DB column (if set) → `GITHUB_WEBHOOKS_ENABLED` → off.
++ * Read per call, so a change applies at once.
++ */
++export async function isGithubWebhooksEnabled(): Promise<boolean> {
++  const row = await getRow();
++  return resolveGithubWebhooks(
++    row?.githubWebhooksEnabled,
++    env.GITHUB_WEBHOOKS_ENABLED
++  );
++}
++
+ export interface IntegrationSettingsSummary {
+   /** Effective value (DB override → `.env`), unlike the DB-only fields below —
+    * the admin needs to see what is actually in force. */
+   auth: { passwordSignupEnabled: boolean };
++  /** Effective value (DB override → `.env` → off), like `auth`. */
++  github: { enabled: boolean };
+   google: { clientId: string; hasClientSecret: boolean };
+   mcp: { enabled: boolean };
+   notifications: { emailsEnabled: boolean };
+   smtp: {
+     host: string;
+     port: number;
+     user: string;
+     from: string;
+     hasPassword: boolean;
+   };
+@@ -259,20 +282,26 @@ export interface IntegrationSettingsSummary {
+  */
+ export async function getIntegrationSettingsSummary(): Promise<IntegrationSettingsSummary> {
+   const row = await getRow();
+   return {
+     auth: {
+       passwordSignupEnabled: resolvePasswordSignup(
+         row?.passwordSignupEnabled,
+         env.ALLOW_PASSWORD_SIGNUP
+       ),
+     },
++    github: {
++      enabled: resolveGithubWebhooks(
++        row?.githubWebhooksEnabled,
++        env.GITHUB_WEBHOOKS_ENABLED
++      ),
++    },
+     mcp: { enabled: row?.mcpEnabled ?? true },
+     notifications: { emailsEnabled: row?.notificationEmailsEnabled ?? true },
+     smtp: {
+       host: row?.smtpHost ?? "",
+       port: row?.smtpPort ?? 587,
+       user: row?.smtpUser ?? "",
+       from: row?.emailFrom ?? "",
+       hasPassword: !!row?.smtpPassEncrypted,
+     },
+     google: {
+diff --git a/lib/services/git-binding-service.test.ts b/lib/services/git-binding-service.test.ts
+new file mode 100644
+index 0000000..1ceb673
+--- /dev/null
++++ b/lib/services/git-binding-service.test.ts
+@@ -0,0 +1,891 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++// A small hand-built db: selects and `.returning()` results come from queues, and
++// every write is recorded with its values, set and where. A WHERE is never
++// evaluated, so the guards are asserted by rendering them to SQL.
++
++type Write = {
++  op: "insert" | "update" | "delete";
++  table: unknown;
++  values?: Record<string, unknown>;
++  set?: Record<string, unknown>;
++  where?: unknown;
++  conflict?: unknown;
++  inTx: boolean;
++};
++type Select = {
++  table: unknown;
++  lock?: string;
++  where?: unknown;
++  inTx: boolean;
++};
++
++const h = vi.hoisted(() => ({
++  env: {
++    APP_SECRET: "test-app-secret-0123456789abcdef0123",
++    APP_URL: "https://kanban.test/",
++  } as Record<string, string>,
++  selectQueue: [] as unknown[][],
++  returningQueue: [] as unknown[][],
++  writes: [] as Write[],
++  selects: [] as Select[],
++  inTx: false,
++  roles: {} as Record<string, string | null>,
++  switchOn: true,
++  actorWorkspaceRole: vi.fn(),
++  isGithubWebhooksEnabled: vi.fn(),
++  consumeRateLimits: vi.fn(),
++  refreshWorkspace: vi.fn(),
++}));
++
++vi.mock("@/lib/env", () => ({ env: h.env }));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: h.refreshWorkspace,
++}));
++vi.mock("@/lib/rate-limit-db", () => ({
++  consumeRateLimits: h.consumeRateLimits,
++}));
++vi.mock("@/lib/integration-settings", () => ({
++  isGithubWebhooksEnabled: h.isGithubWebhooksEnabled,
++}));
++vi.mock("@/lib/services/actor-access", () => ({
++  actorWorkspaceRole: h.actorWorkspaceRole,
++}));
++vi.mock("@/lib/db", () => {
++  function selectChain() {
++    const rows = h.selectQueue.shift() ?? [];
++    const call: Select = { table: undefined, inTx: h.inTx };
++    h.selects.push(call);
++    const chain: Record<string, unknown> = {};
++    for (const m of ["leftJoin", "innerJoin", "orderBy", "limit"]) {
++      chain[m] = () => chain;
++    }
++    chain.where = (w: unknown) => {
++      call.where = w;
++      return chain;
++    };
++    chain.from = (table: unknown) => {
++      call.table = table;
++      return chain;
++    };
++    chain.for = (mode: string) => {
++      call.lock = mode;
++      return chain;
++    };
++    // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++    chain.then = (
++      resolve: (v: unknown) => unknown,
++      reject?: (e: unknown) => unknown
++    ) => Promise.resolve(rows).then(resolve, reject);
++    return chain;
++  }
++  function writeChain(op: Write["op"]) {
++    return (table: unknown) => {
++      const write: Write = { op, table, inTx: h.inTx };
++      h.writes.push(write);
++      const chain: Record<string, unknown> = {};
++      chain.values = (v: Record<string, unknown>) => {
++        write.values = v;
++        return chain;
++      };
++      chain.set = (s: Record<string, unknown>) => {
++        write.set = s;
++        return chain;
++      };
++      chain.where = (w: unknown) => {
++        write.where = w;
++        return chain;
++      };
++      chain.onConflictDoNothing = () => {
++        write.conflict = "nothing";
++        return chain;
++      };
++      chain.returning = () => Promise.resolve(h.returningQueue.shift() ?? []);
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (
++        resolve: (v: unknown) => unknown,
++        reject?: (e: unknown) => unknown
++      ) => Promise.resolve(undefined).then(resolve, reject);
++      return chain;
++    };
++  }
++  const db = {
++    select: selectChain,
++    insert: writeChain("insert"),
++    update: writeChain("update"),
++    delete: writeChain("delete"),
++    transaction: async (cb: (tx: unknown) => unknown) => {
++      h.inTx = true;
++      try {
++        return await cb(db);
++      } finally {
++        h.inTx = false;
++      }
++    },
++  };
++  return { db };
++});
++
++import { gitRepositoryLink, gitWebhookDelivery, workspace } from "@/db/schema";
++import { decryptSecret, encryptSecret } from "@/lib/crypto";
++import type { Actor } from "@/lib/services/actor";
++import {
++  CLAIM_LEASE_MS,
++  claimDelivery,
++  connectRepository,
++  generateWebhookSecret,
++  listRepoBindings,
++  loadBindingForWebhook,
++  regenerateWebhookSecret,
++  releaseDelivery,
++  removeRepository,
++  revokePreviousSecret,
++  SECRET_CHANGES_PER_HOUR,
++  SECRET_GRACE_MS,
++  setAutoStatus,
++  setCardKeyPrefix,
++  touchBindingDelivery,
++} from "@/lib/services/git-binding-service";
++
++const NOW = new Date("2026-12-05T12:00:00.000Z");
++const KEY_A = "test-app-secret-0123456789abcdef0123";
++const KEY_B = "another-app-secret-0123456789abcdef";
++const WEBHOOK_URL = (id: string) =>
++  `https://kanban.test/api/integrations/github/${id}/webhook`;
++
++const web = (over: Partial<Actor> = {}): Actor => ({
++  userId: "u1",
++  name: "Dana",
++  email: "dana@example.com",
++  source: "web",
++  scope: "write",
++  workspaceId: null,
++  ...over,
++});
++const mcp = (over: Partial<Actor> = {}): Actor =>
++  web({ source: "mcp", tokenId: "tok1", ...over });
++const agent = (): Actor =>
++  mcp({
++    agent: {
++      id: "ag1",
++      name: "Bot",
++      image: null,
++      workspaceId: "ws-1",
++      grants: {},
++    },
++  });
++
++const dialect = new PgDialect();
++const sqlOf = (cond: unknown) =>
++  dialect.sqlToQuery(cond as Parameters<typeof dialect.sqlToQuery>[0]);
++
++// A binding row as `select().from(gitRepositoryLink)` returns it.
++const linkRow = (over: Record<string, unknown> = {}) => ({
++  id: "b1",
++  workspaceId: "ws-1",
++  provider: "github",
++  repoFullName: "acme/web",
++  webhookSecretEncrypted: encryptSecret("current-secret"),
++  previousSecretEncrypted: null,
++  previousSecretExpiresAt: null,
++  autoStatus: true,
++  createdBy: "u1",
++  lastDeliveryAt: null,
++  createdAt: new Date("2026-12-01T00:00:00.000Z"),
++  updatedAt: new Date("2026-12-01T00:00:00.000Z"),
++  ...over,
++});
++
++// The row loadBindingForWebhook selects (binding joined to its workspace).
++const webhookRow = (over: Record<string, unknown> = {}) => ({
++  id: "b1",
++  workspaceId: "ws-1",
++  repoFullName: "acme/web",
++  autoStatus: true,
++  cardKeyPrefix: "KAN",
++  webhookSecretEncrypted: encryptSecret("current-secret"),
++  previousSecretEncrypted: null,
++  previousSecretExpiresAt: null,
++  ...over,
++});
++
++const allowed = { ok: true, retryAfter: 0, key: "k" };
++
++beforeEach(() => {
++  vi.useFakeTimers();
++  vi.setSystemTime(NOW);
++  h.env.APP_SECRET = KEY_A;
++  h.selectQueue = [];
++  h.returningQueue = [];
++  h.writes = [];
++  h.selects = [];
++  h.inTx = false;
++  h.roles = { "ws-1": "ADMIN" };
++  h.actorWorkspaceRole.mockReset();
++  h.actorWorkspaceRole.mockImplementation(
++    async (_actor: Actor, workspaceId: string) => h.roles[workspaceId] ?? null
++  );
++  h.isGithubWebhooksEnabled.mockReset();
++  h.isGithubWebhooksEnabled.mockResolvedValue(true);
++  h.consumeRateLimits.mockReset();
++  h.consumeRateLimits.mockResolvedValue([allowed]);
++  h.refreshWorkspace.mockReset();
++});
++
++afterEach(() => {
++  vi.useRealTimers();
++  vi.restoreAllMocks();
++});
++
++describe("generateWebhookSecret", () => {
++  it("is 43 URL-safe characters and differs each time", () => {
++    const a = generateWebhookSecret();
++    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/u);
++    expect(generateWebhookSecret()).not.toBe(a);
++  });
++});
++
++describe("connectRepository", () => {
++  it("connect stores only ciphertext and returns the secret once", async () => {
++    h.selectQueue = [[{ id: "ws-1" }], []];
++
++    const result = await connectRepository(web(), "ws-1", "Acme/Web");
++
++    if (!("ok" in result)) {
++      throw new Error(`unexpected: ${result.error}`);
++    }
++    expect(result.secret).toMatch(/^[A-Za-z0-9_-]{43}$/u);
++
++    const insert = h.writes.find((w) => w.op === "insert");
++    expect(insert?.table).toBe(gitRepositoryLink);
++    const stored = insert?.values?.webhookSecretEncrypted as string;
++    expect(stored).not.toBe(result.secret);
++    expect(stored).not.toContain(result.secret);
++    expect(decryptSecret(stored)).toBe(result.secret);
++    expect(JSON.stringify(insert?.values)).not.toContain(result.secret);
++    expect(insert?.values).toMatchObject({
++      workspaceId: "ws-1",
++      provider: "github",
++      repoFullName: "acme/web",
++      autoStatus: true,
++      createdBy: "u1",
++      previousSecretEncrypted: null,
++      previousSecretExpiresAt: null,
++    });
++
++    const view = result.binding;
++    expect(view).toEqual({
++      id: insert?.values?.id,
++      repoFullName: "acme/web",
++      autoStatus: true,
++      webhookUrl: WEBHOOK_URL(view.id),
++      lastDeliveryAt: null,
++      secretReadable: true,
++      previousSecretActiveUntil: null,
++      createdAt: NOW.toISOString(),
++    });
++    expect(JSON.stringify(view)).not.toContain(result.secret);
++    expect(JSON.stringify(view)).not.toContain(stored);
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", [
++      "/ws-1/settings/integrations",
++    ]);
++  });
++
++  it("takes the workspace row lock before the count and the insert (PF-36)", async () => {
++    h.selectQueue = [[{ id: "ws-1" }], []];
++
++    await connectRepository(web(), "ws-1", "acme/web");
++
++    expect(h.selects[0]).toMatchObject({
++      table: workspace,
++      lock: "update",
++      inTx: true,
++    });
++    expect(h.selects[1]).toMatchObject({
++      table: gitRepositoryLink,
++      inTx: true,
++    });
++    const insert = h.writes.find((w) => w.op === "insert");
++    expect(insert?.inTx).toBe(true);
++  });
++
++  it("a duplicate repository and the 21st are refused", async () => {
++    h.selectQueue = [[{ id: "ws-1" }], [{ repoFullName: "acme/web" }]];
++    expect(await connectRepository(web(), "ws-1", "ACME/web")).toEqual({
++      error: "That repository is already connected to this workspace.",
++    });
++
++    const twenty = Array.from({ length: 20 }, (_, i) => ({
++      repoFullName: `acme/repo-${i}`,
++    }));
++    h.selectQueue = [[{ id: "ws-1" }], twenty];
++    expect(await connectRepository(web(), "ws-1", "acme/web")).toEqual({
++      error: "A workspace can connect at most 20 repositories.",
++    });
++    expect(h.writes.filter((w) => w.op === "insert")).toEqual([]);
++
++    // The 20th is still allowed.
++    h.selectQueue = [[{ id: "ws-1" }], twenty.slice(0, 19)];
++    expect("ok" in (await connectRepository(web(), "ws-1", "acme/web"))).toBe(
++      true
++    );
++  });
++
++  it("accepts a repository URL and refuses other input", async () => {
++    h.selectQueue = [[{ id: "ws-1" }], []];
++    const ok = await connectRepository(
++      web(),
++      "ws-1",
++      "https://github.com/Acme/Web.git"
++    );
++    expect("ok" in ok && ok.binding.repoFullName).toBe("acme/web");
++
++    expect(await connectRepository(web(), "ws-1", "acme web")).toEqual({
++      error: "Enter the repository as owner/name, for example acme/web.",
++    });
++  });
++
++  it("consumes github-secret:<userId> before generating, and fails closed", async () => {
++    h.selectQueue = [[{ id: "ws-1" }], []];
++    await connectRepository(web({ userId: "u9" }), "ws-1", "acme/web");
++    expect(h.consumeRateLimits).toHaveBeenCalledWith([
++      {
++        key: "github-secret:u9",
++        limit: SECRET_CHANGES_PER_HOUR,
++        windowMs: 3_600_000,
++      },
++    ]);
++    expect(SECRET_CHANGES_PER_HOUR).toBe(20);
++
++    h.writes = [];
++    h.consumeRateLimits.mockResolvedValue([{ ...allowed, ok: false }]);
++    expect(await connectRepository(web(), "ws-1", "acme/web")).toEqual({
++      error: "Too many secret changes. Try again later.",
++    });
++    h.consumeRateLimits.mockRejectedValue(new Error("db down"));
++    expect(await connectRepository(web(), "ws-1", "acme/web")).toEqual({
++      error: "Too many secret changes. Try again later.",
++    });
++    expect(h.writes).toEqual([]);
++  });
++});
++
++describe("regenerateWebhookSecret", () => {
++  it("regenerate keeps the old secret for 24 hours and revoke ends it", async () => {
++    const row = linkRow();
++    h.selectQueue = [[row], [row]];
++
++    const result = await regenerateWebhookSecret(web(), "b1");
++
++    if (!("ok" in result)) {
++      throw new Error(`unexpected: ${result.error}`);
++    }
++    // The binding row is locked while it is read and rewritten.
++    expect(h.selects[1]).toMatchObject({
++      table: gitRepositoryLink,
++      lock: "update",
++      inTx: true,
++    });
++    const update = h.writes.find((w) => w.op === "update");
++    expect(update?.table).toBe(gitRepositoryLink);
++    expect(update?.set?.previousSecretEncrypted).toBe(
++      row.webhookSecretEncrypted
++    );
++    expect(update?.set?.previousSecretExpiresAt).toEqual(
++      new Date(NOW.getTime() + SECRET_GRACE_MS)
++    );
++    expect(SECRET_GRACE_MS).toBe(86_400_000);
++    const stored = update?.set?.webhookSecretEncrypted as string;
++    expect(decryptSecret(stored)).toBe(result.secret);
++    expect(result.secret).not.toBe("current-secret");
++    expect(result.previousActiveUntil).toBe(
++      new Date(NOW.getTime() + SECRET_GRACE_MS).toISOString()
++    );
++    expect(result.repo).toBe("acme/web");
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", [
++      "/ws-1/settings/integrations",
++    ]);
++
++    h.writes = [];
++    h.selectQueue = [[row]];
++    expect(await revokePreviousSecret(web(), "b1")).toEqual({
++      ok: true,
++      repo: "acme/web",
++    });
++    const revoke = h.writes.find((w) => w.op === "update");
++    expect(revoke?.set).toMatchObject({
++      previousSecretEncrypted: null,
++      previousSecretExpiresAt: null,
++    });
++    expect(h.refreshWorkspace).toHaveBeenLastCalledWith("ws-1", [
++      "/ws-1/settings/integrations",
++    ]);
++  });
++
++  it("regenerating twice replaces the previous secret with the one just rotated out", async () => {
++    const first = encryptSecret("second-secret");
++    const row = linkRow({
++      webhookSecretEncrypted: first,
++      previousSecretEncrypted: encryptSecret("first-secret"),
++      previousSecretExpiresAt: new Date(NOW.getTime() + 3_600_000),
++    });
++    h.selectQueue = [[row], [row]];
++
++    await regenerateWebhookSecret(web(), "b1");
++
++    const update = h.writes.find((w) => w.op === "update");
++    expect(update?.set?.previousSecretEncrypted).toBe(first);
++  });
++
++  it("regenerate with an unreadable current secret clears previous instead of storing it", async () => {
++    // Encrypted under KEY_A, read under KEY_B.
++    const oldKeyCipher = encryptSecret("old-key-secret");
++    h.env.APP_SECRET = KEY_B;
++    const row = linkRow({
++      webhookSecretEncrypted: oldKeyCipher,
++      previousSecretEncrypted: "garbage",
++      previousSecretExpiresAt: new Date(NOW.getTime() + 3_600_000),
++    });
++    h.selectQueue = [[row], [row]];
++
++    const result = await regenerateWebhookSecret(web(), "b1");
++
++    if (!("ok" in result)) {
++      throw new Error(`unexpected: ${result.error}`);
++    }
++    const update = h.writes.find((w) => w.op === "update");
++    expect(update?.set?.previousSecretEncrypted).toBeNull();
++    expect(update?.set?.previousSecretExpiresAt).toBeNull();
++    expect(decryptSecret(update?.set?.webhookSecretEncrypted as string)).toBe(
++      result.secret
++    );
++    expect(result.previousActiveUntil).toBeNull();
++  });
++
++  it("refuses an unknown binding, and another workspace's binding reads as not found", async () => {
++    h.selectQueue = [[]];
++    expect(await regenerateWebhookSecret(web(), "nope")).toEqual({
++      error: "Repository not found",
++    });
++
++    // The binding is in ws-2; the caller is an admin of ws-1 only.
++    h.selectQueue = [[linkRow({ workspaceId: "ws-2" })]];
++    expect(await regenerateWebhookSecret(web(), "b1")).toEqual({
++      error: "Repository not found",
++    });
++    expect(h.writes).toEqual([]);
++    expect(h.consumeRateLimits).not.toHaveBeenCalled();
++  });
++});
++
++describe("loadBindingForWebhook", () => {
++  it("returns both secrets inside the grace window and only the current one after it", async () => {
++    const row = webhookRow({
++      previousSecretEncrypted: encryptSecret("previous-secret"),
++      previousSecretExpiresAt: new Date(NOW.getTime() + 1000),
++    });
++    h.selectQueue = [[row]];
++    expect(await loadBindingForWebhook("b1")).toEqual({
++      id: "b1",
++      workspaceId: "ws-1",
++      repoFullName: "acme/web",
++      autoStatus: true,
++      cardKeyPrefix: "KAN",
++      secrets: ["current-secret", "previous-secret"],
++    });
++
++    vi.setSystemTime(new Date(NOW.getTime() + 1000));
++    h.selectQueue = [[row]];
++    const after = await loadBindingForWebhook("b1");
++    expect(after).not.toBe("unreadable");
++    expect(after && after !== "unreadable" && after.secrets).toEqual([
++      "current-secret",
++    ]);
++  });
++
++  it("an unknown binding or one in a deleting workspace is null", async () => {
++    h.selectQueue = [[]];
++    expect(await loadBindingForWebhook("b1")).toBeNull();
++
++    // The query itself keeps out a workspace that is being deleted.
++    const { sql, params } = sqlOf(h.selects[0].where);
++    expect(sql).toContain('"git_repository_link"."id" = $');
++    expect(sql).toContain('"workspace"."status" = $');
++    expect(params).toEqual(expect.arrayContaining(["b1", "ACTIVE"]));
++  });
++
++  it("an undecryptable secret reads unreadable", async () => {
++    const cipher = encryptSecret("old-key-secret");
++    h.env.APP_SECRET = KEY_B;
++    h.selectQueue = [[webhookRow({ webhookSecretEncrypted: cipher })]];
++    expect(await loadBindingForWebhook("b1")).toBe("unreadable");
++
++    h.selectQueue = [[webhookRow({ webhookSecretEncrypted: "not-a-cipher" })]];
++    expect(await loadBindingForWebhook("b1")).toBe("unreadable");
++  });
++
++  it("a failing previous secret is dropped and the binding stays readable", async () => {
++    const oldKeyCipher = encryptSecret("old-key-secret");
++    h.env.APP_SECRET = KEY_B;
++    h.selectQueue = [
++      [
++        webhookRow({
++          webhookSecretEncrypted: encryptSecret("current-secret"),
++          previousSecretEncrypted: oldKeyCipher,
++          previousSecretExpiresAt: new Date(NOW.getTime() + 3_600_000),
++        }),
++      ],
++    ];
++    const result = await loadBindingForWebhook("b1");
++    expect(result).not.toBe("unreadable");
++    expect(result && result !== "unreadable" && result.secrets).toEqual([
++      "current-secret",
++    ]);
++  });
++});
++
++describe("listRepoBindings", () => {
++  it("lists views without any secret or ciphertext", async () => {
++    const row = linkRow({
++      lastDeliveryAt: new Date("2026-12-04T10:00:00.000Z"),
++      previousSecretEncrypted: encryptSecret("previous-secret"),
++      previousSecretExpiresAt: new Date(NOW.getTime() + 60_000),
++    });
++    h.selectQueue = [[row]];
++
++    const result = await listRepoBindings(web(), "ws-1");
++
++    expect(result).toEqual({
++      ok: true,
++      bindings: [
++        {
++          id: "b1",
++          repoFullName: "acme/web",
++          autoStatus: true,
++          webhookUrl: WEBHOOK_URL("b1"),
++          lastDeliveryAt: "2026-12-04T10:00:00.000Z",
++          secretReadable: true,
++          previousSecretActiveUntil: new Date(
++            NOW.getTime() + 60_000
++          ).toISOString(),
++          createdAt: "2026-12-01T00:00:00.000Z",
++        },
++      ],
++    });
++    const json = JSON.stringify(result);
++    expect(json).not.toContain("current-secret");
++    expect(json).not.toContain(row.webhookSecretEncrypted);
++  });
++
++  it("an expired previous secret shows no active-until time", async () => {
++    h.selectQueue = [
++      [
++        linkRow({
++          previousSecretEncrypted: encryptSecret("previous-secret"),
++          previousSecretExpiresAt: new Date(NOW.getTime() - 1),
++        }),
++      ],
++    ];
++    const result = await listRepoBindings(web(), "ws-1");
++    expect("ok" in result && result.bindings[0].previousSecretActiveUntil).toBe(
++      null
++    );
++  });
++
++  it("secretReadable reflects the current secret only", async () => {
++    const oldKeyCipher = encryptSecret("old-key-secret");
++    h.env.APP_SECRET = KEY_B;
++    // Current unreadable, previous readable: false.
++    h.selectQueue = [
++      [
++        linkRow({
++          webhookSecretEncrypted: oldKeyCipher,
++          previousSecretEncrypted: encryptSecret("previous-secret"),
++          previousSecretExpiresAt: new Date(NOW.getTime() + 60_000),
++        }),
++      ],
++    ];
++    let result = await listRepoBindings(web(), "ws-1");
++    expect("ok" in result && result.bindings[0].secretReadable).toBe(false);
++
++    // Current readable, previous unreadable: true.
++    h.selectQueue = [
++      [
++        linkRow({
++          webhookSecretEncrypted: encryptSecret("current-secret"),
++          previousSecretEncrypted: oldKeyCipher,
++          previousSecretExpiresAt: new Date(NOW.getTime() + 60_000),
++        }),
++      ],
++    ];
++    result = await listRepoBindings(web(), "ws-1");
++    expect("ok" in result && result.bindings[0].secretReadable).toBe(true);
++  });
++});
++
++describe("who may write", () => {
++  const writes = (actor: Actor) => [
++    () => connectRepository(actor, "ws-1", "acme/web"),
++    () => regenerateWebhookSecret(actor, "b1"),
++    () => revokePreviousSecret(actor, "b1"),
++    () => setAutoStatus(actor, "b1", false),
++    () => removeRepository(actor, "b1"),
++    () => setCardKeyPrefix(actor, "ws-1", "KAN"),
++    () => listRepoBindings(actor, "ws-1"),
++  ];
++
++  it("members and agents are Forbidden", async () => {
++    for (const role of ["MEMBER", "GUEST"]) {
++      h.roles = { "ws-1": role };
++      for (const call of writes(web())) {
++        h.selectQueue = [[linkRow()], [linkRow()]];
++        expect(await call()).toEqual({ error: "Forbidden" });
++      }
++    }
++    // Not a member at all: the workspace-level calls are Forbidden.
++    h.roles = {};
++    expect(await connectRepository(web(), "ws-1", "acme/web")).toEqual({
++      error: "Forbidden",
++    });
++    expect(await setCardKeyPrefix(web(), "ws-1", "KAN")).toEqual({
++      error: "Forbidden",
++    });
++    expect(h.writes).toEqual([]);
++    expect(h.consumeRateLimits).not.toHaveBeenCalled();
++  });
++
++  it("a token or agent actor is Forbidden before anything is read, even an admin's", async () => {
++    h.roles = { "ws-1": "OWNER" };
++    for (const actor of [mcp(), agent(), mcp({ scope: "read" })]) {
++      for (const call of writes(actor)) {
++        expect(await call()).toEqual({ error: "Forbidden" });
++      }
++    }
++    expect(h.selects).toEqual([]);
++    expect(h.writes).toEqual([]);
++    expect(h.consumeRateLimits).not.toHaveBeenCalled();
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++});
++
++describe("the platform switch", () => {
++  it("switch off refuses connect and regenerate but allows remove", async () => {
++    h.isGithubWebhooksEnabled.mockResolvedValue(false);
++    const off = "GitHub webhooks are turned off for this instance.";
++
++    h.selectQueue = [[{ id: "ws-1" }], []];
++    expect(await connectRepository(web(), "ws-1", "acme/web")).toEqual({
++      error: off,
++    });
++    h.selectQueue = [[linkRow()], [linkRow()]];
++    expect(await regenerateWebhookSecret(web(), "b1")).toEqual({ error: off });
++    expect(h.writes).toEqual([]);
++    expect(h.consumeRateLimits).not.toHaveBeenCalled();
++
++    h.selectQueue = [[linkRow()]];
++    expect(await removeRepository(web(), "b1")).toEqual({
++      ok: true,
++      repo: "acme/web",
++    });
++    expect(h.writes[0]).toMatchObject({
++      op: "delete",
++      table: gitRepositoryLink,
++    });
++
++    // Revoking the previous secret and the auto-status toggle keep working too.
++    h.writes = [];
++    h.selectQueue = [[linkRow()]];
++    expect(await revokePreviousSecret(web(), "b1")).toEqual({
++      ok: true,
++      repo: "acme/web",
++    });
++    h.selectQueue = [[linkRow()]];
++    expect(await setAutoStatus(web(), "b1", false)).toEqual({ ok: true });
++  });
++});
++
++describe("other writes", () => {
++  it("setAutoStatus updates the flag and refreshes the Integrations page", async () => {
++    h.selectQueue = [[linkRow()]];
++    expect(await setAutoStatus(web(), "b1", false)).toEqual({ ok: true });
++    const [update] = h.writes;
++    expect(update).toMatchObject({ op: "update", table: gitRepositoryLink });
++    expect(update.set).toMatchObject({ autoStatus: false });
++    expect(sqlOf(update.where).params).toContain("b1");
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", [
++      "/ws-1/settings/integrations",
++    ]);
++  });
++
++  it("removeRepository deletes the row by id and refreshes", async () => {
++    h.selectQueue = [[linkRow()]];
++    await removeRepository(web(), "b1");
++    expect(sqlOf(h.writes[0].where).params).toContain("b1");
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1", [
++      "/ws-1/settings/integrations",
++    ]);
++  });
++});
++
++describe("setCardKeyPrefix", () => {
++  it("normalizes, stores and refreshes the layout", async () => {
++    expect(await setCardKeyPrefix(web(), "ws-1", " kan ")).toEqual({
++      ok: true,
++      prefix: "KAN",
++    });
++    const [update] = h.writes;
++    expect(update).toMatchObject({ op: "update", table: workspace });
++    expect(update.set).toMatchObject({ cardKeyPrefix: "KAN" });
++    expect(sqlOf(update.where).params).toContain("ws-1");
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1");
++    // The switch is not needed: keys work without GitHub.
++    expect(h.isGithubWebhooksEnabled).not.toHaveBeenCalled();
++  });
++
++  it("null and a blank string clear it; a bad prefix is refused", async () => {
++    expect(await setCardKeyPrefix(web(), "ws-1", null)).toEqual({
++      ok: true,
++      prefix: null,
++    });
++    expect(h.writes[0].set).toMatchObject({ cardKeyPrefix: null });
++    expect(await setCardKeyPrefix(web(), "ws-1", "  ")).toEqual({
++      ok: true,
++      prefix: null,
++    });
++
++    h.writes = [];
++    for (const bad of ["K", "ABCDEFGHIJK", "KA1", "K N"]) {
++      expect(await setCardKeyPrefix(web(), "ws-1", bad)).toEqual({
++        error:
++          "The card key prefix is 2 to 10 letters A to Z, for example KAN.",
++      });
++    }
++    expect(h.writes).toEqual([]);
++  });
++});
++
++describe("delivery claims", () => {
++  it("claimDelivery is true once per binding and delivery", async () => {
++    // A new row: the insert returns it.
++    h.returningQueue = [[{ deliveryId: "d1" }]];
++    expect(await claimDelivery("b1", "d1", "hash1")).toBe(true);
++    const [insert] = h.writes;
++    expect(insert).toMatchObject({
++      op: "insert",
++      table: gitWebhookDelivery,
++      conflict: "nothing",
++    });
++    expect(insert.values).toMatchObject({
++      repoLinkId: "b1",
++      deliveryId: "d1",
++      bodySha256: "hash1",
++      completedAt: null,
++    });
++
++    // The same delivery again: the insert conflicts and no lease is stale.
++    h.writes = [];
++    h.returningQueue = [[], []];
++    expect(await claimDelivery("b1", "d1", "hash1")).toBe(false);
++    expect(h.writes.map((w) => w.op)).toEqual(["insert", "update"]);
++  });
++
++  it("an open claim older than 2 minutes is taken over", async () => {
++    h.returningQueue = [[], [{ deliveryId: "d1" }]];
++    expect(await claimDelivery("b1", "d1", "hash1")).toBe(true);
++
++    expect(CLAIM_LEASE_MS).toBe(120_000);
++    const [, takeover] = h.writes;
++    expect(takeover).toMatchObject({ op: "update", table: gitWebhookDelivery });
++    expect(takeover.set).toEqual({ receivedAt: NOW });
++    const { sql, params } = sqlOf(takeover.where);
++    // Only this binding, only an unfinished claim, only a stale one.
++    expect(sql).toContain('"git_webhook_delivery"."repo_link_id" = $');
++    expect(sql).toContain('"git_webhook_delivery"."completed_at" is null');
++    expect(sql).toContain('"git_webhook_delivery"."received_at" < $');
++    expect(sql).toContain('"git_webhook_delivery"."delivery_id" = $');
++    // The same body under another delivery id is a replay, never a takeover.
++    expect(sql).not.toContain("body_sha256");
++    expect(params).toContain("b1");
++    expect(params).toContain("d1");
++    expect(params).toContain(
++      new Date(NOW.getTime() - CLAIM_LEASE_MS).toISOString()
++    );
++  });
++
++  it("releaseDelivery deletes only an unfinished claim of that binding", async () => {
++    await releaseDelivery("b1", "d1");
++    const [del] = h.writes;
++    expect(del).toMatchObject({ op: "delete", table: gitWebhookDelivery });
++    const { sql, params } = sqlOf(del.where);
++    expect(sql).toContain('"git_webhook_delivery"."repo_link_id" = $');
++    expect(sql).toContain('"git_webhook_delivery"."delivery_id" = $');
++    expect(sql).toContain('"git_webhook_delivery"."completed_at" is null');
++    expect(params).toEqual(expect.arrayContaining(["b1", "d1"]));
++  });
++
++  it("touchBindingDelivery records the time, and completes the delivery when given its id", async () => {
++    const at = new Date("2026-12-05T11:59:00.000Z");
++    await touchBindingDelivery("b1", at);
++    expect(h.writes).toHaveLength(1);
++    expect(h.writes[0]).toMatchObject({
++      op: "update",
++      table: gitRepositoryLink,
++    });
++    expect(h.writes[0].set).toMatchObject({ lastDeliveryAt: at });
++    // Telemetry, like api_token.last_used_at: no workspace refresh.
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++
++    h.writes = [];
++    await touchBindingDelivery("b1", at, "d1");
++    expect(h.writes.map((w) => w.table)).toEqual([
++      gitRepositoryLink,
++      gitWebhookDelivery,
++    ]);
++    expect(h.writes[1].set).toEqual({ completedAt: at });
++    expect(sqlOf(h.writes[1].where).params).toEqual(
++      expect.arrayContaining(["b1", "d1"])
++    );
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++});
++
++describe("logging", () => {
++  it("the secret is never logged", async () => {
++    const spies = (["log", "info", "warn", "error", "debug"] as const).map(
++      (m) => vi.spyOn(console, m).mockImplementation(() => undefined)
++    );
++
++    h.selectQueue = [[{ id: "ws-1" }], []];
++    const connected = await connectRepository(web(), "ws-1", "acme/web");
++    const row = linkRow();
++    h.selectQueue = [[row], [row]];
++    const regenerated = await regenerateWebhookSecret(web(), "b1");
++    h.selectQueue = [[webhookRow()]];
++    await loadBindingForWebhook("b1");
++    h.selectQueue = [[row]];
++    await listRepoBindings(web(), "ws-1");
++    // An unreadable binding logs nothing either.
++    h.env.APP_SECRET = KEY_B;
++    h.selectQueue = [[webhookRow()]];
++    await loadBindingForWebhook("b1");
++
++    const secrets = [
++      "current-secret",
++      "ok" in connected ? connected.secret : "",
++      "ok" in regenerated ? regenerated.secret : "",
++    ];
++    const logged = spies
++      .flatMap((s) => s.mock.calls)
++      .map((c) => JSON.stringify(c));
++    for (const secret of secrets) {
++      expect(secret.length).toBeGreaterThan(10);
++      for (const line of logged) {
++        expect(line).not.toContain(secret);
++      }
++    }
++    for (const line of logged) {
++      expect(line).not.toContain(row.webhookSecretEncrypted);
++    }
++  });
++});
+diff --git a/lib/services/git-binding-service.ts b/lib/services/git-binding-service.ts
+new file mode 100644
+index 0000000..a925757
+--- /dev/null
++++ b/lib/services/git-binding-service.ts
+@@ -0,0 +1,573 @@
++import { randomBytes, randomUUID } from "node:crypto";
++import { and, asc, eq, isNull, lt } from "drizzle-orm";
++import { gitRepositoryLink, gitWebhookDelivery, workspace } from "@/db/schema";
++import { decryptSecret, encryptSecret } from "@/lib/crypto";
++import { db } from "@/lib/db";
++import { env } from "@/lib/env";
++import type { RepoBindingView } from "@/lib/git/binding-types";
++import {
++  MAX_REPOSITORIES_PER_WORKSPACE,
++  SECRET_GRACE_MS,
++} from "@/lib/git/binding-types";
++import {
++  CARD_KEY_PREFIX_ERROR,
++  normalizeCardKeyPrefix,
++} from "@/lib/git/card-keys";
++import { normalizeRepoFullName } from "@/lib/git/github-repo";
++import { isGithubWebhooksEnabled } from "@/lib/integration-settings";
++import { consumeRateLimits } from "@/lib/rate-limit-db";
++import { refreshWorkspace } from "@/lib/realtime/refresh";
++import type { Actor } from "@/lib/services/actor";
++import { actorWorkspaceRole } from "@/lib/services/actor-access";
++import type { TaskServiceError } from "@/lib/services/task-service";
++
++// GitHub repository bindings of a workspace: who may connect a repository, the
++// per-binding webhook secret (AES-256-GCM at rest, shown once, rotated with a
++// 24-hour grace period), the platform switch gate and the card key prefix. The
++// webhook receiver (Task 8) reads a binding through `loadBindingForWebhook` and
++// keeps its delivery log through the claim functions at the end of this file.
++//
++// Every write here is for a signed-in web user who is Owner or Admin of the
++// binding's workspace. A token or agent actor is refused before anything is
++// read: these functions return a plain-text secret.
++
++export type { RepoBindingView };
++export { MAX_REPOSITORIES_PER_WORKSPACE, SECRET_GRACE_MS };
++
++// Secret changes per user and hour (connect and regenerate), fail closed.
++export const SECRET_CHANGES_PER_HOUR = 20;
++const SECRET_WINDOW_MS = 3_600_000;
++// A delivery claim that stays unfinished this long is taken over by the next
++// delivery (a crash or a restart must not lose the event for good).
++export const CLAIM_LEASE_MS = 120_000;
++
++const FORBIDDEN: TaskServiceError = { error: "Forbidden" };
++const NOT_FOUND: TaskServiceError = { error: "Repository not found" };
++const SWITCH_OFF_ERROR = "GitHub webhooks are turned off for this instance.";
++const INVALID_REPO_ERROR =
++  "Enter the repository as owner/name, for example acme/web.";
++const DUPLICATE_ERROR =
++  "That repository is already connected to this workspace.";
++const LIMIT_ERROR = `A workspace can connect at most ${MAX_REPOSITORIES_PER_WORKSPACE} repositories.`;
++const RATE_LIMIT_ERROR = "Too many secret changes. Try again later.";
++
++type LinkRow = typeof gitRepositoryLink.$inferSelect;
++
++export function generateWebhookSecret(): string {
++  return randomBytes(32).toString("base64url");
++}
++
++function integrationsPath(workspaceId: string): string[] {
++  return [`/${workspaceId}/settings/integrations`];
++}
++
++function webhookUrl(bindingId: string): string {
++  return `${env.APP_URL.replace(/\/+$/u, "")}/api/integrations/github/${bindingId}/webhook`;
++}
++
++// The plain secret, or null when the ciphertext cannot be read (APP_SECRET was
++// rotated, or the value is damaged). Never logs.
++function tryDecrypt(ciphertext: string): string | null {
++  try {
++    return decryptSecret(ciphertext);
++  } catch {
++    return null;
++  }
++}
++
++function toView(row: LinkRow, now: Date): RepoBindingView {
++  const previousActive =
++    row.previousSecretEncrypted !== null &&
++    row.previousSecretExpiresAt !== null &&
++    row.previousSecretExpiresAt.getTime() > now.getTime();
++  return {
++    id: row.id,
++    repoFullName: row.repoFullName,
++    autoStatus: row.autoStatus,
++    webhookUrl: webhookUrl(row.id),
++    lastDeliveryAt: row.lastDeliveryAt?.toISOString() ?? null,
++    // The current secret only: a dead previous secret never makes the binding
++    // look broken, since "Regenerate secret" is the way out of both.
++    secretReadable: tryDecrypt(row.webhookSecretEncrypted) !== null,
++    previousSecretActiveUntil: previousActive
++      ? (row.previousSecretExpiresAt as Date).toISOString()
++      : null,
++    createdAt: row.createdAt.toISOString(),
++  };
++}
++
++// A web user who is Owner or Admin of the workspace.
++async function requireWorkspaceAdmin(
++  actor: Actor,
++  workspaceId: string
++): Promise<TaskServiceError | null> {
++  if (actor.source !== "web") {
++    return FORBIDDEN;
++  }
++  const role = await actorWorkspaceRole(actor, workspaceId);
++  return role === "OWNER" || role === "ADMIN" ? null : FORBIDDEN;
++}
++
++// The binding row for an action that names a binding. Its workspace comes from
++// this row, never from the caller. Someone who is not in that workspace at all
++// gets "not found", so a binding id says nothing about other workspaces.
++async function loadAdminBinding(
++  actor: Actor,
++  bindingId: string
++): Promise<{ binding: LinkRow } | TaskServiceError> {
++  if (actor.source !== "web") {
++    return FORBIDDEN;
++  }
++  const [binding] = await db
++    .select()
++    .from(gitRepositoryLink)
++    .where(eq(gitRepositoryLink.id, bindingId))
++    .limit(1);
++  if (!binding) {
++    return NOT_FOUND;
++  }
++  const role = await actorWorkspaceRole(actor, binding.workspaceId);
++  if (role === null) {
++    return NOT_FOUND;
++  }
++  return role === "OWNER" || role === "ADMIN" ? { binding } : FORBIDDEN;
++}
++
++// Counts one secret change for the user. A limiter outage refuses the change.
++async function secretChangeAllowed(actor: Actor): Promise<boolean> {
++  try {
++    const [decision] = await consumeRateLimits([
++      {
++        key: `github-secret:${actor.userId}`,
++        limit: SECRET_CHANGES_PER_HOUR,
++        windowMs: SECRET_WINDOW_MS,
++      },
++    ]);
++    return decision?.ok === true;
++  } catch {
++    return false;
++  }
++}
++
++export async function listRepoBindings(
++  actor: Actor,
++  workspaceId: string
++): Promise<{ ok: true; bindings: RepoBindingView[] } | TaskServiceError> {
++  const denied = await requireWorkspaceAdmin(actor, workspaceId);
++  if (denied) {
++    return denied;
++  }
++  const rows = await db
++    .select()
++    .from(gitRepositoryLink)
++    .where(eq(gitRepositoryLink.workspaceId, workspaceId))
++    .orderBy(asc(gitRepositoryLink.createdAt), asc(gitRepositoryLink.id));
++  const now = new Date();
++  return { ok: true, bindings: rows.map((row) => toView(row, now)) };
++}
++
++// Binds a repository. The plain secret is in the result and nowhere else: it is
++// stored only as ciphertext and cannot be read back.
++export async function connectRepository(
++  actor: Actor,
++  workspaceId: string,
++  repo: string
++): Promise<
++  { ok: true; binding: RepoBindingView; secret: string } | TaskServiceError
++> {
++  const denied = await requireWorkspaceAdmin(actor, workspaceId);
++  if (denied) {
++    return denied;
++  }
++  if (!(await isGithubWebhooksEnabled())) {
++    return { error: SWITCH_OFF_ERROR };
++  }
++  const repoFullName = normalizeRepoFullName(repo);
++  if (!repoFullName) {
++    return { error: INVALID_REPO_ERROR };
++  }
++  if (!(await secretChangeAllowed(actor))) {
++    return { error: RATE_LIMIT_ERROR };
++  }
++
++  const secret = generateWebhookSecret();
++  const now = new Date();
++  const values = {
++    id: randomUUID(),
++    workspaceId,
++    provider: "github" as const,
++    repoFullName,
++    webhookSecretEncrypted: encryptSecret(secret),
++    previousSecretEncrypted: null,
++    previousSecretExpiresAt: null,
++    autoStatus: true,
++    createdBy: actor.userId,
++    lastDeliveryAt: null,
++    createdAt: now,
++    updatedAt: now,
++  };
++
++  const outcome = await db.transaction(
++    async (tx): Promise<TaskServiceError | null> => {
++      // The workspace row serializes connects, so two at once cannot both pass
++      // the count below and make 21.
++      const [ws] = await tx
++        .select({ id: workspace.id })
++        .from(workspace)
++        .where(eq(workspace.id, workspaceId))
++        .for("update");
++      if (!ws) {
++        return { error: "Workspace not found" };
++      }
++      const existing = await tx
++        .select({ repoFullName: gitRepositoryLink.repoFullName })
++        .from(gitRepositoryLink)
++        .where(
++          and(
++            eq(gitRepositoryLink.workspaceId, workspaceId),
++            eq(gitRepositoryLink.provider, "github")
++          )
++        );
++      if (existing.some((row) => row.repoFullName === repoFullName)) {
++        return { error: DUPLICATE_ERROR };
++      }
++      if (existing.length >= MAX_REPOSITORIES_PER_WORKSPACE) {
++        return { error: LIMIT_ERROR };
++      }
++      await tx.insert(gitRepositoryLink).values(values);
++      return null;
++    }
++  );
++  if (outcome) {
++    return outcome;
++  }
++
++  await refreshWorkspace(workspaceId, integrationsPath(workspaceId));
++  return { ok: true, binding: toView(values, now), secret };
++}
++
++// Rotates the secret. The current one keeps working for 24 hours as the
++// previous secret, unless it is unreadable: a ciphertext that cannot be decrypted
++// proves nothing, so it is dropped rather than kept as a dead "previous".
++export async function regenerateWebhookSecret(
++  actor: Actor,
++  bindingId: string
++): Promise<
++  | {
++      ok: true;
++      secret: string;
++      previousActiveUntil: string | null;
++      repo: string;
++    }
++  | TaskServiceError
++> {
++  const found = await loadAdminBinding(actor, bindingId);
++  if ("error" in found) {
++    return found;
++  }
++  const { binding } = found;
++  if (!(await isGithubWebhooksEnabled())) {
++    return { error: SWITCH_OFF_ERROR };
++  }
++  if (!(await secretChangeAllowed(actor))) {
++    return { error: RATE_LIMIT_ERROR };
++  }
++
++  const secret = generateWebhookSecret();
++  const encrypted = encryptSecret(secret);
++  const now = new Date();
++
++  const outcome = await db.transaction(
++    async (tx): Promise<{ previousActiveUntil: string | null } | null> => {
++      // Locked, so two rotations at once cannot both read the same current
++      // secret and lose one of the secrets that was shown to an admin.
++      const [row] = await tx
++        .select()
++        .from(gitRepositoryLink)
++        .where(eq(gitRepositoryLink.id, bindingId))
++        .for("update");
++      if (!row) {
++        return null;
++      }
++      const keepCurrent = tryDecrypt(row.webhookSecretEncrypted) !== null;
++      const previousExpiresAt = keepCurrent
++        ? new Date(now.getTime() + SECRET_GRACE_MS)
++        : null;
++      await tx
++        .update(gitRepositoryLink)
++        .set({
++          webhookSecretEncrypted: encrypted,
++          previousSecretEncrypted: keepCurrent
++            ? row.webhookSecretEncrypted
++            : null,
++          previousSecretExpiresAt: previousExpiresAt,
++          updatedAt: now,
++        })
++        .where(eq(gitRepositoryLink.id, bindingId));
++      return { previousActiveUntil: previousExpiresAt?.toISOString() ?? null };
++    }
++  );
++  if (!outcome) {
++    return NOT_FOUND;
++  }
++
++  await refreshWorkspace(
++    binding.workspaceId,
++    integrationsPath(binding.workspaceId)
++  );
++  return {
++    ok: true,
++    secret,
++    previousActiveUntil: outcome.previousActiveUntil,
++    repo: binding.repoFullName,
++  };
++}
++
++// Ends the grace period at once. Allowed while the switch is off.
++export async function revokePreviousSecret(
++  actor: Actor,
++  bindingId: string
++): Promise<{ ok: true; repo: string } | TaskServiceError> {
++  const found = await loadAdminBinding(actor, bindingId);
++  if ("error" in found) {
++    return found;
++  }
++  const { binding } = found;
++  await db
++    .update(gitRepositoryLink)
++    .set({
++      previousSecretEncrypted: null,
++      previousSecretExpiresAt: null,
++      updatedAt: new Date(),
++    })
++    .where(eq(gitRepositoryLink.id, bindingId));
++  await refreshWorkspace(
++    binding.workspaceId,
++    integrationsPath(binding.workspaceId)
++  );
++  return { ok: true, repo: binding.repoFullName };
++}
++
++export async function setAutoStatus(
++  actor: Actor,
++  bindingId: string,
++  on: boolean
++): Promise<{ ok: true } | TaskServiceError> {
++  const found = await loadAdminBinding(actor, bindingId);
++  if ("error" in found) {
++    return found;
++  }
++  await db
++    .update(gitRepositoryLink)
++    .set({ autoStatus: on, updatedAt: new Date() })
++    .where(eq(gitRepositoryLink.id, bindingId));
++  await refreshWorkspace(
++    found.binding.workspaceId,
++    integrationsPath(found.binding.workspaceId)
++  );
++  return { ok: true };
++}
++
++// Allowed while the switch is off. The delivery log goes with the binding
++// (cascade); links already on cards stay.
++export async function removeRepository(
++  actor: Actor,
++  bindingId: string
++): Promise<{ ok: true; repo: string } | TaskServiceError> {
++  const found = await loadAdminBinding(actor, bindingId);
++  if ("error" in found) {
++    return found;
++  }
++  const { binding } = found;
++  await db.delete(gitRepositoryLink).where(eq(gitRepositoryLink.id, bindingId));
++  await refreshWorkspace(
++    binding.workspaceId,
++    integrationsPath(binding.workspaceId)
++  );
++  return { ok: true, repo: binding.repoFullName };
++}
++
++// The letters in front of a card number (`KAN-12`). Null or a blank string
++// clears it. Not gated by the GitHub switch: keys work without GitHub. Changing
++// it changes nothing stored; old keys just stop matching.
++export async function setCardKeyPrefix(
++  actor: Actor,
++  workspaceId: string,
++  prefix: string | null
++): Promise<{ ok: true; prefix: string | null } | TaskServiceError> {
++  const denied = await requireWorkspaceAdmin(actor, workspaceId);
++  if (denied) {
++    return denied;
++  }
++  let next: string | null = null;
++  if (prefix !== null && prefix.trim() !== "") {
++    next = normalizeCardKeyPrefix(prefix);
++    if (next === null) {
++      return { error: CARD_KEY_PREFIX_ERROR };
++    }
++  }
++  await db
++    .update(workspace)
++    .set({ cardKeyPrefix: next, updatedAt: new Date() })
++    .where(eq(workspace.id, workspaceId));
++  // The prefix shows in the task header of every page, so the layout refreshes.
++  await refreshWorkspace(workspaceId);
++  return { ok: true, prefix: next };
++}
++
++// ─── For the webhook receiver ────────────────────────────────────────────────
++
++export type WebhookBinding = {
++  id: string;
++  workspaceId: string;
++  repoFullName: string;
++  autoStatus: boolean;
++  cardKeyPrefix: string | null;
++  // The current secret first, then the previous one while its grace period
++  // lasts. Plain text, for the signature check only.
++  secrets: string[];
++};
++
++// The binding for a delivery, joined to its workspace (which must be ACTIVE) for
++// the card key prefix. Null when there is no such binding. "unreadable" only
++// when the CURRENT secret cannot be decrypted; a previous secret that fails is
++// dropped without a word, so a rotation after an APP_SECRET change recovers at
++// once. Logs nothing: the caller logs the unreadable case.
++export async function loadBindingForWebhook(
++  id: string
++): Promise<WebhookBinding | null | "unreadable"> {
++  const [row] = await db
++    .select({
++      id: gitRepositoryLink.id,
++      workspaceId: gitRepositoryLink.workspaceId,
++      repoFullName: gitRepositoryLink.repoFullName,
++      autoStatus: gitRepositoryLink.autoStatus,
++      cardKeyPrefix: workspace.cardKeyPrefix,
++      webhookSecretEncrypted: gitRepositoryLink.webhookSecretEncrypted,
++      previousSecretEncrypted: gitRepositoryLink.previousSecretEncrypted,
++      previousSecretExpiresAt: gitRepositoryLink.previousSecretExpiresAt,
++    })
++    .from(gitRepositoryLink)
++    .innerJoin(workspace, eq(workspace.id, gitRepositoryLink.workspaceId))
++    .where(and(eq(gitRepositoryLink.id, id), eq(workspace.status, "ACTIVE")))
++    .limit(1);
++  if (!row) {
++    return null;
++  }
++  const current = tryDecrypt(row.webhookSecretEncrypted);
++  if (current === null) {
++    return "unreadable";
++  }
++  const secrets = [current];
++  if (
++    row.previousSecretEncrypted !== null &&
++    row.previousSecretExpiresAt !== null &&
++    row.previousSecretExpiresAt.getTime() > Date.now()
++  ) {
++    const previous = tryDecrypt(row.previousSecretEncrypted);
++    if (previous !== null) {
++      secrets.push(previous);
++    }
++  }
++  return {
++    id: row.id,
++    workspaceId: row.workspaceId,
++    repoFullName: row.repoFullName,
++    autoStatus: row.autoStatus,
++    cardKeyPrefix: row.cardKeyPrefix,
++    secrets,
++  };
++}
++
++// Claims one delivery for this binding. True when the caller should apply the
++// event: the delivery is new, or an earlier claim of it was never finished and
++// is older than the lease (a crash or restart mid-apply). False for a repeat:
++// the same delivery id, or the same body under another delivery id (the header
++// is not signed, so a replayed body must not pass with a fresh id).
++export async function claimDelivery(
++  bindingId: string,
++  deliveryId: string,
++  bodySha256: string
++): Promise<boolean> {
++  const now = new Date();
++  // Conflict on either unique key (the delivery id or the body hash) does
++  // nothing, so a replay under a fresh id is a repeat and not an error.
++  const inserted = await db
++    .insert(gitWebhookDelivery)
++    .values({
++      repoLinkId: bindingId,
++      deliveryId,
++      bodySha256,
++      receivedAt: now,
++      completedAt: null,
++    })
++    .onConflictDoNothing()
++    .returning({ deliveryId: gitWebhookDelivery.deliveryId });
++  if (inserted.length > 0) {
++    return true;
++  }
++  // A stale, unfinished claim of this same delivery id (GitHub keeps the id on a
++  // redelivery) is taken over. The update is one row-level statement, so two
++  // takeovers at once cannot both win.
++  const taken = await db
++    .update(gitWebhookDelivery)
++    .set({ receivedAt: now })
++    .where(
++      and(
++        eq(gitWebhookDelivery.repoLinkId, bindingId),
++        eq(gitWebhookDelivery.deliveryId, deliveryId),
++        isNull(gitWebhookDelivery.completedAt),
++        lt(
++          gitWebhookDelivery.receivedAt,
++          new Date(now.getTime() - CLAIM_LEASE_MS)
++        )
++      )
++    )
++    .returning({ deliveryId: gitWebhookDelivery.deliveryId });
++  return taken.length > 0;
++}
++
++// Gives a claim back after a failed apply, so a redelivery runs. A finished
++// delivery is never released.
++export async function releaseDelivery(
++  bindingId: string,
++  deliveryId: string
++): Promise<void> {
++  await db
++    .delete(gitWebhookDelivery)
++    .where(
++      and(
++        eq(gitWebhookDelivery.repoLinkId, bindingId),
++        eq(gitWebhookDelivery.deliveryId, deliveryId),
++        isNull(gitWebhookDelivery.completedAt)
++      )
++    );
++}
++
++// Records a verified delivery on the binding (`last_delivery_at`) and, when the
++// delivery id is given, marks that claim finished. Telemetry like
++// api_token.last_used_at: it does not call refreshWorkspace, which would
++// broadcast to the workspace on every ignored event.
++export async function touchBindingDelivery(
++  bindingId: string,
++  at: Date,
++  deliveryId?: string
++): Promise<void> {
++  await db.transaction(async (tx) => {
++    await tx
++      .update(gitRepositoryLink)
++      .set({ lastDeliveryAt: at })
++      .where(eq(gitRepositoryLink.id, bindingId));
++    if (deliveryId !== undefined) {
++      await tx
++        .update(gitWebhookDelivery)
++        .set({ completedAt: at })
++        .where(
++          and(
++            eq(gitWebhookDelivery.repoLinkId, bindingId),
++            eq(gitWebhookDelivery.deliveryId, deliveryId)
++          )
++        );
++    }
++  });
++}

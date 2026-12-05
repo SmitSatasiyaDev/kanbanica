@@ -1,0 +1,609 @@
+# Review package: e32ba98..90ec2cc
+
+## Commits
+90ec2cc fix(github): release only the held delivery lease, refuse a dotted owner, add the Postgres test
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-7-report.md   |  26 ++
+ lib/git/github-repo.test.ts                        |   9 +
+ lib/git/github-repo.ts                             |   7 +-
+ lib/services/git-binding-service.pg.test.ts        | 261 +++++++++++++++++++++
+ lib/services/git-binding-service.test.ts           |  28 ++-
+ lib/services/git-binding-service.ts                |  21 +-
+ 6 files changed, 337 insertions(+), 15 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md
+index df8639e..17c3b55 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-7-report.md
+@@ -127,10 +127,36 @@ Audit (PF-24, only on success, never the secret): `github.binding.connected`, `g
+ 
+ - `lib/services/git-binding-service.test.ts` uses its own in-file db fake (the shared `test/authz-mock.ts` `.returning()` always resolves empty, which hides the claim outcomes). The real-SQL behavior was checked once on Postgres as described above; no gated pg test is committed.
+ - Takeover of an unfinished claim matches the delivery id only (GitHub keeps the id on a redelivery). A replay of the same body under a fresh id while the original claim is still unfinished and stale answers `duplicate`.
+ 
+ ## Worth remembering (project map lines for the lead)
+ 
+ - `lib/git/` (pure): `card-keys.ts` (`formatCardKey`, `extractCardKeys`, `extractClosingKeys`, prefix pattern), `github-repo.ts` (`normalizeRepoFullName`), `binding-types.ts` (`RepoBindingView`, limits).
+ - `lib/services/git-binding-service.ts`: GitHub repository bindings per workspace (Owner/Admin web actors only, encrypted per-binding webhook secret shown once, 24-hour rotation grace, 20 per workspace under the workspace row lock), card key prefix, and the receiver's delivery log (`loadBindingForWebhook`, `claimDelivery`, `releaseDelivery`, `touchBindingDelivery`). Web actions in `app/actions/git-integration.ts` (audit `github.binding.*`).
+ - `lib/integration-settings.ts` `isGithubWebhooksEnabled()`: `integration_settings.github_webhooks_enabled` (nullable) -> `GITHUB_WEBHOOKS_ENABLED` -> off.
+ - Cleanup duty: any new write that returns a binding secret must stay web-only and call `audit()` in the action layer; never log or return a ciphertext.
++
++## Fix round 1
++
++Merged `e32ba98` (fast-forward, 0.14.0 tip). The signatures below REPLACE the ones in "Exact exports" above.
++
++### Interface change (Task 8 must use it)
++```ts
++export function claimDelivery(bindingId: string, deliveryId: string, bodySha256: string, claimedAt: Date): Promise<boolean>;
++export function releaseDelivery(bindingId: string, deliveryId: string, claimedAt: Date): Promise<void>;
++```
++- Task 8 flow: `const claimedAt = new Date(); if (!(await claimDelivery(id, deliveryId, sha, claimedAt))) { duplicate }`, then on a throw `releaseDelivery(id, deliveryId, claimedAt)`.
++- `claimedAt` becomes the claim's `received_at` (the lease). The stale-lease cutoff is `claimedAt - 2 min`.
++- `releaseDelivery` now also requires `received_at = claimedAt` (plus the existing binding, delivery id and `completed_at is null`). A takeover rewrites `received_at`, so a slow request that fails late cannot free the claim of the request that took over. Both arguments are required, so a caller cannot forget it.
++
++### Changes
++1. `lib/services/git-binding-service.pg.test.ts`: opt-in real-Postgres test, gated on `GIT_BINDING_PG_TEST=1` and `Boolean(process.env.DATABASE_URL)` (the same shape as `custom-field-service.pg.test.ts`). Four tests: 25 parallel connects give 20 bindings and 5 parallel connects of one repository give one; claims (10 parallel claims of one delivery give one winner, a repeat is false, the same body under a fresh delivery id is false, the same delivery id on another binding is true, a claim 90 s old is not taken over, a claim past the 2-minute lease is taken over by exactly one of 5 parallel claims, a completed delivery is a duplicate even when backdated and is not released); `releaseDelivery` with a stale holder after a takeover frees nothing, and the new holder's own release frees the claim; two parallel regenerates keep both handed-out secrets, plus the prefix, a DELETING workspace and the cascade on remove. It writes only under the `gbpg-` workspace ids and deletes only those.
++2. `releaseDelivery` lease match, with a unit test (the SQL renders `received_at = $` with the caller's time) and the pg test above. Mutation check: with the `received_at` condition removed the pg test "releaseDelivery frees only the lease the caller holds" fails.
++3. `normalizeRepoFullName` refuses an owner that contains a dot, so `github.com/acme` and `www.github.com/acme` are refused (the existing invalid-repo error) while `acme/web.js` still passes. Test added.
++4. `touchBindingDelivery` is pinned by a test to write only `last_delivery_at` (`set` equals `{ lastDeliveryAt }`): no `updated_at`, no `refreshWorkspace`.
++
++### Note for Task 13 (CLAUDE.md line)
++`git_repository_link.last_delivery_at` is telemetry: `touchBindingDelivery` writes it without `updated_at` and without `refreshWorkspace`, like `api_token.last_used_at`, so an ignored or repeated webhook does not broadcast to the workspace. (The HMAC webhook route as a named exception to "API routes check session first" is the other PF-32 item.)
++
++### Verification
++- Real Postgres 16 (throwaway network, all migrations applied, containers and network removed, remote copy cleaned): `git-binding-service.pg.test.ts` 4 passed. After the last format-only edits I did not re-run it; typecheck and the unit suite cover those lines.
++- Merged tip: `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 227 files passed (3 skipped), 4206 tests passed (6 skipped). Biome format clean on the touched files.
+diff --git a/lib/git/github-repo.test.ts b/lib/git/github-repo.test.ts
+index 25892d3..a502acf 100644
+--- a/lib/git/github-repo.test.ts
++++ b/lib/git/github-repo.test.ts
+@@ -26,20 +26,29 @@ describe("normalizeRepoFullName", () => {
+     expect(
+       normalizeRepoFullName("https://github.com/acme/web/tree/main")
+     ).toBeNull();
+     expect(normalizeRepoFullName(`${"a".repeat(101)}/web`)).toBeNull();
+     expect(normalizeRepoFullName(`acme/${"a".repeat(101)}`)).toBeNull();
+     expect(normalizeRepoFullName(`${"a".repeat(100)}/${"b".repeat(100)}`)).toBe(
+       `${"a".repeat(100)}/${"b".repeat(100)}`
+     );
+   });
+ 
++  it("rejects an owner with a dot, so a URL without a scheme is not read as owner/name", () => {
++    // "github.com/acme" would otherwise parse as owner "github.com", repo "acme".
++    expect(normalizeRepoFullName("github.com/acme")).toBeNull();
++    expect(normalizeRepoFullName("www.github.com/acme")).toBeNull();
++    expect(normalizeRepoFullName("a.b/web")).toBeNull();
++    // A dot in the repository name is still fine.
++    expect(normalizeRepoFullName("acme/web.js")).toBe("acme/web.js");
++  });
++
+   it("rejects empty, dot-only and foreign-host input", () => {
+     expect(normalizeRepoFullName("")).toBeNull();
+     expect(normalizeRepoFullName("acme")).toBeNull();
+     expect(normalizeRepoFullName("acme/")).toBeNull();
+     expect(normalizeRepoFullName("/web")).toBeNull();
+     expect(normalizeRepoFullName("acme/..")).toBeNull();
+     expect(normalizeRepoFullName("./web")).toBeNull();
+     expect(normalizeRepoFullName("acme/.git")).toBeNull();
+     expect(normalizeRepoFullName("https://gitlab.com/acme/web")).toBeNull();
+     expect(
+diff --git a/lib/git/github-repo.ts b/lib/git/github-repo.ts
+index ebf6de9..db8fa04 100644
+--- a/lib/git/github-repo.ts
++++ b/lib/git/github-repo.ts
+@@ -1,31 +1,36 @@
+ // Pure and client-safe: no db import.
+ 
+ const PART = /^[A-Za-z0-9_.-]{1,100}$/u;
+ const URL_PREFIX = "https://github.com/";
+ 
+ // Accepts `owner/name` or `https://github.com/owner/name(.git)` (one trailing
+ // slash allowed) and returns the lowercase `owner/name`, or null when the input
+ // is anything else. A part is 1 to 100 characters of letters, digits, `_`, `.`
+-// and `-`; a part made only of dots is refused.
++// and `-`; a part made only of dots is refused, and so is an owner with a dot.
+ export function normalizeRepoFullName(raw: string): string | null {
+   let value = raw.trim();
+   if (value.toLowerCase().startsWith(URL_PREFIX)) {
+     value = value.slice(URL_PREFIX.length);
+   }
+   if (value.endsWith("/")) {
+     value = value.slice(0, -1);
+   }
+   if (value.toLowerCase().endsWith(".git")) {
+     value = value.slice(0, -4);
+   }
+   const parts = value.split("/");
+   if (parts.length !== 2) {
+     return null;
+   }
+   for (const part of parts) {
+     if (!PART.test(part) || /^\.+$/u.test(part)) {
+       return null;
+     }
+   }
++  // A GitHub owner has no dot, so "github.com/acme" (a URL pasted without its
++  // scheme) is refused instead of read as owner "github.com", repository "acme".
++  if (parts[0].includes(".")) {
++    return null;
++  }
+   return value.toLowerCase();
+ }
+diff --git a/lib/services/git-binding-service.pg.test.ts b/lib/services/git-binding-service.pg.test.ts
+new file mode 100644
+index 0000000..6168cfc
+--- /dev/null
++++ b/lib/services/git-binding-service.pg.test.ts
+@@ -0,0 +1,261 @@
++import { eq, inArray } from "drizzle-orm";
++import { afterAll, describe, expect, it, vi } from "vitest";
++
++// The binding cap, the delivery claims and the secret rotation are decided by
++// row locks and one-statement conflict handling, which the mocked tests can only
++// read. This runs them on a real Postgres with the migrations applied. Off by
++// default: set GIT_BINDING_PG_TEST=1 and DATABASE_URL to a scratch database.
++// DATABASE_URL must be set explicitly: lib/env.ts falls back to the developer's
++// dev database when it is unset, and this test must never write there. It writes
++// rows under the "gbpg-" id prefix and deletes only those (deleting a workspace
++// cascades to its bindings and delivery rows).
++const enabled =
++  process.env.GIT_BINDING_PG_TEST === "1" && Boolean(process.env.DATABASE_URL);
++
++vi.mock("@/lib/services/actor-access", () => ({
++  actorWorkspaceRole: vi.fn(async () => "ADMIN"),
++}));
++// revalidatePath needs a Next request; the realtime refresh is not under test.
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++vi.mock("@/lib/integration-settings", () => ({
++  isGithubWebhooksEnabled: vi.fn(async () => true),
++}));
++vi.mock("@/lib/rate-limit-db", () => ({
++  consumeRateLimits: vi.fn(async () => [{ ok: true, key: "k", retryAfter: 0 }]),
++}));
++
++import { gitRepositoryLink, gitWebhookDelivery, workspace } from "@/db/schema";
++import { db, dbClient } from "@/lib/db";
++import type { Actor } from "@/lib/services/actor";
++import {
++  CLAIM_LEASE_MS,
++  claimDelivery,
++  connectRepository,
++  loadBindingForWebhook,
++  regenerateWebhookSecret,
++  releaseDelivery,
++  removeRepository,
++  setCardKeyPrefix,
++  touchBindingDelivery,
++} from "@/lib/services/git-binding-service";
++
++const WS = ["gbpg-ws1", "gbpg-ws2"];
++
++const actor: Actor = {
++  userId: "gbpg-u1",
++  name: "Dana",
++  email: "gbpg@example.com",
++  source: "web",
++  scope: "write",
++  workspaceId: null,
++};
++
++async function cleanup() {
++  await db.delete(workspace).where(inArray(workspace.id, WS));
++}
++
++async function backdate(bindingId: string, deliveryId: string, ms: number) {
++  await db
++    .update(gitWebhookDelivery)
++    .set({ receivedAt: new Date(Date.now() - ms) })
++    .where(eq(gitWebhookDelivery.deliveryId, deliveryId));
++  return bindingId;
++}
++
++async function bind(workspaceId: string, repo: string): Promise<string> {
++  const result = await connectRepository(actor, workspaceId, repo);
++  if (!("ok" in result)) {
++    throw new Error(`connect failed: ${result.error}`);
++  }
++  return result.binding.id;
++}
++
++async function deliveryRow(bindingId: string, deliveryId: string) {
++  const [row] = await db
++    .select()
++    .from(gitWebhookDelivery)
++    .where(eq(gitWebhookDelivery.repoLinkId, bindingId))
++    .then((rows) => rows.filter((r) => r.deliveryId === deliveryId));
++  return row;
++}
++
++describe.skipIf(!enabled)("git bindings on a real Postgres", () => {
++  afterAll(async () => {
++    await cleanup();
++    await dbClient.end();
++  });
++
++  it("25 parallel connects give 20 bindings, and one repository only once", async () => {
++    await cleanup();
++    await db
++      .insert(workspace)
++      .values(
++        WS.map((id) => ({ id, name: id, slug: id, createdBy: "gbpg-u1" }))
++      );
++
++    const results = await Promise.all(
++      Array.from({ length: 25 }, (_, i) =>
++        connectRepository(actor, "gbpg-ws1", `acme/repo-${i}`)
++      )
++    );
++    expect(results.filter((r) => "ok" in r)).toHaveLength(20);
++    expect(
++      results.filter(
++        (r) =>
++          "error" in r &&
++          r.error === "A workspace can connect at most 20 repositories."
++      )
++    ).toHaveLength(5);
++    const rows = await db
++      .select()
++      .from(gitRepositoryLink)
++      .where(eq(gitRepositoryLink.workspaceId, "gbpg-ws1"));
++    expect(rows).toHaveLength(20);
++
++    const dupes = await Promise.all(
++      Array.from({ length: 5 }, () =>
++        connectRepository(actor, "gbpg-ws2", "Acme/Same")
++      )
++    );
++    expect(dupes.filter((r) => "ok" in r)).toHaveLength(1);
++  });
++
++  it("claims: one winner, a repeat, a replayed body, a stale lease, a finished delivery", async () => {
++    const [first] = await db
++      .select()
++      .from(gitRepositoryLink)
++      .where(eq(gitRepositoryLink.workspaceId, "gbpg-ws1"))
++      .limit(1);
++    const { id } = first;
++    const other = await bind("gbpg-ws2", "acme/other");
++
++    // Parallel claims of one new delivery: exactly one wins.
++    const race = await Promise.all(
++      Array.from({ length: 10 }, () =>
++        claimDelivery(id, "d-race", "h-race", new Date())
++      )
++    );
++    expect(race.filter(Boolean)).toHaveLength(1);
++
++    // A repeat of the delivery id, and the same body under a fresh delivery id.
++    expect(await claimDelivery(id, "d-race", "h-race", new Date())).toBe(false);
++    expect(await claimDelivery(id, "d-fresh-id", "h-race", new Date())).toBe(
++      false
++    );
++    // The same delivery id on another binding is its own claim.
++    expect(await claimDelivery(other, "d-race", "h-race", new Date())).toBe(
++      true
++    );
++
++    // An unfinished claim past the 2-minute lease is taken over once.
++    expect(CLAIM_LEASE_MS).toBe(120_000);
++    expect(await claimDelivery(id, "d-lease", "h-lease", new Date())).toBe(
++      true
++    );
++    await backdate(id, "d-lease", CLAIM_LEASE_MS - 30_000);
++    expect(await claimDelivery(id, "d-lease", "h-lease", new Date())).toBe(
++      false
++    );
++    await backdate(id, "d-lease", CLAIM_LEASE_MS + 5000);
++    const takeovers = await Promise.all(
++      Array.from({ length: 5 }, () =>
++        claimDelivery(id, "d-lease", "h-lease", new Date())
++      )
++    );
++    expect(takeovers.filter(Boolean)).toHaveLength(1);
++    expect(await claimDelivery(id, "d-lease", "h-lease", new Date())).toBe(
++      false
++    );
++
++    // A finished delivery is a duplicate, however old, and is never released.
++    expect(await claimDelivery(id, "d-done", "h-done", new Date())).toBe(true);
++    await touchBindingDelivery(id, new Date(), "d-done");
++    await backdate(id, "d-done", CLAIM_LEASE_MS + 60_000);
++    expect(await claimDelivery(id, "d-done", "h-done", new Date())).toBe(false);
++    const doneRow = await deliveryRow(id, "d-done");
++    await releaseDelivery(id, "d-done", doneRow.receivedAt);
++    expect(await deliveryRow(id, "d-done")).toBeDefined();
++    const [link] = await db
++      .select()
++      .from(gitRepositoryLink)
++      .where(eq(gitRepositoryLink.id, id));
++    expect(link.lastDeliveryAt).not.toBeNull();
++  });
++
++  it("releaseDelivery frees only the lease the caller holds", async () => {
++    const [first] = await db
++      .select()
++      .from(gitRepositoryLink)
++      .where(eq(gitRepositoryLink.workspaceId, "gbpg-ws1"))
++      .limit(1);
++    const { id } = first;
++
++    // Request A claims, stalls past the lease, request B takes the claim over.
++    const aClaimedAt = new Date(Date.now() - CLAIM_LEASE_MS - 10_000);
++    expect(await claimDelivery(id, "d-slow", "h-slow", aClaimedAt)).toBe(true);
++    const bClaimedAt = new Date();
++    expect(await claimDelivery(id, "d-slow", "h-slow", bClaimedAt)).toBe(true);
++
++    // A fails late: its release must not free B's lease.
++    await releaseDelivery(id, "d-slow", aClaimedAt);
++    expect(await deliveryRow(id, "d-slow")).toBeDefined();
++    expect(await claimDelivery(id, "d-slow", "h-slow", new Date())).toBe(false);
++
++    // B fails: its own release frees the claim, and a redelivery runs.
++    await releaseDelivery(id, "d-slow", bClaimedAt);
++    expect(await deliveryRow(id, "d-slow")).toBeUndefined();
++    expect(await claimDelivery(id, "d-slow", "h-slow", new Date())).toBe(true);
++  });
++
++  it("two rotations at once lose no secret, and the prefix and workspace status are read", async () => {
++    const [first] = await db
++      .select()
++      .from(gitRepositoryLink)
++      .where(eq(gitRepositoryLink.workspaceId, "gbpg-ws1"))
++      .limit(1);
++    const { id } = first;
++
++    const [a, b] = await Promise.all([
++      regenerateWebhookSecret(actor, id),
++      regenerateWebhookSecret(actor, id),
++    ]);
++    if (!("ok" in a) || !("ok" in b)) {
++      throw new Error("rotation failed");
++    }
++    const loaded = await loadBindingForWebhook(id);
++    if (!loaded || loaded === "unreadable") {
++      throw new Error("not loaded");
++    }
++    expect([...loaded.secrets].sort()).toEqual([a.secret, b.secret].sort());
++    expect(loaded.cardKeyPrefix).toBeNull();
++
++    expect(await setCardKeyPrefix(actor, "gbpg-ws1", "kan")).toEqual({
++      ok: true,
++      prefix: "KAN",
++    });
++    const withPrefix = await loadBindingForWebhook(id);
++    expect(
++      withPrefix && withPrefix !== "unreadable" && withPrefix.cardKeyPrefix
++    ).toBe("KAN");
++
++    await db
++      .update(workspace)
++      .set({ status: "DELETING" })
++      .where(eq(workspace.id, "gbpg-ws1"));
++    expect(await loadBindingForWebhook(id)).toBeNull();
++    await db
++      .update(workspace)
++      .set({ status: "ACTIVE" })
++      .where(eq(workspace.id, "gbpg-ws1"));
++
++    // Removing a binding takes its delivery log with it.
++    await claimDelivery(id, "d-gone", "h-gone", new Date());
++    const removed = await removeRepository(actor, id);
++    expect("ok" in removed).toBe(true);
++    const left = await db
++      .select()
++      .from(gitWebhookDelivery)
++      .where(eq(gitWebhookDelivery.repoLinkId, id));
++    expect(left).toEqual([]);
++  });
++});
+diff --git a/lib/services/git-binding-service.test.ts b/lib/services/git-binding-service.test.ts
+index 1ceb673..1704208 100644
+--- a/lib/services/git-binding-service.test.ts
++++ b/lib/services/git-binding-service.test.ts
+@@ -142,20 +142,22 @@ import {
+   removeRepository,
+   revokePreviousSecret,
+   SECRET_CHANGES_PER_HOUR,
+   SECRET_GRACE_MS,
+   setAutoStatus,
+   setCardKeyPrefix,
+   touchBindingDelivery,
+ } from "@/lib/services/git-binding-service";
+ 
+ const NOW = new Date("2026-12-05T12:00:00.000Z");
++// Not NOW: proves claimDelivery uses the time the caller passes.
++const CLAIMED_AT = new Date("2026-12-05T12:00:05.000Z");
+ const KEY_A = "test-app-secret-0123456789abcdef0123";
+ const KEY_B = "another-app-secret-0123456789abcdef";
+ const WEBHOOK_URL = (id: string) =>
+   `https://kanban.test/api/integrations/github/${id}/webhook`;
+ 
+ const web = (over: Partial<Actor> = {}): Actor => ({
+   userId: "u1",
+   name: "Dana",
+   email: "dana@example.com",
+   source: "web",
+@@ -762,84 +764,92 @@ describe("setCardKeyPrefix", () => {
+       });
+     }
+     expect(h.writes).toEqual([]);
+   });
+ });
+ 
+ describe("delivery claims", () => {
+   it("claimDelivery is true once per binding and delivery", async () => {
+     // A new row: the insert returns it.
+     h.returningQueue = [[{ deliveryId: "d1" }]];
+-    expect(await claimDelivery("b1", "d1", "hash1")).toBe(true);
++    expect(await claimDelivery("b1", "d1", "hash1", CLAIMED_AT)).toBe(true);
+     const [insert] = h.writes;
+     expect(insert).toMatchObject({
+       op: "insert",
+       table: gitWebhookDelivery,
+       conflict: "nothing",
+     });
+     expect(insert.values).toMatchObject({
+       repoLinkId: "b1",
+       deliveryId: "d1",
+       bodySha256: "hash1",
++      receivedAt: CLAIMED_AT,
+       completedAt: null,
+     });
+ 
+     // The same delivery again: the insert conflicts and no lease is stale.
+     h.writes = [];
+     h.returningQueue = [[], []];
+-    expect(await claimDelivery("b1", "d1", "hash1")).toBe(false);
++    expect(await claimDelivery("b1", "d1", "hash1", CLAIMED_AT)).toBe(false);
+     expect(h.writes.map((w) => w.op)).toEqual(["insert", "update"]);
+   });
+ 
+   it("an open claim older than 2 minutes is taken over", async () => {
+     h.returningQueue = [[], [{ deliveryId: "d1" }]];
+-    expect(await claimDelivery("b1", "d1", "hash1")).toBe(true);
++    expect(await claimDelivery("b1", "d1", "hash1", CLAIMED_AT)).toBe(true);
+ 
+     expect(CLAIM_LEASE_MS).toBe(120_000);
+     const [, takeover] = h.writes;
+     expect(takeover).toMatchObject({ op: "update", table: gitWebhookDelivery });
+-    expect(takeover.set).toEqual({ receivedAt: NOW });
++    // The lease the caller now holds is the time it passed in.
++    expect(takeover.set).toEqual({ receivedAt: CLAIMED_AT });
+     const { sql, params } = sqlOf(takeover.where);
+     // Only this binding, only an unfinished claim, only a stale one.
+     expect(sql).toContain('"git_webhook_delivery"."repo_link_id" = $');
+     expect(sql).toContain('"git_webhook_delivery"."completed_at" is null');
+     expect(sql).toContain('"git_webhook_delivery"."received_at" < $');
+     expect(sql).toContain('"git_webhook_delivery"."delivery_id" = $');
+     // The same body under another delivery id is a replay, never a takeover.
+     expect(sql).not.toContain("body_sha256");
+     expect(params).toContain("b1");
+     expect(params).toContain("d1");
+     expect(params).toContain(
+-      new Date(NOW.getTime() - CLAIM_LEASE_MS).toISOString()
++      new Date(CLAIMED_AT.getTime() - CLAIM_LEASE_MS).toISOString()
+     );
+   });
+ 
+-  it("releaseDelivery deletes only an unfinished claim of that binding", async () => {
+-    await releaseDelivery("b1", "d1");
++  it("releaseDelivery deletes only the unfinished claim whose lease the caller holds", async () => {
++    await releaseDelivery("b1", "d1", CLAIMED_AT);
+     const [del] = h.writes;
+     expect(del).toMatchObject({ op: "delete", table: gitWebhookDelivery });
+     const { sql, params } = sqlOf(del.where);
+     expect(sql).toContain('"git_webhook_delivery"."repo_link_id" = $');
+     expect(sql).toContain('"git_webhook_delivery"."delivery_id" = $');
+     expect(sql).toContain('"git_webhook_delivery"."completed_at" is null');
+-    expect(params).toEqual(expect.arrayContaining(["b1", "d1"]));
++    // A slow failing request must not free a lease another request took over:
++    // the takeover rewrote received_at, so the old holder's time no longer matches.
++    expect(sql).toContain('"git_webhook_delivery"."received_at" = $');
++    expect(params).toEqual(
++      expect.arrayContaining(["b1", "d1", CLAIMED_AT.toISOString()])
++    );
+   });
+ 
+   it("touchBindingDelivery records the time, and completes the delivery when given its id", async () => {
+     const at = new Date("2026-12-05T11:59:00.000Z");
+     await touchBindingDelivery("b1", at);
+     expect(h.writes).toHaveLength(1);
+     expect(h.writes[0]).toMatchObject({
+       op: "update",
+       table: gitRepositoryLink,
+     });
+-    expect(h.writes[0].set).toMatchObject({ lastDeliveryAt: at });
++    // Telemetry only: no updated_at, like api_token.last_used_at.
++    expect(h.writes[0].set).toEqual({ lastDeliveryAt: at });
+     // Telemetry, like api_token.last_used_at: no workspace refresh.
+     expect(h.refreshWorkspace).not.toHaveBeenCalled();
+ 
+     h.writes = [];
+     await touchBindingDelivery("b1", at, "d1");
+     expect(h.writes.map((w) => w.table)).toEqual([
+       gitRepositoryLink,
+       gitWebhookDelivery,
+     ]);
+     expect(h.writes[1].set).toEqual({ completedAt: at });
+diff --git a/lib/services/git-binding-service.ts b/lib/services/git-binding-service.ts
+index a925757..531f446 100644
+--- a/lib/services/git-binding-service.ts
++++ b/lib/services/git-binding-service.ts
+@@ -477,26 +477,32 @@ export async function loadBindingForWebhook(
+     cardKeyPrefix: row.cardKeyPrefix,
+     secrets,
+   };
+ }
+ 
+ // Claims one delivery for this binding. True when the caller should apply the
+ // event: the delivery is new, or an earlier claim of it was never finished and
+ // is older than the lease (a crash or restart mid-apply). False for a repeat:
+ // the same delivery id, or the same body under another delivery id (the header
+ // is not signed, so a replayed body must not pass with a fresh id).
++//
++// `claimedAt` is the caller's own time (`new Date()` at the claim). It becomes the
++// claim's `received_at`, which is the lease: pass the same value to
++// `releaseDelivery`, so a request that failed late cannot free a lease another
++// request took over meanwhile.
+ export async function claimDelivery(
+   bindingId: string,
+   deliveryId: string,
+-  bodySha256: string
++  bodySha256: string,
++  claimedAt: Date
+ ): Promise<boolean> {
+-  const now = new Date();
++  const now = claimedAt;
+   // Conflict on either unique key (the delivery id or the body hash) does
+   // nothing, so a replay under a fresh id is a repeat and not an error.
+   const inserted = await db
+     .insert(gitWebhookDelivery)
+     .values({
+       repoLinkId: bindingId,
+       deliveryId,
+       bodySha256,
+       receivedAt: now,
+       completedAt: null,
+@@ -520,33 +526,38 @@ export async function claimDelivery(
+         lt(
+           gitWebhookDelivery.receivedAt,
+           new Date(now.getTime() - CLAIM_LEASE_MS)
+         )
+       )
+     )
+     .returning({ deliveryId: gitWebhookDelivery.deliveryId });
+   return taken.length > 0;
+ }
+ 
+-// Gives a claim back after a failed apply, so a redelivery runs. A finished
++// Gives a claim back after a failed apply, so a redelivery runs. Only the lease
++// the caller holds is freed: `claimedAt` is the value it passed to
++// `claimDelivery`, and a takeover rewrites `received_at`, so a slow failing
++// request cannot free the claim of the request that took over. A finished
+ // delivery is never released.
+ export async function releaseDelivery(
+   bindingId: string,
+-  deliveryId: string
++  deliveryId: string,
++  claimedAt: Date
+ ): Promise<void> {
+   await db
+     .delete(gitWebhookDelivery)
+     .where(
+       and(
+         eq(gitWebhookDelivery.repoLinkId, bindingId),
+         eq(gitWebhookDelivery.deliveryId, deliveryId),
+-        isNull(gitWebhookDelivery.completedAt)
++        isNull(gitWebhookDelivery.completedAt),
++        eq(gitWebhookDelivery.receivedAt, claimedAt)
+       )
+     );
+ }
+ 
+ // Records a verified delivery on the binding (`last_delivery_at`) and, when the
+ // delivery id is given, marks that claim finished. Telemetry like
+ // api_token.last_used_at: it does not call refreshWorkspace, which would
+ // broadcast to the workspace on every ignored event.
+ export async function touchBindingDelivery(
+   bindingId: string,

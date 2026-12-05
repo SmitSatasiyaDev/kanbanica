@@ -1,0 +1,505 @@
+# Review package: 3a6a27d..cca30d1
+
+## Commits
+cca30d1 fix(activity): keep a duplicate's original out of the feed when its project is closed
+
+## Files changed
+ app/actions/space-activity-search.test.ts          |  6 +--
+ ...ion-activity-search-finds-hidden-epic-titles.md |  2 +-
+ docs/task-model.md                                 |  2 +
+ lib/activity-redaction.pg.test.ts                  | 28 ++++++++++-
+ lib/activity-redaction.test.ts                     | 56 ++++++++++++++++++++++
+ lib/activity-redaction.ts                          | 46 +++++++++++++-----
+ lib/services/duplicate-service.ts                  | 21 ++++++--
+ lib/services/mark-duplicate.test.ts                | 29 ++++++++++-
+ lib/services/task-service.test.ts                  | 11 +++--
+ 9 files changed, 174 insertions(+), 27 deletions(-)
+
+## Diff
+diff --git a/app/actions/space-activity-search.test.ts b/app/actions/space-activity-search.test.ts
+index ea4b6d9..8e46f21 100644
+--- a/app/actions/space-activity-search.test.ts
++++ b/app/actions/space-activity-search.test.ts
+@@ -35,23 +35,23 @@ beforeEach(() => {
+   authz.memberships = { "ws-1": "MEMBER" };
+   authz.perms = { "ws-1/sp-1": "view" };
+ });
+ 
+ describe("getSpaceActivity search", () => {
+   it("does not match the names a link or dependency row holds about another task", async () => {
+     await getSpaceActivity("ws-1", "sp-1", { search: "Secret plan" });
+ 
+     const where = renderedWhere();
+     expect(where.params).toContain("%Secret plan%");
+-    // For link_* and dependency_* events the searched text is the meta with
+-    // the other task's names removed...
+-    expect(where.sql).toContain("'^(link|dependency)_'");
++    // For link_*, dependency_* and marked_duplicate events the searched text
++    // is the meta with the other task's names removed...
++    expect(where.sql).toContain("'^(link_|dependency_|marked_duplicate$)'");
+     expect(where.sql).toContain(
+       `"meta"::jsonb - array['target_title','target_number','depends_on_task_title']`
+     );
+     // ...and every other event's meta is searched whole, as before.
+     expect(where.sql).toMatch(/else "activity_log"\."meta"::text end ILIKE/);
+   });
+ 
+   it("matches an epic_changed row's epic titles only for epics the viewer can open", async () => {
+     await getSpaceActivity("ws-1", "sp-1", { search: "Secret epic" });
+ 
+diff --git a/docs/bugs/2026-12-06-solution-activity-search-finds-hidden-epic-titles.md b/docs/bugs/2026-12-06-solution-activity-search-finds-hidden-epic-titles.md
+index 349e341..9bc238b 100644
+--- a/docs/bugs/2026-12-06-solution-activity-search-finds-hidden-epic-titles.md
++++ b/docs/bugs/2026-12-06-solution-activity-search-finds-hidden-epic-titles.md
+@@ -8,11 +8,11 @@
+ 
+ ## Files touched
+ 
+ - `lib/activity-redaction.ts`
+ - `lib/services/epic-service.ts`
+ - `app/actions/space-activity.ts`
+ - `app/actions/space-activity-search.test.ts` (rendered-SQL test), `lib/activity-redaction.pg.test.ts` (real Postgres, opt-in)
+ 
+ ## Why it works
+ 
+-The text a search can match now equals the text the viewer is allowed to read back, for epics as for linked tasks. A visible epic's title still matches, so searching for an epic you can open keeps working.
++The text a search can match is never more than the text the viewer is allowed to read back. For epics the two are equal: a visible epic's title still matches, so searching for an epic you can open keeps working. For link, dependency and `marked_duplicate` rows the search is stricter than the display: it leaves out the other task's title and number whether or not the viewer can open that task's project, because the search SQL has no project check for them. A viewer can read the title of a task in a project they can open, but searching for it finds nothing. The `marked_duplicate` event follows the same rule as the link and dependency events: the same redaction on read (`redactHiddenActivityTargets`) and the same exclusion from search (`searchableActivityMeta`).
+diff --git a/docs/task-model.md b/docs/task-model.md
+index 3634b2c..6c7698d 100644
+--- a/docs/task-model.md
++++ b/docs/task-model.md
+@@ -249,20 +249,22 @@ Over MCP, every task item carries `type`: `list_my_tasks`, `list_agent_tasks`, `
+ | `external_ref_changed` | `{ from, to }` | the task |
+ | `external_ref_cleared_on_restore` | `{ ref }` | the restored task |
+ | `link_added`, `link_removed` | `{ kind, targetTaskId, target_title, target_number }` | `taskId` only |
+ | `external_link_added`, `external_link_updated`, `external_link_removed` | `{ kind, url, label }` | the task |
+ | `dependency_added`, `dependency_removed` | as before | the dependent task |
+ | `status_changed` | `{ from, to, from_status_name, to_status_name }`. `to` is what the waiting queue reads (0.13.0). | the task. Written by `setTaskStatus`, `bulkUpdateStatus` and the sprint "mark all done", not by list moves |
+ | `description_updated` | none for a full edit. 0.13.0 partial edits add `{ edit: "append" }` or `{ edit: "section", heading, outcome }` | the task |
+ 
+ `link_added`, `link_removed`, `dependency_added` and `dependency_removed` write `target_title` and `target_number` only when the target task is in the same project as the task. Otherwise both keys are left out. Rows written before this rule (dependency rows from earlier releases) may still hold them, so the task feed, the project activity and the workspace overview drop both keys when the viewer can't open the target's project (`redactHiddenActivityTargets`, `lib/activity-redaction.ts`). A trashed target reads "another task" until it is restored, and the project activity search doesn't match these two keys. See `docs/bugs/2026-12-05-bug-activity-shows-hidden-task-titles.md`.
+ 
++`marked_duplicate` follows the same rule: it writes the original's `target_title` and `target_number` only when the original is in the same project as the duplicate. `redactHiddenActivityTargets` strips both keys on read when the viewer can't open the original's project, and the project activity search doesn't match them.
++
+ Every write by a non-web actor wraps its meta in `withActorSource`, so an agent's id is stamped on the row. Links, refs, tags and types notify nobody. A notification trigger is an entry in `NOTIFICATION_TRIGGERS`, with no migration: 0.13.0 added `waiting_on_you` that way (in-app, push and email on, sound off). Partial description edits notify newly mentioned people with `mention_description`, as a full edit does.
+ 
+ ## Description edits (0.13.0)
+ 
+ A description is a Tiptap document. The column holds an object (MCP writes one) or a JSON string (the web editor saves one), and every reader goes through `asDoc` (`lib/description-sections.ts`). A partial edit changes part of it without the caller sending the rest. The MCP tool is `edit_task_description`. Release 0.13.0 has no web control for it.
+ 
+ The merge rules are pure (`lib/description-sections.ts`). The service (`updateTaskDescription`, `lib/services/task-description-service.ts`) reads the row, merges and writes.
+ 
+ - **Whole-document append.** The blocks go after the last one. A document that is one empty paragraph is replaced instead.
+ - **Heading key.** Leading `#` characters and spaces are dropped, whitespace is collapsed, the text is trimmed and lowercased. A heading node's text joins its text nodes and the label of each mention. A heading with an empty key, or one over 200 characters, is refused: "The section heading must have 1 to 200 characters of text."
+diff --git a/lib/activity-redaction.pg.test.ts b/lib/activity-redaction.pg.test.ts
+index 5539106..a83cd3e 100644
+--- a/lib/activity-redaction.pg.test.ts
++++ b/lib/activity-redaction.pg.test.ts
+@@ -114,20 +114,36 @@ describe.skipIf(!enabled)("searchableActivityMeta on a real Postgres", () => {
+         from_title: null,
+         from_number: null,
+         to_title: "Trashed plan",
+         to_number: 4,
+       }),
+       log("arp-a-link", "link_added", {
+         targetTaskId: "arp-e-hid",
+         target_title: "Secret link",
+         target_number: 3,
+       }),
++      // A task marked as a duplicate of one in the private project, and one in
++      // the public project.
++      log("arp-a-dup-hid", "marked_duplicate", {
++        duplicateOfTaskId: "arp-e-hid",
++        target_title: "Secret original",
++        target_number: 3,
++      }),
++      log("arp-a-dup-vis", "marked_duplicate", {
++        duplicateOfTaskId: "arp-e-vis",
++        target_title: "Public original",
++        target_number: 2,
++      }),
++      // An event type that only starts with the same words is searched whole.
++      log("arp-a-dup-other", "marked_duplicate_note", {
++        target_title: "Secret original",
++      }),
+       // Any other event is searched whole.
+       log("arp-a-other", "status_changed", {
+         to_status_name: "Hidden payroll",
+       }),
+     ]);
+ 
+     const hits = async (search: string, accessible: string[]) =>
+       (
+         await db
+           .select({ id: activityLog.id })
+@@ -145,16 +161,26 @@ describe.skipIf(!enabled)("searchableActivityMeta on a real Postgres", () => {
+     expect(await hits("Visible roadmap", open)).toEqual(["arp-a-epic"]);
+     // Opening the private project makes its epic's title searchable again.
+     expect(await hits("Hidden payroll", ["arp-sp-a", "arp-sp-b"])).toEqual([
+       "arp-a-epic",
+       "arp-a-other",
+     ]);
+     // A trashed epic reads as hidden.
+     expect(await hits("Trashed plan", open)).toEqual([]);
+     // No project open: every epic title is out; ids and other keys still match.
+     expect(await hits("Visible roadmap", [])).toEqual([]);
+-    expect(await hits("arp-e-vis", [])).toEqual(["arp-a-epic"]);
++    expect(await hits("arp-e-vis", [])).toEqual([
++      "arp-a-dup-vis",
++      "arp-a-epic",
++    ]);
+     // The link rule from 0.12 still holds.
+     expect(await hits("Secret link", open)).toEqual([]);
+     expect(await hits("arp-e-hid", open)).toContain("arp-a-link");
++    // A marked_duplicate row follows the same rule: the original's title is not
++    // searchable, its id and the other keys still are. Another event type with
++    // the same start is not touched.
++    expect(await hits("Secret original", open)).toEqual(["arp-a-dup-other"]);
++    expect(await hits("Public original", open)).toEqual([]);
++    expect(await hits("arp-e-hid", open)).toContain("arp-a-dup-hid");
++    expect(await hits("arp-e-vis", open)).toContain("arp-a-dup-vis");
+   });
+ });
+diff --git a/lib/activity-redaction.test.ts b/lib/activity-redaction.test.ts
+index d9721f1..b5f1945 100644
+--- a/lib/activity-redaction.test.ts
++++ b/lib/activity-redaction.test.ts
+@@ -79,20 +79,76 @@ describe("redactHiddenActivityTargets", () => {
+ 
+     const out = await redactHiddenActivityTargets(rows, open("sp-1"));
+ 
+     expect(out[0].meta).toEqual({ dependsOnTaskId: "b-hidden" });
+     expect(out[1].meta).toEqual({
+       dependsOnTaskId: "b-open",
+       depends_on_task_title: "Fine",
+     });
+   });
+ 
++  it("covers marked_duplicate rows by the original's title and number", async () => {
++    dbState.selectQueue = [
++      [
++        { id: "o-hidden", spaceId: "sp-hidden" },
++        { id: "o-open", spaceId: "sp-1" },
++      ],
++    ];
++    const rows = [
++      row(
++        "marked_duplicate",
++        {
++          duplicateOfTaskId: "o-hidden",
++          target_title: "Secret plan",
++          target_number: 45,
++          source: "mcp",
++        },
++        "r1"
++      ),
++      row(
++        "marked_duplicate",
++        {
++          duplicateOfTaskId: "o-open",
++          target_title: "Fine",
++          target_number: 7,
++        },
++        "r2"
++      ),
++    ];
++
++    const out = await redactHiddenActivityTargets(rows, open("sp-1"));
++
++    expect(out[0].meta).toEqual({
++      duplicateOfTaskId: "o-hidden",
++      source: "mcp",
++    });
++    expect(out[1].meta).toEqual({
++      duplicateOfTaskId: "o-open",
++      target_title: "Fine",
++      target_number: 7,
++    });
++  });
++
++  it("matches marked_duplicate exactly, not as a prefix", async () => {
++    const rows = [
++      row("marked_duplicate_later", {
++        duplicateOfTaskId: "t9",
++        target_title: "keep",
++      }),
++    ];
++
++    const out = await redactHiddenActivityTargets(rows, open());
++
++    expect(out).toEqual(rows);
++    expect(db.select).not.toHaveBeenCalled();
++  });
++
+   it("strips when the target no longer resolves (purged, or trashed)", async () => {
+     dbState.selectQueue = [[]];
+     const [out] = await redactHiddenActivityTargets(
+       [
+         row("link_added", {
+           targetTaskId: "gone",
+           target_title: "Old",
+           target_number: 1,
+         }),
+       ],
+diff --git a/lib/activity-redaction.ts b/lib/activity-redaction.ts
+index 6cd685e..61efae4 100644
+--- a/lib/activity-redaction.ts
++++ b/lib/activity-redaction.ts
+@@ -1,67 +1,87 @@
+ import { type AnyColumn, and, eq, inArray, type SQL, sql } from "drizzle-orm";
+ import { list, task } from "@/db/schema";
+ import { db } from "@/lib/db";
+ import { epicIsVisibleSql } from "@/lib/services/epic-service";
+ import { effectiveTaskSpaceId } from "@/lib/services/task-context";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+-// Activity rows for links and dependencies carry the other task's title (and,
+-// for links, its number) in their meta. Since 0.12.0 the write side leaves
+-// them out when the other task is in a different project, but rows written
+-// before that still hold them, and the other project may be one the viewer
+-// can't open. Every reader of activity rows runs them through this first.
++// Activity rows for links, dependencies and duplicates carry the other task's
++// title (and, for links and duplicates, its number) in their meta. Since 0.12.0
++// the write side leaves them out when the other task is in a different project
++// (marked_duplicate since 0.14.0), but rows written before that still hold
++// them, and the other project may be one the viewer can't open. Every reader
++// of activity rows runs them through this first.
+ 
+ // The meta keys that name the other task, per event family, and the key that
+-// holds its id.
+-const FAMILIES = [
++// holds its id. `prefix` matches every event type that starts with it, unless
++// `exact` is set: then it is the whole event type.
++type Family = {
++  prefix: string;
++  exact?: true;
++  idKey: string;
++  nameKeys: readonly string[];
++};
++
++const FAMILIES: readonly Family[] = [
+   {
+     prefix: "link_",
+     idKey: "targetTaskId",
+     nameKeys: ["target_title", "target_number"],
+   },
+   {
+     prefix: "dependency_",
+     idKey: "dependsOnTaskId",
+     nameKeys: ["depends_on_task_title"],
+   },
+-] as const;
++  {
++    prefix: "marked_duplicate",
++    exact: true,
++    idKey: "duplicateOfTaskId",
++    nameKeys: ["target_title", "target_number"],
++  },
++];
+ 
+ /**
+  * The meta text a free-text search over activity rows should match: the whole
+  * meta, except that
+- * - link and dependency events leave out the names of the other task, and
++ * - link, dependency and `marked_duplicate` events leave out the names of the
++ *   other task, and
+  * - an `epic_changed` event leaves out the title and number of each epic the
+  *   viewer can't open now (`accessibleSpaceIds` are their projects; see
+  *   `redactEpicActivity`, which strips the same keys from what they get back).
+  * Without this a viewer could find a row by typing the title of a task or epic
+  * in a project they can't open, even though the title is stripped from what
+  * they get back. `meta` is a json column, hence the jsonb cast.
+  */
+ export function searchableActivityMeta(
+   meta: AnyColumn,
+   eventType: AnyColumn,
+   accessibleSpaceIds: readonly string[]
+ ): SQL {
+-  const prefixes = FAMILIES.map((f) => f.prefix.replace(/_$/, "")).join("|");
+-  const keys = FAMILIES.flatMap((f) => f.nameKeys)
++  const families = FAMILIES.map((f) =>
++    f.exact ? `${f.prefix}$` : f.prefix
++  ).join("|");
++  const keys = [...new Set(FAMILIES.flatMap((f) => f.nameKeys))]
+     .map((k) => `'${k}'`)
+     .join(",");
+   // For one side of an epic change: keep its title and number only while that
+   // side's epic is one the viewer can open.
+   const epicSide = (side: "from" | "to") =>
+     sql`(case when ${epicIsVisibleSql(accessibleSpaceIds, sql`${meta}::jsonb->>${sql.raw(`'${side}'`)}`)} then array[]::text[] else ${sql.raw(`array['${side}_title','${side}_number']`)} end)`;
+-  return sql`case when ${eventType} ~ ${sql.raw(`'^(${prefixes})_'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text when ${eventType} = 'epic_changed' then (${meta}::jsonb - ${epicSide("from")} - ${epicSide("to")})::text else ${meta}::text end`;
++  return sql`case when ${eventType} ~ ${sql.raw(`'^(${families})'`)} then (${meta}::jsonb - ${sql.raw(`array[${keys}]::text[]`)})::text when ${eventType} = 'epic_changed' then (${meta}::jsonb - ${epicSide("from")} - ${epicSide("to")})::text else ${meta}::text end`;
+ }
+ 
+ function familyOf(eventType: string) {
+-  return FAMILIES.find((f) => eventType.startsWith(f.prefix));
++  return FAMILIES.find((f) =>
++    f.exact ? eventType === f.prefix : eventType.startsWith(f.prefix)
++  );
+ }
+ 
+ function asMeta(meta: unknown): Record<string, unknown> | null {
+   return meta && typeof meta === "object" && !Array.isArray(meta)
+     ? (meta as Record<string, unknown>)
+     : null;
+ }
+ 
+ function withoutNames(
+   meta: Record<string, unknown>,
+diff --git a/lib/services/duplicate-service.ts b/lib/services/duplicate-service.ts
+index 381cb31..6d24031 100644
+--- a/lib/services/duplicate-service.ts
++++ b/lib/services/duplicate-service.ts
+@@ -127,25 +127,36 @@ export async function markDuplicate(
+   const changed = link.changed || moved.changed;
+   let commentId: string | null = null;
+   if (changed) {
+     if (input.comment !== undefined && input.comment !== null) {
+       const posted = await createComment(actor, input.taskId, {
+         body: input.comment,
+       });
+       commentId = "error" in posted ? null : posted.commentId;
+     }
+ 
+-    const [original] = await db
+-      .select({ title: task.title, seqNumber: task.seqNumber })
+-      .from(task)
+-      .where(and(eq(task.id, input.duplicateOfTaskId), notDeleted()))
+-      .limit(1);
++    // The feed is readable by everyone who can open this task, and the
++    // original's project may be closed to some of them, so the original is
++    // named only when it is in this task's project (the rule `linkTasks` uses
++    // for link events).
++    const originalCtx = await resolveTaskContext(
++      input.duplicateOfTaskId,
++      actor
++    );
++    const [original] =
++      originalCtx && originalCtx.spaceId === ctx.spaceId
++        ? await db
++            .select({ title: task.title, seqNumber: task.seqNumber })
++            .from(task)
++            .where(and(eq(task.id, input.duplicateOfTaskId), notDeleted()))
++            .limit(1)
++        : [];
+     await writeActivityLog(
+       input.taskId,
+       actor.userId,
+       "marked_duplicate",
+       withActorSource(actor, {
+         duplicateOfTaskId: input.duplicateOfTaskId,
+         ...(original
+           ? { target_title: original.title, target_number: original.seqNumber }
+           : {}),
+       })
+diff --git a/lib/services/mark-duplicate.test.ts b/lib/services/mark-duplicate.test.ts
+index 9bac53b..e0461d3 100644
+--- a/lib/services/mark-duplicate.test.ts
++++ b/lib/services/mark-duplicate.test.ts
+@@ -157,21 +157,22 @@ const ctx = (over: Partial<TaskContext> = {}): TaskContext => ({
+ const CANCELLED = { id: "cancel-1", name: "Cancelled", type: "CLOSED" };
+ const CURRENT_TODO = { id: "s1", name: "To do", type: "OPEN", role: "todo" };
+ const COMMENT = { type: "doc", content: [] };
+ const INPUT = { taskId: "t1", duplicateOfTaskId: "t2" };
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.order.length = 0;
+   h.selectQueue.length = 0;
+   h.perms = { "sp-1": "edit" };
+-  h.ctxs = { t1: ctx() };
++  // The original is in the same project as the duplicate.
++  h.ctxs = { t1: ctx(), t2: ctx({ taskId: "t2", title: "Original" }) };
+   h.statusIdByRole.mockResolvedValue("cancel-1");
+   h.linkTasks.mockResolvedValue({ ok: true, changed: true });
+   h.setTaskStatus.mockResolvedValue({
+     ok: true,
+     status: CANCELLED,
+     changed: true,
+   });
+   h.createComment.mockResolvedValue({ ok: true, commentId: "c1" });
+   // The task's current status (read before the move), then the original.
+   h.selectQueue.push([{ ...CURRENT_TODO }]);
+@@ -339,20 +340,46 @@ describe("markDuplicate", () => {
+         target_number: 12,
+       }
+     );
+     expect(h.refreshWorkspace).toHaveBeenCalledWith(
+       "ws-1",
+       ["/ws-1/sp-1/list/l1"],
+       { taskId: "t1" }
+     );
+   });
+ 
++  it("leaves the original's title and number out when it is in another project", async () => {
++    h.ctxs = {
++      t1: ctx(),
++      t2: ctx({ taskId: "t2", spaceId: "sp-2", title: "Secret plan" }),
++    };
++    await markDuplicate(actor(), INPUT);
++    expect(h.writeActivityLog).toHaveBeenCalledTimes(1);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "marked_duplicate",
++      { source: "mcp", duplicateOfTaskId: "t2" }
++    );
++  });
++
++  it("leaves the names out when the original does not resolve", async () => {
++    h.ctxs = { t1: ctx() };
++    await markDuplicate(actor(), INPUT);
++    expect(h.writeActivityLog).toHaveBeenCalledWith(
++      "t1",
++      "u1",
++      "marked_duplicate",
++      { source: "mcp", duplicateOfTaskId: "t2" }
++    );
++  });
++
+   it("an agent write carries its id into the log", async () => {
+     await markDuplicate(agentActor(), INPUT);
+     expect(h.writeActivityLog).toHaveBeenCalledWith(
+       "t1",
+       "u1",
+       "marked_duplicate",
+       expect.objectContaining({ source: "mcp", agentId: "ag1" })
+     );
+   });
+ 
+diff --git a/lib/services/task-service.test.ts b/lib/services/task-service.test.ts
+index 661f98a..f9698bd 100644
+--- a/lib/services/task-service.test.ts
++++ b/lib/services/task-service.test.ts
+@@ -434,23 +434,28 @@ describe("getTask", () => {
+       [], // agent assignees
+       [], // task_link rows
+       [], // external links
+       [], // comments
+       [], // attachments
+       [] // card key prefix, read last
+     );
+ 
+     await getTask(actor(), { taskId: "t1" });
+ 
+-    // The attachment listing is the last query before the card key prefix read.
+-    const { sql, params } = render(h.wheres[h.wheres.length - 2]);
+-    expect(sql).toContain('"task_attachment"."task_id" = $1');
++    // Found by what it filters on, not by its place among the queries.
++    const attachmentWhere = h.wheres
++      .map((w) => render(w))
++      .find((q) => q.sql.includes('"task_attachment"."task_id" = $1'));
++    expect(attachmentWhere).toBeDefined();
++    const { sql, params } = attachmentWhere as NonNullable<
++      typeof attachmentWhere
++    >;
+     expect(sql).toContain('"task_attachment"."comment_id" is null');
+     expect(sql).toContain('"comment"."is_deleted" = $2');
+     expect(params).toEqual(["t1", false]);
+   });
+ 
+   it("finds a task by its per-workspace number", async () => {
+     h.resolveTaskContext.mockResolvedValue(
+       ctx({ listId: null, statusId: null })
+     );
+     h.selectQueue.push(

@@ -1,0 +1,1502 @@
+# Review package: 0c6fdfe..fb76d31
+
+## Commits
+fb76d31 fix(tasks): epic review fixes on task views
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-10-report.md  |  35 +++++++
+ .../list/[listId]/_components/board-view.tsx       |  22 ++++-
+ .../list/[listId]/_components/list-view.tsx        |  34 +++++--
+ .../[workspaceId]/[spaceId]/list/[listId]/page.tsx |  37 ++++----
+ app/actions/task-detail-epic.test.ts               | 101 +++++++++++++++++++++
+ app/actions/task.ts                                |  17 ++--
+ app/page-auth-guards.test.ts                       |   6 +-
+ components/filters/facet-filter.tsx                |   2 +-
+ components/filters/filter-chip.tsx                 |   4 +-
+ components/task/card-key-chip.tsx                  |   2 +-
+ components/task/epic-chip.tsx                      |  53 +++++++----
+ components/task/epic-picker.tsx                    |  25 ++++-
+ components/task/epic-tasks.tsx                     |  12 ++-
+ components/task/task-list-row.tsx                  |  20 ++--
+ components/task/task-type-badge.tsx                |   3 +-
+ components/ui/progress.tsx                         |   5 +-
+ lib/epics-ui.test.ts                               |  44 +++++++++
+ lib/epics-ui.ts                                    |  38 ++++++--
+ lib/epics.ts                                       |   3 +
+ lib/services/epic-service.test.ts                  |   4 +
+ lib/services/epic-service.ts                       |   7 +-
+ lib/services/task-service-epic.test.ts             |   2 +
+ lib/services/task-service.ts                       |  23 +++--
+ 23 files changed, 404 insertions(+), 95 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-10-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-10-report.md
+index 361dbb1..82bbe31 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-10-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-10-report.md
+@@ -61,10 +61,45 @@ A `Popover` with a search field (`searchEpicsAction`, 200 ms debounce), the epic
+ 
+ - Biome: new files carry only the repo's `noJsxPropsBind` noise (inline handlers). Existing format findings in `app/actions/task.ts` (two hunks outside mine) are left alone.
+ - `epic-picker.tsx` swallows a failed search with one inline line ("Couldn't load epics. Close this list and try again."); there is no retry button.
+ - The list page selects `task.epicId` raw for the lookup; any later change there must keep it from reaching the client.
+ 
+ ## Worth remembering (project map lines for the lead)
+ 
+ - `components/task/epic-picker.tsx`, `epic-chip.tsx`, `epic-tasks.tsx`, `card-key-chip.tsx`: epic UI. Epic data on a card comes only from `loadEpicSummaries` (List loader) or `loadTaskDetail` (`epic`, `epicProgress`, `epicMembers`); never ship `task.epicId`.
+ - `lib/epics-ui.ts`: pure epic text and Epic facet options. `lib/filters/task-filter.ts` `epicFilter` (`"none"` = no epic).
+ - Cleanup duty: a new view that lists tasks takes `epic` from the same loader call and drops the raw id; a new filter surface offers only epics present on its cards.
++
++## Fix round 1
++
++Merged `feat/pm-integrations` (cca30d1) first. Fixes from `task-10-review.md` and `task-10-ui-review.md`.
++
++### Code review
++
++- Important 1: `getTaskDetail` no longer returns `task.epicId`. It strips the column from the task row (`const { epicId, ...taskForBrowser } = fullRow`) and keeps `epic`. I searched every web action and route for a full `select()` of `task` that returns to the browser: `loadTaskDetail` is the only one (the others are server-side reads for duplicate or move, and `createTask` and `updateTask` return ids). Test: `app/actions/task-detail-epic.test.ts` (the result has no `epicId` and the hidden id is not in the JSON).
++- The loader's epic mapping is now two pure helpers in `lib/epics-ui.ts`, `cardEpicFields(rawId, summaries)` and `distinctEpicIds(cards)`, with tests (unseen id gives nulls and the raw id is not in the result).
++- Minor 1 and 2: `activeEpicFilter` is `[]` when no card has an epic ("No epic" included), and a small effect drops a stale pick from the state, so the saved prefs hold only live picks (List and Board). Rendered: trashed an epic with a saved pick, reloaded, localStorage `epicFilter` became `[]`.
++- Minor 3: the picker trigger ring is `ring-base-content` with the offset. Minor 4: the ring constant comes before the chip classes, so the chip is `rounded-md` (measured 8px).
++- Minor 5: `loadEpicSummaries` joined the loader's `Promise.all` (still after every existing select).
++- Minor 6: `loadCardKeyPrefix(workspaceId)` in `task-service.ts`, used by `getTask` and `getTaskDetail`.
++- Minor 7: key chip `min-h-9` below `sm`. Minor 8: a failed search shows "Couldn't load epics." and a "Try again" button (not rendered; the failure path needs a server error).
++
++### UI review
++
++- Should fix 1 and 2: the chip keeps the icon and `#N` (`min-w-14`, the number never shrinks) and truncates the title only. Below `@md` List rows show a number-only chip (`EpicChip compact`, focusable, title in the tooltip); from `@md` the full chip. At 1440 row #11 (long title) shows `#1 C…` at 56px; at 1024 with the sidebar all five rows show a 38 to 41px number chip, no overflow.
++- Should fix 3: on Board cards the chip is on its own row. Card #3 keeps `#3 PAY-123` together.
++- Should fix 4: the icon in the chip is mixed toward black in light (`color-mix` 70% on `--color-warning`), `dark:text-warning` in dark. Measured against the chip fill: 6.6:1 light, 8.96:1 dark. The comment in `task-type-badge.tsx` and the chip's own comment now say what holds (3.19:1 on white, not on the grey chip fill).
++- Should fix 5: see Minor 7 (36px at 390, measured).
++- Nice to have, done:
++  - `aria-label` "Epic: No epic" when empty (measured; the keyboard ring shows).
++  - Epic task rows show the project name (`EpicMember.projectName`, joined from `space` in `loadEpicProgress`, so only for projects the viewer can open; fixtures updated). Row links are 36px at 390.
++  - Progress fill in dark is lifted toward white (`dark:bg-[color-mix(in_oklab,var(--color-primary)_75%,white)]`): 4.75:1 on the page and 3.51:1 on the track (was 2.79 and 2.07). Light measured 5.5 to 9.7 on the page and 5.1 to 8.8 on the track (the first light probe ran mid-transition).
++  - `FilterChip` remove button 36px square below `sm` (pill height unchanged at 26px), Epic facet rows (all facet rows) 36px below `sm` (measured), the mobile Create Task button is hidden while the Filters sheet is open (measured: gone with the sheet, back after).
++- Kept: the viewer's progress counts stay visible-only next to "+N in projects you can't open".
++
++### Checks
++
++Checks and render ran on the remote host and a throwaway stack (removed): typecheck, `lint:tokens` and the full test run pass (252 test files passed, 7 skipped; 4741 tests passed, 15 skipped). Rendered dark and light at 1440, 1024 with sidebar and 390, no horizontal overflow on the list or task page.
++
++### Hot-file hunks
++
++`lib/services/epic-service.ts` (one `space` join and one field), `lib/services/task-service.ts` (`loadCardKeyPrefix`), `lib/epics.ts` (`projectName`), `components/ui/progress.tsx` (one class), `components/filters/*` (two classes), the list loader, list view and board view.
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
+index 8dba9de..f095a60 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/board-view.tsx
+@@ -954,23 +954,29 @@ function CardContent({
+               #{task.seqNumber}
+             </span>
+             {task.dependencyInfo && (
+               <TaskDependencyBadge
+                 incomplete={task.dependencyInfo.incomplete}
+                 total={task.dependencyInfo.total}
+               />
+             )}
+             <TaskLinkIndicators summary={task.linkSummary} />
+             <TrackedTimeBadge seconds={task.trackedSeconds} />
+-            {task.epic && <EpicChip epic={task.epic} />}
+             {task.externalRef && <ExternalRefChip value={task.externalRef} />}
+           </div>
++          {/* On its own row: next to the number, ref and link indicators the
++              chip left one of them alone on a second line. */}
++          {task.epic && (
++            <div className="flex min-w-0">
++              <EpicChip epic={task.epic} />
++            </div>
++          )}
+           {/* Assignee / Due Date / Priority — persistent quick-edit controls,
+               not just quick-SET. Each stays clickable whether the value is
+               set or not, so a card never needs to be opened just to change
+               one of these. Both onClick and onPointerDown must stop
+               propagation on every trigger — this row is nested inside the
+               drag/click wrapper above (unlike the hover quick-actions
+               overlay, which is a sibling and needs neither). Read-only
+               (!canEdit) falls back to plain, non-interactive display.
+               On its own row (not sharing space with #seqNumber/tracked-time
+               above) so it never gets squeezed into horizontal overflow. */}
+@@ -1924,23 +1930,28 @@ export function BoardView({
+   // The Epic facet lists the epics these cards show, plus "No epic". A saved
+   // pick for an epic no card shows now (trashed, retyped, or the viewer lost
+   // its project) is ignored instead of hiding every card, and the facet hides
+   // when no card has an epic.
+   const epicOptions = React.useMemo(
+     () => epicFacetOptions(localTasks),
+     [localTasks]
+   );
+   const hasEpics = epicOptions.length > 1;
+   const activeEpicFilter = React.useMemo(() => {
++    // "No epic" is always an option, so without any epic the whole pick is
++    // stale, "No epic" included.
++    if (!hasEpics) {
++      return [];
++    }
+     const known = new Set(epicOptions.map((o) => o.value));
+     return epicFilter.filter((v) => known.has(v));
+-  }, [epicOptions, epicFilter]);
++  }, [hasEpics, epicOptions, epicFilter]);
+ 
+   // Apply persisted view prefs after mount (avoids SSR/client hydration mismatch).
+   // `prefsHydrated` gates the persist effect so we never overwrite saved prefs
+   // with the defaults before they're loaded.
+   const [prefsHydrated, setPrefsHydrated] = React.useState(false);
+   React.useEffect(() => {
+     const p = loadBoardViewPrefs(list.id);
+     if (p) {
+       if (p.sortBy !== undefined) {
+         setSortBy(p.sortBy);
+@@ -2003,20 +2014,27 @@ export function BoardView({
+     sortOrder,
+     statusFilter,
+     priorityFilter,
+     assigneeFilter,
+     typeFilter,
+     epicFilter,
+     linkFilter,
+     customFieldFilters,
+   ]);
+ 
++  // Drops a stale Epic pick from the state, so it is not saved with the prefs.
++  React.useEffect(() => {
++    if (prefsHydrated && activeEpicFilter.length !== epicFilter.length) {
++      setEpicFilter(activeEpicFilter);
++    }
++  }, [prefsHydrated, activeEpicFilter, epicFilter]);
++
+   // ── Filters (built-in + custom fields) ────────────────────────────────────
+   // Option lists shared between the standalone toolbar buttons above and the
+   // Filters builder below, so there's exactly one place that builds them.
+   const statusOptions = React.useMemo(
+     () => statuses.map((s) => ({ value: s.id, label: s.name, color: s.color })),
+     [statuses]
+   );
+   const assigneeOptions = React.useMemo(
+     () => [
+       { value: "unassigned", label: "Unassigned" },
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+index 829a993..2255fd2 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/_components/list-view.tsx
+@@ -2194,23 +2194,34 @@ export function ListView({
+   // The Epic facet lists the epics these cards show, plus "No epic". A saved
+   // pick for an epic no card shows now (trashed, retyped, or the viewer lost
+   // its project) is ignored instead of hiding every card, and the facet hides
+   // when no card has an epic.
+   const epicOptions = React.useMemo(
+     () => epicFacetOptions(localTasks),
+     [localTasks]
+   );
+   const hasEpics = epicOptions.length > 1;
+   const activeEpicFilter = React.useMemo(() => {
++    // "No epic" is always an option, so without any epic the whole pick is
++    // stale, "No epic" included.
++    if (!hasEpics) {
++      return [];
++    }
+     const known = new Set(epicOptions.map((o) => o.value));
+     return epicFilter.filter((v) => known.has(v));
+-  }, [epicOptions, epicFilter]);
++  }, [hasEpics, epicOptions, epicFilter]);
++  // Drops a stale pick from the state, so it is not saved with the prefs.
++  React.useEffect(() => {
++    if (prefsHydrated && activeEpicFilter.length !== epicFilter.length) {
++      setEpicFilter(activeEpicFilter);
++    }
++  }, [prefsHydrated, activeEpicFilter, epicFilter]);
+ 
+   const sensors = useSensors(
+     useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
+   );
+ 
+   const handleSelect = React.useCallback((id: string, checked: boolean) => {
+     setSelectedIds((prev) => {
+       const next = new Set(prev);
+       if (checked) {
+         next.add(id);
+@@ -3943,29 +3954,32 @@ export function ListView({
+                     workspaceId={workspaceId}
+                     workspaceMembers={members}
+                   />
+                 ))}
+               </div>
+             </div>
+           </div>
+         </div>
+       </DndContext>
+ 
+-      {/* Floating Action Button (FAB) for mobile task creation */}
+-      <button
+-        className="md:hidden fixed bottom-6 right-6 z-40 flex size-14 items-center justify-center rounded-full bg-primary text-white shadow-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer"
+-        onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
+-        title="Create Task"
+-        type="button"
+-      >
+-        <PlusIcon className="size-6 font-bold" />
+-      </button>
++      {/* Floating Action Button (FAB) for mobile task creation. Hidden while
++          the Filters sheet is open: it sat over the sheet's Apply button. */}
++      {!mobileFiltersOpen && (
++        <button
++          className="md:hidden fixed bottom-6 right-6 z-40 flex size-14 items-center justify-center rounded-full bg-primary text-white shadow-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer"
++          onClick={() => setCreateForStatusId(defaultOpenStatusId ?? "")}
++          title="Create Task"
++          type="button"
++        >
++          <PlusIcon className="size-6 font-bold" />
++        </button>
++      )}
+ 
+       {/* Bulk action bar */}
+       {selectedIds.size > 0 && (
+         <BulkActionBar
+           canEdit={canEdit}
+           canPinToList={canPinToList}
+           count={selectedIds.size}
+           isAdmin={isAdmin}
+           listId={listId}
+           members={members}
+diff --git a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
+index 4226111..e624876 100644
+--- a/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
++++ b/app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx
+@@ -22,20 +22,21 @@ import {
+   taskAssignee,
+   taskDependency,
+   taskTag,
+   timeEntry,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
+ import { toAgentChips } from "@/lib/agent-chips";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
++import { cardEpicFields, distinctEpicIds } from "@/lib/epics-ui";
+ import { listPageTitle } from "@/lib/page-metadata";
+ import {
+   canAccessSpace,
+   getAccessibleSpaceIds,
+   getSpacePermission,
+   getWorkspaceMembership,
+   hasPermissionLevel,
+ } from "@/lib/permissions";
+ import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+ import { loadEpicSummaries } from "@/lib/services/epic-service";
+@@ -274,43 +275,39 @@ export default async function ListPage({ params }: ListPageProps) {
+       : Promise.resolve([]),
+ 
+     getCustomFieldsForTasks(workspaceId, spaceId, listId, taskIds),
+ 
+     // The projects this viewer can open, for the link indicators below. It
+     // doesn't depend on the tasks, so it loads with them.
+     getAccessibleSpaceIds(session.user.id, workspaceId),
+   ]);
+ 
+   // After every select above, so the existing queries keep their order. The
+-  // two don't depend on each other.
++  // three don't depend on each other.
+   // Link indicators count only tasks in projects this viewer can open. The
+   // accessible list leaves archived projects out, so the project being shown
+   // (already checked above) is passed too.
+-  const [agentsByTaskId, linkSummaries] = await Promise.all([
++  // The epic each card shows: `loadEpicSummaries` returns only live epics in
++  // projects this viewer can open, so a trashed epic, a task that is not an
++  // epic and an epic in a private project all read as "no epic". No query when
++  // no card has an epic.
++  const [agentsByTaskId, linkSummaries, epicsById] = await Promise.all([
+     loadAgentAssigneesByTask(taskIds),
+     loadLinkSummaries(taskIds, accessibleSpaceIds, spaceId),
++    loadEpicSummaries(
++      distinctEpicIds(tasks),
++      accessibleSpaceIds.includes(spaceId)
++        ? accessibleSpaceIds
++        : [...accessibleSpaceIds, spaceId]
++    ),
+   ]);
+ 
+-  // The epic each card shows. `loadEpicSummaries` returns only live epics in
+-  // projects this viewer can open, so a trashed epic, a task that is not an
+-  // epic and an epic in a private project all read as "no epic". Loaded after
+-  // every select above so none of them moves; no query when no card has one.
+-  const epicIds = [
+-    ...new Set(tasks.flatMap((t) => (t.epicId !== null ? [t.epicId] : []))),
+-  ];
+-  const epicsById = await loadEpicSummaries(
+-    epicIds,
+-    accessibleSpaceIds.includes(spaceId)
+-      ? accessibleSpaceIds
+-      : [...accessibleSpaceIds, spaceId]
+-  );
+-
+   const customFields =
+     customFieldsRes && !("error" in customFieldsRes)
+       ? customFieldsRes.fields
+       : [];
+   const customFieldValuesByTask =
+     customFieldsRes && !("error" in customFieldsRes)
+       ? customFieldsRes.valuesByTask
+       : {};
+ 
+   const tagsByTaskId = new Map<
+@@ -367,24 +364,24 @@ export default async function ListPage({ params }: ListPageProps) {
+ 
+   const subtaskCountByTaskId = new Map<string, number>();
+   for (const row of subtaskCountRows) {
+     if (row.parentTaskId) {
+       subtaskCountByTaskId.set(row.parentTaskId, row.count);
+     }
+   }
+ 
+   // The raw `epic_id` stops here: a card carries the epic the viewer can see
+   // (`epic`) and that epic's id (`epicId`, for the Epic filter), or null.
+-  const tasksWithEpic = tasks.map(({ epicId: rawEpicId, ...t }) => {
+-    const epic = rawEpicId ? (epicsById.get(rawEpicId) ?? null) : null;
+-    return { ...t, epic, epicId: epic?.id ?? null };
+-  });
++  const tasksWithEpic = tasks.map(({ epicId: rawEpicId, ...t }) => ({
++    ...t,
++    ...cardEpicFields(rawEpicId, epicsById),
++  }));
+ 
+   const tasksWithTags = tasksWithEpic.map((t) => ({
+     ...t,
+     tags: tagsByTaskId.get(t.id) ?? [],
+     assignees: assigneesByTaskId.get(t.id) ?? [],
+     agentAssignees: toAgentChips(agentsByTaskId.get(t.id)),
+     dependencyInfo: depInfoByTaskId.get(t.id),
+     trackedSeconds: trackedByTaskId.get(t.id),
+     customFieldValues: customFieldValuesByTask[t.id] ?? {},
+     subtaskCount: subtaskCountByTaskId.get(t.id) ?? 0,
+diff --git a/app/actions/task-detail-epic.test.ts b/app/actions/task-detail-epic.test.ts
+new file mode 100644
+index 0000000..49d30d7
+--- /dev/null
++++ b/app/actions/task-detail-epic.test.ts
+@@ -0,0 +1,101 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { authz, dbState } from "@/test/authz-mock";
++
++// getTaskDetail hands the browser the task row. The row's `epic_id` is the raw
++// id of an epic the viewer may not be able to open, so it must not be in the
++// result; the epic the viewer can see is `epic`.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  loadTaskDetail: vi.fn(),
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++vi.mock("@/lib/storage", () => ({
++  storage: { url: vi.fn(), delete: vi.fn() },
++}));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/notifications/create-bulk-notifications", () => ({
++  createBulkNotifications: vi.fn(),
++}));
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++vi.mock("@/lib/services/task-context", async (importOriginal) =>
++  (await import("@/test/authz-mock")).taskContextMock(importOriginal)
++);
++vi.mock("@/lib/services/task-service", async (importOriginal) => {
++  const actual =
++    await importOriginal<typeof import("@/lib/services/task-service")>();
++  return { ...actual, loadTaskDetail: h.loadTaskDetail };
++});
++
++import { getTaskDetail } from "@/app/actions/task";
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  vi.clearAllMocks();
++  h.getSession.mockResolvedValue({
++    user: { id: "user-1", name: "Vera", email: "v@example.com" },
++  });
++});
++
++describe("getTaskDetail and the raw epic id", () => {
++  it("the returned task has no epicId, and the visible epic is kept", async () => {
++    h.loadTaskDetail.mockResolvedValue({
++      ok: true,
++      task: {
++        id: "t1",
++        workspaceId: "ws-1",
++        title: "Order history",
++        epicId: "hidden-epic-uuid",
++      },
++      epic: null,
++      epicProgress: null,
++      epicMembers: [],
++      epicTotalMembers: 0,
++      canEdit: false,
++    });
++    dbState.selectQueue.push([{ cardKeyPrefix: "KAN" }]);
++
++    const res = await getTaskDetail("ws-1", "sp-1", "t1");
++
++    if ("error" in res) {
++      throw new Error(`unexpected error: ${res.error}`);
++    }
++    expect(res.task).not.toHaveProperty("epicId");
++    expect(res.task).toMatchObject({ id: "t1", title: "Order history" });
++    expect(res.epic).toBeNull();
++    expect(res.cardKeyPrefix).toBe("KAN");
++    expect(JSON.stringify(res)).not.toContain("hidden-epic-uuid");
++  });
++
++  it("an epic the viewer can open stays in `epic`", async () => {
++    h.loadTaskDetail.mockResolvedValue({
++      ok: true,
++      task: { id: "t1", workspaceId: "ws-1", title: "A", epicId: "e1" },
++      epic: { id: "e1", seqNumber: 5, title: "Checkout" },
++      epicProgress: null,
++      epicMembers: [],
++      epicTotalMembers: 0,
++      canEdit: true,
++    });
++    dbState.selectQueue.push([{ cardKeyPrefix: null }]);
++
++    const res = await getTaskDetail("ws-1", "sp-1", "t1");
++
++    if ("error" in res) {
++      throw new Error(`unexpected error: ${res.error}`);
++    }
++    expect(res.task).not.toHaveProperty("epicId");
++    expect(res.epic).toEqual({ id: "e1", seqNumber: 5, title: "Checkout" });
++    expect(res.cardKeyPrefix).toBeNull();
++  });
++});
+diff --git a/app/actions/task.ts b/app/actions/task.ts
+index 377da2a..31de0fe 100644
+--- a/app/actions/task.ts
++++ b/app/actions/task.ts
+@@ -22,21 +22,20 @@ import {
+   listStatus,
+   space,
+   sprint,
+   task,
+   taskAssignee,
+   taskDependency,
+   taskSprint,
+   taskTag,
+   taskWatcher,
+   user,
+-  workspace,
+   workspaceMember,
+ } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { redactHiddenActivityTargets } from "@/lib/activity-redaction";
+ import { auth } from "@/lib/auth";
+ import {
+   authorDisplay,
+   DELETED_USER_LABEL,
+   normalizeAgentFields,
+   systemActorName,
+@@ -71,20 +70,21 @@ import {
+   effectiveTaskSpaceId,
+   resolveTaskContext,
+ } from "@/lib/services/task-context";
+ import {
+   archiveTask as archiveTaskCore,
+   assigneeAndWatcherIds,
+   createSubtask as createSubtaskCore,
+   createTask as createTaskCore,
+   findRefClash,
+   isExternalRefConflict,
++  loadCardKeyPrefix,
+   loadTaskDetail,
+   setTaskStatus,
+   unarchiveTask as unarchiveTaskCore,
+   updateTask as updateTaskCore,
+ } from "@/lib/services/task-service";
+ import { landingStatusId } from "@/lib/status-landing";
+ import { pickLandingStatus } from "@/lib/status-templates";
+ import type { TaskType } from "@/lib/task-types";
+ import { notDeleted } from "@/lib/task-visibility";
+ import { softDeleteTasks } from "@/lib/trash";
+@@ -193,33 +193,34 @@ export async function getTaskDetail(
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+ 
+   // The caller's workspace / space are ignored: the real location comes from
+   // the task row, so access to one project never opens a task in another.
+   const detail = await loadTaskDetail(webActor(session), taskId);
+   if ("error" in detail) {
+     return { error: detail.error };
+   }
+-  const { ok: _ok, ...rest } = detail;
++  // `task` is the full row, so it carries `epic_id`: the raw id of an epic the
++  // viewer may not be able to open. The viewer's epic is `epic` (loadTaskEpic
++  // checked it); the raw column never goes to the browser.
++  const { ok: _ok, task: fullRow, ...rest } = detail;
++  const { epicId: _rawEpicId, ...taskForBrowser } = fullRow;
+   // The workspace's card key prefix (KAN in KAN-123) for the key chip, read
+   // after the service's own selects so none of them moves. Null when the
+   // workspace has none. It is not a secret: every member sees keys.
+-  const [prefixRow] = await db
+-    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
+-    .from(workspace)
+-    .where(eq(workspace.id, detail.task.workspaceId))
+-    .limit(1);
++  const cardKeyPrefix = await loadCardKeyPrefix(fullRow.workspaceId);
+   return {
+     ...rest,
++    task: taskForBrowser,
+     currentUserId: session.user.id,
+-    cardKeyPrefix: prefixRow?.cardKeyPrefix ?? null,
++    cardKeyPrefix,
+   };
+ }
+ 
+ // ─── Get workspace members (for assignee picker) ──────────────────────────────
+ 
+ export async function getWorkspaceMembers(workspaceId: string) {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
+diff --git a/app/page-auth-guards.test.ts b/app/page-auth-guards.test.ts
+index a62e042..3de022b 100644
+--- a/app/page-auth-guards.test.ts
++++ b/app/page-auth-guards.test.ts
+@@ -98,27 +98,27 @@ describe("workspace layout and list page queries", () => {
+ 
+   it("the sidebar lists order lists by firstListOrder, so the copy-source label names the list that is copied", () => {
+     const source = read("app/(app)/[workspaceId]/layout.tsx");
+     // Active and archived lists: two reads, both with the id tie-break.
+     expect(source.match(/\.orderBy\(\.\.\.firstListOrder\(\)\)/g)).toHaveLength(
+       2
+     );
+     expect(source).not.toContain("asc(list.orderIndex)");
+   });
+ 
+-  it("the list page loads the viewer's projects with its other queries, and the link and agent reads together", () => {
++  it("the list page loads the viewer's projects with its other queries, and the link, agent and epic reads together", () => {
+     const source = read(
+       "app/(app)/[workspaceId]/[spaceId]/list/[listId]/page.tsx"
+     );
+     // Inside the Promise.all of the task-dependent reads...
+     const batch = source.slice(
+       source.indexOf("subtaskCountRows,"),
+-      source.indexOf("const [agentsByTaskId, linkSummaries]")
++      source.indexOf("const [agentsByTaskId, linkSummaries, epicsById]")
+     );
+     expect(batch).toContain("getAccessibleSpaceIds(");
+     // ...and not awaited again on its own.
+     expect(source.match(/getAccessibleSpaceIds\(/g)).toHaveLength(1);
+     expect(source).toMatch(
+-      /const \[agentsByTaskId, linkSummaries\] = await Promise\.all\(\[\s*loadAgentAssigneesByTask\(taskIds\),\s*loadLinkSummaries\(taskIds, accessibleSpaceIds, spaceId\),\s*\]\)/
++      /const \[agentsByTaskId, linkSummaries, epicsById\] = await Promise\.all\(\[\s*loadAgentAssigneesByTask\(taskIds\),\s*loadLinkSummaries\(taskIds, accessibleSpaceIds, spaceId\),\s*loadEpicSummaries\(/
+     );
+   });
+ });
+diff --git a/components/filters/facet-filter.tsx b/components/filters/facet-filter.tsx
+index 9e0aba6..dae81d7 100644
+--- a/components/filters/facet-filter.tsx
++++ b/components/filters/facet-filter.tsx
+@@ -125,21 +125,21 @@ export function FacetOptionList({
+             <p className="px-2 py-1.5 text-xs text-base-content/60">
+               {emptyText}
+             </p>
+           )
+         ) : (
+           filtered.map((o) => {
+             const active = selected.includes(o.value);
+             return (
+               <button
+                 aria-pressed={active}
+-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-base-200"
++                className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-base-200 sm:min-h-0"
+                 key={o.value}
+                 onClick={() => handleToggle(o.value)}
+                 type="button"
+               >
+                 {/* Visual indicator only — the row itself is the button, so a
+                     real (button-based) Checkbox/Radio here would nest buttons.
+                     Round dot for single-select, square tick for multi. */}
+                 <span
+                   aria-hidden="true"
+                   className={cn(
+diff --git a/components/filters/filter-chip.tsx b/components/filters/filter-chip.tsx
+index 4af3aab..4b5c416 100644
+--- a/components/filters/filter-chip.tsx
++++ b/components/filters/filter-chip.tsx
+@@ -9,21 +9,23 @@ import { XIcon } from "@phosphor-icons/react";
+ export function FilterChip({
+   label,
+   onRemove,
+ }: {
+   label: string;
+   onRemove: () => void;
+ }) {
+   return (
+     <span className="flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 py-0.5 pl-2.5 pr-1.5 text-xs text-primary">
+       {label}
++      {/* Below sm the tap area is 36px square. Negative margins keep the pill
++          as high as before; the icon stays where it was. */}
+       <button
+         aria-label={`Remove ${label}`}
+-        className="transition-colors hover:text-primary/60"
++        className="-my-2 -mr-3 flex size-9 items-center justify-center rounded-full transition-colors hover:text-primary/60 sm:m-0 sm:size-auto sm:rounded-none"
+         onClick={onRemove}
+         type="button"
+       >
+         <XIcon className="size-3" />
+       </button>
+     </span>
+   );
+ }
+diff --git a/components/task/card-key-chip.tsx b/components/task/card-key-chip.tsx
+index f588c27..e677d03 100644
+--- a/components/task/card-key-chip.tsx
++++ b/components/task/card-key-chip.tsx
+@@ -28,21 +28,21 @@ export function CardKeyChip({
+       toast.error("Couldn't copy the key");
+     }
+   }
+ 
+   return (
+     <Tooltip>
+       <TooltipTrigger asChild>
+         <button
+           aria-label={`Copy key ${value}`}
+           className={cn(
+-            "inline-flex min-h-7 items-center gap-1 rounded-md px-1.5 font-mono text-xs text-base-content transition-colors hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
++            "inline-flex min-h-9 items-center sm:min-h-7 gap-1 rounded-md px-1.5 font-mono text-xs text-base-content transition-colors hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100",
+             className
+           )}
+           onClick={() => void copy()}
+           type="button"
+         >
+           {value}
+           <CopyIcon
+             aria-hidden="true"
+             className="size-3 text-base-content/60"
+           />
+diff --git a/components/task/epic-chip.tsx b/components/task/epic-chip.tsx
+index 59b9ce3..7bc9915 100644
+--- a/components/task/epic-chip.tsx
++++ b/components/task/epic-chip.tsx
+@@ -4,73 +4,92 @@ import Link from "next/link";
+ import {
+   INDICATOR_FOCUS_RING,
+   TaskTypeIcon,
+ } from "@/components/task/task-type-badge";
+ import {
+   Tooltip,
+   TooltipContent,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
+ import type { EpicRef } from "@/lib/epics";
+-import { epicChipLabel, epicFullLabel } from "@/lib/epics-ui";
++import { epicChipTitle, epicFullLabel } from "@/lib/epics-ui";
+ import { cn } from "@/lib/utils";
+ 
+-const CHIP_CLASS =
+-  "inline-flex min-w-0 max-w-full shrink items-center gap-1 rounded-md bg-base-200 px-1.5 py-px text-2xs text-base-content";
++// The ring constant comes first: it carries `rounded-sm`, which the chip's
++// own `rounded-md` must replace. The number never shrinks (`#12` keeps its
++// width) and the chip keeps room for the icon and the number (`min-w-14`), so
++// a long title is the only thing that is cut.
++const CHIP_CLASS = cn(
++  INDICATOR_FOCUS_RING,
++  "inline-flex min-w-14 max-w-full shrink items-center gap-1 rounded-md bg-base-200 px-1.5 py-px text-2xs text-base-content"
++);
++
++// The Epic icon on the chip's grey fill. The type color (`text-warning`) is
++// 3.19:1 on white but 2.9:1 on the chip fill in the light theme, so the icon
++// is mixed toward black there (5:1 or more). Dark keeps the type color.
++const CHIP_ICON_CLASS =
++  "size-3 text-[color-mix(in_oklab,var(--color-warning)_70%,black)] dark:text-warning";
+ 
+ /**
+  * The epic a card belongs to, on a row, a card or the detail header: the
+- * Epic icon in its type color (3:1 on both themes) and `#12 Checkout` in the
+- * text color (4.5:1), the title cut to 24 characters and whole in the tooltip.
++ * Epic icon, `#12` in the text color (4.5:1) and the title cut to 24
++ * characters, whole in the tooltip.
+  *
+- * Without `href` it is not a link, so a row can keep opening its own task on
+- * click; it takes keyboard focus so the tooltip opens for keyboard and touch.
+- * With `href` it is a link to the epic.
++ * `compact` drops the title for a narrow row: icon and number, with the title
++ * in the tooltip. Without `href` it is not a link, so a row can keep opening
++ * its own task on click; it takes keyboard focus so the tooltip opens for
++ * keyboard and touch. With `href` it is a link to the epic.
+  */
+ export function EpicChip({
+   epic,
+   href,
++  compact = false,
+   className,
+ }: {
+   epic: EpicRef;
+   href?: string;
++  compact?: boolean;
+   className?: string;
+ }) {
+   const full = epicFullLabel(epic);
+   const content = (
+     <>
+-      <TaskTypeIcon className="size-3" type="epic" />
+-      <span className="truncate">{epicChipLabel(epic)}</span>
++      <TaskTypeIcon className={CHIP_ICON_CLASS} type="epic" />
++      <span className="shrink-0">#{epic.seqNumber}</span>
++      {compact ? null : (
++        <span className="min-w-0 truncate">{epicChipTitle(epic.title)}</span>
++      )}
+     </>
+   );
++  const chipClass = cn(
++    CHIP_CLASS,
++    compact && "min-w-0 shrink-0",
++    href && "hover:underline",
++    className
++  );
+ 
+   return (
+     <Tooltip>
+       <TooltipTrigger asChild>
+         {href ? (
+           <Link
+             aria-label={`Epic ${full}`}
+-            className={cn(
+-              CHIP_CLASS,
+-              "hover:underline",
+-              INDICATOR_FOCUS_RING,
+-              className
+-            )}
++            className={chipClass}
+             href={href}
+             onClick={(e) => e.stopPropagation()}
+           >
+             {content}
+           </Link>
+         ) : (
+           <span
+             aria-label={`Epic ${full}`}
+-            className={cn(CHIP_CLASS, INDICATOR_FOCUS_RING, className)}
++            className={chipClass}
+             role="img"
+             // biome-ignore lint/a11y/noNoninteractiveTabindex: the chip cuts the title, so it takes focus to open the whole title in its tooltip for keyboard and touch
+             tabIndex={0}
+           >
+             {content}
+           </span>
+         )}
+       </TooltipTrigger>
+       <TooltipContent className="max-w-xs break-words">
+         <span className="block min-w-0 whitespace-normal break-words text-center">
+diff --git a/components/task/epic-picker.tsx b/components/task/epic-picker.tsx
+index c224dcb..231dd60 100644
+--- a/components/task/epic-picker.tsx
++++ b/components/task/epic-picker.tsx
+@@ -1,17 +1,18 @@
+ "use client";
+ 
+ import { CaretDownIcon, CheckIcon } from "@phosphor-icons/react";
+ import * as React from "react";
+ import { searchEpicsAction } from "@/app/actions/epic";
+ import { EpicChip } from "@/components/task/epic-chip";
+ import { TaskTypeIcon } from "@/components/task/task-type-badge";
++import { Button } from "@/components/ui/button";
+ import {
+   Combobox,
+   ComboboxEmpty,
+   ComboboxGroup,
+   ComboboxInput,
+   ComboboxOption,
+   ComboboxOptions,
+ } from "@/components/ui/combobox";
+ import {
+   Popover,
+@@ -90,24 +91,24 @@ export function EpicPicker({
+       setBusy(false);
+       setOpen(false);
+     }
+   }
+ 
+   return (
+     <Popover onOpenChange={setOpen} open={open}>
+       <PopoverTrigger asChild>
+         <button
+           aria-label={
+-            value ? `Epic: #${value.seqNumber} ${value.title}` : "Epic"
++            value ? `Epic: #${value.seqNumber} ${value.title}` : "Epic: No epic"
+           }
+           className={cn(
+-            "select flex h-11 w-auto max-w-full items-center justify-between gap-1.5 rounded-md border border-base-300 bg-none bg-transparent px-2 py-0 text-xs outline-none transition-[color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 sm:h-7",
++            "select flex h-11 w-auto max-w-full items-center justify-between gap-1.5 rounded-md border border-base-300 bg-none bg-transparent px-2 py-0 text-xs outline-none transition-[color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 sm:h-7",
+             className
+           )}
+           type="button"
+         >
+           {value ? (
+             <span className="flex min-w-0 items-center gap-1.5">
+               <TaskTypeIcon type="epic" />
+               <span className="shrink-0 font-mono text-base-content/60">
+                 #{value.seqNumber}
+               </span>
+@@ -145,22 +146,25 @@ function EpicPickerList({
+   onChoose,
+ }: {
+   workspaceId: string;
+   selectedId: string | null;
+   busy: boolean;
+   onChoose: (choice: Choice) => void;
+ }) {
+   const [query, setQuery] = React.useState("");
+   const [results, setResults] = React.useState<EpicRef[] | null>(null);
+   const [failed, setFailed] = React.useState(false);
++  // Bumped by "Try again" to run the search once more.
++  const [attempt, setAttempt] = React.useState(0);
+   const debouncedQuery = useDebouncedValue(query, SEARCH_DELAY_MS);
+ 
++  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` only re-runs the search
+   React.useEffect(() => {
+     let active = true;
+     searchEpicsAction(workspaceId, debouncedQuery.trim())
+       .then((res) => {
+         if (!active) {
+           return;
+         }
+         if ("error" in res) {
+           setFailed(true);
+           return;
+@@ -169,21 +173,21 @@ function EpicPickerList({
+         setResults(res.epics);
+       })
+       .catch(() => {
+         if (active) {
+           setFailed(true);
+         }
+       });
+     return () => {
+       active = false;
+     };
+-  }, [debouncedQuery, workspaceId]);
++  }, [debouncedQuery, workspaceId, attempt]);
+ 
+   const searching = query.trim().length >= MIN_QUERY_LENGTH;
+   const listed = results ?? [];
+ 
+   return (
+     <Combobox<Choice | null>
+       className="border-0"
+       immediate
+       onChange={(choice) => {
+         if (choice) {
+@@ -214,22 +218,33 @@ function EpicPickerList({
+             {selectedId === null && (
+               <CheckIcon
+                 aria-label="Selected"
+                 className="size-3.5 text-base-content"
+                 role="img"
+               />
+             )}
+           </ComboboxOption>
+         )}
+         {failed ? (
+-          <ComboboxEmpty className="px-3 text-xs text-base-content/60">
+-            Couldn't load epics. Close this list and try again.
++          <ComboboxEmpty className="flex flex-col items-center gap-2 px-3 text-xs text-base-content/60">
++            Couldn't load epics.
++            <Button
++              className="h-9 sm:h-7"
++              onClick={() => {
++                setFailed(false);
++                setAttempt((n) => n + 1);
++              }}
++              size="xs"
++              variant="outline"
++            >
++              Try again
++            </Button>
+           </ComboboxEmpty>
+         ) : null}
+         {!failed && results === null && (
+           <ComboboxEmpty className="px-3 text-xs text-base-content/60">
+             Loading epics…
+           </ComboboxEmpty>
+         )}
+         {!failed && results !== null && listed.length === 0 && (
+           <ComboboxEmpty className="px-3 text-xs text-base-content/60">
+             {debouncedQuery.trim()
+diff --git a/components/task/epic-tasks.tsx b/components/task/epic-tasks.tsx
+index 8473cdf..c6c0f20 100644
+--- a/components/task/epic-tasks.tsx
++++ b/components/task/epic-tasks.tsx
+@@ -72,33 +72,41 @@ export function EpicTasks({
+             </div>
+           )}
+           {members.length > 0 && (
+             <ul className="space-y-1">
+               {members.map((member) => (
+                 <li
+                   className="flex items-center gap-2 rounded-md border px-2.5 py-1.5"
+                   key={member.id}
+                 >
+                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
++                    {/* 36px to tap below sm, like the other mobile targets. */}
+                     <Link
+                       className={cn(
+-                        "flex min-w-0 flex-1 basis-40 items-baseline gap-2 rounded-sm hover:underline",
++                        "flex min-h-9 min-w-0 flex-1 basis-40 items-center gap-2 rounded-sm hover:underline sm:min-h-0 sm:items-baseline",
+                         FOCUS_RING
+                       )}
+                       href={`/${workspaceId}/task/${member.id}`}
+                     >
+                       <span className="shrink-0 font-mono text-xs text-base-content/60">
+                         #{member.seqNumber}
+                       </span>
+                       <span className="truncate text-sm">{member.title}</span>
+                     </Link>
+-                    <StatusPill status={member.status} />
++                    <span className="flex min-w-0 shrink-0 items-center gap-2">
++                      <StatusPill status={member.status} />
++                      {member.projectName && (
++                        <span className="max-w-40 truncate text-2xs text-base-content/60">
++                          {member.projectName}
++                        </span>
++                      )}
++                    </span>
+                   </div>
+                 </li>
+               ))}
+             </ul>
+           )}
+           {showingText && (
+             <p className="mt-2 text-xs text-base-content/60">{showingText}</p>
+           )}
+           {hiddenText && (
+             <p className="mt-2 text-xs text-base-content/60">{hiddenText}</p>
+diff --git a/components/task/task-list-row.tsx b/components/task/task-list-row.tsx
+index d3e8795..6996123 100644
+--- a/components/task/task-list-row.tsx
++++ b/components/task/task-list-row.tsx
+@@ -1558,29 +1558,33 @@ export function TaskListRow({
+           )}
+           <TaskLinkIndicators
+             className="shrink-0"
+             compactDuplicate
+             summary={task.linkSummary}
+           />
+           <TrackedTimeBadge
+             className="shrink-0"
+             seconds={task.trackedSeconds}
+           />
+-          {/* The epic chip follows the ref chip's rule: hidden until the name
+-              cell is 28rem wide, so the title keeps its room. The epic stays
+-              on the task panel and page, and its full title is in the
+-              tooltip. */}
++          {/* Until the name cell is 28rem wide the title needs its room, so
++              the epic shows as its icon and number only (an indicator like
++              the link count); from 28rem it shows the title too, cut before
++              the row title is. The whole title is in the tooltip. Only one
++              of the two is displayed, so only one takes focus. */}
+           {task.epic && (
+-            <EpicChip
+-              className="hidden @md:inline-flex max-w-44 shrink-[5]"
+-              epic={task.epic}
+-            />
++            <>
++              <EpicChip className="@md:hidden" compact epic={task.epic} />
++              <EpicChip
++                className="hidden @md:inline-flex max-w-44 shrink-[5]"
++                epic={task.epic}
++              />
++            </>
+           )}
+           {/* Hidden on every row until the name cell is 28rem wide, because
+               the title would otherwise shrink to a few letters; the ref stays
+               on the task panel and page. When shown it gives way before the
+               title and ends in an ellipsis; the whole ref is in the tooltip. */}
+           {task.externalRef && (
+             <ExternalRefChip
+               className="hidden @md:inline-block"
+               value={task.externalRef}
+             />
+diff --git a/components/task/task-type-badge.tsx b/components/task/task-type-badge.tsx
+index 2a73074..ab80ab3 100644
+--- a/components/task/task-type-badge.tsx
++++ b/components/task/task-type-badge.tsx
+@@ -41,21 +41,22 @@ export const TASK_TYPE_ICONS: Record<TaskType, PhosphorIcon> = {
+ // warning and info tokens measure under 4.5:1 on a light surface, so a type's
+ // label is set in the text color and the icon beside it carries the hue.
+ export const TASK_TYPE_COLOR: Record<TaskType, string> = {
+   task: "text-base-content/60",
+   feature: "text-success",
+   bug: "text-error",
+   chore: "text-base-content/60",
+   spike: "text-info",
+   // A fixed semantic token, so Epic doesn't change with the workspace accent
+   // and stays apart from Feature (success). Warning is 3:1 or more on
+-  // base-100 in both themes.
++  // base-100 in both themes (3.19:1 on white), but not on the grey chip fill
++  // (base-200) in the light theme: the epic chip darkens its icon there.
+   epic: "text-warning",
+ };
+ 
+ // The same hues as a CSS value, for places that paint with `style` (a row's
+ // accent bar). `task` and `chore` stay a soft neutral.
+ export const TASK_TYPE_ACCENT: Record<TaskType, string> = {
+   task: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
+   feature: "var(--color-success)",
+   bug: "var(--color-error)",
+   chore: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
+diff --git a/components/ui/progress.tsx b/components/ui/progress.tsx
+index 3f4fb66..c160b7b 100644
+--- a/components/ui/progress.tsx
++++ b/components/ui/progress.tsx
+@@ -16,18 +16,21 @@ function Progress({
+       aria-valuemin={0}
+       aria-valuemax={max}
+       className={cn(
+         "progress relative flex h-0.5 w-full items-center overflow-hidden rounded-full bg-base-200",
+         className
+       )}
+       {...props}
+     >
+       <div
+         data-slot="progress-indicator"
+-        className="size-full flex-1 rounded-full bg-primary transition-all"
++        // The dark fill is lifted toward white: the plain primary measured
++        // 2.8:1 on the page and 2.1:1 on the track. Light keeps the primary
++        // (8.8:1 on the track).
++        className="size-full flex-1 rounded-full bg-primary transition-all dark:bg-[color-mix(in_oklab,var(--color-primary)_75%,white)]"
+         style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
+       />
+     </div>
+   )
+ }
+ 
+ export { Progress }
+diff --git a/lib/epics-ui.test.ts b/lib/epics-ui.test.ts
+index 29dcd33..c3ea838 100644
+--- a/lib/epics-ui.test.ts
++++ b/lib/epics-ui.test.ts
+@@ -1,13 +1,16 @@
+ import { describe, expect, it } from "vitest";
+ import {
++  cardEpicFields,
++  distinctEpicIds,
+   epicChipLabel,
++  epicChipTitle,
+   epicFacetOptions,
+   epicFullLabel,
+   epicHiddenText,
+   epicProgressPercent,
+   epicProgressText,
+   epicShowingText,
+   hasEpicTasks,
+ } from "./epics-ui";
+ 
+ describe("epicChipLabel", () => {
+@@ -35,20 +38,61 @@ describe("epicChipLabel", () => {
+     expect(label).toBe(`#1 ${"😀".repeat(24)}…`);
+   });
+ 
+   it("the full label keeps the whole title", () => {
+     expect(epicFullLabel({ seqNumber: 3, title: "x".repeat(40) })).toBe(
+       `#3 ${"x".repeat(40)}`
+     );
+   });
+ });
+ 
++describe("epicChipTitle", () => {
++  it("cuts only the title, keeping short ones whole", () => {
++    expect(epicChipTitle("Checkout")).toBe("Checkout");
++    expect(epicChipTitle("x".repeat(30))).toBe(`${"x".repeat(24)}…`);
++  });
++});
++
++describe("cardEpicFields", () => {
++  const epic = { id: "e1", seqNumber: 5, title: "Checkout" };
++  const summaries = new Map([["e1", epic]]);
++
++  it("gives the epic and its own id when the viewer can see it", () => {
++    expect(cardEpicFields("e1", summaries)).toEqual({ epic, epicId: "e1" });
++  });
++
++  it("a raw id with no summary reads as no epic and is not passed on", () => {
++    const res = cardEpicFields("hidden-epic", summaries);
++    expect(res).toEqual({ epic: null, epicId: null });
++    expect(JSON.stringify(res)).not.toContain("hidden-epic");
++  });
++
++  it("a card with no epic gives nulls", () => {
++    expect(cardEpicFields(null, summaries)).toEqual({
++      epic: null,
++      epicId: null,
++    });
++  });
++
++  it("collects each raw epic id once", () => {
++    expect(
++      distinctEpicIds([
++        { epicId: "e1" },
++        { epicId: null },
++        { epicId: "e2" },
++        { epicId: "e1" },
++      ])
++    ).toEqual(["e1", "e2"]);
++    expect(distinctEpicIds([{ epicId: null }])).toEqual([]);
++  });
++});
++
+ describe("epic progress text", () => {
+   it("rounds the closed share to a whole percent", () => {
+     expect(epicProgressPercent({ total: 8, closed: 3 })).toBe(38);
+     expect(epicProgressPercent({ total: 3, closed: 3 })).toBe(100);
+   });
+ 
+   it("reads 0 for an epic with no visible cards and never passes 100", () => {
+     expect(epicProgressPercent({ total: 0, closed: 0 })).toBe(0);
+     expect(epicProgressPercent({ total: 2, closed: 5 })).toBe(100);
+   });
+diff --git a/lib/epics-ui.ts b/lib/epics-ui.ts
+index 66fe7e4..a8ea38a 100644
+--- a/lib/epics-ui.ts
++++ b/lib/epics-ui.ts
+@@ -1,29 +1,51 @@
+ // Epic text for the web: chip labels, progress lines and the Epic facet's
+ // options. Pure (no database import), so the client components and the tests
+ // share one copy.
+ 
+ import type { EpicProgress, EpicRef } from "@/lib/epics";
+ import { NO_EPIC_FILTER_VALUE } from "@/lib/filters/task-filter";
+ 
+ // A chip on a row or card shows the title cut to this many characters.
+ export const EPIC_CHIP_TITLE_LENGTH = 24;
+ 
+-// "#12 Checkout": the epic's number and its title, cut on whole characters
+-// (never half of a surrogate pair) and ended with an ellipsis when cut.
++// The title as a chip shows it: cut on whole characters (never half of a
++// surrogate pair) and ended with an ellipsis when cut.
++export function epicChipTitle(title: string) {
++  const chars = Array.from(title);
++  return chars.length > EPIC_CHIP_TITLE_LENGTH
++    ? `${chars.slice(0, EPIC_CHIP_TITLE_LENGTH).join("").trimEnd()}…`
++    : title;
++}
++
++// "#12 Checkout": the epic's number and its cut title.
+ export function epicChipLabel(epic: Pick<EpicRef, "seqNumber" | "title">) {
+-  const chars = Array.from(epic.title);
+-  const title =
+-    chars.length > EPIC_CHIP_TITLE_LENGTH
+-      ? `${chars.slice(0, EPIC_CHIP_TITLE_LENGTH).join("").trimEnd()}…`
+-      : epic.title;
+-  return `#${epic.seqNumber} ${title}`;
++  return `#${epic.seqNumber} ${epicChipTitle(epic.title)}`;
++}
++
++// What a card carries about its epic, from the raw `epic_id` column and the
++// summaries the viewer may see (`loadEpicSummaries`). A raw id with no summary
++// (trashed, not an epic, or in a project the viewer can't open) is no epic.
++// The raw id is never part of the result: `epicId` is the visible epic's own.
++export function cardEpicFields(
++  rawEpicId: string | null,
++  summaries: ReadonlyMap<string, EpicRef>
++): { epic: EpicRef | null; epicId: string | null } {
++  const epic = rawEpicId ? (summaries.get(rawEpicId) ?? null) : null;
++  return { epic, epicId: epic?.id ?? null };
++}
++
++// The distinct raw epic ids on these cards, for one `loadEpicSummaries` call.
++export function distinctEpicIds(cards: { epicId: string | null }[]): string[] {
++  return [
++    ...new Set(cards.flatMap((c) => (c.epicId !== null ? [c.epicId] : []))),
++  ];
+ }
+ 
+ // The accessible name and tooltip: the whole title, never cut.
+ export function epicFullLabel(epic: Pick<EpicRef, "seqNumber" | "title">) {
+   return `#${epic.seqNumber} ${epic.title}`;
+ }
+ 
+ // 0 to 100, whole percent. An epic with no visible cards reads 0.
+ export function epicProgressPercent(
+   progress: Pick<EpicProgress, "total" | "closed">
+diff --git a/lib/epics.ts b/lib/epics.ts
+index c96cd54..0e19f5f 100644
+--- a/lib/epics.ts
++++ b/lib/epics.ts
+@@ -11,18 +11,21 @@ export type EpicProgress = {
+   closed: number;
+   hiddenCount: number;
+ };
+ 
+ export type EpicMember = {
+   id: string;
+   seqNumber: number;
+   title: string;
+   status: { name: string; color: string; type: string } | null;
+   projectId: string;
++  // The project's name. Members are already limited to projects the viewer
++  // can open, so this never names one they can't.
++  projectName: string;
+ };
+ 
+ // The task detail lists at most this many members; the rest are paged through
+ // `list_tasks({ epicId })`.
+ export const EPIC_MEMBERS_CAP = 200;
+ 
+ export const EPIC_SEARCH_DEFAULT_LIMIT = 20;
+ export const EPIC_SEARCH_MAX_LIMIT = 50;
+diff --git a/lib/services/epic-service.test.ts b/lib/services/epic-service.test.ts
+index 583a617..e0d242a 100644
+--- a/lib/services/epic-service.test.ts
++++ b/lib/services/epic-service.test.ts
+@@ -429,49 +429,53 @@ describe("loadEpicProgress", () => {
+       [{ visible: 3, closed: 1, everyone: 5 }],
+       [
+         {
+           id: "m1",
+           seqNumber: 3,
+           title: "One",
+           statusName: "Done",
+           statusColor: "#0a0",
+           statusType: "CLOSED",
+           projectId: "sp-A",
++          projectName: "Alpha",
+         },
+         {
+           id: "m2",
+           seqNumber: 4,
+           title: "Two",
+           statusName: null,
+           statusColor: null,
+           statusType: null,
+           projectId: "sp-A",
++          projectName: "Alpha",
+         },
+       ],
+     ];
+     const res = await loadEpicProgress(web, "e1", "ws-1");
+     expect(res.progress).toEqual({ total: 3, closed: 1, hiddenCount: 2 });
+     expect(res.totalMembers).toBe(3);
+     expect(res.members).toEqual([
+       {
+         id: "m1",
+         seqNumber: 3,
+         title: "One",
+         status: { name: "Done", color: "#0a0", type: "CLOSED" },
+         projectId: "sp-A",
++        projectName: "Alpha",
+       },
+       {
+         id: "m2",
+         seqNumber: 4,
+         title: "Two",
+         status: null,
+         projectId: "sp-A",
++        projectName: "Alpha",
+       },
+     ]);
+     // Live, non-archived members of this epic, in this workspace.
+     const where = whereOf(0);
+     expect(where.sql).toContain('"task"."epic_id" = $');
+     expect(where.sql).toContain('"task"."deleted_at" is null');
+     expect(where.sql).toContain('"task"."is_archived" = $');
+     expect(where.params).toEqual(expect.arrayContaining(["e1", "ws-1"]));
+   });
+ 
+diff --git a/lib/services/epic-service.ts b/lib/services/epic-service.ts
+index b81f223..4f4aaee 100644
+--- a/lib/services/epic-service.ts
++++ b/lib/services/epic-service.ts
+@@ -5,21 +5,21 @@ import {
+   desc,
+   eq,
+   ilike,
+   inArray,
+   isNotNull,
+   isNull,
+   or,
+   sql,
+ } from "drizzle-orm";
+ import { alias } from "drizzle-orm/pg-core";
+-import { list, listStatus, task } from "@/db/schema";
++import { list, listStatus, space, task } from "@/db/schema";
+ import { writeActivityLog } from "@/lib/activity-log";
+ import { db } from "@/lib/db";
+ import type { EpicMember, EpicProgress, EpicRef } from "@/lib/epics";
+ import {
+   EPIC_MEMBERS_CAP,
+   EPIC_SEARCH_DEFAULT_LIMIT,
+   EPIC_SEARCH_MAX_LIMIT,
+ } from "@/lib/epics";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import type { Actor } from "@/lib/services/actor";
+@@ -281,24 +281,28 @@ export async function loadEpicProgress(
+ 
+   const rows = await db
+     .select({
+       id: task.id,
+       seqNumber: task.seqNumber,
+       title: task.title,
+       statusName: listStatus.name,
+       statusColor: listStatus.color,
+       statusType: listStatus.type,
+       projectId: sql<string>`${effectiveTaskSpaceId}`,
++      projectName: space.name,
+     })
+     .from(task)
+     .leftJoin(list, eq(list.id, task.listId))
+     .leftJoin(listStatus, eq(listStatus.id, task.statusId))
++    // The project's name rides along only for members already limited to
++    // projects the viewer can open.
++    .leftJoin(space, eq(space.id, effectiveTaskSpaceId))
+     .where(and(live, visible))
+     .orderBy(
+       asc(
+         sql`case ${listStatus.type} when 'ACTIVE' then 1 when 'CLOSED' then 2 else 0 end`
+       ),
+       asc(task.seqNumber)
+     )
+     .limit(EPIC_MEMBERS_CAP);
+   const members: EpicMember[] = rows.map((row) => ({
+     id: row.id,
+@@ -306,20 +310,21 @@ export async function loadEpicProgress(
+     title: row.title,
+     status:
+       row.statusName && row.statusColor && row.statusType
+         ? {
+             name: row.statusName,
+             color: row.statusColor,
+             type: row.statusType,
+           }
+         : null,
+     projectId: row.projectId,
++    projectName: row.projectName ?? "",
+   }));
+   return { progress, members, totalMembers: total };
+ }
+ 
+ // `%` and `_` in the search text are literal characters, not wildcards.
+ function escapeLike(text: string): string {
+   return text.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
+ }
+ 
+ // Live, non-archived epics of a workspace the actor can open, newest update
+diff --git a/lib/services/task-service-epic.test.ts b/lib/services/task-service-epic.test.ts
+index ae861d8..daad25a 100644
+--- a/lib/services/task-service-epic.test.ts
++++ b/lib/services/task-service-epic.test.ts
+@@ -367,33 +367,35 @@ describe("loadTaskDetail and epics", () => {
+         [{ visible: 2, closed: 1, everyone: 3 }],
+         [
+           {
+             id: "m1",
+             seqNumber: 3,
+             title: "One",
+             statusName: "Done",
+             statusColor: "#0a0",
+             statusType: "CLOSED",
+             projectId: "sp-1",
++            projectName: "Alpha",
+           },
+         ]
+       )
+     );
+     const res = await loadTaskDetail(web(), "t1");
+     expect(res).toMatchObject({
+       ok: true,
+       epic: null,
+       epicProgress: { total: 2, closed: 1, hiddenCount: 1 },
+       epicTotalMembers: 2,
+       epicMembers: [
+         {
+           id: "m1",
+           seqNumber: 3,
+           title: "One",
+           status: { name: "Done", color: "#0a0", type: "CLOSED" },
+           projectId: "sp-1",
++          projectName: "Alpha",
+         },
+       ],
+     });
+     expect(db.select).toHaveBeenCalledTimes(BASE_SELECTS + 2);
+   });
+ });
+diff --git a/lib/services/task-service.ts b/lib/services/task-service.ts
+index 8f6f3ba..701717a 100644
+--- a/lib/services/task-service.ts
++++ b/lib/services/task-service.ts
+@@ -1005,20 +1005,33 @@ export type FullTask = TaskDetail & {
+   // The workspace's card key prefix, null when it has none.
+   cardKeyPrefix: string | null;
+   comments: CommentWithReplies[];
+   // Cursor for the next page of older comments, null when there are none.
+   commentsNextCursor: string | null;
+   attachments: TaskAttachmentSummary[];
+ };
+ 
+ const TASK_COMMENT_LIMIT = 20;
+ 
++// The workspace's card key prefix (KAN in KAN-123), or null when it has none.
++// One select; the callers read it after their own selects so none moves.
++export async function loadCardKeyPrefix(
++  workspaceId: string
++): Promise<string | null> {
++  const [row] = await db
++    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
++    .from(workspace)
++    .where(eq(workspace.id, workspaceId))
++    .limit(1);
++  return row?.cardKeyPrefix ?? null;
++}
++
+ // One task with its detail, the last 20 comments and its attachment list.
+ // Found by id, or by the per-workspace task number shown in the UI (`#123`).
+ //
+ // `commentsCursor` (from a previous result's `commentsNextCursor`) loads the 20
+ // comments before that point instead of the newest 20.
+ export async function getTask(
+   actor: Actor,
+   ref: { taskId: string } | { workspaceId: string; number: number },
+   opts: { commentsCursor?: string } = {}
+ ): Promise<TaskServiceError | FullTask> {
+@@ -1086,29 +1099,27 @@ export async function getTask(
+       )
+       .orderBy(asc(taskAttachment.createdAt)),
+   ]);
+   const attachments: TaskAttachmentSummary[] = attachmentRows.map((a) => ({
+     ...a,
+     isImage: a.mimeType.startsWith("image/"),
+   }));
+ 
+   // The workspace's card key prefix (KAN in KAN-123), read last so no earlier
+   // select moves. Null when the workspace has none.
+-  const [prefixRow] = await db
+-    .select({ cardKeyPrefix: workspace.cardKeyPrefix })
+-    .from(workspace)
+-    .where(eq(workspace.id, (detail as TaskDetail).task.workspaceId))
+-    .limit(1);
++  const cardKeyPrefix = await loadCardKeyPrefix(
++    (detail as TaskDetail).task.workspaceId
++  );
+ 
+   return {
+     ...(detail as TaskDetail),
+-    cardKeyPrefix: prefixRow?.cardKeyPrefix ?? null,
++    cardKeyPrefix,
+     comments: commentPage.comments,
+     commentsNextCursor: commentPage.nextKey
+       ? encodeCursor("comments", {
+           c: commentPage.nextKey.createdAt,
+           i: commentPage.nextKey.id,
+         })
+       : null,
+     attachments,
+   };
+ }

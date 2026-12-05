@@ -1,0 +1,148 @@
+# Review package: 828a8ce..59d9a0d
+
+## Commits
+59d9a0d fix(ui): keep a select option's name short when it has a description
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-2-report.md   | 12 ++++++++
+ components/ui/select.test.ts                       | 32 ++++++++++++++++++++++
+ components/ui/select.tsx                           | 12 ++++++--
+ 3 files changed, 54 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-2-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-2-report.md
+index ab161b1..f84ada5 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-2-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-2-report.md
+@@ -75,15 +75,27 @@ Note for Task 13 (docs): `add_comment` accepts up to five images (stored attachm
+   - The agent dialog's select list has `min-w-72` so the help lines do not wrap into four short lines inside the half-width column.
+ - Preview stack, tunnel and remote copies were removed. A few anonymous Docker volumes from the throwaway Postgres container may remain on the build host; I could not tell mine apart from others', so I left them.
+ 
+ ## Self-review and concerns
+ 
+ - `scopeAllows` is only used in `define`; services keep their `actor.scope === "read"` refusals as depth, per Ruling 17.
+ - Existing 0.13.0 test assertion for the `whoami` description was updated, as PF-11 requires.
+ - `upload_attachment` stays `tasks`; `add_comment` with images is `comment` (PF-29 accepted cost).
+ - Browser tip for later UI tasks: `localhost:<port>` shares cookies across all previews, so another agent's sign-in logs yours out. Use `http://<name>.localhost:<port>` (and set `APP_URL` to it). `127.0.0.1` blocks Next dev resources from a `localhost` APP_URL origin mismatch and the page never hydrates.
+ 
++## Fix round 1
++
++Review finding: in `SelectItem` the description sat inside `role="option"`, so a screen reader read label and help as one long name.
++
++- `components/ui/select.tsx`: `SelectItem` gets two `React.useId()` ids. With a `description`, the label span has the first id and the help span the second; the option sets `aria-labelledby` (label) and `aria-describedby` (help), so the accessible name stays the short label. Without a description neither attribute nor id is rendered. Both attributes sit before `{...props}`, so a caller can still override them.
++- Test `components/ui/select.test.ts` (new, 2 tests, `renderToStaticMarkup`): "names the option by its label and describes it by the help line" and "adds no aria naming attributes without a description". RED first: with `aria-labelledby` removed, the first test failed ("expected undefined to be truthy"); restored, both pass.
++- Verification (Docker on the build host): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm vitest run components` 7 files, 39 tests passed. Biome ignores `components/ui/` in this repo, so there is nothing to check there.
++
++Task 13 docs items:
++- The default scope for a new token is now `tasks` ("Read and edit tasks"), so `docs/mcp-user-guide.md` line ~228 "Prefer **Read only**, a single workspace, and an expiry." must be reworded (for example: pick the lowest scope the tool needs; Read only if it only looks, and a single workspace and an expiry).
++- `docs/mcp-user-guide.md` line ~207 says a read-only token can't name a session or start work. Now: a `read` token can do neither; a `comment` token can name a session (`start_session`, `end_session`) but can't `start_work` or `stop_work` (those are `tasks`).
++
+ ## Worth remembering (project map lines for the lead to apply)
+ 
+ - `lib/token-scopes.ts`: the pure scope ladder (`TOKEN_SCOPES`, `parseTokenScope`, `scopeAllows`, labels, help, `SCOPE_ERROR`). `define` in `lib/mcp/server.ts` gates every tool on its required `minScope`; a new tool must set `minScope` and add itself to `TOOL_SCOPES` in `lib/mcp/server.test.ts`.
+ - `components/ui/select.tsx` `SelectItem` takes an optional `description` line.
+ - CLAUDE.md "MCP Server & API Tokens" rule line "read-scope tokens are refused on every mutation" becomes: tokens have scopes `read < comment < tasks < write`; each tool declares `minScope`; below it the call is refused before any rate limit.
+diff --git a/components/ui/select.test.ts b/components/ui/select.test.ts
+new file mode 100644
+index 0000000..1b2632e
+--- /dev/null
++++ b/components/ui/select.test.ts
+@@ -0,0 +1,32 @@
++import { createElement } from "react";
++import { renderToStaticMarkup } from "react-dom/server";
++import { describe, expect, it } from "vitest";
++import { Select, SelectItem } from "./select";
++
++function render(item: React.ReactElement) {
++  return renderToStaticMarkup(
++    createElement(Select, { value: "a", onValueChange: () => undefined }, item)
++  );
++}
++
++describe("SelectItem description", () => {
++  it("names the option by its label and describes it by the help line", () => {
++    const html = render(
++      createElement(SelectItem, { value: "a", description: "Help text" }, "Label")
++    );
++    const labelledBy = html.match(/aria-labelledby="([^"]+)"/)?.[1];
++    const describedBy = html.match(/aria-describedby="([^"]+)"/)?.[1];
++    expect(labelledBy).toBeTruthy();
++    expect(describedBy).toBeTruthy();
++    expect(labelledBy).not.toBe(describedBy);
++    expect(html).toContain(`id="${labelledBy}">Label</span>`);
++    expect(html).toContain(`id="${describedBy}">Help text</span>`);
++  });
++
++  it("adds no aria naming attributes without a description", () => {
++    const html = render(createElement(SelectItem, { value: "a" }, "Label"));
++    expect(html).not.toContain("aria-labelledby");
++    expect(html).not.toContain("aria-describedby");
++    expect(html).not.toContain('id="');
++  });
++});
+diff --git a/components/ui/select.tsx b/components/ui/select.tsx
+index 7e2ec41..38da2d9 100644
+--- a/components/ui/select.tsx
++++ b/components/ui/select.tsx
+@@ -313,51 +313,59 @@ function SelectItem({
+   ...props
+ }: React.HTMLAttributes<HTMLDivElement> & {
+   value: string
+   disabled?: boolean
+   // A muted second line in the list. The trigger shows `children` only.
+   description?: React.ReactNode
+ }) {
+   const { value: selectedValue, onValueChange, setOpen, registerLabel } =
+     useSelectContext("SelectItem")
+   const checked = selectedValue === value
++  const labelId = React.useId()
++  const descriptionId = React.useId()
+ 
+   React.useEffect(() => {
+     registerLabel(value, children)
+   }, [value, children, registerLabel])
+ 
+   return (
+     <div
+       data-slot="select-item"
+       role="option"
++      // Without these the option's name is its whole text, label and help in
++      // one string. With a description, the name stays the label.
++      aria-labelledby={description ? labelId : undefined}
++      aria-describedby={description ? descriptionId : undefined}
+       aria-selected={checked}
+       aria-disabled={disabled}
+       data-disabled={disabled ? "" : undefined}
+       tabIndex={-1}
+       onClick={() => {
+         if (disabled) return
+         onValueChange(value)
+         setOpen(false)
+       }}
+       className={cn(
+         "relative flex w-full cursor-default items-center gap-2.5 rounded-md py-2 pr-8 pl-3 text-sm outline-hidden select-none focus:bg-base-200 focus:text-base-content data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+         className
+       )}
+       {...props}
+     >
+       <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
+         {checked && <CheckIcon className="pointer-events-none" />}
+       </span>
+       {description ? (
+         <span className="flex-col items-start! gap-0.5!">
+-          <span>{children}</span>
+-          <span className="text-xs text-base-content/60">{description}</span>
++          <span id={labelId}>{children}</span>
++          <span className="text-xs text-base-content/60" id={descriptionId}>
++            {description}
++          </span>
+         </span>
+       ) : (
+         <span>{children}</span>
+       )}
+     </div>
+   )
+ }
+ 
+ function SelectSeparator({
+   className,

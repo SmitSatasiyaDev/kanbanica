@@ -1,0 +1,766 @@
+# Review package: c33c81c..812dd37
+
+## Commits
+812dd37 fix(tasks): guard card template input shapes, hide template existence, share field lookup
+
+## Files changed
+ .../2026-12-05-pm-features-0.14/task-6-report.md   |  15 ++
+ lib/services/card-template-service.pg.test.ts      | 154 +++++++++++++++++++++
+ lib/services/card-template-service.test.ts         |  41 ++++++
+ lib/services/card-template-service.ts              | 107 +++++++-------
+ lib/services/task-service-template.test.ts         |  21 ++-
+ 5 files changed, 281 insertions(+), 57 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-6-report.md b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-6-report.md
+index b71b8a8..d5b2d18 100644
+--- a/.superpowers/sdd/2026-12-05-pm-features-0.14/task-6-report.md
++++ b/.superpowers/sdd/2026-12-05-pm-features-0.14/task-6-report.md
+@@ -75,10 +75,25 @@ Only `lib/services/task-service-write.test.ts` (the grep also lists `lib/mcp/ser
+ 
+ - `lib/description-sections.ts` was outside the files the brief names; the change is the small exported `findSection` and one refactor of `editSection` onto it, required by PF-12.
+ - The template select runs for every create, including subtasks of any type. That is the intended cost (Ruling 19a).
+ - Task 5 / Task 4 stubs: the template test file mocks `epic-service` and `custom-field-service`, so their real bodies replacing the stubs won't disturb it.
+ 
+ ## Worth remembering (project map lines for the lead)
+ 
+ - `lib/card-templates.ts`: pure card template rules (section text, missing requirements, web message, `webCreateResult`) built on `lib/description-sections.ts` (`findSection`).
+ - `lib/services/card-template-service.ts`: template CRUD (web actors only) and `applyCardTemplate`, the create hook that fills an empty description and enforces required sections and fields; `app/actions/card-template.ts` are its web actions.
+ - Cleanup duty: a new task-creating path outside `createTask`/`createSubtask` must decide whether card templates apply (duplicate, import and the onboarding sample are exempt).
++
++## Fix round 1
++
++Merged `c33c81c` (Tasks 3 to 6 tip) first; it was a fast-forward. Tests first, then code.
++
++1. Exemption test (`task-service-template.test.ts`): `app/actions/list.ts` and `lib/import-export/bulk-import-tasks.ts` must not contain `services/task-service` (nor `card-template-service`); `app/actions/task.ts` is no longer in the list. The template hook lives only in `createTask` / `createSubtask`, so a path that never imports `task-service` cannot reach it. `duplicateTask` still runs for real and its select log has no `task_template`.
++2. PF-35 proof: `prepareCustomFieldValues` is now a hoisted mock; both web wrappers are asserted to pass `[{ field: "sev", value: "high" }]` as its third argument.
++3. `saveCardTemplate` input guards: a non-string `name` gives the name error; `requiredSections` that is not an array of strings gives the sections error; `requiredFields` likewise gives "Unknown required field."; a body that is not a plain object (string, number, array, boolean) gives "The template body is not valid."; a non-task `type` gives "Unknown task type."; `enforce` is stored as `enforce === true`. No exception reaches the caller.
++4. `deleteCardTemplate` maps "Workspace not found" to "Template not found", as it already did for "Project not found". Forbidden is still returned for a member who can see the template's scope but may not change it.
++5. One `loadFieldDefs(workspaceId, ids)` helper now serves the three custom-field definition selects (apply, list, save). Same selects, same order.
++6. Real check: `lib/services/card-template-service.pg.test.ts`, opt-in (`CARD_TEMPLATE_PG_TEST=1` plus `DATABASE_URL`), skipped otherwise (the suite shows it as skipped). Run on a scratch `postgres:16` container on its own Docker network with all migrations applied through `pnpm db:migrate:prod`. Result: pass. A project template saved twice keeps one row (same id, second name wins, `created_by` kept); a workspace template (same type) saved twice keeps one row; the project and workspace rows are different; `ON CONFLICT` inferred both partial unique indexes; `deleteCardTemplate` removed only the project row. The container, network and per-run volume were removed. The test mocks `refreshWorkspace` (no Next request store in a test run).
++
++Checks after the fix: `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 217 files passed (2 skipped), 3988 tests passed (2 skipped). Biome on the touched files: only `useImportsFirst`.
++
++Note for docs (Task 13): a required section that holds only an image or a file counts as empty, because the section rule compares text only.
+diff --git a/lib/services/card-template-service.pg.test.ts b/lib/services/card-template-service.pg.test.ts
+new file mode 100644
+index 0000000..b8ba5ca
+--- /dev/null
++++ b/lib/services/card-template-service.pg.test.ts
+@@ -0,0 +1,154 @@
++import { and, eq, inArray, isNull } from "drizzle-orm";
++import { afterAll, describe, expect, it, vi } from "vitest";
++import {
++  space,
++  taskTemplate,
++  user,
++  workspace,
++  workspaceMember,
++} from "@/db/schema";
++import { db, dbClient } from "@/lib/db";
++import type { Actor } from "@/lib/services/actor";
++import {
++  deleteCardTemplate,
++  saveCardTemplate,
++} from "@/lib/services/card-template-service";
++
++// revalidatePath needs a Next request store, which a test run has not got.
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
++
++// saveCardTemplate upserts through ON CONFLICT with a partial unique index as
++// the target. The mocked tests only read the arguments; this runs the upsert on
++// a real Postgres with the migrations applied. Off by default: set
++// CARD_TEMPLATE_PG_TEST=1 and DATABASE_URL to a scratch database. It writes
++// rows under the "ctpg-" id prefix and deletes them afterwards.
++const enabled = process.env.CARD_TEMPLATE_PG_TEST === "1";
++
++const web: Actor = {
++  userId: "ctpg-u1",
++  name: "Rohit",
++  email: "ctpg-u1@x.io",
++  source: "web",
++  scope: "write",
++  workspaceId: null,
++};
++
++const body = (text: string) => ({
++  type: "doc",
++  content: [
++    {
++      type: "heading",
++      attrs: { level: 2 },
++      content: [{ type: "text", text: "Steps" }],
++    },
++    { type: "paragraph", content: [{ type: "text", text }] },
++  ],
++});
++
++const input = (projectId: string | null, name: string) => ({
++  workspaceId: "ctpg-ws",
++  projectId,
++  type: "bug" as const,
++  name,
++  body: body(name),
++  requiredSections: ["Steps"],
++  requiredFields: ["priority"],
++  enforce: true,
++});
++
++async function cleanup() {
++  await db.delete(workspace).where(eq(workspace.id, "ctpg-ws"));
++  await db.delete(user).where(inArray(user.id, ["ctpg-u1"]));
++}
++
++describe.skipIf(!enabled)("card templates on a real Postgres", () => {
++  afterAll(async () => {
++    await cleanup();
++    await dbClient.end();
++  });
++
++  it("a second save in the same scope updates the row, never adds one", async () => {
++    await cleanup();
++    await db
++      .insert(user)
++      .values({ id: "ctpg-u1", email: "ctpg-u1@x.io", name: "Rohit" });
++    await db.insert(workspace).values({
++      id: "ctpg-ws",
++      name: "WS",
++      slug: "ctpg-ws",
++      createdBy: "ctpg-u1",
++    });
++    await db.insert(workspaceMember).values({
++      id: "ctpg-m1",
++      workspaceId: "ctpg-ws",
++      userId: "ctpg-u1",
++      role: "OWNER",
++      status: "ACTIVE",
++    });
++    await db.insert(space).values({
++      id: "ctpg-sp",
++      workspaceId: "ctpg-ws",
++      name: "Alpha",
++      createdBy: "ctpg-u1",
++      isPrivate: false,
++    });
++
++    const first = await saveCardTemplate(web, input("ctpg-sp", "Project v1"));
++    const second = await saveCardTemplate(web, input("ctpg-sp", "Project v2"));
++    expect(first).toMatchObject({ ok: true });
++    expect(second).toMatchObject({
++      ok: true,
++      template: { name: "Project v2", scope: "project" },
++    });
++    if (!("template" in first && "template" in second)) {
++      throw new Error("expected templates");
++    }
++    expect(second.template.id).toBe(first.template.id);
++
++    const wsFirst = await saveCardTemplate(web, input(null, "Workspace v1"));
++    const wsSecond = await saveCardTemplate(web, input(null, "Workspace v2"));
++    expect(wsSecond).toMatchObject({
++      ok: true,
++      template: { name: "Workspace v2", scope: "workspace" },
++    });
++    if (!("template" in wsFirst && "template" in wsSecond)) {
++      throw new Error("expected templates");
++    }
++    expect(wsSecond.template.id).toBe(wsFirst.template.id);
++    expect(wsSecond.template.id).not.toBe(second.template.id);
++
++    const rows = await db
++      .select({
++        id: taskTemplate.id,
++        spaceId: taskTemplate.spaceId,
++        name: taskTemplate.name,
++        createdBy: taskTemplate.createdBy,
++      })
++      .from(taskTemplate)
++      .where(eq(taskTemplate.workspaceId, "ctpg-ws"));
++    expect(rows).toHaveLength(2);
++    expect(rows.find((r) => r.spaceId === "ctpg-sp")).toMatchObject({
++      name: "Project v2",
++      createdBy: "ctpg-u1",
++    });
++    const [workspaceRow] = await db
++      .select({ name: taskTemplate.name })
++      .from(taskTemplate)
++      .where(
++        and(
++          eq(taskTemplate.workspaceId, "ctpg-ws"),
++          isNull(taskTemplate.spaceId)
++        )
++      );
++    expect(workspaceRow.name).toBe("Workspace v2");
++
++    expect(await deleteCardTemplate(web, second.template.id)).toEqual({
++      ok: true,
++    });
++    const left = await db
++      .select({ id: taskTemplate.id })
++      .from(taskTemplate)
++      .where(eq(taskTemplate.workspaceId, "ctpg-ws"));
++    expect(left).toEqual([{ id: wsFirst.template.id }]);
++  });
++});
+diff --git a/lib/services/card-template-service.test.ts b/lib/services/card-template-service.test.ts
+index 9f46024..01a5835 100644
+--- a/lib/services/card-template-service.test.ts
++++ b/lib/services/card-template-service.test.ts
+@@ -489,20 +489,53 @@ describe("saveCardTemplate", () => {
+     };
+     expect(
+       await saveCardTemplate(web, {
+         ...baseSave,
+         body: long,
+         requiredSections: [],
+       })
+     ).toEqual({ error: "The template body is not valid." });
+   });
+ 
++  it("a crafted call with the wrong shapes gets an error, not an exception", async () => {
++    const call = (over: Record<string, unknown>) =>
++      saveCardTemplate(web, { ...baseSave, ...over } as never);
++    expect(await call({ name: 7 })).toEqual({
++      error: "Template names are 1 to 80 characters.",
++    });
++    expect(await call({ name: null })).toEqual({
++      error: "Template names are 1 to 80 characters.",
++    });
++    const sectionsError = {
++      error: "Required sections are 1 to 200 characters each, at most 20.",
++    };
++    expect(await call({ requiredSections: "Steps" })).toEqual(sectionsError);
++    expect(await call({ requiredSections: [7] })).toEqual(sectionsError);
++    expect(await call({ requiredSections: undefined })).toEqual(sectionsError);
++    expect(await call({ requiredFields: "priority" })).toEqual({
++      error: "Unknown required field.",
++    });
++    expect(await call({ requiredFields: [{}] })).toEqual({
++      error: "Unknown required field.",
++    });
++    const badBodies = await Promise.all(
++      ["text", 5, [], true].map((bad) =>
++        call({ body: bad, requiredSections: [] })
++      )
++    );
++    for (const res of badBodies) {
++      expect(res).toEqual({ error: "The template body is not valid." });
++    }
++    expect(await call({ type: 7 })).toEqual({ error: "Unknown task type." });
++    expect(h.insertValues).toHaveLength(0);
++  });
++
+   it("checks the name, the sections list, the type and the field keys", async () => {
+     expect(await saveCardTemplate(web, { ...baseSave, name: "  " })).toEqual({
+       error: "Template names are 1 to 80 characters.",
+     });
+     expect(
+       await saveCardTemplate(web, { ...baseSave, name: "x".repeat(81) })
+     ).toEqual({ error: "Template names are 1 to 80 characters." });
+     expect(
+       await saveCardTemplate(web, {
+         ...baseSave,
+@@ -615,20 +648,28 @@ describe("deleteCardTemplate", () => {
+       "/ws-1/sp-1/settings/card-templates",
+     ]);
+ 
+     h.selectQueue.push([{ id: "tpl-2", workspaceId: "ws-1", spaceId: null }]);
+     expect(await deleteCardTemplate(web, "tpl-2")).toEqual({ ok: true });
+     expect(h.refreshWorkspace).toHaveBeenLastCalledWith("ws-1", [
+       "/ws-1/settings/card-templates",
+     ]);
+   });
+ 
++  it("a workspace the actor can't use reads as a missing template", async () => {
++    h.selectQueue.push([{ id: "tpl-2", workspaceId: "ws-1", spaceId: null }]);
++    expect(
++      await deleteCardTemplate({ ...web, workspaceId: "ws-other" }, "tpl-2")
++    ).toEqual({ error: "Template not found" });
++    expect(h.deletes).toHaveLength(0);
++  });
++
+   it("a missing template, or one the actor may not change, deletes nothing", async () => {
+     expect(await deleteCardTemplate(web, "nope")).toEqual({
+       error: "Template not found",
+     });
+ 
+     h.selectQueue.push([{ id: "tpl-1", workspaceId: "ws-1", spaceId: "sp-1" }]);
+     h.actorCheckSpaceAccess.mockResolvedValue("forbidden");
+     expect(await deleteCardTemplate(web, "tpl-1")).toEqual({
+       error: "Forbidden",
+     });
+diff --git a/lib/services/card-template-service.ts b/lib/services/card-template-service.ts
+index 205f642..2c75c45 100644
+--- a/lib/services/card-template-service.ts
++++ b/lib/services/card-template-service.ts
+@@ -40,20 +40,21 @@ export { TEMPLATE_REQUIREMENTS_CODE, TEMPLATE_REQUIREMENTS_ERROR };
+ export const TEMPLATE_NAME_ERROR = `Template names are 1 to ${TEMPLATE_NAME_MAX} characters.`;
+ export const TEMPLATE_SECTIONS_ERROR = `Required sections are 1 to ${SECTION_NAME_MAX} characters each, at most ${MAX_REQUIRED_SECTIONS}.`;
+ export const TEMPLATE_SECTION_HEADING_ERROR =
+   "Every required section needs a heading with that text in the template.";
+ export const TEMPLATE_FIELD_ERROR = "Unknown required field.";
+ export const TEMPLATE_CUSTOM_FIELD_ERROR =
+   "That custom field doesn't apply here.";
+ export const TEMPLATE_BODY_ERROR = "The template body is not valid.";
+ export const TEMPLATE_NOT_FOUND_ERROR = "Template not found";
+ const PROJECT_NOT_FOUND_ERROR = "Project not found";
++const WORKSPACE_NOT_FOUND_ERROR = "Workspace not found";
+ const FORBIDDEN_ERROR = "Forbidden";
+ 
+ // Custom field requirements a template may hold, besides the built-in keys.
+ const MAX_CUSTOM_FIELD_REQUIREMENTS = 50;
+ 
+ export type TemplateCheckInput = {
+   workspaceId: string;
+   spaceId: string;
+   type: TaskType;
+   description: unknown;
+@@ -82,20 +83,49 @@ function fieldApplies(def: FieldDef, scopeSpaceId: string | null): boolean {
+ }
+ 
+ function customFieldIds(requiredFields: string[]): string[] {
+   return requiredFields
+     .filter((key) => key.startsWith(CUSTOM_FIELD_KEY_PREFIX))
+     .map((key) => key.slice(CUSTOM_FIELD_KEY_PREFIX.length));
+ }
+ 
+ const hasValue = (value: unknown) => value !== null && value !== undefined;
+ 
++type LoadedFieldDef = FieldDef & {
++  name: string;
++  defaultValue: unknown;
++};
++
++// The definitions among `ids` that belong to the workspace (one select).
++// Whether each one applies is the caller's call (`fieldApplies`).
++function loadFieldDefs(
++  workspaceId: string,
++  ids: string[]
++): Promise<LoadedFieldDef[]> {
++  return db
++    .select({
++      id: customFieldDefinition.id,
++      name: customFieldDefinition.name,
++      defaultValue: customFieldDefinition.defaultValue,
++      spaceId: customFieldDefinition.spaceId,
++      listId: customFieldDefinition.listId,
++      isArchived: customFieldDefinition.isArchived,
++    })
++    .from(customFieldDefinition)
++    .where(
++      and(
++        eq(customFieldDefinition.workspaceId, workspaceId),
++        inArray(customFieldDefinition.id, ids)
++      )
++    );
++}
++
+ // ─── applyCardTemplate ────────────────────────────────────────────────────────
+ 
+ // Fills an empty description from the card type's template and, when the
+ // template enforces, refuses a create that lacks its required sections or
+ // fields. Called by createTask and createSubtask for every actor, before the
+ // transaction. One select finds the template (the project's own wins over the
+ // workspace's); a second one reads custom field names, only when an enforced
+ // template requires a custom field. A requirement whose field is gone,
+ // archived or no longer applies is ignored.
+ export async function applyCardTemplate(input: TemplateCheckInput): Promise<
+@@ -143,37 +173,21 @@ export async function applyCardTemplate(input: TemplateCheckInput): Promise<
+   ) {
+     return { ok: true, description };
+   }
+ 
+   const setFieldIds = new Set(
+     input.fieldValues.filter((v) => hasValue(v.value)).map((v) => v.fieldId)
+   );
+   const fieldNames = new Map<string, string>();
+   const ids = customFieldIds(found.requiredFields);
+   if (ids.length > 0) {
+-    const defs = await db
+-      .select({
+-        id: customFieldDefinition.id,
+-        name: customFieldDefinition.name,
+-        defaultValue: customFieldDefinition.defaultValue,
+-        spaceId: customFieldDefinition.spaceId,
+-        listId: customFieldDefinition.listId,
+-        isArchived: customFieldDefinition.isArchived,
+-      })
+-      .from(customFieldDefinition)
+-      .where(
+-        and(
+-          eq(customFieldDefinition.workspaceId, input.workspaceId),
+-          inArray(customFieldDefinition.id, ids)
+-        )
+-      );
+-    for (const def of defs) {
++    for (const def of await loadFieldDefs(input.workspaceId, ids)) {
+       if (!fieldApplies(def, input.spaceId)) {
+         continue;
+       }
+       fieldNames.set(def.id, def.name);
+       if (hasValue(def.defaultValue)) {
+         setFieldIds.add(def.id);
+       }
+     }
+   }
+ 
+@@ -230,21 +244,21 @@ function toView(row: TemplateRow, stale: boolean): CardTemplateView {
+   };
+ }
+ 
+ // ─── Access ───────────────────────────────────────────────────────────────────
+ 
+ async function requireWorkspaceAdmin(
+   actor: Actor,
+   workspaceId: string
+ ): Promise<TaskServiceError | null> {
+   if (!(await actorCanUseWorkspace(actor, workspaceId))) {
+-    return { error: "Workspace not found" };
++    return { error: WORKSPACE_NOT_FOUND_ERROR };
+   }
+   const role = await actorWorkspaceRole(actor, workspaceId);
+   return role === "OWNER" || role === "ADMIN"
+     ? null
+     : { error: FORBIDDEN_ERROR };
+ }
+ 
+ // The project's own row decides its workspace. A caller that names a workspace
+ // (`expectedWorkspaceId`) must name the right one: a project from another
+ // workspace is not found.
+@@ -330,35 +344,21 @@ export async function listCardTemplates(
+         isNull(taskTemplate.spaceId)
+       )
+     );
+   }
+ 
+   const ids = [
+     ...new Set(rows.flatMap((r) => customFieldIds(r.requiredFields))),
+   ];
+   const defs = new Map<string, FieldDef>();
+   if (ids.length > 0) {
+-    const found = await db
+-      .select({
+-        id: customFieldDefinition.id,
+-        spaceId: customFieldDefinition.spaceId,
+-        listId: customFieldDefinition.listId,
+-        isArchived: customFieldDefinition.isArchived,
+-      })
+-      .from(customFieldDefinition)
+-      .where(
+-        and(
+-          eq(customFieldDefinition.workspaceId, workspaceId),
+-          inArray(customFieldDefinition.id, ids)
+-        )
+-      );
+-    for (const def of found) {
++    for (const def of await loadFieldDefs(workspaceId, ids)) {
+       defs.set(def.id, def);
+     }
+   }
+ 
+   return {
+     ok: true,
+     templates: rows.map((row) =>
+       toView(
+         row,
+         customFieldIds(row.requiredFields).some((id) => {
+@@ -413,21 +413,24 @@ function isValidBody(body: unknown): boolean {
+     return false;
+   }
+   return (
+     JSON.stringify(body).length <= TEMPLATE_BODY_MAX_JSON &&
+     !hasForbiddenNode(body)
+   );
+ }
+ 
+ // Built-in keys first, in their fixed order, then custom fields in the order
+ // given; no repeats. Null when a key is none of those.
+-function normalizeFields(raw: string[]): string[] | null {
++function normalizeFields(raw: unknown): string[] | null {
++  if (!(Array.isArray(raw) && raw.every((key) => typeof key === "string"))) {
++    return null;
++  }
+   const builtIn = REQUIRED_FIELD_KEYS.filter((key) => raw.includes(key));
+   const custom: string[] = [];
+   for (const key of raw) {
+     if ((REQUIRED_FIELD_KEYS as readonly string[]).includes(key)) {
+       continue;
+     }
+     if (
+       !key.startsWith(CUSTOM_FIELD_KEY_PREFIX) ||
+       key.length === CUSTOM_FIELD_KEY_PREFIX.length
+     ) {
+@@ -437,22 +440,28 @@ function normalizeFields(raw: string[]): string[] | null {
+       custom.push(key);
+     }
+   }
+   return custom.length > MAX_CUSTOM_FIELD_REQUIREMENTS
+     ? null
+     : [...builtIn, ...custom];
+ }
+ 
+ // Section names as stored: heading text, trimmed and collapsed, no repeats.
+ // Null when the list or a name is out of bounds.
+-function normalizeSections(raw: string[]): string[] | null {
+-  if (raw.length > MAX_REQUIRED_SECTIONS) {
++function normalizeSections(raw: unknown): string[] | null {
++  if (
++    !(
++      Array.isArray(raw) &&
++      raw.length <= MAX_REQUIRED_SECTIONS &&
++      raw.every((entry) => typeof entry === "string")
++    )
++  ) {
+     return null;
+   }
+   const seen = new Set<string>();
+   const out: string[] = [];
+   for (const entry of raw) {
+     const name = normalizeHeading(entry);
+     if (!name || [...name].length > SECTION_NAME_MAX) {
+       return null;
+     }
+     if (!seen.has(headingKey(name))) {
+@@ -486,21 +495,23 @@ export async function saveCardTemplate(
+   const denied = projectId
+     ? await requireProjectAccess(actor, workspaceId, projectId, "full_access")
+     : await requireWorkspaceAdmin(actor, workspaceId);
+   if (denied && "error" in denied) {
+     return denied;
+   }
+ 
+   if (!isTaskType(input.type)) {
+     return { error: INVALID_TYPE_ERROR };
+   }
+-  const name = input.name.trim();
++  // A server action is callable with any JSON, so check the shapes the types
++  // promise before using them.
++  const name = typeof input.name === "string" ? input.name.trim() : "";
+   if (!name || [...name].length > TEMPLATE_NAME_MAX) {
+     return { error: TEMPLATE_NAME_ERROR };
+   }
+   const sections = normalizeSections(input.requiredSections);
+   if (!sections) {
+     return { error: TEMPLATE_SECTIONS_ERROR };
+   }
+   const body = input.body ?? null;
+   if (body !== null && !isValidBody(body)) {
+     return { error: TEMPLATE_BODY_ERROR };
+@@ -509,50 +520,37 @@ export async function saveCardTemplate(
+   if (sections.some((section) => !present.has(headingKey(section)))) {
+     return { error: TEMPLATE_SECTION_HEADING_ERROR };
+   }
+   const fields = normalizeFields(input.requiredFields);
+   if (!fields) {
+     return { error: TEMPLATE_FIELD_ERROR };
+   }
+ 
+   const ids = customFieldIds(fields);
+   if (ids.length > 0) {
+-    const found = await db
+-      .select({
+-        id: customFieldDefinition.id,
+-        spaceId: customFieldDefinition.spaceId,
+-        listId: customFieldDefinition.listId,
+-        isArchived: customFieldDefinition.isArchived,
+-      })
+-      .from(customFieldDefinition)
+-      .where(
+-        and(
+-          eq(customFieldDefinition.workspaceId, workspaceId),
+-          inArray(customFieldDefinition.id, ids)
+-        )
+-      );
++    const found = await loadFieldDefs(workspaceId, ids);
+     const byId = new Map(found.map((def) => [def.id, def]));
+     const allApply = ids.every((id) => {
+       const def = byId.get(id);
+       return def !== undefined && fieldApplies(def, projectId);
+     });
+     if (!allApply) {
+       return { error: TEMPLATE_CUSTOM_FIELD_ERROR };
+     }
+   }
+ 
+   const values = {
+     name,
+     body,
+     requiredSections: sections,
+     requiredFields: fields,
+-    enforce: input.enforce,
++    enforce: input.enforce === true,
+   };
+   const now = new Date();
+   const [row] = await db
+     .insert(taskTemplate)
+     .values({
+       id: createId(),
+       workspaceId,
+       spaceId: projectId,
+       type: input.type,
+       ...values,
+@@ -611,21 +609,24 @@ export async function deleteCardTemplate(
+ 
+   const denied = row.spaceId
+     ? await requireProjectAccess(
+         actor,
+         row.workspaceId,
+         row.spaceId,
+         "full_access"
+       )
+     : await requireWorkspaceAdmin(actor, row.workspaceId);
+   if (denied && "error" in denied) {
+-    return denied.error === PROJECT_NOT_FOUND_ERROR
++    // A caller who can't use the workspace or open the project learns nothing
++    // about whether the template exists.
++    return denied.error === PROJECT_NOT_FOUND_ERROR ||
++      denied.error === WORKSPACE_NOT_FOUND_ERROR
+       ? { error: TEMPLATE_NOT_FOUND_ERROR }
+       : denied;
+   }
+ 
+   await db.delete(taskTemplate).where(eq(taskTemplate.id, row.id));
+   void refreshWorkspace(row.workspaceId, [
+     settingsPath(row.workspaceId, row.spaceId),
+   ]);
+   return { ok: true };
+ }
+diff --git a/lib/services/task-service-template.test.ts b/lib/services/task-service-template.test.ts
+index ede33bf..ddc4860 100644
+--- a/lib/services/task-service-template.test.ts
++++ b/lib/services/task-service-template.test.ts
+@@ -4,20 +4,21 @@ import type { Actor } from "@/lib/services/actor";
+ 
+ // createTask and createSubtask run the real card template service here; the
+ // epic and custom field hooks are stubbed (they have their own tests). The db
+ // is a select queue that also logs which table each select reads.
+ const h = vi.hoisted(() => ({
+   getSession: vi.fn(),
+   selectQueue: [] as unknown[][],
+   fromTables: [] as unknown[],
+   txInserts: [] as { table: unknown; values: unknown }[],
+   requireTaskCapacity: vi.fn(),
++  prepareCustomFieldValues: vi.fn(),
+   requireEditAccess: vi.fn(),
+   createNotifications: vi.fn(),
+ }));
+ 
+ vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+ vi.mock("@/lib/activity-log", () => ({ writeActivityLog: vi.fn() }));
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: vi.fn() }));
+ vi.mock("@/lib/notifications/create-notification", () => ({
+   createNotifications: h.createNotifications,
+@@ -44,21 +45,21 @@ vi.mock("@/lib/permissions", () => ({
+   getWorkspaceMembership: vi.fn(async () => ({
+     role: "MEMBER",
+     status: "ACTIVE",
+   })),
+   getAccessibleSpaceIds: vi.fn(async () => []),
+ }));
+ vi.mock("@/lib/services/epic-service", () => ({
+   checkEpicForCreate: vi.fn(async () => ({ ok: true })),
+ }));
+ vi.mock("@/lib/services/custom-field-service", () => ({
+-  prepareCustomFieldValues: vi.fn(async () => ({ ok: true, values: [] })),
++  prepareCustomFieldValues: h.prepareCustomFieldValues,
+   insertCustomFieldValues: vi.fn(async () => undefined),
+ }));
+ 
+ function selectChain() {
+   const rows = h.selectQueue.shift() ?? [];
+   const chain: Record<string, unknown> = {};
+   for (const m of ["leftJoin", "innerJoin", "orderBy", "where"]) {
+     chain[m] = () => chain;
+   }
+   chain.from = (table: unknown) => {
+@@ -155,20 +156,21 @@ const taskInsert = () =>
+     | undefined;
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.fromTables.length = 0;
+   h.txInserts.length = 0;
+   h.getSession.mockResolvedValue({
+     user: { id: "u1", name: "Dana", email: "dana@x.io" },
+   });
++  h.prepareCustomFieldValues.mockResolvedValue({ ok: true, values: [] });
+   h.requireEditAccess.mockResolvedValue(null);
+   h.requireTaskCapacity.mockResolvedValue({ seqBase: 41 });
+ });
+ 
+ describe("createTask with a card template", () => {
+   it("an empty description gets the template body", async () => {
+     h.selectQueue.push([template()]);
+     const res = await createTask(actor(), base);
+     expect(res).toEqual({ taskId: expect.any(String), created: true });
+     expect(h.fromTables).toEqual([taskTemplate]);
+@@ -315,28 +317,29 @@ describe("paths that copy existing data are exempt", () => {
+       dueDateStart: null,
+       dueDateEnd: null,
+       orderIndex: 1000,
+       isArchived: false,
+     };
+     h.selectQueue.push([original], [], []);
+     const res = await duplicateTask("ws-1", "sp-1", "l1", "t1");
+     expect(res).toHaveProperty("taskId");
+     expect(h.fromTables).not.toContain(taskTemplate);
+ 
+-    // duplicateList and bulkImportTasks need a long fixture of their own; the
+-    // rule is that they never call the template service at all.
++    // duplicateList and bulkImportTasks need a long fixture of their own. The
++    // template hook lives only in createTask and createSubtask, so a path that
++    // never imports task-service cannot reach it (nor the template service).
+     for (const file of [
+       "app/actions/list.ts",
+-      "app/actions/task.ts",
+       "lib/import-export/bulk-import-tasks.ts",
+     ]) {
+       const source = readFileSync(file, "utf8");
++      expect(source, file).not.toContain("services/task-service");
+       expect(source, file).not.toContain("card-template-service");
+     }
+   });
+ });
+ 
+ describe("the web create wrappers", () => {
+   it("the web create wrapper returns the message", async () => {
+     // The second select (custom field names) finds nothing: the field was
+     // deleted since, so it is ignored and not named.
+     h.selectQueue.push(
+@@ -372,24 +375,34 @@ describe("the web create wrappers", () => {
+       ],
+       [template({ enforce: true, requiredFields: ["dueDate"] })]
+     );
+     const res = await createSubtaskAction("ws-1", "sp-1", "p1", "Sub", {
+       type: "bug",
+       customFields: [{ field: "sev", value: "high" }],
+     });
+     expect(res).toEqual({
+       error: "This card type's template needs: Due date.",
+     });
++    expect(h.prepareCustomFieldValues).toHaveBeenCalledWith(
++      expect.anything(),
++      expect.anything(),
++      [{ field: "sev", value: "high" }]
++    );
+   });
+ 
+   it("the web create wrapper passes epicId and customFields to the service", async () => {
+     h.selectQueue.push([template()]);
+     const res = await createTaskAction("ws-1", "sp-1", null, {
+       title: "T",
+       type: "bug",
+       epicId: "e1",
+       customFields: [{ field: "sev", value: "high" }],
+     });
+     expect(res).toHaveProperty("taskId");
+     expect(taskInsert()).toMatchObject({ epicId: "e1" });
++    expect(h.prepareCustomFieldValues).toHaveBeenCalledWith(
++      expect.anything(),
++      expect.anything(),
++      [{ field: "sev", value: "high" }]
++    );
+   });
+ });
