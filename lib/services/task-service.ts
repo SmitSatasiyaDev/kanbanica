@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import {
+  agent,
   checklist,
   checklistItem,
   customFieldDefinition,
@@ -33,6 +34,7 @@ import {
   workspaceMember,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
+import { DELETED_AGENT_LABEL } from "@/lib/author";
 import { db } from "@/lib/db";
 import { isOptionalDay } from "@/lib/due-date";
 import {
@@ -49,6 +51,7 @@ import {
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
+  actorAgentId,
   actorDisplayName,
   READ_ONLY_ERROR,
   withActorSource,
@@ -793,6 +796,23 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
       : Promise.resolve(null),
   ]);
 
+  // The agent that created the task, only when there is one. A deleted agent
+  // keeps its id and gets the "Deleted agent" label.
+  let reporterAgent: { id: string; name: string; image: string | null } | null =
+    null;
+  if (t.reporterAgentId) {
+    const [found] = await db
+      .select({ id: agent.id, name: agent.name, image: agent.image })
+      .from(agent)
+      .where(eq(agent.id, t.reporterAgentId))
+      .limit(1);
+    reporterAgent = found ?? {
+      id: t.reporterAgentId,
+      name: DELETED_AGENT_LABEL,
+      image: null,
+    };
+  }
+
   // Attach each subtask's assignees (one grouped query for all subtask ids) so
   // the subtask rows can show + edit assignees inline.
   const subtaskIds = subtasks.map((s) => s.id);
@@ -836,6 +856,7 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     snapshot,
     subtasks: subtasksWithAssignees,
     parentTask: parentTaskInfo,
+    reporterAgent,
     canEdit,
   };
 }
@@ -1105,6 +1126,7 @@ export async function setTaskStatus(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: watcherIds,
         triggerType:
           newStatus.type === "CLOSED"
@@ -1220,6 +1242,7 @@ export async function assignTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: [targetUserId],
         triggerType: "task_unassigned",
         entityType: "TASK",
@@ -1254,6 +1277,7 @@ export async function assignTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: [targetUserId],
         triggerType: "task_assigned",
         entityType: "TASK",
@@ -1616,6 +1640,7 @@ export async function createTask(
       dueDateStart: data.dueDateStart ?? null,
       dueDateEnd: data.dueDateEnd ?? null,
       reporterId: actor.userId,
+      reporterAgentId: actorAgentId(actor),
       orderIndex: taskSeq * 1000,
     });
     // Auto-watch: creator + assignees
@@ -1659,6 +1684,7 @@ export async function createTask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: notifyIds,
       triggerType: "task_assigned",
       entityType: "TASK",
@@ -1680,6 +1706,7 @@ export async function createTask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: createdRecipients,
       triggerType: "task_created",
       entityType: "TASK",
@@ -1695,6 +1722,7 @@ export async function createTask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: descMentions,
       triggerType: "mention_description",
       entityType: "TASK",
@@ -1839,6 +1867,7 @@ export async function createSubtask(
         : { dueDateStart: data.dueDateStart }),
       ...(data.dueDateEnd === undefined ? {} : { dueDateEnd: data.dueDateEnd }),
       reporterId: actor.userId,
+      reporterAgentId: actorAgentId(actor),
       parentTaskId,
       orderIndex: taskSeq * 1000,
     });
@@ -1872,6 +1901,7 @@ export async function createSubtask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: notifyIds,
       triggerType: "task_assigned",
       entityType: "TASK",
@@ -1885,6 +1915,7 @@ export async function createSubtask(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: descMentions,
       triggerType: "mention_description",
       entityType: "TASK",
@@ -2090,6 +2121,7 @@ export async function updateTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: dueDateWatcherIds,
         triggerType: "task_due_date_changed",
         entityType: "TASK",
@@ -2107,6 +2139,7 @@ export async function updateTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds,
         triggerType: "task_priority_changed",
         entityType: "TASK",
@@ -2127,6 +2160,7 @@ export async function updateTask(
       createNotifications({
         workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds: addedMentions,
         triggerType: "mention_description",
         entityType: "TASK",

@@ -8,6 +8,7 @@ import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
+  actorAgentId,
   actorDisplayName,
   READ_ONLY_ERROR,
   withActorSource,
@@ -64,7 +65,9 @@ export async function checkUploadAccess(
     getWorkspaceMembership(actor.userId, ctx.workspaceId),
     actorCanAccessSpace(actor, ctx.workspaceId, ctx.spaceId),
   ]);
-  // Only Edit / Full Access / Admin / Owner can upload; guests cannot.
+  // Uploading needs only View access to the project (the same rule as the web
+  // viewer) plus an ACTIVE workspace membership that is not a guest. It does not
+  // need Edit.
   if (!membership || !accessible || membership.role === "GUEST") {
     return { error: "Forbidden", code: "forbidden" };
   }
@@ -214,6 +217,7 @@ export async function uploadAttachment(
       createNotifications({
         workspaceId: ctx.workspaceId,
         actorId: actor.userId,
+        actorAgentId: actorAgentId(actor),
         recipientIds,
         triggerType: "attachment_added",
         entityType: "TASK",

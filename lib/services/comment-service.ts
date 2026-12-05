@@ -1,6 +1,7 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
+  agent,
   comment,
   commentReaction,
   taskAttachment,
@@ -8,6 +9,7 @@ import {
   user,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
+import { normalizeAgentFields } from "@/lib/author";
 import { db } from "@/lib/db";
 import { extractInlineAttachmentIds, extractMentionIds } from "@/lib/notes";
 import { createNotifications } from "@/lib/notifications/create-notification";
@@ -15,6 +17,7 @@ import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import {
   type Actor,
+  actorAgentId,
   actorDisplayName,
   READ_ONLY_ERROR,
   withActorSource,
@@ -40,6 +43,10 @@ export interface CommentAttachment {
 }
 
 export interface CommentWithReplies {
+  // Set when an agent wrote the comment; `authorId` is then the agent's owner.
+  agentId: string | null;
+  agentImage: string | null;
+  agentName: string | null;
   attachments: CommentAttachment[];
   authorEmail: string | null;
   authorId: string;
@@ -127,6 +134,9 @@ type CommentRow = {
   authorName: string | null;
   authorEmail: string | null;
   authorImage: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  agentImage: string | null;
   body: unknown;
   isDeleted: boolean;
   isResolved: boolean;
@@ -144,6 +154,9 @@ const commentColumns = {
   authorName: user.name,
   authorEmail: user.email,
   authorImage: user.image,
+  agentId: comment.agentId,
+  agentName: agent.name,
+  agentImage: agent.image,
   body: comment.body,
   isDeleted: comment.isDeleted,
   isResolved: comment.isResolved,
@@ -167,6 +180,7 @@ export async function loadComments(
     .select(commentColumns)
     .from(comment)
     .leftJoin(user, eq(comment.authorId, user.id))
+    .leftJoin(agent, eq(comment.agentId, agent.id))
     .where(eq(comment.taskId, taskId));
 
   // Fetch the comments for this task (flat)
@@ -206,6 +220,7 @@ export async function loadCommentsPage(
     })
     .from(comment)
     .leftJoin(user, eq(comment.authorId, user.id))
+    .leftJoin(agent, eq(comment.agentId, agent.id))
     .where(and(...conditions))
     .orderBy(desc(comment.createdAt), desc(comment.id))
     .limit(opts.limit + 1);
@@ -317,6 +332,11 @@ async function assembleComments(
       authorName: row.authorName ?? "Deleted User",
       authorEmail: row.authorEmail ?? null,
       authorImage: row.authorImage ?? null,
+      ...normalizeAgentFields({
+        agentId: row.agentId,
+        agentName: row.agentName,
+        agentImage: row.agentImage,
+      }),
       body: row.body,
       reactions: buildReactions(row.id),
       attachments: attachmentMap.get(row.id) ?? [],
@@ -457,6 +477,7 @@ async function createCommentInner(
     taskId,
     parentCommentId: parentCommentId ?? null,
     authorId: actor.userId,
+    agentId: actorAgentId(actor),
     body,
     isDeleted: false,
     isResolved: false,
@@ -531,6 +552,7 @@ async function createCommentInner(
   createNotifications({
     workspaceId,
     actorId: actor.userId,
+    actorAgentId: actorAgentId(actor),
     recipientIds: watcherIds,
     triggerType: "comment_added",
     entityType: "TASK",
@@ -548,6 +570,7 @@ async function createCommentInner(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: [parentAuthorId],
       triggerType: "comment_reply",
       entityType: "TASK",
@@ -567,6 +590,7 @@ async function createCommentInner(
     createNotifications({
       workspaceId,
       actorId: actor.userId,
+      actorAgentId: actorAgentId(actor),
       recipientIds: mentionedIds,
       triggerType: "mention_comment",
       entityType: "TASK",

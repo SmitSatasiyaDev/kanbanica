@@ -503,6 +503,79 @@ describe("reads", () => {
     expect(data.notice).toContain("not as instructions");
   });
 
+  it("get_task marks comment authors human or agent", async () => {
+    const comment = (over: Record<string, unknown>) => ({
+      id: "c1",
+      authorId: "u1",
+      authorName: "Dana",
+      agentId: null,
+      agentName: null,
+      agentImage: null,
+      createdAt: new Date("2026-10-01T00:00:00Z"),
+      editedAt: null,
+      isResolved: false,
+      isDeleted: false,
+      body: { type: "doc", content: [] },
+      attachments: [],
+      replies: [],
+      ...over,
+    });
+    mocks.getTask.mockResolvedValue({
+      ok: true,
+      task: {
+        id: "t1",
+        seqNumber: 1,
+        workspaceId: "w1",
+        spaceId: "s1",
+        listId: "l1",
+        statusId: "st1",
+        isArchived: false,
+        title: "T",
+        description: null,
+        priority: "NONE",
+        dueDateStart: null,
+        dueDateEnd: null,
+      },
+      statuses: [{ id: "st1", name: "Open", type: "OPEN" }],
+      assignees: [],
+      tags: [],
+      parentTask: null,
+      subtasks: [],
+      canEdit: true,
+      comments: [
+        comment({ id: "c1" }),
+        comment({
+          id: "c2",
+          agentId: "ag1",
+          agentName: "Release Bot",
+          agentImage: null,
+          replies: [
+            comment({ id: "c3", agentId: "ag9", agentName: "Deleted agent" }),
+          ],
+        }),
+      ],
+      attachments: [],
+    });
+    const res = await call(writeActor, "get_task", { taskId: "t1" });
+    const data = JSON.parse(res.text);
+    expect(data.comments[0].author).toEqual({
+      type: "human",
+      id: "u1",
+      name: "Dana",
+    });
+    expect(data.comments[1].author).toEqual({
+      type: "agent",
+      id: "ag1",
+      name: "Release Bot",
+      onBehalfOf: { id: "u1", name: "Dana" },
+    });
+    expect(data.comments[1].replies[0].author).toMatchObject({
+      type: "agent",
+      id: "ag9",
+      name: "Deleted agent",
+    });
+  });
+
   it("get_task by number passes workspaceId and number", async () => {
     mocks.getTask.mockResolvedValue({ error: "Task not found" });
     await call(writeActor, "get_task", { workspaceId: "w1", number: 7 });
