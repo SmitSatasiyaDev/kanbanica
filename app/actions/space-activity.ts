@@ -22,11 +22,12 @@ import {
   task,
   user,
 } from "@/db/schema";
+import { redactHiddenActivityTargets } from "@/lib/activity-redaction";
 import { auth } from "@/lib/auth";
 import { authorDisplay, normalizeAgentFields } from "@/lib/author";
 import type { DashboardCategory } from "@/lib/dashboard-category";
 import { db } from "@/lib/db";
-import { canAccessSpace } from "@/lib/permissions";
+import { canAccessSpace, getAccessibleSpaceIds } from "@/lib/permissions";
 import {
   categoryEventTypes,
   DEFAULT_ACTIVITY_RANGE,
@@ -199,7 +200,12 @@ export async function getSpaceActivity(
     .limit(PAGE_SIZE + 1);
 
   const hasMore = rows.length > PAGE_SIZE;
-  const page = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+  // Rows written before 0.12.0 name a linked task even when its project is
+  // closed to the viewer.
+  const page = await redactHiddenActivityTargets(
+    hasMore ? rows.slice(0, PAGE_SIZE) : rows,
+    () => getAccessibleSpaceIds(session.user.id, workspaceId)
+  );
 
   // Resolve the target status's category for this page's `status_changed`
   // rows (same lookup as Workspace Overview's Recent Activity).

@@ -115,9 +115,14 @@ export async function addDependency(
   });
 
   // `depends_on_task_title` is what describeEvent() renders; keep the id too.
+  // The title goes in only for a target in the same project: everyone who can
+  // open this task reads its feed, and the target's project may be closed to
+  // some of them.
   await writeActivityLog(ctx.taskId, session.user.id, "dependency_added", {
     dependsOnTaskId,
-    depends_on_task_title: target.title,
+    ...(target.spaceId === ctx.spaceId
+      ? { depends_on_task_title: target.title }
+      : {}),
   });
   revalidateTask(ctx);
   return { dependencyId: depId };
@@ -154,9 +159,11 @@ export async function removeDependency(
     .select({
       dependsOnTaskId: taskDependency.dependsOnTaskId,
       title: task.title,
+      spaceId: effectiveTaskSpaceId,
     })
     .from(taskDependency)
     .leftJoin(task, eq(task.id, taskDependency.dependsOnTaskId))
+    .leftJoin(list, eq(list.id, task.listId))
     .where(eq(taskDependency.id, ctx.dependencyId))
     .limit(1);
 
@@ -164,9 +171,12 @@ export async function removeDependency(
     .delete(taskDependency)
     .where(eq(taskDependency.id, ctx.dependencyId));
 
+  // The blocker's title goes in only when it is in this task's project.
   await writeActivityLog(ctx.taskId, session.user.id, "dependency_removed", {
     dependsOnTaskId: dep?.dependsOnTaskId,
-    depends_on_task_title: dep?.title ?? undefined,
+    ...(dep?.title && dep.spaceId === ctx.spaceId
+      ? { depends_on_task_title: dep.title }
+      : {}),
   });
   revalidateTask(ctx);
   return { ok: true };

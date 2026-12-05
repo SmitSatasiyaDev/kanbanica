@@ -32,6 +32,7 @@ import {
   workspaceMember,
 } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
+import { redactHiddenActivityTargets } from "@/lib/activity-redaction";
 import { auth } from "@/lib/auth";
 import {
   authorDisplay,
@@ -47,6 +48,7 @@ import {
 import { createNotifications } from "@/lib/notifications/create-notification";
 import {
   checkSpaceAccess,
+  getAccessibleSpaceIds,
   getSpacePermission,
   getWorkspaceMembership,
   hasPermissionLevel,
@@ -1023,8 +1025,14 @@ export async function getTaskActivity(
     .orderBy(desc(activityLog.createdAt))
     .limit(50);
 
+  // Rows written before 0.12.0 name a linked task even when its project is
+  // closed to the viewer.
+  const visibleLogs = await redactHiddenActivityTargets(logs, () =>
+    getAccessibleSpaceIds(session.user.id, workspaceId)
+  );
+
   return {
-    logs: logs.map(
+    logs: visibleLogs.map(
       ({ agentParentId, agentParentName, ...l }): TaskActivityEntry => {
         const a = normalizeAgentFields(l);
         return {

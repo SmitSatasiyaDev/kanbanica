@@ -1,5 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, asc, count, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   list,
   listStatus,
@@ -182,6 +183,13 @@ function refreshTasks(...contexts: TaskContext[]) {
   }
 }
 
+// The activity row of a link or dependency names the other task only when
+// both are in one project. The feed is readable by everyone who can open this
+// task, and the other task's project may be closed to some of them.
+function sameProject(a: TaskContext, b: TaskContext): boolean {
+  return a.spaceId === b.spaceId;
+}
+
 async function taskNumber(taskId: string): Promise<number | undefined> {
   const [row] = await db
     .select({ seqNumber: task.seqNumber })
@@ -291,7 +299,8 @@ async function linkDependency(
   }
 
   // `depends_on_task_title` is what describeEvent() renders. The row is logged
-  // on the dependent task.
+  // on the dependent task, so the blocker's title goes in only when both are
+  // in one project: anyone who can open the dependent task reads its feed.
   const blockerTitle = blocker === ctx.taskId ? ctx.title : target.title;
   await writeActivityLog(
     dependent,
@@ -299,7 +308,9 @@ async function linkDependency(
     "dependency_added",
     withActorSource(actor, {
       dependsOnTaskId: blocker,
-      depends_on_task_title: blockerTitle,
+      ...(sameProject(ctx, target)
+        ? { depends_on_task_title: blockerTitle }
+        : {}),
     })
   );
   refreshTasks(ctx, target);
@@ -349,19 +360,31 @@ async function linkCard(
       // Both tasks are locked before anything is counted, so two adds that
       // touch the same task run one after the other and the cap holds.
       await lockTasks(tx, ends);
-      const rows = await tx
+      // Both tasks of the new link are live, so a row with an end in the
+      // Trash is one whose other end was trashed. Such a row is absent as far
+      // as the checks below go (it is hidden from every read, so a person
+      // can't see it to remove it); only the caller's own duplicate_of row to
+      // a trashed original has to be deleted, for the partial unique index.
+      const linkedTask = alias(task, "linked_task");
+      const linkedTarget = alias(task, "linked_target");
+      const allRows = await tx
         .select({
+          id: taskLink.id,
           taskId: taskLink.taskId,
           targetTaskId: taskLink.targetTaskId,
           kind: taskLink.kind,
+          trashed: sql<boolean>`(${linkedTask.deletedAt} is not null or ${linkedTarget.deletedAt} is not null)`,
         })
         .from(taskLink)
+        .leftJoin(linkedTask, eq(linkedTask.id, taskLink.taskId))
+        .leftJoin(linkedTarget, eq(linkedTarget.id, taskLink.targetTaskId))
         .where(
           or(
             inArray(taskLink.taskId, ends),
             inArray(taskLink.targetTaskId, ends)
           )
         );
+      const rows = allRows.filter((r) => !r.trashed);
 
       if (kind === "relates_to") {
         const same = rows.some(
@@ -410,6 +433,16 @@ async function linkCard(
         }
       }
 
+      if (kind === "duplicate_of") {
+        const staleOwn = allRows.find(
+          (r) =>
+            r.trashed && r.kind === "duplicate_of" && r.taskId === ctx.taskId
+        );
+        if (staleOwn) {
+          await tx.delete(taskLink).where(eq(taskLink.id, staleOwn.id));
+        }
+      }
+
       const inserted =
         kind === "relates_to"
           ? await tx
@@ -446,7 +479,8 @@ async function linkCard(
     return outcome;
   }
 
-  const number = await taskNumber(target.taskId);
+  const named = sameProject(ctx, target);
+  const number = named ? await taskNumber(target.taskId) : undefined;
   await writeActivityLog(
     ctx.taskId,
     actor.userId,
@@ -454,7 +488,7 @@ async function linkCard(
     withActorSource(actor, {
       kind,
       targetTaskId: target.taskId,
-      target_title: target.title,
+      ...(named ? { target_title: target.title } : {}),
       ...(number === undefined ? {} : { target_number: number }),
     })
   );
@@ -523,9 +557,9 @@ export async function unlinkTasks(
       "dependency_removed",
       withActorSource(actor, {
         dependsOnTaskId: blocker,
-        ...(blockerTitle === undefined
-          ? {}
-          : { depends_on_task_title: blockerTitle }),
+        ...(target && sameProject(ctx, target) && blockerTitle !== undefined
+          ? { depends_on_task_title: blockerTitle }
+          : {}),
       })
     );
     refreshTasks(...(target ? [ctx, target] : [ctx]));
@@ -550,7 +584,8 @@ export async function unlinkTasks(
     return { ok: true, changed: false };
   }
 
-  const number = target ? await taskNumber(target.taskId) : undefined;
+  const named = target !== null && sameProject(ctx, target);
+  const number = named ? await taskNumber(target.taskId) : undefined;
   await writeActivityLog(
     ctx.taskId,
     actor.userId,
@@ -558,7 +593,7 @@ export async function unlinkTasks(
     withActorSource(actor, {
       kind: input.type,
       targetTaskId: input.targetTaskId,
-      ...(target ? { target_title: target.title } : {}),
+      ...(named ? { target_title: target.title } : {}),
       ...(number === undefined ? {} : { target_number: number }),
     })
   );

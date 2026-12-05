@@ -174,6 +174,32 @@ describe("addDependency", () => {
       { taskId: "task-A" }
     );
   });
+
+  it("leaves the title of a target in another project out of the activity row", async () => {
+    authz.spaces = { "space-A": "ws-1", "space-B": "ws-1" };
+    authz.resolveTaskContext.mockImplementation(async (id: string) =>
+      id === "task-A"
+        ? ownCtx()
+        : ownCtx({ taskId: "task-B", spaceId: "space-B", title: "Other project" })
+    );
+    dbState.selectQueue = [[], []];
+
+    const res = await addDependency(
+      "ws-1",
+      "space-A",
+      "list-A",
+      "task-A",
+      "task-B"
+    );
+
+    expect(res).toHaveProperty("dependencyId");
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-A",
+      "user-1",
+      "dependency_added",
+      { dependsOnTaskId: "task-B" }
+    );
+  });
 });
 
 describe("removeDependency", () => {
@@ -197,7 +223,13 @@ describe("removeDependency", () => {
   it("deletes an own dependency and logs on the dependency's own task", async () => {
     dbState.selectQueue = [
       [dependencyRow({ taskId: "task-A", dependsOnTaskId: "task-A2" })],
-      [{ dependsOnTaskId: "task-A2", title: "Other mine" }],
+      [
+        {
+          dependsOnTaskId: "task-A2",
+          title: "Other mine",
+          spaceId: "space-A",
+        },
+      ],
     ];
     authz.resolveTaskContext.mockResolvedValue(ownCtx());
 
@@ -216,7 +248,24 @@ describe("removeDependency", () => {
       "task-A",
       "user-1",
       "dependency_removed",
-      expect.anything()
+      { dependsOnTaskId: "task-A2", depends_on_task_title: "Other mine" }
+    );
+  });
+
+  it("leaves the title of a blocker in another project out of the activity row", async () => {
+    dbState.selectQueue = [
+      [dependencyRow({ taskId: "task-A", dependsOnTaskId: "task-B" })],
+      [{ dependsOnTaskId: "task-B", title: "Secret", spaceId: "space-B" }],
+    ];
+    authz.resolveTaskContext.mockResolvedValue(ownCtx());
+
+    await removeDependency("ws-1", "space-A", "list-A", "dep-1", "task-A");
+
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-A",
+      "user-1",
+      "dependency_removed",
+      { dependsOnTaskId: "task-B" }
     );
   });
 });
