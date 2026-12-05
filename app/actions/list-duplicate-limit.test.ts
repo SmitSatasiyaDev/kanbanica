@@ -49,6 +49,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { duplicateList } from "@/app/actions/list";
+import { listStatus } from "@/db/schema";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { authz, listRow } from "@/test/authz-mock";
 
@@ -163,6 +164,73 @@ describe("duplicateList — task limit", () => {
 
     expect(res).toHaveProperty("listId");
     expect(h.requireTaskCapacity).not.toHaveBeenCalled();
+  });
+
+  it("copies each status with its dashboard category", async () => {
+    h.selectQueue.push(
+      [ownList],
+      [source],
+      [
+        {
+          id: "st-1",
+          name: "Backlog",
+          color: "#111111",
+          type: "OPEN",
+          dashboardCategory: "OPEN",
+          orderIndex: 1000,
+        },
+        {
+          id: "st-2",
+          name: "QA",
+          color: "#222222",
+          type: "ACTIVE",
+          dashboardCategory: "REVIEW",
+          orderIndex: 2000,
+        },
+        {
+          id: "st-3",
+          name: "Shipped",
+          color: "#333333",
+          type: "CLOSED",
+          dashboardCategory: "COMPLETED",
+          orderIndex: 3000,
+        },
+      ],
+      [],
+      [{ maxIdx: 0 }]
+    );
+
+    await duplicateList("ws-1", "sp-1", "l1", { name: "Copy" });
+
+    const statusInsert = h.inserts.find((i) => i.table === listStatus);
+    const rows = statusInsert?.values as Record<string, unknown>[];
+    expect(
+      rows.map(({ name, type, dashboardCategory, orderIndex }) => ({
+        name,
+        type,
+        dashboardCategory,
+        orderIndex,
+      }))
+    ).toEqual([
+      {
+        name: "Backlog",
+        type: "OPEN",
+        dashboardCategory: "OPEN",
+        orderIndex: 1000,
+      },
+      {
+        name: "QA",
+        type: "ACTIVE",
+        dashboardCategory: "REVIEW",
+        orderIndex: 2000,
+      },
+      {
+        name: "Shipped",
+        type: "CLOSED",
+        dashboardCategory: "COMPLETED",
+        orderIndex: 3000,
+      },
+    ]);
   });
 
   it("a list from another workspace is rejected before any gate", async () => {

@@ -349,6 +349,7 @@ export async function duplicateList(
             name: s.name,
             color: s.color,
             type: s.type,
+            dashboardCategory: s.dashboardCategory,
             orderIndex: s.orderIndex,
           };
         })
