@@ -49,6 +49,7 @@ import { CreateListModal } from "@/components/list/create-list-modal";
 import { DeleteListDialog } from "@/components/list/delete-list-dialog";
 import { DuplicateListDialog } from "@/components/list/duplicate-list-dialog";
 import { PushNotificationBanner } from "@/components/notifications/push-notification-banner";
+import { useRealtimeRefetch } from "@/components/realtime/realtime-provider";
 import { SearchPalette } from "@/components/search/search-palette";
 import { CreateSprintModal } from "@/components/sprint/create-sprint-modal";
 import { KeyboardShortcutsDialog } from "@/components/task/keyboard-shortcuts-dialog";
@@ -234,6 +235,20 @@ function WorkspaceShellInner({
     { refreshInterval: 30_000 }
   );
   const unreadCount = notifData?.unreadCount ?? 0;
+
+  // How many tasks wait on this person, across all their workspaces. Polled,
+  // and refreshed at once when the open workspace changes.
+  const { data: waitingData, mutate: refreshWaiting } = useSWR<{
+    count: number;
+  }>(
+    "/api/me/waiting-on-me",
+    (url: string) => fetch(url).then((r) => r.json()),
+    { refreshInterval: 30_000 }
+  );
+  useRealtimeRefetch(() => {
+    void refreshWaiting();
+  });
+  const waitingCount = waitingData?.count ?? 0;
 
   const initials = user.name
     ? user.name
@@ -608,7 +623,9 @@ function WorkspaceShellInner({
                 icon: (
                   <CheckCircleIcon className="size-4 shrink-0" weight="fill" />
                 ),
-                badge: null,
+                badge: waitingCount > 0 ? waitingCount : null,
+                badgeLabel:
+                  waitingCount > 0 ? `${waitingCount} waiting on you` : null,
               },
               ...(mcpEnabled && role !== "GUEST"
                 ? [
@@ -630,7 +647,7 @@ function WorkspaceShellInner({
                 ),
                 badge: null,
               },
-            ].map(({ href, label, icon, badge }) => {
+            ].map(({ href, label, icon, badge, badgeLabel }) => {
               const active = pathname === href;
               return (
                 <Link
@@ -643,14 +660,22 @@ function WorkspaceShellInner({
                   href={href}
                   key={href}
                   onClick={() => setSidebarOpen(false)}
+                  title={badgeLabel ?? undefined}
                 >
                   {icon}
                   <span className="flex-1">{label}</span>
                   {badge !== null && (
-                    <span className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-(--brand) px-1 text-2xs font-semibold text-white leading-none">
+                    <span
+                      aria-hidden={badgeLabel ? true : undefined}
+                      className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-(--brand) px-1 text-2xs font-semibold text-white leading-none"
+                      title={badgeLabel ?? undefined}
+                    >
                       {badge > 99 ? "99+" : badge}
                     </span>
                   )}
+                  {badgeLabel ? (
+                    <span className="sr-only">{badgeLabel}</span>
+                  ) : null}
                 </Link>
               );
             })}
