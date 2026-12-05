@@ -2,12 +2,14 @@
 
 import { PlusIcon, StackIcon } from "@phosphor-icons/react";
 import * as React from "react";
+import type { CopyStatusSource } from "@/components/common/status-choice-field";
 import { CreateListModal } from "@/components/list/create-list-modal";
 import { Button } from "@/components/ui/button";
 import { useSetTopbar } from "@/lib/topbar-context";
 
 interface EmptySpaceProps {
   canManage: boolean;
+  copySources: CopyStatusSource[];
   space: {
     id: string;
     name: string;
@@ -17,7 +19,12 @@ interface EmptySpaceProps {
   workspaceId: string;
 }
 
-export function EmptySpace({ workspaceId, space, canManage }: EmptySpaceProps) {
+export function EmptySpace({
+  workspaceId,
+  space,
+  canManage,
+  copySources,
+}: EmptySpaceProps) {
   const [createOpen, setCreateOpen] = React.useState(false);
 
   useSetTopbar({
@@ -46,6 +53,7 @@ export function EmptySpace({ workspaceId, space, canManage }: EmptySpaceProps) {
 
       {createOpen && (
         <CreateListModal
+          copySources={copySources}
           onOpenChange={setCreateOpen}
           open={createOpen}
           spaceId={space.id}
