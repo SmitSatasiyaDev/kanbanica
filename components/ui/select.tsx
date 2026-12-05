@@ -320,6 +320,8 @@ function SelectItem({
   const { value: selectedValue, onValueChange, setOpen, registerLabel } =
     useSelectContext("SelectItem")
   const checked = selectedValue === value
+  const labelId = React.useId()
+  const descriptionId = React.useId()
 
   React.useEffect(() => {
     registerLabel(value, children)
@@ -329,6 +331,10 @@ function SelectItem({
     <div
       data-slot="select-item"
       role="option"
+      // Without these the option's name is its whole text, label and help in
+      // one string. With a description, the name stays the label.
+      aria-labelledby={description ? labelId : undefined}
+      aria-describedby={description ? descriptionId : undefined}
       aria-selected={checked}
       aria-disabled={disabled}
       data-disabled={disabled ? "" : undefined}
@@ -349,8 +355,10 @@ function SelectItem({
       </span>
       {description ? (
         <span className="flex-col items-start! gap-0.5!">
-          <span>{children}</span>
-          <span className="text-xs text-base-content/60">{description}</span>
+          <span id={labelId}>{children}</span>
+          <span className="text-xs text-base-content/60" id={descriptionId}>
+            {description}
+          </span>
         </span>
       ) : (
         <span>{children}</span>

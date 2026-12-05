@@ -82,6 +82,18 @@ Note for Task 13 (docs): `add_comment` accepts up to five images (stored attachm
 - `upload_attachment` stays `tasks`; `add_comment` with images is `comment` (PF-29 accepted cost).
 - Browser tip for later UI tasks: `localhost:<port>` shares cookies across all previews, so another agent's sign-in logs yours out. Use `http://<name>.localhost:<port>` (and set `APP_URL` to it). `127.0.0.1` blocks Next dev resources from a `localhost` APP_URL origin mismatch and the page never hydrates.
 
+## Fix round 1
+
+Review finding: in `SelectItem` the description sat inside `role="option"`, so a screen reader read label and help as one long name.
+
+- `components/ui/select.tsx`: `SelectItem` gets two `React.useId()` ids. With a `description`, the label span has the first id and the help span the second; the option sets `aria-labelledby` (label) and `aria-describedby` (help), so the accessible name stays the short label. Without a description neither attribute nor id is rendered. Both attributes sit before `{...props}`, so a caller can still override them.
+- Test `components/ui/select.test.ts` (new, 2 tests, `renderToStaticMarkup`): "names the option by its label and describes it by the help line" and "adds no aria naming attributes without a description". RED first: with `aria-labelledby` removed, the first test failed ("expected undefined to be truthy"); restored, both pass.
+- Verification (Docker on the build host): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm vitest run components` 7 files, 39 tests passed. Biome ignores `components/ui/` in this repo, so there is nothing to check there.
+
+Task 13 docs items:
+- The default scope for a new token is now `tasks` ("Read and edit tasks"), so `docs/mcp-user-guide.md` line ~228 "Prefer **Read only**, a single workspace, and an expiry." must be reworded (for example: pick the lowest scope the tool needs; Read only if it only looks, and a single workspace and an expiry).
+- `docs/mcp-user-guide.md` line ~207 says a read-only token can't name a session or start work. Now: a `read` token can do neither; a `comment` token can name a session (`start_session`, `end_session`) but can't `start_work` or `stop_work` (those are `tasks`).
+
 ## Worth remembering (project map lines for the lead to apply)
 
 - `lib/token-scopes.ts`: the pure scope ladder (`TOKEN_SCOPES`, `parseTokenScope`, `scopeAllows`, labels, help, `SCOPE_ERROR`). `define` in `lib/mcp/server.ts` gates every tool on its required `minScope`; a new tool must set `minScope` and add itself to `TOOL_SCOPES` in `lib/mcp/server.test.ts`.
