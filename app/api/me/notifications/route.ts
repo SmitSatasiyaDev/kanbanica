@@ -86,14 +86,15 @@ export async function GET(req: NextRequest) {
     scopeConditions.push(lt(notification.createdAt, new Date(before)));
   }
 
-  // Free-text search across the message, actor name and workspace name (the
-  // task title is already embedded in the notification title).
+  // Free-text search across the message, actor name, agent name and workspace
+  // name (the task title is already embedded in the notification title).
   if (search) {
     const like = `%${search}%`;
     const matches = or(
       ilike(notification.title, like),
       ilike(notification.body, like),
       ilike(user.name, like),
+      ilike(agent.name, like),
       ilike(workspace.name, like)
     );
     if (matches) {
@@ -147,17 +148,20 @@ export async function GET(req: NextRequest) {
         .limit(NOTIFICATIONS_PAGE_SIZE)
         .offset((page - 1) * NOTIFICATIONS_PAGE_SIZE),
       // Unread count for the ACTIVE filter scope — the same joins as the list
-      // query, since the free-text search reaches into `user` / `workspace`.
+      // query, since the free-text search reaches into `user` / `agent` /
+      // `workspace`.
       db
         .select({ count: count() })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
+        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...scopeConditions, eq(notification.isRead, false))),
       db
         .select({ count: count() })
         .from(notification)
         .leftJoin(user, eq(user.id, notification.actorId))
+        .leftJoin(agent, eq(agent.id, notification.actorAgentId))
         .leftJoin(workspace, eq(workspace.id, notification.workspaceId))
         .where(and(...conditions)),
     ]);

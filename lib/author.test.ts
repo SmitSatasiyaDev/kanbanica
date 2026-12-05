@@ -79,6 +79,32 @@ describe("authorDisplay", () => {
     });
   });
 
+  it("falls back to the owner's email before Deleted User", () => {
+    expect(
+      authorDisplay({
+        agentId: "ag1",
+        agentName: "Release Bot",
+        agentImage: null,
+        userName: null,
+        userEmail: "dana@example.com",
+        userImage: null,
+      }).onBehalfOf
+    ).toBe("dana@example.com");
+  });
+
+  it("prefers the owner's name over the email", () => {
+    expect(
+      authorDisplay({
+        agentId: "ag1",
+        agentName: "Release Bot",
+        agentImage: null,
+        userName: "Dana",
+        userEmail: "dana@example.com",
+        userImage: null,
+      }).onBehalfOf
+    ).toBe("Dana");
+  });
+
   it("shows onBehalfOf as Deleted User when the owner is gone", () => {
     expect(
       authorDisplay({
