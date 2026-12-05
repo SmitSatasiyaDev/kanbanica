@@ -244,6 +244,20 @@ function WorkspaceShellInner({
         .slice(0, 2)
     : user.email.slice(0, 2).toUpperCase();
   const displayName = user.name || user.email;
+  // Projects whose statuses the create project and create list dialogs can
+  // copy. A project with no list has no statuses to copy.
+  const copySources = React.useMemo(
+    () =>
+      spaces
+        .filter((s) => s.lists.length > 0)
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          logoEmoji: s.logoEmoji,
+          firstListName: s.lists[0].name,
+        })),
+    [spaces]
+  );
   const avatarUrl = user.image ? `/api/files/${user.image}` : null;
   const isAdmin = role === "OWNER" || role === "ADMIN";
   const [expandedArchivedLists, setExpandedArchivedLists] = React.useState<
@@ -416,14 +430,7 @@ function WorkspaceShellInner({
         open={shortcutsOpen}
       />
       <CreateSpaceModal
-        copySources={spaces
-          .filter((s) => s.lists.length > 0)
-          .map((s) => ({
-            id: s.id,
-            name: s.name,
-            logoEmoji: s.logoEmoji,
-            firstListName: s.lists[0].name,
-          }))}
+        copySources={copySources}
         onOpenChange={setCreateSpaceOpen}
         open={createSpaceOpen}
         workspaceId={workspace.id}
@@ -431,6 +438,7 @@ function WorkspaceShellInner({
 
       {createListForSpace && (
         <CreateListModal
+          copySources={copySources}
           onOpenChange={(open) => !open && setCreateListForSpace(null)}
           open
           spaceId={createListForSpace.spaceId}
