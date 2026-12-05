@@ -57,6 +57,8 @@ type Committed =
       changed: true;
       outcome: SectionOutcome;
       title: string;
+      // The edited section's heading as the document spells it ("" for an append).
+      heading: string;
       oldDescription: unknown;
       newDoc: Doc;
       dropped: { id: string; fileUrl: string }[];
@@ -114,12 +116,18 @@ export async function updateTaskDescription(
       return { error: DESCRIPTION_UNREADABLE_ERROR };
     }
 
-    let merged: { doc: Doc; outcome: SectionOutcome; removed: DocNode[] };
+    let merged: {
+      doc: Doc;
+      outcome: SectionOutcome;
+      removed: DocNode[];
+      heading: string;
+    };
     if (edit.kind === "append") {
       merged = {
         doc: appendBlocks(current, edit.blocks),
         outcome: "appended",
         removed: [],
+        heading: "",
       };
     } else {
       merged = editSection(current, edit.heading, edit.blocks, edit.mode);
@@ -186,6 +194,7 @@ export async function updateTaskDescription(
       changed: true,
       outcome: merged.outcome,
       title: row.title,
+      heading: merged.heading,
       oldDescription: row.description,
       newDoc: merged.doc,
       dropped,
@@ -229,7 +238,7 @@ export async function updateTaskDescription(
         ? { edit: "append" }
         : {
             edit: "section",
-            heading: normalizeHeading(edit.heading),
+            heading: committed.heading,
             outcome: committed.outcome,
           }
     )

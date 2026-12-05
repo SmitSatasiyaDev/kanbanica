@@ -125,14 +125,23 @@ function levelOf(node: DocNode): number {
 // - replace: swaps the section body, keeps the heading. `removed` is the old body.
 // - append: adds the blocks at the end of the section body.
 // - missing section: adds an H2 and the blocks at the end of the document.
+//   With no blocks left to add, nothing is created and the document is
+//   returned as it is (outcome stays "created").
 // A leading heading in `blocks` with the same key is dropped, so a caller that
 // repeats the heading does not duplicate it.
+// `heading` in the result is the heading's own text in the document, or the
+// caller's normalized heading when the section was missing.
 export function editSection(
   doc: Doc,
   heading: string,
   blocks: DocNode[],
   mode: "replace" | "append"
-): { doc: Doc; outcome: SectionOutcome; removed: DocNode[] } {
+): {
+  doc: Doc;
+  outcome: SectionOutcome;
+  removed: DocNode[];
+  heading: string;
+} {
   const key = headingKey(heading);
   const body =
     blocks.length > 0 &&
@@ -146,17 +155,24 @@ export function editSection(
   );
 
   if (start === -1) {
+    const display = normalizeHeading(heading);
+    if (body.length === 0) {
+      return { doc, outcome: "created", removed: [], heading: display };
+    }
     const created: DocNode = {
       type: "heading",
       attrs: { level: 2 },
-      content: [{ type: "text", text: normalizeHeading(heading) }],
+      content: [{ type: "text", text: display }],
     };
     return {
       doc: { type: "doc", content: [...doc.content, created, ...body] },
       outcome: "created",
       removed: [],
+      heading: display,
     };
   }
+
+  const matched = normalizeHeading(headingText(doc.content[start]));
 
   const level = levelOf(doc.content[start]);
   const next = doc.content.findIndex(
@@ -173,11 +189,13 @@ export function editSection(
       doc: { type: "doc", content: [...head, ...current, ...body, ...tail] },
       outcome: "appended",
       removed: [],
+      heading: matched,
     };
   }
   return {
     doc: { type: "doc", content: [...head, ...body, ...tail] },
     outcome: "replaced",
     removed: current,
+    heading: matched,
   };
 }

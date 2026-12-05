@@ -380,8 +380,38 @@ describe("updateTaskDescription writes", () => {
       "t1",
       "u1",
       "description_updated",
-      { edit: "section", heading: "plan", outcome: "replaced" }
+      { edit: "section", heading: "Plan", outcome: "replaced" }
     );
+  });
+
+  it("logs the caller's heading, trimmed, for a created section", async () => {
+    stored(doc(para("old")));
+    const res = await updateTaskDescription(web(), "t1", {
+      kind: "section",
+      heading: "  ## Risks and   limits ",
+      blocks: [para("none")],
+      mode: "append",
+    });
+    expect(res).toEqual({ ok: true, changed: true, outcome: "created" });
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "t1",
+      "u1",
+      "description_updated",
+      { edit: "section", heading: "Risks and limits", outcome: "created" }
+    );
+  });
+
+  it("a missing section with content is created as an H2 at the end", async () => {
+    stored(doc(para("old")));
+    await updateTaskDescription(actor(), "t1", {
+      kind: "section",
+      heading: "Risks",
+      blocks: [para("none")],
+      mode: "replace",
+    });
+    expect(h.txUpdates[0].set).toMatchObject({
+      description: doc(para("old"), heading(2, "Risks"), para("none")),
+    });
   });
 
   it("refreshes the workspace", async () => {
@@ -524,6 +554,33 @@ describe("updateTaskDescription refusals and no-ops", () => {
     });
     expect(res).toEqual({ ok: true, changed: false, outcome: "appended" });
     expect(h.txUpdates).toHaveLength(0);
+  });
+
+  it("a no-op on an already oversized description is not refused", async () => {
+    stored(doc(para("x".repeat(1_000_001))));
+    const res = await updateTaskDescription(actor(), "t1", {
+      kind: "append",
+      blocks: [],
+    });
+    expect(res).toEqual({ ok: true, changed: false, outcome: "appended" });
+    expect(h.txInserts).toHaveLength(0);
+    expect(h.txUpdates).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
+  it("a section replace with no blocks on a missing section writes nothing", async () => {
+    stored(doc(heading(2, "Intro"), para("hi")));
+    const res = await updateTaskDescription(actor(), "t1", {
+      kind: "section",
+      heading: "Risks",
+      blocks: [],
+      mode: "replace",
+    });
+    expect(res).toEqual({ ok: true, changed: false, outcome: "created" });
+    expect(h.txInserts).toHaveLength(0);
+    expect(h.txUpdates).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
   });
 
   it("over 1,000,000 characters is refused before any write", async () => {

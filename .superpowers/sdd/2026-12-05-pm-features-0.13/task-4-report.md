@@ -36,3 +36,10 @@ The service does not validate block shape: the MCP layer must run `validateTipta
 - `pnpm typecheck`: clean. `pnpm lint:tokens`: clean.
 - `pnpm test`: 196 files, 3364 tests passed.
 - Biome: new non-test files clean. The new service test file keeps the repo's `vi.mock` then `import` layout, so it reports `useImportsFirst` as `task-service-write.test.ts` does.
+
+## Fix round 1
+1. Pinned "no-op wins over the size cap": a stored description over 1,000,000 characters plus `append` of `[]` returns `{ ok: true, changed: false, outcome: "appended" }` and writes nothing.
+2. A section edit with no blocks to add on a section that does not exist is a no-op: `editSection` returns the document as it was (outcome `created`), so the service returns `{ ok: true, changed: false, outcome: "created" }` with no write, no activity row and no refresh. This also covers `append` with no blocks, and content that is only the repeated heading. Non-empty blocks on a missing section still add the H2 at the end.
+3. `editSection` now also returns `heading`: the matched document heading's own text (normalized, so `## plan` finds `Plan` and logs `Plan`), or the caller's normalized heading for a created section. The service logs that value in `description_updated` meta. New field in the return type: `{ doc, outcome, removed, heading }`.
+4. The agent-memory note `project-biome-baseline-noise` now holds only the Biome fact. The description-shape fact is in `project-description-storage-shape`.
+EOF
