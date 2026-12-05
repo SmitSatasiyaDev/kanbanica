@@ -124,7 +124,8 @@ function levelOf(node: DocNode): number {
 // start a section.
 // - replace: swaps the section body, keeps the heading. `removed` is the old body.
 // - append: adds the blocks at the end of the section body.
-// - missing section: adds an H2 and the blocks at the end of the document.
+// - missing section: adds an H2 and the blocks at the end of the document (a
+//   document that is only one empty paragraph has it replaced).
 //   With no blocks left to add, nothing is created and the document is
 //   returned as it is (outcome stays "created").
 // A leading heading in `blocks` with the same key is dropped, so a caller that
@@ -165,7 +166,8 @@ export function editSection(
       content: [{ type: "text", text: display }],
     };
     return {
-      doc: { type: "doc", content: [...doc.content, created, ...body] },
+      // Like a whole-document append: a lone empty paragraph is replaced.
+      doc: appendBlocks(doc, [created, ...body]),
       outcome: "created",
       removed: [],
       heading: display,

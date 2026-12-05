@@ -265,6 +265,23 @@ describe("updateTaskDescription access", () => {
     expect(db.transaction).not.toHaveBeenCalled();
   });
 
+  it("a task trashed after resolve is refused", async () => {
+    // The locked read skips trashed rows, so a task trashed after
+    // resolveTaskContext comes back empty.
+    h.selectQueue.push([]);
+    const res = await updateTaskDescription(actor(), "t1", {
+      kind: "append",
+      blocks: [para("x")],
+    });
+    expect(res).toEqual({ error: "Task not found" });
+    expect(render(h.wheres[0]).sql).toContain('"deleted_at" is null');
+    expect(h.txInserts).toHaveLength(0);
+    expect(h.txUpdates).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    expect(h.createNotifications).not.toHaveBeenCalled();
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
   it("reports a task row that vanished before the lock", async () => {
     h.selectQueue.push([]);
     const res = await updateTaskDescription(actor(), "t1", {

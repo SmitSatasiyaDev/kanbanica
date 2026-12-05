@@ -224,6 +224,17 @@ describe("editSection", () => {
     expect(editSection(source, "Plan", [], "append").doc).toEqual(source);
   });
 
+  it("a section created on a lone empty paragraph replaces that paragraph", () => {
+    const { doc: result, outcome } = editSection(
+      doc({ type: "paragraph" }),
+      "Risks",
+      [para("none")],
+      "replace"
+    );
+    expect(outcome).toBe("created");
+    expect(result.content).toEqual([heading(2, "Risks"), para("none")]);
+  });
+
   it("a missing section is added as an H2 at the end", () => {
     const source = doc(heading(1, "Intro"), para("hi"));
     const {
