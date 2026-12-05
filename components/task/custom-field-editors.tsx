@@ -221,9 +221,11 @@ function InlineValueEditor({
 
   return (
     <button
+      // An empty control is named with the text it shows, so the name starts
+      // with what a person sees (label in name).
       aria-label={`${label}: ${
         value === null || value === undefined || value === ""
-          ? "not set"
+          ? placeholder
           : String(value)
       }`}
       className={cn(
@@ -321,7 +323,7 @@ function SingleSelectEditor({
     <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger asChild>
         <button
-          aria-label={`${field.name}: ${selected ? selected.label : "not set"}`}
+          aria-label={`${field.name}: ${selected ? selected.label : (emptyPlaceholder ?? "Set value")}`}
           className="inline-flex min-w-0 max-w-full items-center rounded-md px-1 py-0.5 text-xs transition-colors hover:bg-base-200"
           type="button"
         >
@@ -464,7 +466,7 @@ function DateEditor({
     <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger asChild>
         <button
-          aria-label={`${label}: ${date ? format(date, "MMM d, yyyy") : "not set"}`}
+          aria-label={`${label}: ${date ? format(date, "MMM d, yyyy") : (emptyPlaceholder ?? "Pick a date")}`}
           className="inline-flex items-center rounded-md border bg-base-100 px-2 py-1 text-xs transition-colors hover:bg-base-200"
           type="button"
         >

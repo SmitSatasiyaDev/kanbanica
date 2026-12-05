@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   descriptionForType,
   editorSnapshot,
+  isTemplateRefusal,
+  requiredName,
   requiredSummary,
   splitRequiredFields,
   templateBodyJson,
@@ -9,7 +11,10 @@ import {
   usableSections,
   withoutUploads,
 } from "./card-template-ui";
-import type { CardTemplateView } from "./card-templates";
+import {
+  type CardTemplateView,
+  templateRequirementsMessage,
+} from "./card-templates";
 
 const heading = (text: string, level = 2) => ({
   type: "heading",
@@ -325,5 +330,39 @@ describe("editorSnapshot", () => {
     expect(editorSnapshot(base)).not.toBe(
       editorSnapshot({ ...base, enforce: true })
     );
+  });
+});
+
+describe("isTemplateRefusal", () => {
+  it("recognizes the sentence the web shows for a template refusal", () => {
+    expect(
+      isTemplateRefusal(
+        templateRequirementsMessage([{ kind: "field", name: "priority" }])
+      )
+    ).toBe(true);
+    expect(
+      isTemplateRefusal(
+        templateRequirementsMessage([
+          { kind: "section", name: "Steps to reproduce" },
+          { kind: "field", name: "assignee" },
+        ])
+      )
+    ).toBe(true);
+  });
+
+  it("leaves every other error alone", () => {
+    expect(isTemplateRefusal("Subtask title is required")).toBe(false);
+    expect(isTemplateRefusal("Unauthorized")).toBe(false);
+    expect(isTemplateRefusal("")).toBe(false);
+  });
+});
+
+describe("requiredName", () => {
+  it("adds ', required' to a required control's name", () => {
+    expect(requiredName("Priority", true)).toBe("Priority, required");
+  });
+
+  it("keeps an optional control's label", () => {
+    expect(requiredName("Priority", false)).toBe("Priority");
   });
 });

@@ -232,9 +232,10 @@ function RepoRow({
           </p>
         </div>
         <Button
+          aria-busy={busy !== null}
           aria-label={`Remove ${binding.repoFullName}`}
           className={`shrink-0 ${REMOVE_BUTTON}`}
-          onClick={() => onRemove(binding)}
+          onClick={() => !busy && onRemove(binding)}
           size="sm"
           type="button"
           variant="outline"
@@ -767,11 +768,10 @@ export function GithubIntegrationSettings({
               Cancel
             </Button>
             <Button
-              className={`flex-1 ${REMOVE_BUTTON}`}
+              className="flex-1 bg-error text-error-content hover:bg-error/90"
               disabled={removing}
               onClick={handleRemove}
               type="button"
-              variant="outline"
             >
               {removing && <Spinner className="size-4" />}
               Remove

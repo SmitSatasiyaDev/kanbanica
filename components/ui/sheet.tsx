@@ -52,7 +52,7 @@ function SheetOverlay({
       data-slot="sheet-overlay"
       data-state={open ? "open" : "closed"}
       className={cn(
-        "fixed inset-0 z-50 bg-black/20 duration-100 fill-mode-forwards supports-backdrop-filter:backdrop-blur-sm data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 m-0 z-50 bg-black/20 duration-100 fill-mode-forwards supports-backdrop-filter:backdrop-blur-sm data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className,
       )}
       {...props}

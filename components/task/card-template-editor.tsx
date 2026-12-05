@@ -51,7 +51,7 @@ export type TemplateSeed = Pick<
 
 // Shown at the top of every editor.
 export const TEMPLATE_HELP =
-  "New cards of this type start with this text when their description is empty. With Enforce on, a card can't be created until every required section has its own text and every required field is set.";
+  "New cards of this type start with this text when their description is empty. With Enforce on, a card can't be created until every required section has its own text and every required field is set. Enforce also applies to subtasks.";
 
 // Matches the Label primitive, for a group's title (a legend can't be a label).
 const LEGEND_CLASS = "mb-2 font-semibold text-xs uppercase tracking-wide";

@@ -17,11 +17,6 @@ export function epicChipTitle(title: string) {
     : title;
 }
 
-// "#12 Checkout": the epic's number and its cut title.
-export function epicChipLabel(epic: Pick<EpicRef, "seqNumber" | "title">) {
-  return `#${epic.seqNumber} ${epicChipTitle(epic.title)}`;
-}
-
 // What a card carries about its epic, from the raw `epic_id` column and the
 // summaries the viewer may see (`loadEpicSummaries`). A raw id with no summary
 // (trashed, not an epic, or in a project the viewer can't open) is no epic.

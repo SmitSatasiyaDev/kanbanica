@@ -20,6 +20,7 @@ import {
   getCustomFieldDefinitions,
 } from "@/app/actions/custom-field";
 import {
+  createSubtask,
   createTask,
   getWorkspaceMembers,
   updateTask,
@@ -56,6 +57,8 @@ import {
 import { useNoteImageUpload } from "@/hooks/use-note-image-upload";
 import {
   descriptionForType,
+  isTemplateRefusal,
+  requiredName,
   requiredSummary,
   templateForType,
   withoutUploads,
@@ -90,12 +93,20 @@ interface CreateTaskModalProps {
   /** Preselect a due date when opening (e.g. the day clicked in Calendar view). */
   defaultDueDate?: Date | null;
   defaultStatusId?: string;
+  /** Typed ahead of opening, e.g. the title of a quick subtask the template refused. */
+  initialTitle?: string;
   listId: string;
   onCreated?: (taskId: string) => void | Promise<void>;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   spaceId: string;
   statuses: Status[];
+  /**
+   * Subtask mode: the card is created under this task, in the task's own list
+   * (the list is fixed; `listId` and `statuses` must be that list's). The
+   * template's Required block applies as for any other create.
+   */
+  subtaskOf?: { id: string; title: string };
   workspaceId: string;
 }
 
@@ -126,10 +137,13 @@ export function CreateTaskModal({
   statuses: initialStatuses,
   defaultStatusId,
   defaultDueDate,
+  initialTitle,
   onCreated,
   canManage,
+  subtaskOf,
 }: CreateTaskModalProps) {
   const idBase = React.useId();
+  const noun = subtaskOf ? "subtask" : "task";
   const [localStatuses, setLocalStatuses] = React.useState(initialStatuses);
   const [manageStatusesOpen, setManageStatusesOpen] = React.useState(false);
   const today = useToday();
@@ -218,7 +232,7 @@ export function CreateTaskModal({
       setStatusId(
         defaultStatusId ?? landingStatusOf(localStatuses, listId)?.id ?? ""
       );
-      setTitle("");
+      setTitle(initialTitle ?? "");
       setDescriptionJson("");
       descriptionRef.current = "";
       prefillRef.current = null;
@@ -290,6 +304,7 @@ export function CreateTaskModal({
     open,
     defaultStatusId,
     defaultDueDate,
+    initialTitle,
     workspaceId,
     spaceId,
     localStatuses[0]?.id,
@@ -334,6 +349,8 @@ export function CreateTaskModal({
         )
         .filter((f): f is CustomFieldRow => f !== undefined)
     : [];
+  // The built-in controls the enforced template requires, named as such.
+  const requiredKeys = new Set(enforcedTemplate?.requiredFields ?? []);
 
   // A refusal from the server (a template's missing parts, say) is about the
   // card as it was sent, so it goes away as soon as the card changes.
@@ -350,9 +367,20 @@ export function CreateTaskModal({
     fieldValues,
   ]);
 
+  // The refusal sits under the title and the body scrolls, so bring it into
+  // view when it appears: the Create button is in the footer, far from it.
+  const errorRef = React.useRef<HTMLParagraphElement>(null);
+  React.useEffect(() => {
+    if (error) {
+      errorRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [error]);
+
   async function handleSubmit() {
     if (!title.trim()) {
-      setError("Task name is required");
+      setError(
+        subtaskOf ? "Subtask name is required" : "Task name is required"
+      );
       return;
     }
     setLoading(true);
@@ -390,22 +418,44 @@ export function CreateTaskModal({
     // before it (retrying the second would make a duplicate).
     let createdTaskId: string | null = null;
     try {
-      const res = await createTask(workspaceId, spaceId, listId, {
-        title: title.trim(),
-        statusId,
-        priority,
-        type: taskType,
-        description: sendDescription,
-        dueDateEnd: dueDate ? dateToDay(dueDate) : null,
-        assigneeIds,
-        tagIds,
-        ...(epic ? { epicId: epic.id } : {}),
-        ...(customFields.length > 0 ? { customFields } : {}),
-      });
+      // A subtask goes through the subtask action: the parent decides the list
+      // and the project, so the template that applies is the same one.
+      const res = subtaskOf
+        ? await createSubtask(
+            workspaceId,
+            spaceId,
+            subtaskOf.id,
+            title.trim(),
+            {
+              statusId: statusId || undefined,
+              type: taskType,
+              description: sendDescription,
+              priority,
+              dueDateEnd: dueDate ? dateToDay(dueDate) : undefined,
+              assigneeIds,
+              tagIds,
+              ...(customFields.length > 0 ? { customFields } : {}),
+            }
+          )
+        : await createTask(workspaceId, spaceId, listId, {
+            title: title.trim(),
+            statusId,
+            priority,
+            type: taskType,
+            description: sendDescription,
+            dueDateEnd: dueDate ? dateToDay(dueDate) : null,
+            assigneeIds,
+            tagIds,
+            ...(epic ? { epicId: epic.id } : {}),
+            ...(customFields.length > 0 ? { customFields } : {}),
+          });
       if ("error" in res) {
-        // A template refusal lists what is missing, so it shows twice: a toast
-        // for the moment and the line under the title, which stays.
-        toast.error(res.error);
+        // A template refusal lists what is missing, and the line under the
+        // title (which stays) already says it, so it gets no toast. Any other
+        // refusal (the task limit, say) shows in both places.
+        if (!isTemplateRefusal(res.error)) {
+          toast.error(res.error);
+        }
         setError(res.error);
         return;
       }
@@ -439,11 +489,11 @@ export function CreateTaskModal({
     } catch {
       if (createdTaskId) {
         toast.error(
-          "The task was created, but finishing it failed. Open it from the list to check."
+          `The ${noun} was created, but finishing it failed. Open it from the list to check.`
         );
         onOpenChange(false);
       } else {
-        toast.error("Couldn't create the task. Try again.");
+        toast.error(`Couldn't create the ${noun}. Try again.`);
       }
     } finally {
       setLoading(false);
@@ -454,6 +504,22 @@ export function CreateTaskModal({
   const currentPriority = PRIORITY_OPTIONS.find((p) => p.value === priority)!;
   const selectedMembers = members.filter((m) => assigneeIds.includes(m.userId));
   const selectedTags = allTags.filter((t) => tagIds.includes(t.id));
+  // What each of the four built-in chips shows, so its accessible name can
+  // start with the same text (and say "required" when the template needs it).
+  const assigneeText =
+    selectedMembers.length === 0
+      ? "Assignee"
+      : selectedMembers.length === 1
+        ? selectedMembers[0].name.split(" ")[0]
+        : `${selectedMembers.length} assignees`;
+  const dueDateText = dueDate ? format(dueDate, "MMM d") : "Due date";
+  const priorityText = priority === "NONE" ? "Priority" : currentPriority.label;
+  const tagsText =
+    selectedTags.length > 0
+      ? selectedTags.map((t) => t.name).join(", ")
+      : "Tags";
+  const chipName = (text: string, key: string) =>
+    requiredKeys.has(key) ? requiredName(text, true) : undefined;
   const filteredTags = allTags.filter((t) =>
     t.name.toLowerCase().includes(tagSearch.toLowerCase())
   );
@@ -495,7 +561,9 @@ export function CreateTaskModal({
           showCloseButton={false}
         >
           <DialogHeader className="sr-only">
-            <DialogTitle>Create Task</DialogTitle>
+            <DialogTitle>
+              {subtaskOf ? "Create subtask" : "Create Task"}
+            </DialogTitle>
           </DialogHeader>
 
           {/* Top bar: tab + close button */}
@@ -504,10 +572,11 @@ export function CreateTaskModal({
               className="border-b-2 border-primary py-3 px-1 text-sm font-medium text-base-content"
               type="button"
             >
-              Task
+              {subtaskOf ? "Subtask" : "Task"}
             </button>
             <div className="flex-1" />
             <button
+              aria-label="Close"
               className="flex size-7 items-center justify-center rounded-md text-base-content/60 hover:bg-base-200 hover:text-base-content transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               disabled={loading}
               onClick={() => onOpenChange(false)}
@@ -520,9 +589,19 @@ export function CreateTaskModal({
           {/* Body — scrolls so the footer (Create button) stays visible even
             with a long description or images. */}
           <div className="px-6 py-4 space-y-3 flex-1 overflow-y-auto min-h-0">
+            {/* The parent. The list is the parent's own and has no control. */}
+            {subtaskOf && (
+              <p className="flex min-w-0 items-baseline gap-1.5 text-xs text-base-content/60">
+                <span className="shrink-0">Subtask of</span>
+                <span className="line-clamp-2 min-w-0 break-words font-medium text-base-content">
+                  {subtaskOf.title}
+                </span>
+              </p>
+            )}
+
             {/* Title */}
             <input
-              aria-label="Task name"
+              aria-label={subtaskOf ? "Subtask name" : "Task name"}
               autoFocus
               className="w-full text-xl font-semibold bg-transparent outline-none placeholder:text-base-content/40"
               onChange={(e) => setTitle(e.target.value)}
@@ -532,7 +611,7 @@ export function CreateTaskModal({
                   handleSubmit();
                 }
               }}
-              placeholder="Task Name"
+              placeholder={subtaskOf ? "Subtask name" : "Task Name"}
               value={title}
             />
 
@@ -561,6 +640,9 @@ export function CreateTaskModal({
                       id={`${idBase}-field-${field.id}`}
                     >
                       {field.name}
+                      {/* aria-required is not allowed on a group, so the
+                          label itself says it. */}
+                      <span className="sr-only">, required</span>
                     </span>
                     {/* 36px to tap below sm, as on the task page */}
                     <div className="min-w-0 max-sm:[&_button]:min-h-9 max-sm:[&_input]:min-h-9 sm:flex-1">
@@ -588,7 +670,7 @@ export function CreateTaskModal({
             )}
 
             {error && (
-              <p className="text-sm text-error" role="alert">
+              <p className="text-sm text-error" ref={errorRef} role="alert">
                 {error}
               </p>
             )}
@@ -724,6 +806,7 @@ export function CreateTaskModal({
               >
                 <PopoverTrigger asChild>
                   <button
+                    aria-label={chipName(assigneeText, "assignee")}
                     className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-base-content/60 hover:bg-base-200 hover:text-base-content transition-colors"
                     type="button"
                   >
@@ -740,11 +823,7 @@ export function CreateTaskModal({
                             />
                           ))}
                         </div>
-                        <span>
-                          {selectedMembers.length === 1
-                            ? selectedMembers[0].name.split(" ")[0]
-                            : `${selectedMembers.length} assignees`}
-                        </span>
+                        <span>{assigneeText}</span>
                       </>
                     ) : (
                       <>
@@ -810,6 +889,7 @@ export function CreateTaskModal({
               >
                 <PopoverTrigger asChild>
                   <button
+                    aria-label={chipName(dueDateText, "dueDate")}
                     className={cn(
                       "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs hover:bg-base-200 transition-colors",
                       dueDate
@@ -819,7 +899,7 @@ export function CreateTaskModal({
                     type="button"
                   >
                     <CalendarBlankIcon className="size-3.5" />
-                    {dueDate ? format(dueDate, "MMM d") : "Due date"}
+                    {dueDateText}
                   </button>
                 </PopoverTrigger>
                 <PopoverContent align="start" className="w-auto p-0">
@@ -848,6 +928,7 @@ export function CreateTaskModal({
               >
                 <PopoverTrigger asChild>
                   <button
+                    aria-label={chipName(priorityText, "priority")}
                     className={cn(
                       "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors hover:bg-base-200",
                       currentPriority.color
@@ -894,6 +975,7 @@ export function CreateTaskModal({
               {/* Type */}
               <TaskTypeSelect
                 className="border px-2.5 data-[size=default]:h-7"
+                epicDisabled={Boolean(subtaskOf)}
                 onChange={handleTypeChange}
                 value={taskType}
               />
@@ -902,15 +984,12 @@ export function CreateTaskModal({
               <Popover onOpenChange={setTagPopoverOpen} open={tagPopoverOpen}>
                 <PopoverTrigger asChild>
                   <button
+                    aria-label={chipName(tagsText, "tags")}
                     className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-base-content/60 hover:bg-base-200 hover:text-base-content transition-colors"
                     type="button"
                   >
                     <TagIcon className="size-3.5" />
-                    {selectedTags.length > 0 ? (
-                      <span>{selectedTags.map((t) => t.name).join(", ")}</span>
-                    ) : (
-                      "Tags"
-                    )}
+                    {selectedTags.length > 0 ? <span>{tagsText}</span> : "Tags"}
                   </button>
                 </PopoverTrigger>
                 <PopoverContent align="start" className="w-52 p-2">
@@ -976,7 +1055,8 @@ export function CreateTaskModal({
             </div>
 
             {/* Epic */}
-            {taskType !== "epic" && (
+            {/* A subtask never belongs to an epic. */}
+            {taskType !== "epic" && !subtaskOf && (
               // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the row; the group role names it the same way
               <div
                 aria-labelledby={`${idBase}-epic`}
@@ -990,6 +1070,7 @@ export function CreateTaskModal({
                   Epic
                 </span>
                 <EpicPicker
+                  className="h-7"
                   onChange={setEpic}
                   value={epic}
                   workspaceId={workspaceId}
@@ -1006,7 +1087,11 @@ export function CreateTaskModal({
               onClick={handleSubmit}
               variant="default"
             >
-              {loading ? "Creating…" : "Create Task"}
+              {loading
+                ? "Creating…"
+                : subtaskOf
+                  ? "Create subtask"
+                  : "Create Task"}
             </Button>
           </div>
         </DialogContent>

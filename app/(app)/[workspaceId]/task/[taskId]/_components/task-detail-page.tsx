@@ -84,10 +84,12 @@ import {
   useAttachmentPreview,
 } from "@/components/task/attachment-preview-modal";
 import { CardKeyChip } from "@/components/task/card-key-chip";
+import { CreateTaskModal } from "@/components/task/create-task-modal";
 import { CustomFieldEditor } from "@/components/task/custom-field-editors";
 import { EpicPicker } from "@/components/task/epic-picker";
 import { EpicTasks } from "@/components/task/epic-tasks";
 import { MemberSearchInput } from "@/components/task/member-search-input";
+import { SubtaskMoreOptions } from "@/components/task/subtask-more-options";
 import { SubtaskRow } from "@/components/task/subtask-row";
 import {
   TaskActivityFeed,
@@ -147,6 +149,7 @@ import {
 import { InviteMemberModal } from "@/components/workspace/invite-member-modal";
 import { useTaskNavShortcut } from "@/hooks/use-task-nav-shortcut";
 import { useTaskNavigation } from "@/hooks/use-task-navigation";
+import { isTemplateRefusal } from "@/lib/card-template-ui";
 import { dateStrToLocalDate, dateToDay } from "@/lib/due-date";
 import { flashDuplicatedTask } from "@/lib/duplicate-highlight";
 import type { EpicRef } from "@/lib/epics";
@@ -723,6 +726,12 @@ export function TaskDetailPage({
   const [subtaskInput, setSubtaskInput] = React.useState("");
   // The subtask input only appears after clicking "+ Add subtask".
   const [addingSubtask, setAddingSubtask] = React.useState(false);
+  // The full create form for a subtask: the "More options" link opens it, and
+  // so does a quick subtask that an enforced card template refused. It mounts
+  // on first use and stays, so closing it can animate.
+  const [subtaskFormOpen, setSubtaskFormOpen] = React.useState(false);
+  const [subtaskFormSeen, setSubtaskFormSeen] = React.useState(false);
+  const [subtaskFormTitle, setSubtaskFormTitle] = React.useState("");
   // Completed subtasks are hidden behind a "Completed (N)" row by default.
   const [completedOpen, setCompletedOpen] = React.useState(false);
   const subtaskInputRef = React.useRef<HTMLInputElement>(null);
@@ -970,6 +979,38 @@ export function TaskDetailPage({
 
   // Initial load shows spinner; subsequent refreshes are silent
   const load = () => fetchAll(false);
+
+  // Opens the full create form for a subtask, with the title typed so far.
+  function openSubtaskForm() {
+    setSubtaskFormTitle(subtaskInput.trim());
+    setSubtaskInput("");
+    setAddingSubtask(false);
+    setSubtaskFormSeen(true);
+    setSubtaskFormOpen(true);
+  }
+
+  // The quick field only sets a title. A subtask that an enforced card
+  // template refuses goes to the full form, after the toast says why.
+  async function addQuickSubtask() {
+    const title = subtaskInput.trim();
+    if (!title || creatingSubtask) {
+      return;
+    }
+    setCreatingSubtask(true);
+    const subRes = await createSubtask(workspaceId, spaceId, taskId, title);
+    setCreatingSubtask(false);
+    if ("error" in subRes) {
+      toast.error(subRes.error);
+      if (isTemplateRefusal(subRes.error)) {
+        openSubtaskForm();
+        return;
+      }
+    } else {
+      setSubtaskInput("");
+    }
+    load();
+    subtaskInputRef.current?.focus();
+  }
 
   React.useEffect(() => {
     fetchAll(true);
@@ -2786,78 +2827,51 @@ export function TaskDetailPage({
                       )}
 
                       {addingSubtask ? (
-                        <div className="flex gap-2 items-center">
-                          <Input
-                            autoFocus
-                            className="h-8 rounded-lg text-xs"
-                            disabled={creatingSubtask}
-                            onChange={(e) => setSubtaskInput(e.target.value)}
-                            onKeyDown={async (e) => {
-                              if (e.key === "Enter" && subtaskInput.trim()) {
-                                setCreatingSubtask(true);
-                                const subRes = await createSubtask(
-                                  workspaceId,
-                                  spaceId,
-                                  taskId,
-                                  subtaskInput.trim()
-                                );
-                                if ("error" in subRes) {
-                                  toast.error(subRes.error);
-                                } else {
-                                  setSubtaskInput("");
+                        <div className="space-y-1">
+                          <div className="flex gap-2 items-center">
+                            <Input
+                              autoFocus
+                              className="h-8 rounded-lg text-xs"
+                              disabled={creatingSubtask}
+                              onChange={(e) => setSubtaskInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  void addQuickSubtask();
                                 }
-                                setCreatingSubtask(false);
-                                load();
-                                subtaskInputRef.current?.focus();
-                              }
-                              if (e.key === "Escape") {
+                                if (e.key === "Escape") {
+                                  setSubtaskInput("");
+                                  setAddingSubtask(false);
+                                }
+                              }}
+                              placeholder="Subtask name…"
+                              ref={subtaskInputRef}
+                              value={subtaskInput}
+                            />
+                            <Button
+                              className="h-8 rounded-lg text-xs shrink-0"
+                              disabled={creatingSubtask}
+                              onClick={() => {
                                 setSubtaskInput("");
                                 setAddingSubtask(false);
-                              }
-                            }}
-                            placeholder="Subtask name…"
-                            ref={subtaskInputRef}
-                            value={subtaskInput}
-                          />
-                          <Button
-                            className="h-8 rounded-lg text-xs shrink-0"
+                              }}
+                              size="sm"
+                              variant="ghost"
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              className="h-8 rounded-lg text-xs font-semibold shrink-0 px-3"
+                              disabled={creatingSubtask || !subtaskInput.trim()}
+                              onClick={() => void addQuickSubtask()}
+                              size="sm"
+                            >
+                              Save
+                            </Button>
+                          </div>
+                          <SubtaskMoreOptions
                             disabled={creatingSubtask}
-                            onClick={() => {
-                              setSubtaskInput("");
-                              setAddingSubtask(false);
-                            }}
-                            size="sm"
-                            variant="ghost"
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            className="h-8 rounded-lg text-xs font-semibold shrink-0 px-3"
-                            disabled={creatingSubtask || !subtaskInput.trim()}
-                            onClick={async () => {
-                              if (!subtaskInput.trim()) {
-                                return;
-                              }
-                              setCreatingSubtask(true);
-                              const subRes = await createSubtask(
-                                workspaceId,
-                                spaceId,
-                                taskId,
-                                subtaskInput.trim()
-                              );
-                              if ("error" in subRes) {
-                                toast.error(subRes.error);
-                              } else {
-                                setSubtaskInput("");
-                              }
-                              setCreatingSubtask(false);
-                              load();
-                              subtaskInputRef.current?.focus();
-                            }}
-                            size="sm"
-                          >
-                            Save
-                          </Button>
+                            onClick={openSubtaskForm}
+                          />
                         </div>
                       ) : (
                         <button
@@ -3418,6 +3432,23 @@ export function TaskDetailPage({
           </div>
         </DialogContent>
       </Dialog>
+      {subtaskFormSeen && (
+        <CreateTaskModal
+          canManage={canEdit}
+          initialTitle={subtaskFormTitle}
+          listId={listId}
+          onCreated={() => {
+            toast.success("Subtask added");
+            load();
+          }}
+          onOpenChange={setSubtaskFormOpen}
+          open={subtaskFormOpen}
+          spaceId={spaceId}
+          statuses={statuses}
+          subtaskOf={{ id: taskId, title: t.title }}
+          workspaceId={workspaceId}
+        />
+      )}
       <InviteMemberModal
         onInvited={load}
         onOpenChange={setInviteOpen}

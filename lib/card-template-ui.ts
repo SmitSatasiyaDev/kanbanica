@@ -70,6 +70,22 @@ export function descriptionForType(input: {
   };
 }
 
+// The start of the sentence the web shows when a card type's template refuses
+// a create (`templateRequirementsMessage`). A quick subtask that gets it back
+// opens the full create form instead of leaving the person with a toast.
+const TEMPLATE_REFUSAL_PREFIX = "This card type's template needs:";
+
+export function isTemplateRefusal(message: string): boolean {
+  return message.startsWith(TEMPLATE_REFUSAL_PREFIX);
+}
+
+// The accessible name of a control the enforced template requires: the visible
+// label with ", required", so a screen reader says so before the person fills
+// it in. An optional control keeps its label.
+export function requiredName(label: string, required: boolean): string {
+  return required ? `${label}, required` : label;
+}
+
 // A description without its pending image and file nodes, at any depth. The
 // create modal uploads those after the card exists, so the text sent first
 // must not hold their placeholders; an enforced template still reads the rest

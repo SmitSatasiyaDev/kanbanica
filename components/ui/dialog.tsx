@@ -218,7 +218,7 @@ function DialogContent({
         {children}
         {showCloseButton && (
           <DialogClose asChild>
-            <Button variant="ghost" size="icon" className="absolute top-4 right-4 size-7">
+            <Button variant="ghost" size="icon" className="absolute top-3 right-3 size-9">
               <XIcon className="size-4" />
               <span className="sr-only">Close</span>
             </Button>

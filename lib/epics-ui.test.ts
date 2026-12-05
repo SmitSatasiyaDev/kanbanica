@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   cardEpicFields,
   distinctEpicIds,
-  epicChipLabel,
   epicChipTitle,
   epicFacetOptions,
   epicFullLabel,
@@ -13,42 +12,26 @@ import {
   hasEpicTasks,
 } from "./epics-ui";
 
-describe("epicChipLabel", () => {
-  it("shows the number and a short title as is", () => {
-    expect(epicChipLabel({ seqNumber: 12, title: "Checkout" })).toBe(
-      "#12 Checkout"
-    );
-  });
-
-  it("cuts a long title to 24 characters and ends with an ellipsis", () => {
-    const title = "Rebuild the whole checkout flow for mobile";
-    const label = epicChipLabel({ seqNumber: 3, title });
-    expect(label).toBe("#3 Rebuild the whole checko…");
-    expect(Array.from(label.slice(3, -1)).length).toBeLessThanOrEqual(24);
-  });
-
-  it("keeps a title of exactly 24 characters whole", () => {
-    const title = "a".repeat(24);
-    expect(epicChipLabel({ seqNumber: 1, title })).toBe(`#1 ${title}`);
-  });
-
-  it("never cuts a surrogate pair in half", () => {
-    const title = "😀".repeat(30);
-    const label = epicChipLabel({ seqNumber: 1, title });
-    expect(label).toBe(`#1 ${"😀".repeat(24)}…`);
-  });
-
-  it("the full label keeps the whole title", () => {
-    expect(epicFullLabel({ seqNumber: 3, title: "x".repeat(40) })).toBe(
-      `#3 ${"x".repeat(40)}`
-    );
-  });
-});
-
 describe("epicChipTitle", () => {
   it("cuts only the title, keeping short ones whole", () => {
     expect(epicChipTitle("Checkout")).toBe("Checkout");
     expect(epicChipTitle("x".repeat(30))).toBe(`${"x".repeat(24)}…`);
+  });
+
+  it("keeps a title of exactly 24 characters whole", () => {
+    expect(epicChipTitle("a".repeat(24))).toBe("a".repeat(24));
+  });
+
+  it("never cuts a surrogate pair in half", () => {
+    expect(epicChipTitle("😀".repeat(30))).toBe(`${"😀".repeat(24)}…`);
+  });
+});
+
+describe("epicFullLabel", () => {
+  it("keeps the whole title", () => {
+    expect(epicFullLabel({ seqNumber: 3, title: "x".repeat(40) })).toBe(
+      `#3 ${"x".repeat(40)}`
+    );
   });
 });
 

@@ -1076,6 +1076,12 @@ export async function createSubtask(
     externalRef?: string | null;
     tagIds?: string[];
     customFields?: CustomFieldInput[];
+    // The create form's own fields: an enforced card template can require
+    // them, and a title-only subtask could never meet it.
+    description?: unknown;
+    priority?: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+    dueDateEnd?: string | null;
+    assigneeIds?: string[];
   } = {}
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -1095,6 +1101,10 @@ export async function createSubtask(
       externalRef: extra.externalRef,
       tagIds: extra.tagIds,
       customFields: extra.customFields,
+      description: extra.description,
+      priority: extra.priority,
+      dueDateEnd: extra.dueDateEnd,
+      assigneeIds: extra.assigneeIds,
     })
   );
 }
