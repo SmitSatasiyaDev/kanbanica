@@ -102,6 +102,16 @@ const actor = (over: Partial<Actor> = {}): Actor => ({
   ...over,
 });
 const readActor = () => actor({ scope: "read" });
+const agentWith = (grants: Record<string, "view" | "edit" | "full_access">) =>
+  actor({
+    agent: {
+      id: "ag-1",
+      name: "Bot",
+      image: null,
+      workspaceId: "ws-1",
+      grants,
+    },
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -209,6 +219,15 @@ describe("listProjects", () => {
     });
   });
 
+  it("an agent only sees the owner's projects it is granted", async () => {
+    queueMemberships();
+    h.selectQueue.push([]);
+    await listProjects(agentWith({ "sp-2": "view" }), {});
+    const params = render(h.wheres[1]).params;
+    expect(params).toContain("sp-2");
+    expect(params).not.toContain("sp-1");
+  });
+
   it("a guest on the web keeps their guest workspace", async () => {
     queueMemberships();
     h.selectQueue.push([]);
@@ -236,6 +255,16 @@ describe("listLists", () => {
     expect(await listLists(actor(), { projectId: "sp-9" })).toEqual({
       error: "Project not found",
     });
+  });
+
+  it("hides a project the owner can see but the agent holds no grant on", async () => {
+    h.selectQueue.push([project]);
+    queueMemberships();
+    expect(
+      await listLists(agentWith({ "sp-2": "full_access" }), {
+        projectId: "sp-1",
+      })
+    ).toEqual({ error: "Project not found" });
   });
 
   it("pages by order index and id, archived lists only on request", async () => {
@@ -297,6 +326,21 @@ describe("getListLocation", () => {
 
     h.selectQueue.push([]);
     expect(await getListLocation(actor(), "none")).toBeNull();
+  });
+
+  it("an agent gets null for a list in a project it holds no grant on", async () => {
+    const row = { listId: "l1", spaceId: "sp-1", workspaceId: "ws-1" };
+    h.selectQueue.push([row]);
+    queueMemberships();
+    expect(
+      await getListLocation(agentWith({ "sp-2": "full_access" }), "l1")
+    ).toBeNull();
+
+    h.selectQueue.push([row]);
+    queueMemberships();
+    expect(await getListLocation(agentWith({ "sp-1": "edit" }), "l1")).toEqual(
+      row
+    );
   });
 });
 
@@ -364,6 +408,16 @@ describe("getCurrentSprint", () => {
     expect(await getCurrentSprint(actor(), { projectId: "sp-x" })).toEqual({
       error: "Project not found",
     });
+  });
+
+  it("hides a project the owner can see but the agent holds no grant on", async () => {
+    h.selectQueue.push([project]);
+    queueMemberships();
+    expect(
+      await getCurrentSprint(agentWith({ "sp-2": "view" }), {
+        projectId: "sp-1",
+      })
+    ).toEqual({ error: "Project not found" });
   });
 
   it("without an active sprint returns the next planned one", async () => {

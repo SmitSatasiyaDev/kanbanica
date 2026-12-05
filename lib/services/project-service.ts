@@ -22,7 +22,10 @@ import {
 } from "@/db/schema";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/services/actor";
-import { actorAccessibleSpaceIds } from "@/lib/services/actor-access";
+import {
+  actorAccessibleSpaceIds,
+  agentMaySee,
+} from "@/lib/services/actor-access";
 import {
   encodeCursor,
   INVALID_CURSOR_ERROR,
@@ -93,6 +96,10 @@ export async function getListLocation(
     return null;
   }
   if ((await allowedWorkspaces(actor, found.workspaceId)).length === 0) {
+    return null;
+  }
+  // A list in a project the agent holds no grant on looks like a missing list.
+  if (!agentMaySee(actor, found.spaceId)) {
     return null;
   }
   return found;
