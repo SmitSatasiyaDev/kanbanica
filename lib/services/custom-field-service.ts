@@ -646,6 +646,34 @@ export async function insertCustomFieldValues(
 
 // ─── Read ─────────────────────────────────────────────────────────────────────
 
+// The id, slug and name of fields by id, archived fields left out, and only
+// fields of this workspace: an id from another workspace gives nothing. No
+// access check: the caller got the workspace from an access check it already
+// passed (listCardTemplates) and the ids from that workspace's template rows.
+export async function fieldRefsById(
+  workspaceId: string,
+  ids: string[]
+): Promise<Map<string, { id: string; slug: string; name: string }>> {
+  if (ids.length === 0) {
+    return new Map();
+  }
+  const rows = await db
+    .select({
+      id: customFieldDefinition.id,
+      slug: customFieldDefinition.slug,
+      name: customFieldDefinition.name,
+    })
+    .from(customFieldDefinition)
+    .where(
+      and(
+        eq(customFieldDefinition.workspaceId, workspaceId),
+        inArray(customFieldDefinition.id, ids),
+        eq(customFieldDefinition.isArchived, false)
+      )
+    );
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
 // The fields that apply to a task, each with its stored value (or the field's
 // default when none is stored; null when neither) and a display text. DATE is a
 // YYYY-MM-DD day. The caller has already authorized the task. Three selects at

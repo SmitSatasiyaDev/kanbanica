@@ -177,7 +177,9 @@ describe("listCardTemplates", () => {
       }),
     ]);
     const res = await listCardTemplates(web, { projectId: "sp-1" });
-    expect(res).toMatchObject({ ok: true });
+    // The workspace comes from the project's own row, for callers that read
+    // more of it (the MCP tool names the required custom fields).
+    expect(res).toMatchObject({ ok: true, workspaceId: "ws-1" });
     if (!("templates" in res)) {
       throw new Error("expected templates");
     }
@@ -198,6 +200,7 @@ describe("listCardTemplates", () => {
     const res = await listCardTemplates(web, { workspaceId: "ws-1" });
     expect(res).toMatchObject({
       ok: true,
+      workspaceId: "ws-1",
       templates: [
         { id: "w1", scope: "workspace", updatedAt: expect.any(String) },
       ],

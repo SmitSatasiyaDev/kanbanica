@@ -462,6 +462,59 @@ describe("getTask", () => {
     expect(h.resolveTaskContext).toHaveBeenCalledWith("t1", expect.anything());
   });
 
+  describe("cardKeyPrefix", () => {
+    // The queue of a listless task found by id, up to the attachment list.
+    const queue = () => [
+      [
+        {
+          id: "t1",
+          workspaceId: "ws-1",
+          listId: null,
+          parentTaskId: null,
+          title: "Task",
+        },
+      ],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [], // 9 detail queries (listless: no statuses)
+      [], // agent assignees
+      [], // task_link rows
+      [], // external links
+      [], // comments
+      [], // attachments
+    ];
+
+    it("is read from the task's own workspace, after every other select", async () => {
+      h.resolveTaskContext.mockResolvedValue(
+        ctx({ listId: null, statusId: null })
+      );
+      h.selectQueue.push(...queue(), [{ cardKeyPrefix: "KAN" }]);
+
+      const res = await getTask(actor(), { taskId: "t1" });
+
+      expect(res).toMatchObject({ ok: true, cardKeyPrefix: "KAN" });
+      expect(h.selectQueue).toHaveLength(0);
+      const where = render(h.wheres[h.wheres.length - 1]);
+      expect(where.sql).toContain('"workspace"."id" = $');
+      expect(where.params).toContain("ws-1");
+    });
+
+    it("is null when the workspace has no prefix", async () => {
+      h.resolveTaskContext.mockResolvedValue(
+        ctx({ listId: null, statusId: null })
+      );
+      h.selectQueue.push(...queue(), [{ cardKeyPrefix: null }]);
+      const res = await getTask(actor(), { taskId: "t1" });
+      expect(res).toMatchObject({ ok: true, cardKeyPrefix: null });
+    });
+  });
+
   it("returns 'Task not found' for an unknown number", async () => {
     h.selectQueue.push([]);
     expect(await getTask(actor(), { workspaceId: "ws-1", number: 9 })).toEqual({
