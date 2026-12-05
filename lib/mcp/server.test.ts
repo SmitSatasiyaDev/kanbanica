@@ -78,25 +78,20 @@ vi.mock("@/lib/services/task-service", () => ({
   resolveTaskMentionTargets: mocks.resolveTaskMentionTargets,
   listDescriptionAttachments: mocks.listDescriptionAttachments,
 }));
-vi.mock("@/lib/services/status-service", () => ({
+// Constants come from the real modules, so a renamed or reworded one cannot
+// drift from a hand-copied value here; only the functions are replaced.
+vi.mock("@/lib/db", () => ({ db: {} }));
+vi.mock("@/lib/services/status-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/status-service")>()),
   listStatuses: mocks.listStatuses,
   createStatus: mocks.createStatus,
   updateStatus: mocks.updateStatus,
   deleteStatus: mocks.deleteStatus,
-  COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
-  COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
-  COPY_SOURCE_NO_CLOSED:
-    "That project's first list has no closed status, so its statuses can't be copied",
-  DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
-  STATUS_IN_USE_CODE: "STATUS_IN_USE",
-  LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
-  STATUS_USED_BY_HIDDEN_TASKS_ERROR:
-    "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
 }));
-vi.mock("@/lib/services/project-create-service", () => ({
+vi.mock("@/lib/services/project-create-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/project-create-service")>()),
   createProject: mocks.createProject,
   createList: mocks.createList,
-  AGENT_PROJECT_ERROR: "Agents can't create projects.",
 }));
 vi.mock("@/lib/services/comment-service", () => ({
   createComment: mocks.createComment,
@@ -114,6 +109,7 @@ vi.mock("@/lib/services/attachment-service", () => ({
 }));
 
 import { createMcpServer } from "@/lib/mcp/server";
+import { INVALID_STATUS_VALUE_ERROR } from "@/lib/services/status-service";
 
 const writeActor: Actor = {
   userId: "u1",
@@ -2186,6 +2182,29 @@ describe("project, list and status tools", () => {
     mocks.deleteStatus.mockResolvedValue({ error: message });
     const res = await call(writeActor, "delete_status", { statusId: "st1" });
     expect(res).toMatchObject({ isError: true, text: message });
+  });
+
+  it("create_status and update_status pass the invalid-value refusal through unchanged", async () => {
+    mocks.createStatus.mockResolvedValue({ error: INVALID_STATUS_VALUE_ERROR });
+    mocks.updateStatus.mockResolvedValue({ error: INVALID_STATUS_VALUE_ERROR });
+    const create = await call(writeActor, "create_status", {
+      listId: "l1",
+      name: "QA",
+      color: "#112233",
+      type: "OPEN",
+    });
+    const update = await call(writeActor, "update_status", {
+      statusId: "st1",
+      name: "X",
+    });
+    expect(create).toMatchObject({
+      isError: true,
+      text: INVALID_STATUS_VALUE_ERROR,
+    });
+    expect(update).toMatchObject({
+      isError: true,
+      text: INVALID_STATUS_VALUE_ERROR,
+    });
   });
 
   it("list_statuses returns the list's statuses", async () => {

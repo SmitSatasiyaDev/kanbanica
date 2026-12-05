@@ -14,8 +14,25 @@ import { authorizeWithGate } from "@/lib/services/workspace-gate";
 import { normalizeHexColor } from "@/lib/status-color";
 import { notDeleted } from "@/lib/task-visibility";
 
-export type StatusType = "OPEN" | "ACTIVE" | "CLOSED";
-export type DashboardCategory = "OPEN" | "WORKING" | "REVIEW" | "COMPLETED";
+const STATUS_TYPES = ["OPEN", "ACTIVE", "CLOSED"] as const;
+const DASHBOARD_CATEGORIES = [
+  "OPEN",
+  "WORKING",
+  "REVIEW",
+  "COMPLETED",
+] as const;
+export type StatusType = (typeof STATUS_TYPES)[number];
+export type DashboardCategory = (typeof DASHBOARD_CATEGORIES)[number];
+
+// The category a status gets when its type changes and the caller names none.
+export const DASHBOARD_CATEGORY_BY_TYPE: Record<
+  StatusType,
+  DashboardCategory
+> = {
+  OPEN: "OPEN",
+  ACTIVE: "WORKING",
+  CLOSED: "COMPLETED",
+};
 export type StatusSeed = {
   name: string;
   color: string;
@@ -64,6 +81,9 @@ export const LAST_CLOSED_STATUS_ERROR =
 export const STATUS_USED_BY_HIDDEN_TASKS_ERROR =
   "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.";
 
+export const INVALID_STATUS_VALUE_ERROR =
+  "The status type or dashboard category is not valid";
+
 export const COPY_SOURCE_NOT_FOUND = "Project to copy statuses from not found";
 export const COPY_SOURCE_NO_LIST =
   "That project has no lists to copy statuses from";
@@ -107,13 +127,33 @@ type StatusDb = Pick<typeof db, "select">;
 // task still using the status); the lock makes parallel changes on one list
 // take turns, so each one checks against the result of the one before it.
 // Returns false when the list is gone.
+//
+// FOR NO KEY UPDATE, not FOR UPDATE: these changes never touch the list row's
+// key, and FOR UPDATE would also block the FOR KEY SHARE lock that every task
+// or status insert into the list takes for its foreign key, stalling task
+// creation for the length of a status change.
 async function lockList(tx: StatusDb, listId: string): Promise<boolean> {
   const [row] = await tx
     .select({ id: list.id })
     .from(list)
     .where(eq(list.id, listId))
-    .for("update");
+    .for("no key update");
   return !!row;
+}
+
+// True when a type and a category, if given, are values of the database enums
+// (status_type, dashboard_category). A caller that bypasses the TypeScript
+// types would otherwise reach Postgres and get an enum error back.
+function validStatusValues(values: {
+  type?: unknown;
+  dashboardCategory?: unknown;
+}): boolean {
+  const { type, dashboardCategory } = values;
+  return (
+    (type === undefined || STATUS_TYPES.some((t) => t === type)) &&
+    (dashboardCategory === undefined ||
+      DASHBOARD_CATEGORIES.some((c) => c === dashboardCategory))
+  );
 }
 
 // The status as it is now, read after the list lock is held and bound to the
@@ -297,6 +337,14 @@ export async function createStatus(
     };
   }
   const { ctx } = access;
+  // Changes to an archived list, or a list in an archived project, look like a
+  // missing list.
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: LIST_NOT_FOUND };
+  }
+  if (!validStatusValues(input)) {
+    return { error: INVALID_STATUS_VALUE_ERROR };
+  }
 
   const name = input.name.trim();
   if (!name) {
@@ -376,6 +424,12 @@ export async function updateStatus(
     };
   }
   const { ctx } = access;
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: STATUS_NOT_FOUND };
+  }
+  if (!validStatusValues(patch)) {
+    return { error: INVALID_STATUS_VALUE_ERROR };
+  }
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | { status: StatusView }> => {
@@ -416,8 +470,11 @@ export async function updateStatus(
           return { error: LAST_CLOSED_STATUS_ERROR };
         }
         updates.type = patch.type;
-      }
-      if (patch.dashboardCategory !== undefined) {
+        // A new type brings the category it implies, unless the caller named
+        // one: otherwise a CLOSED status could keep counting as Todo.
+        updates.dashboardCategory =
+          patch.dashboardCategory ?? DASHBOARD_CATEGORY_BY_TYPE[patch.type];
+      } else if (patch.dashboardCategory !== undefined) {
         updates.dashboardCategory = patch.dashboardCategory;
       }
 
@@ -475,6 +532,9 @@ export async function deleteStatus(
     };
   }
   const { ctx } = access;
+  if (ctx.isArchived || ctx.spaceIsArchived) {
+    return { error: STATUS_NOT_FOUND };
+  }
 
   const outcome = await db.transaction(
     async (tx): Promise<StatusServiceError | null> => {

@@ -29,25 +29,20 @@ vi.mock("@/lib/services/project-service", () => ({
   listMembers: vi.fn(),
   listProjects: vi.fn(),
 }));
-vi.mock("@/lib/services/project-create-service", () => ({
+// Constants come from the real modules, so a renamed or reworded one cannot
+// drift from a hand-copied value here; only the functions are replaced.
+vi.mock("@/lib/db", () => ({ db: {} }));
+vi.mock("@/lib/services/project-create-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/project-create-service")>()),
   createProject: vi.fn(),
   createList: vi.fn(),
-  AGENT_PROJECT_ERROR: "Agents can't create projects.",
 }));
-vi.mock("@/lib/services/status-service", () => ({
+vi.mock("@/lib/services/status-service", async (orig) => ({
+  ...(await orig<typeof import("@/lib/services/status-service")>()),
   listStatuses: vi.fn(),
   createStatus: vi.fn(),
   updateStatus: vi.fn(),
   deleteStatus: vi.fn(),
-  COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
-  COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
-  COPY_SOURCE_NO_CLOSED:
-    "That project's first list has no closed status, so its statuses can't be copied",
-  DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
-  STATUS_IN_USE_CODE: "STATUS_IN_USE",
-  LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",
-  STATUS_USED_BY_HIDDEN_TASKS_ERROR:
-    "Archived or trashed tasks still use this status. Restore and move them, or delete them permanently, first.",
 }));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
 vi.mock("@/lib/services/task-context", () => ({ resolveTaskContext: vi.fn() }));

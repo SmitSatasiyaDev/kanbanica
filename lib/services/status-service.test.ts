@@ -30,8 +30,10 @@ import {
   COPY_SOURCE_NO_LIST,
   COPY_SOURCE_NOT_FOUND,
   createStatus,
+  DASHBOARD_CATEGORY_BY_TYPE,
   DEFAULT_STATUSES,
   deleteStatus,
+  INVALID_STATUS_VALUE_ERROR,
   LAST_CLOSED_STATUS_ERROR,
   listStatuses,
   STATUS_USED_BY_HIDDEN_TASKS_ERROR,
@@ -90,7 +92,7 @@ function expectListLockedFirst() {
   const inTx = dbState.selectLog.slice(first);
   expect(inTx.every((s) => s.inTx)).toBe(true);
   expect(inTx[0].table === list).toBe(true);
-  expect(inTx[0].lock).toBe("update");
+  expect(inTx[0].lock).toBe("no key update");
   expect(inTx.slice(1).filter((s) => s.lock)).toEqual([]);
 }
 
@@ -612,6 +614,209 @@ describe("deleteStatus", () => {
     expect(dbState.writes[0].table).toBe(listStatus);
     expect(hasAndOfIdAndList("st-A", "list-A")).toBe(true);
     expect(refreshWorkspace).toHaveBeenCalledWith("ws-1");
+  });
+});
+
+describe("a token restricted to another workspace gets not found", () => {
+  const restricted: Actor = { ...mcp, workspaceId: "ws-9" };
+
+  it("createStatus answers List not found", async () => {
+    dbState.selectQueue.push([ownList()]);
+    expect(
+      await createStatus(restricted, "list-A", {
+        name: "QA",
+        color: "#112233",
+        type: "OPEN",
+      })
+    ).toEqual({ error: "List not found" });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("updateStatus answers Status not found", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")]);
+    expect(await updateStatus(restricted, "st-A", { name: "QA" })).toEqual({
+      error: "Status not found",
+    });
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("deleteStatus answers Status not found", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")]);
+    expect(await deleteStatus(restricted, "st-A")).toEqual({
+      error: "Status not found",
+    });
+    expect(dbState.writes).toEqual([]);
+  });
+});
+
+describe("updateStatus refuses a read token", () => {
+  it("before any query", async () => {
+    const res = await updateStatus(mcpRead, "st-A", { name: "QA" });
+
+    expect(res).toEqual({ error: READ_ONLY_ERROR });
+    expect(db.select).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+});
+
+describe("status values are checked before the transaction", () => {
+  const bad = (over: Record<string, unknown>) =>
+    ({ name: "QA", color: "#112233", type: "OPEN", ...over }) as never;
+
+  it("createStatus refuses an unknown type or dashboard category", async () => {
+    dbState.selectQueue.push([ownList()]);
+    expect(await createStatus(web, "list-A", bad({ type: "BOGUS" }))).toEqual({
+      error: INVALID_STATUS_VALUE_ERROR,
+    });
+
+    dbState.selectQueue.push([ownList()]);
+    expect(
+      await createStatus(web, "list-A", bad({ dashboardCategory: "BOGUS" }))
+    ).toEqual({ error: INVALID_STATUS_VALUE_ERROR });
+
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("updateStatus refuses an unknown type or dashboard category", async () => {
+    dbState.selectQueue.push([ownStatus("OPEN")]);
+    expect(await updateStatus(web, "st-A", bad({ type: "BOGUS" }))).toEqual({
+      error: INVALID_STATUS_VALUE_ERROR,
+    });
+
+    dbState.selectQueue.push([ownStatus("OPEN")]);
+    expect(
+      await updateStatus(web, "st-A", { dashboardCategory: "BOGUS" } as never)
+    ).toEqual({ error: INVALID_STATUS_VALUE_ERROR });
+
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("a patch without a type or category passes the guard", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [viewRow({ color: "#000000" })]
+    );
+    expect(
+      await updateStatus(web, "st-A", { color: "#000000" })
+    ).toMatchObject({ ok: true });
+  });
+});
+
+describe("updateStatus type change recomputes the dashboard category", () => {
+  const setOf = () => {
+    const [write] = dbState.writes;
+    return write.args[write.args.indexOf("set") + 1] as Record<string, unknown>;
+  };
+
+  it.each([
+    ["OPEN", "OPEN"],
+    ["ACTIVE", "WORKING"],
+    ["CLOSED", "COMPLETED"],
+  ] as const)("type %s without a category sets %s", async (type, category) => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [{ remaining: 1 }],
+      [viewRow({ type, dashboardCategory: category })]
+    );
+
+    await updateStatus(web, "st-A", { type });
+
+    expect(setOf()).toMatchObject({ type, dashboardCategory: category });
+    expect(DASHBOARD_CATEGORY_BY_TYPE[type]).toBe(category);
+  });
+
+  it("an explicit category wins over the one the type implies", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [viewRow({ type: "ACTIVE", dashboardCategory: "REVIEW" })]
+    );
+
+    await updateStatus(web, "st-A", {
+      type: "ACTIVE",
+      dashboardCategory: "REVIEW",
+    });
+
+    expect(setOf()).toMatchObject({
+      type: "ACTIVE",
+      dashboardCategory: "REVIEW",
+    });
+  });
+
+  it("a patch without a type leaves the category alone", async () => {
+    dbState.selectQueue.push(
+      [ownStatus("OPEN")],
+      lockedList(),
+      currentStatus("OPEN"),
+      [viewRow({ color: "#000000" })]
+    );
+
+    await updateStatus(web, "st-A", { color: "#000000" });
+
+    expect(setOf()).not.toHaveProperty("dashboardCategory");
+  });
+});
+
+describe("archived lists and projects refuse status changes", () => {
+  const archivedList = () => ({ ...ownList(), isArchived: true });
+  const inArchivedProject = () => ({ ...ownList(), spaceIsArchived: true });
+  const archivedStatusList = () => ({ ...ownStatus("OPEN"), isArchived: true });
+  const archivedStatusProject = () => ({
+    ...ownStatus("OPEN"),
+    spaceIsArchived: true,
+  });
+  const input = { name: "QA", color: "#112233", type: "OPEN" as const };
+
+  it.each([
+    ["an archived list", archivedList],
+    ["an archived project", inArchivedProject],
+  ])("createStatus on %s answers List not found", async (_label, row) => {
+    dbState.selectQueue.push([row()]);
+    expect(await createStatus(web, "list-A", input)).toEqual({
+      error: "List not found",
+    });
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an archived list", archivedStatusList],
+    ["an archived project", archivedStatusProject],
+  ])("updateStatus on a status of %s answers Status not found", async (_label, row) => {
+    dbState.selectQueue.push([row()]);
+    expect(await updateStatus(web, "st-A", { color: "#000000" })).toEqual({
+      error: "Status not found",
+    });
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it.each([
+    ["an archived list", archivedStatusList],
+    ["an archived project", archivedStatusProject],
+  ])("deleteStatus on a status of %s answers Status not found", async (_label, row) => {
+    dbState.selectQueue.push([row()]);
+    expect(await deleteStatus(web, "st-A")).toEqual({
+      error: "Status not found",
+    });
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(dbState.writes).toEqual([]);
+  });
+
+  it("a permission failure on an archived list still reports the permission", async () => {
+    authz.perms = { "ws-1/space-A": "edit" };
+    dbState.selectQueue.push([archivedList()]);
+    expect(await createStatus(web, "list-A", input)).toEqual({
+      error: "You need Full Access to manage statuses",
+    });
   });
 });
 
