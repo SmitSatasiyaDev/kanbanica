@@ -21,6 +21,10 @@ import {
   userSearchHistory,
   workspaceMember,
 } from "@/db/schema";
+import {
+  clearOwnedAgentClaims,
+  endOwnedSessions,
+} from "@/lib/agent-owner-cleanup";
 import { db } from "@/lib/db";
 import { storage } from "@/lib/storage";
 
@@ -98,6 +102,12 @@ export async function purgeUser(
       .where(eq(pushSubscription.userId, userId));
     // Personal API tokens (no FK on user_id, so removed by hand)
     await tx.delete(apiToken).where(eq(apiToken.userId, userId));
+    // Their agent sessions end and their agents stop showing as "Working now"
+    // (the tokens are gone, so nothing would ever clear them). The agent rows
+    // and the task assignments stay; only the live state goes.
+    const now = new Date();
+    await endOwnedSessions(tx, userId, now);
+    await clearOwnedAgentClaims(tx, userId, now);
     // Search & filters
     await tx
       .delete(userSearchHistory)

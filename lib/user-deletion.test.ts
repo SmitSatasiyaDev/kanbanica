@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   account,
+  agent,
   apiToken,
   channelMember,
   checklistTask,
@@ -11,6 +12,7 @@ import {
   savedFilter,
   session as sessionTable,
   spaceMember,
+  taskAgentAssignee,
   taskAssignee,
   taskWatcher,
   timeEntry,
@@ -23,13 +25,20 @@ import {
 } from "@/db/schema";
 import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
 
-const { selectMock, transactionMock, storageDeleteMock, deleteCallOrder } =
-  vi.hoisted(() => ({
-    selectMock: vi.fn(),
-    transactionMock: vi.fn(),
-    storageDeleteMock: vi.fn(),
-    deleteCallOrder: [] as unknown[],
-  }));
+const {
+  selectMock,
+  transactionMock,
+  storageDeleteMock,
+  deleteCallOrder,
+  updateCalls,
+} = vi.hoisted(() => ({
+  selectMock: vi.fn(),
+  transactionMock: vi.fn(),
+  storageDeleteMock: vi.fn(),
+  deleteCallOrder: [] as unknown[],
+  // `order` = how many deletes had run when the update happened.
+  updateCalls: [] as { table: unknown; order: number; set?: unknown }[],
+}));
 
 vi.mock("@/lib/db", () => ({
   db: { select: selectMock, transaction: transactionMock },
@@ -71,6 +80,18 @@ function stubTransaction() {
           deleteCallOrder.push(table);
           return { where: () => Promise.resolve(undefined) };
         },
+        update: (table: unknown) => {
+          updateCalls.push({ table, order: deleteCallOrder.length });
+          const call = updateCalls[updateCalls.length - 1];
+          const chain = {
+            set: (values: unknown) => {
+              call.set = values;
+              return chain;
+            },
+            where: () => Promise.resolve(undefined),
+          };
+          return chain;
+        },
       };
       await callback(tx);
     }
@@ -82,6 +103,7 @@ beforeEach(() => {
   transactionMock.mockReset();
   storageDeleteMock.mockReset();
   deleteCallOrder.length = 0;
+  updateCalls.length = 0;
 });
 
 describe("soleOwnedWorkspaces", () => {
@@ -149,6 +171,25 @@ describe("purgeUser", () => {
       account,
       user,
     ]);
+  });
+
+  it("ends the user's agent sessions and clears their agents' claims in the same transaction", async () => {
+    stubTransaction();
+    await purgeUser("u1", null);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
+    expect(updateCalls.map((c) => c.table)).toEqual([agent, taskAgentAssignee]);
+    expect(updateCalls[0].set).toMatchObject({ endedAt: expect.any(Date) });
+    expect(updateCalls[1].set).toMatchObject({
+      workingSince: null,
+      note: null,
+    });
+    // Right after the api tokens go (the apiToken delete is the 6th), before the
+    // memberships and the user row.
+    const afterTokens = deleteCallOrder.indexOf(apiToken) + 1;
+    expect(updateCalls.every((c) => c.order === afterTokens)).toBe(true);
+    // The assignment rows themselves are never deleted.
+    expect(deleteCallOrder).not.toContain(taskAgentAssignee);
+    expect(deleteCallOrder).not.toContain(agent);
   });
 
   it("deletes the avatar from storage before the transaction when an imageKey is given", async () => {
