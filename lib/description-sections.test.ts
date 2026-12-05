@@ -192,6 +192,49 @@ describe("editSection", () => {
     ]);
   });
 
+  it("returns the matched document heading, or the caller's trimmed one when created", () => {
+    const source = doc(heading(2, "Test Plan"), para("old"));
+    expect(
+      editSection(source, "## test plan", [para("n")], "replace").heading
+    ).toBe("Test Plan");
+    expect(
+      editSection(source, "  ## Risks  ", [para("n")], "append").heading
+    ).toBe("Risks");
+  });
+
+  it("empty content on a missing section changes nothing", () => {
+    const source = doc(heading(1, "Intro"), para("hi"));
+    for (const mode of ["replace", "append"] as const) {
+      const result = editSection(source, "Risks", [], mode);
+      expect(result.doc).toEqual(source);
+      expect(result.outcome).toBe("created");
+      expect(result.removed).toEqual([]);
+    }
+    // Content that is only the repeated heading is empty too.
+    expect(
+      editSection(source, "Risks", [heading(2, "risks")], "replace").doc
+    ).toEqual(source);
+  });
+
+  it("empty content on an existing section still replaces or keeps it", () => {
+    const source = doc(heading(2, "Plan"), para("old"));
+    const cleared = editSection(source, "Plan", [], "replace");
+    expect(cleared.doc.content).toEqual([heading(2, "Plan")]);
+    expect(cleared.removed).toEqual([para("old")]);
+    expect(editSection(source, "Plan", [], "append").doc).toEqual(source);
+  });
+
+  it("a section created on a lone empty paragraph replaces that paragraph", () => {
+    const { doc: result, outcome } = editSection(
+      doc({ type: "paragraph" }),
+      "Risks",
+      [para("none")],
+      "replace"
+    );
+    expect(outcome).toBe("created");
+    expect(result.content).toEqual([heading(2, "Risks"), para("none")]);
+  });
+
   it("a missing section is added as an H2 at the end", () => {
     const source = doc(heading(1, "Intro"), para("hi"));
     const {
