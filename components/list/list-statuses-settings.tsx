@@ -37,6 +37,13 @@ import {
 } from "@/app/actions/list";
 import { Button } from "@/components/ui/button";
 import { ColorPicker } from "@/components/ui/color-picker";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -407,12 +414,16 @@ function EditRow({
   spaceId,
   listId,
   onDone,
+  onEscape,
 }: {
   status: Status;
   workspaceId: string;
   spaceId: string;
   listId: string;
   onDone: () => void;
+  // Escape closes the form like Cancel does, and the caller puts focus back on
+  // the row's Options button.
+  onEscape: () => void;
 }) {
   const [name, setName] = React.useState(status.name);
   const [color, setColor] = React.useState(status.color);
@@ -427,7 +438,7 @@ function EditRow({
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
   const formRef = React.useRef<HTMLDivElement>(null);
-  useCloseOnEscape(formRef, onDone);
+  useCloseOnEscape(formRef, onEscape);
 
   const role = shownRole(pickedRole, status.role, type);
   // The save leaves the role out and the saved role does not fit the type
@@ -509,7 +520,10 @@ function EditRow({
           onValueChange={(v) => setType(v as StatusType)}
           value={type}
         >
-          <SelectTrigger className="h-7 w-32 text-xs shrink-0">
+          <SelectTrigger
+            aria-label="Status type"
+            className="h-7 w-32 text-xs shrink-0"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="p-1.5">
@@ -577,6 +591,24 @@ export function ListStatusesSettings({
   const [statuses, setStatuses] = React.useState(initialStatuses);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [addingType, setAddingType] = React.useState<StatusType | null>(null);
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  // The status whose Options button gets focus once its edit form has closed
+  // on Escape. The row is a new element by then, so it is found by its id.
+  const focusOptionsOf = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    if (editingId !== null || focusOptionsOf.current === null) {
+      return;
+    }
+    const id = focusOptionsOf.current;
+    focusOptionsOf.current = null;
+    const button = Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>("[data-status-options]") ??
+        []
+    ).find((el) => el.dataset.statusOptions === id);
+    button?.focus();
+  }, [editingId]);
+
   async function refresh() {
     const res = await getListStatuses(workspaceId, spaceId, listId);
     if (!("error" in res)) {
@@ -670,7 +702,7 @@ export function ListStatusesSettings({
       onDragEnd={handleDragEnd}
       sensors={sensors}
     >
-      <div className="space-y-8 max-w-lg">
+      <div className="space-y-8 max-w-lg" ref={rootRef}>
         <p className="text-sm text-base-content/60">
           Agents and automations use the role to find the right status, for
           example where new tasks land (Todo) and where finished work goes
@@ -715,6 +747,11 @@ export function ListStatusesSettings({
                         key={status.id}
                         listId={listId}
                         onDone={() => {
+                          setEditingId(null);
+                          refresh();
+                        }}
+                        onEscape={() => {
+                          focusOptionsOf.current = status.id;
                           setEditingId(null);
                           refresh();
                         }}
@@ -835,48 +872,31 @@ function SortableStatusRow({
       {/* Hidden until hover from `sm` up, and shown while the keyboard is on
           a control inside it. */}
       <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:has-[:focus-visible]:opacity-100">
-        <Popover>
-          <PopoverTrigger asChild>
+        {/* A menu, so the keyboard moves in on open (arrow keys, Home, End)
+            and back to this button on close. */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <button
               aria-label={`Options for status ${status.name}`}
               className="flex size-9 items-center justify-center rounded hover:bg-base-200 text-base-content/60 hover:text-base-content transition-colors focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 sm:size-6"
+              data-status-options={status.id}
               type="button"
             >
               <DotsThreeIcon className="size-4" weight="bold" />
             </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-36 p-1">
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-base-200"
-              onClick={onEdit}
-              type="button"
-            >
-              <PencilSimpleIcon className="size-3.5" /> Edit
-            </button>
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-base-200 text-base-content/60"
-              onClick={onMoveUp}
-              type="button"
-            >
-              Move up
-            </button>
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-base-200 text-base-content/60"
-              onClick={onMoveDown}
-              type="button"
-            >
-              Move down
-            </button>
-            <div className="h-px bg-base-300 my-1" />
-            <button
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-error hover:bg-error/10"
-              onClick={onDelete}
-              type="button"
-            >
-              <TrashIcon className="size-3.5" /> Delete
-            </button>
-          </PopoverContent>
-        </Popover>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-40">
+            <DropdownMenuItem onClick={onEdit}>
+              <PencilSimpleIcon /> Edit
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onMoveUp}>Move up</DropdownMenuItem>
+            <DropdownMenuItem onClick={onMoveDown}>Move down</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onDelete} variant="destructive">
+              <TrashIcon /> Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );

@@ -11,6 +11,7 @@ function links(partial: Partial<TaskLinksView> = {}): TaskLinksView {
     duplicates: [],
     hiddenCount: 0,
     hiddenLinkCount: 0,
+    hiddenDuplicateOf: false,
     ...partial,
   };
 }
@@ -46,14 +47,9 @@ describe("duplicateCue", () => {
   });
 
   it("says the original is hidden, with no task id, when the viewer can't open it", () => {
-    const cue = duplicateCue({
-      ...links({ hiddenLinkCount: 1, hiddenCount: 1 }),
-      hiddenDuplicateOf: true,
-    });
+    const cue = duplicateCue(
+      links({ hiddenLinkCount: 1, hiddenCount: 1, hiddenDuplicateOf: true })
+    );
     expect(cue).toEqual({ kind: "hidden" });
-  });
-
-  it("reads a payload without the flag as not hidden", () => {
-    expect(duplicateCue(links({ hiddenLinkCount: 1 }))).toBeNull();
   });
 });

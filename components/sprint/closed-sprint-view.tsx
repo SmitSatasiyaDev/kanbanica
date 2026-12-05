@@ -128,10 +128,9 @@ function TaskRow({
       <td className="py-2.5 px-3 w-36">
         {task.statusName ? (
           <span
-            className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium"
+            className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium text-base-content"
             style={{
               backgroundColor: `${task.statusColor ?? "#9CA3AF"}18`,
-              color: task.statusColor ?? "#9CA3AF",
             }}
           >
             <span

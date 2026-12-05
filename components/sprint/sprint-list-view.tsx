@@ -458,11 +458,14 @@ function StatusGroup({
   return (
     <>
       <div>
-        {/* Group header */}
+        {/* Group header. It is as wide as what is visible (`100cqw`, the
+            scroller around every group is a size container) and sticks to the
+            left edge, so the chevron and the menu stay in reach while the
+            rows scroll sideways. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: wraps nested interactive controls (menu popover, add-task button) that would double up if this whole row became a button/role=button */}
         {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: see above */}
         <div
-          className="group/header flex flex-wrap items-center gap-2.5 py-1.5 px-3 hover:bg-base-200/40 transition-colors cursor-pointer select-none border-b border-base-300"
+          className="group/header flex flex-wrap items-center gap-2.5 py-1.5 px-3 hover:bg-base-200/40 transition-colors cursor-pointer select-none border-b border-base-300 md:sticky md:left-0 md:w-[100cqw]"
           onClick={() => setCollapsed((v) => !v)}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget) {
@@ -590,123 +593,120 @@ function StatusGroup({
 
         {/* Expanded: column headers + tasks */}
         {!collapsed && (
-          <div className="overflow-x-auto">
-            {/* min-w-224 (896px) leaves the Name column about 260px beside the
-                fixed Assignee, Due date, Priority and Actions cells. The old
-                min-w-160 left it about 5px, so at 1024px with the sidebar
-                open the task names collapsed. The wrapper above scrolls
-                sideways when the sprint is narrower. */}
-            <div className="min-w-224">
-              {/* Column headers with select-all */}
-              <div className="flex items-center">
-                <div className="w-0.75 self-stretch shrink-0" />
-                <button
-                  className="flex w-14 shrink-0 items-center justify-center py-2 pl-2 cursor-pointer"
-                  onClick={toggleAll}
-                  type="button"
-                >
-                  <div
-                    className={cn(
-                      "flex size-4 items-center justify-center rounded border transition-colors",
-                      allSelected
-                        ? "border-primary bg-primary text-primary-content"
-                        : someSelected
-                          ? "border-primary bg-primary/20"
-                          : "border-base-300 hover:border-primary/50"
-                    )}
-                  >
-                    {allSelected && (
-                      <CheckIcon className="size-2.5" weight="bold" />
-                    )}
-                    {someSelected && !allSelected && (
-                      <div className="size-1.5 rounded-sm bg-primary" />
-                    )}
-                  </div>
-                </button>
-                <div className="flex-1 py-2 pr-4 pl-1 text-2xs font-bold text-gray-400 uppercase tracking-wider">
-                  Name
-                </div>
-                <div className="w-36 shrink-0 py-2 px-4 text-2xs font-bold text-gray-400 uppercase tracking-wider text-center">
-                  Assignee
-                </div>
-                <div className="w-28 shrink-0 py-2 px-4 text-2xs font-bold text-gray-400 uppercase tracking-wider">
-                  Due date
-                </div>
-                <div className="w-32 shrink-0 py-2 px-4 text-2xs font-bold text-gray-400 uppercase tracking-wider">
-                  Priority
-                </div>
-                <div className="w-48 shrink-0" />
-              </div>
-
-              <SortableContext
-                items={tasks.map((t) => t.id)}
-                strategy={verticalListSortingStrategy}
+          <>
+            {/* The scroller around every group keeps the 896px floor that
+                leaves the Name column about 260px beside the fixed Assignee,
+                Due date, Priority and Actions cells, so every group scrolls
+                together and the columns stay aligned. */}
+            {/* Column headers with select-all */}
+            <div className="hidden items-center md:flex">
+              <div className="w-0.75 self-stretch shrink-0" />
+              <button
+                className="flex w-14 shrink-0 items-center justify-center py-2 pl-2 cursor-pointer"
+                onClick={toggleAll}
+                type="button"
               >
                 <div
                   className={cn(
-                    "flex flex-col transition-colors min-h-1",
-                    isOver && "bg-base-200/20"
+                    "flex size-4 items-center justify-center rounded border transition-colors",
+                    allSelected
+                      ? "border-primary bg-primary text-primary-content"
+                      : someSelected
+                        ? "border-primary bg-primary/20"
+                        : "border-base-300 hover:border-primary/50"
                   )}
-                  ref={setDropRef}
                 >
-                  {tasks.map((task) => (
-                    <SortableSprintListRow
-                      canEdit={canEdit}
-                      excludeSprintId={sprintId}
-                      isAdmin={isAdmin}
-                      key={task.id}
-                      onAfterDuplicate={async (newTaskId) => {
-                        await addTaskToSprint(
-                          workspaceId,
-                          spaceId,
-                          sprintId,
-                          newTaskId
-                        );
-                      }}
-                      onMoveToBacklog={async () => {
-                        const res = await bulkRemoveTasksFromSprint(
-                          workspaceId,
-                          spaceId,
-                          sprintId,
-                          [task.id]
-                        );
-                        if ("error" in res) {
-                          toast.error(res.error);
-                          return;
-                        }
-                        onRefresh();
-                      }}
-                      onOpen={() => {
-                        setTaskNavContext({ taskIds: taskNavIds });
-                        router.push(
-                          `/${workspaceId}/task/${task.id}?from=sprint&sid=${sprintId}`
-                        );
-                      }}
-                      onRefresh={onRefresh}
-                      onSelect={onSelect}
-                      selected={selectedIds.has(task.id)}
-                      spaceId={spaceId}
-                      statusColor={status.color}
-                      statuses={statuses}
-                      task={task}
-                      workspaceId={workspaceId}
-                    />
-                  ))}
+                  {allSelected && (
+                    <CheckIcon className="size-2.5" weight="bold" />
+                  )}
+                  {someSelected && !allSelected && (
+                    <div className="size-1.5 rounded-sm bg-primary" />
+                  )}
                 </div>
-              </SortableContext>
-
-              <QuickCreateRow
-                listId={listId}
-                onCreated={onRefresh}
-                onOpenChange={setQuickCreateOpen}
-                open={quickCreateOpen}
-                spaceId={spaceId}
-                sprintId={sprintId}
-                statusId={status.id}
-                workspaceId={workspaceId}
-              />
+              </button>
+              <div className="flex-1 py-2 pr-4 pl-1 text-2xs font-bold text-gray-400 uppercase tracking-wider">
+                Name
+              </div>
+              <div className="w-36 shrink-0 py-2 px-4 text-2xs font-bold text-gray-400 uppercase tracking-wider text-center">
+                Assignee
+              </div>
+              <div className="w-28 shrink-0 py-2 px-4 text-2xs font-bold text-gray-400 uppercase tracking-wider">
+                Due date
+              </div>
+              <div className="w-32 shrink-0 py-2 px-4 text-2xs font-bold text-gray-400 uppercase tracking-wider">
+                Priority
+              </div>
+              <div className="w-48 shrink-0" />
             </div>
-          </div>
+
+            <SortableContext
+              items={tasks.map((t) => t.id)}
+              strategy={verticalListSortingStrategy}
+            >
+              <div
+                className={cn(
+                  "flex flex-col transition-colors min-h-1",
+                  isOver && "bg-base-200/20"
+                )}
+                ref={setDropRef}
+              >
+                {tasks.map((task) => (
+                  <SortableSprintListRow
+                    canEdit={canEdit}
+                    excludeSprintId={sprintId}
+                    isAdmin={isAdmin}
+                    key={task.id}
+                    onAfterDuplicate={async (newTaskId) => {
+                      await addTaskToSprint(
+                        workspaceId,
+                        spaceId,
+                        sprintId,
+                        newTaskId
+                      );
+                    }}
+                    onMoveToBacklog={async () => {
+                      const res = await bulkRemoveTasksFromSprint(
+                        workspaceId,
+                        spaceId,
+                        sprintId,
+                        [task.id]
+                      );
+                      if ("error" in res) {
+                        toast.error(res.error);
+                        return;
+                      }
+                      onRefresh();
+                    }}
+                    onOpen={() => {
+                      setTaskNavContext({ taskIds: taskNavIds });
+                      router.push(
+                        `/${workspaceId}/task/${task.id}?from=sprint&sid=${sprintId}`
+                      );
+                    }}
+                    onRefresh={onRefresh}
+                    onSelect={onSelect}
+                    selected={selectedIds.has(task.id)}
+                    spaceId={spaceId}
+                    statusColor={status.color}
+                    statuses={statuses}
+                    task={task}
+                    workspaceId={workspaceId}
+                  />
+                ))}
+              </div>
+            </SortableContext>
+
+            <QuickCreateRow
+              listId={listId}
+              onCreated={onRefresh}
+              onOpenChange={setQuickCreateOpen}
+              open={quickCreateOpen}
+              spaceId={spaceId}
+              sprintId={sprintId}
+              statusId={status.id}
+              workspaceId={workspaceId}
+            />
+          </>
         )}
       </div>
 
@@ -1435,8 +1435,8 @@ function SprintBoardColumn({
           {status.name}
         </span>
         <span
-          className="rounded-full px-2 py-0.5 text-xs font-semibold"
-          style={{ backgroundColor: `${status.color}22`, color: status.color }}
+          className="rounded-full px-2 py-0.5 text-xs font-semibold text-base-content"
+          style={{ backgroundColor: `${status.color}22` }}
         >
           {tasks.length}
         </span>
@@ -2192,102 +2192,107 @@ export function SprintListView({
           {/* Status groups */}
           {!sprintCollapsed && (
             <div>
-              <DndContext
-                collisionDetection={closestCenter}
-                id="sprint-list-dnd"
-                onDragCancel={onDragCancel}
-                onDragEnd={onDragEnd}
-                onDragOver={onDragOver}
-                onDragStart={onDragStart}
-                sensors={sensors}
-              >
-                {effectiveStatuses.map((status, i) => (
-                  <React.Fragment key={status.id}>
-                    {i > 0 && <div className="h-2" />}
-                    <StatusGroup
-                      canEdit={canEdit}
-                      isAdmin={isAdmin}
-                      listId={listId}
-                      onRefresh={fetchData}
-                      onSelect={handleSelect}
-                      selectedIds={selectedIds}
-                      spaceId={spaceId}
-                      sprintId={sprintInfo.id}
-                      status={status}
-                      statuses={effectiveStatuses}
-                      taskNavIds={visibleOrderedTaskIds}
-                      tasks={boardTasksByStatus.get(status.id) ?? []}
-                      workspaceId={workspaceId}
-                    />
-                  </React.Fragment>
-                ))}
-              </DndContext>
-              {noStatusListTasks.length > 0 && (
-                <div>
-                  {effectiveStatuses.length > 0 && <div className="h-2" />}
-                  <div className="border-b border-base-300 px-3 py-1.5 flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border bg-base-200 text-base-content/60 border-base-300">
-                      <span className="size-1.5 rounded-full bg-base-content/40 shrink-0" />
-                      No Status
-                    </span>
-                    <span className="text-xs text-base-content/60 font-semibold tabular-nums">
-                      {noStatusListTasks.length}{" "}
-                      {noStatusListTasks.length === 1 ? "task" : "tasks"}
-                    </span>
-                  </div>
-                  {/* Same 896px floor as the status groups, so the Name
-                      column isn't squeezed at 1024px with the sidebar open. */}
-                  <div className="overflow-x-auto">
-                    <div className="md:min-w-224">
-                      {noStatusListTasks.map((t) => (
-                        <TaskListRow
+              {/* One horizontal scroller for every group, like the List. It is
+                  a size container (`@container`) so each group header can be
+                  as wide as what is visible (`100cqw`) and stay at the left
+                  edge. The floor (`md:min-w-224`, 896px) keeps the Name column
+                  at about 260px beside the fixed cells. */}
+              <div className="@container overflow-x-auto">
+                <div className="md:min-w-224">
+                  <DndContext
+                    collisionDetection={closestCenter}
+                    id="sprint-list-dnd"
+                    onDragCancel={onDragCancel}
+                    onDragEnd={onDragEnd}
+                    onDragOver={onDragOver}
+                    onDragStart={onDragStart}
+                    sensors={sensors}
+                  >
+                    {effectiveStatuses.map((status, i) => (
+                      <React.Fragment key={status.id}>
+                        {i > 0 && <div className="h-2" />}
+                        <StatusGroup
                           canEdit={canEdit}
-                          excludeSprintId={sprintInfo.id}
                           isAdmin={isAdmin}
-                          key={t.id}
-                          onAfterDuplicate={async (newTaskId) => {
-                            await addTaskToSprint(
-                              workspaceId,
-                              spaceId,
-                              sprintInfo.id,
-                              newTaskId
-                            );
-                          }}
-                          onMoveToBacklog={async () => {
-                            const res = await bulkRemoveTasksFromSprint(
-                              workspaceId,
-                              spaceId,
-                              sprintInfo.id,
-                              [t.id]
-                            );
-                            if ("error" in res) {
-                              toast.error(res.error);
-                              return;
-                            }
-                            fetchData();
-                          }}
-                          onOpen={() => {
-                            setTaskNavContext({
-                              taskIds: visibleOrderedTaskIds,
-                            });
-                            router.push(
-                              `/${workspaceId}/task/${t.id}?from=sprint&sid=${sprintInfo.id}`
-                            );
-                          }}
+                          listId={listId}
                           onRefresh={fetchData}
                           onSelect={handleSelect}
-                          selected={selectedIds.has(t.id)}
+                          selectedIds={selectedIds}
                           spaceId={spaceId}
-                          statusColor="#94a3b8"
+                          sprintId={sprintInfo.id}
+                          status={status}
                           statuses={effectiveStatuses}
-                          task={t}
+                          taskNavIds={visibleOrderedTaskIds}
+                          tasks={boardTasksByStatus.get(status.id) ?? []}
                           workspaceId={workspaceId}
                         />
-                      ))}
+                      </React.Fragment>
+                    ))}
+                  </DndContext>
+                  {noStatusListTasks.length > 0 && (
+                    <div>
+                      {effectiveStatuses.length > 0 && <div className="h-2" />}
+                      <div className="border-b border-base-300 px-3 py-1.5 flex items-center gap-2 md:sticky md:left-0 md:w-[100cqw]">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs font-bold uppercase tracking-wider border bg-base-200 text-base-content/60 border-base-300">
+                          <span className="size-1.5 rounded-full bg-base-content/40 shrink-0" />
+                          No Status
+                        </span>
+                        <span className="text-xs text-base-content/60 font-semibold tabular-nums">
+                          {noStatusListTasks.length}{" "}
+                          {noStatusListTasks.length === 1 ? "task" : "tasks"}
+                        </span>
+                      </div>
+                      <>
+                        {noStatusListTasks.map((t) => (
+                          <TaskListRow
+                            canEdit={canEdit}
+                            excludeSprintId={sprintInfo.id}
+                            isAdmin={isAdmin}
+                            key={t.id}
+                            onAfterDuplicate={async (newTaskId) => {
+                              await addTaskToSprint(
+                                workspaceId,
+                                spaceId,
+                                sprintInfo.id,
+                                newTaskId
+                              );
+                            }}
+                            onMoveToBacklog={async () => {
+                              const res = await bulkRemoveTasksFromSprint(
+                                workspaceId,
+                                spaceId,
+                                sprintInfo.id,
+                                [t.id]
+                              );
+                              if ("error" in res) {
+                                toast.error(res.error);
+                                return;
+                              }
+                              fetchData();
+                            }}
+                            onOpen={() => {
+                              setTaskNavContext({
+                                taskIds: visibleOrderedTaskIds,
+                              });
+                              router.push(
+                                `/${workspaceId}/task/${t.id}?from=sprint&sid=${sprintInfo.id}`
+                              );
+                            }}
+                            onRefresh={fetchData}
+                            onSelect={handleSelect}
+                            selected={selectedIds.has(t.id)}
+                            spaceId={spaceId}
+                            statusColor="#94a3b8"
+                            statuses={effectiveStatuses}
+                            task={t}
+                            workspaceId={workspaceId}
+                          />
+                        ))}
+                      </>
                     </div>
-                  </div>
+                  )}
                 </div>
-              )}
+              </div>
 
               {/* Archived tasks section */}
               {showArchived && (
