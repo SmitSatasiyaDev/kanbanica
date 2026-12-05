@@ -32,11 +32,13 @@ import { db } from "@/lib/db";
 import { listPageTitle } from "@/lib/page-metadata";
 import {
   canAccessSpace,
+  getAccessibleSpaceIds,
   getSpacePermission,
   getWorkspaceMembership,
   hasPermissionLevel,
 } from "@/lib/permissions";
 import { loadAgentAssigneesByTask } from "@/lib/services/agent-assignment-service";
+import { loadLinkSummaries } from "@/lib/services/task-link-service";
 import { notDeleted } from "@/lib/task-visibility";
 import { ListContainer } from "./_components/list-container";
 
@@ -271,6 +273,18 @@ export default async function ListPage({ params }: ListPageProps) {
 
   // After every select above, so the existing queries keep their order.
   const agentsByTaskId = await loadAgentAssigneesByTask(taskIds);
+  // Link indicators count only tasks in projects this viewer can open. The
+  // accessible list leaves archived projects out, so the project being shown
+  // (already checked above) is passed too.
+  const accessibleSpaceIds = await getAccessibleSpaceIds(
+    session.user.id,
+    workspaceId
+  );
+  const linkSummaries = await loadLinkSummaries(
+    taskIds,
+    accessibleSpaceIds,
+    spaceId
+  );
 
   const customFields =
     customFieldsRes && !("error" in customFieldsRes)
@@ -349,6 +363,7 @@ export default async function ListPage({ params }: ListPageProps) {
     trackedSeconds: trackedByTaskId.get(t.id),
     customFieldValues: customFieldValuesByTask[t.id] ?? {},
     subtaskCount: subtaskCountByTaskId.get(t.id) ?? 0,
+    linkSummary: linkSummaries.get(t.id),
   }));
 
   const pinnedListTasks = tasksWithTags

@@ -69,6 +69,7 @@ import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskExternalRef } from "@/components/task/task-external-ref";
+import { TaskLinks } from "@/components/task/task-links";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
 import { TaskTypeBadge } from "@/components/task/task-type-badge";
 import { TaskTypeSelect } from "@/components/task/task-type-select";
@@ -437,6 +438,8 @@ export function TaskDetailPanel({
     checklists,
     blockedBy,
     blocks,
+    links,
+    externalLinks,
     timeEntries,
     canEdit,
     statuses,
@@ -1306,6 +1309,17 @@ export function TaskDetailPanel({
             blocks={blocks}
             canEdit={canEdit}
             listId={listId}
+            onChanged={load}
+            spaceId={spaceId}
+            taskId={taskId}
+            workspaceId={workspaceId}
+          />
+
+          {/* Related and duplicate tasks, pull requests and URLs */}
+          <TaskLinks
+            canEdit={canEdit}
+            externalLinks={externalLinks}
+            links={links}
             onChanged={load}
             spaceId={spaceId}
             taskId={taskId}

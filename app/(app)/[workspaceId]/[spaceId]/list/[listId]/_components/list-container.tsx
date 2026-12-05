@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/popover";
 import { PRODUCT_NAME } from "@/config/platform";
 import type { AgentChipData } from "@/lib/agent-chips";
+import type { LinkSummary } from "@/lib/services/task-link-service";
 import type { StatusRole } from "@/lib/status-templates";
 import { useSetTopbar } from "@/lib/topbar-context";
 import { toastWithUndo } from "@/lib/undo-toast";
@@ -78,6 +79,7 @@ interface Task {
   externalRef?: string | null;
   id: string;
   isPinnedToList: boolean;
+  linkSummary?: LinkSummary;
   orderIndex: number;
   pinnedToListOrder: number | null;
   priority: "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT";

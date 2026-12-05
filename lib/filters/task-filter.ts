@@ -12,10 +12,24 @@ import {
   type CustomFieldFilters,
   matchesCustomFieldFilters,
 } from "@/lib/custom-fields/filters";
+import type { LinkSummary } from "@/lib/services/task-link-service";
+
+export const LINK_FILTER_OPTIONS = [
+  "has_pr",
+  "has_links",
+  "duplicate",
+] as const;
+export type LinkFilterOption = (typeof LINK_FILTER_OPTIONS)[number];
+
+export function isLinkFilterOption(value: unknown): value is LinkFilterOption {
+  return (LINK_FILTER_OPTIONS as readonly unknown[]).includes(value);
+}
 
 export interface TaskFilterState {
   assigneeFilter: string[]; // user IDs, plus the literal "unassigned"
   customFieldFilters?: CustomFieldFilters; // keyed by custom field id
+  // A task matches when it meets any picked option; empty or missing = off.
+  linkFilter?: LinkFilterOption[];
   priorityFilter: string[]; // "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
   searchQuery: string;
   statusFilter: string[]; // status IDs
@@ -31,7 +45,26 @@ export type FilterableTask = {
   customFieldValues?: Record<string, unknown>;
   type?: string;
   externalRef?: string | null;
+  linkSummary?: LinkSummary;
 };
+
+function matchesLinkFilter(
+  summary: LinkSummary | undefined,
+  options: readonly LinkFilterOption[]
+): boolean {
+  if (!summary) {
+    return false;
+  }
+  return options.some((option) => {
+    if (option === "has_pr") {
+      return summary.pullRequests > 0;
+    }
+    if (option === "has_links") {
+      return summary.linkedTasks > 0;
+    }
+    return summary.isDuplicate;
+  });
+}
 
 type SearchMember = {
   userId: string;
@@ -68,6 +101,13 @@ export function matchesTaskFilters(
     f.typeFilter &&
     f.typeFilter.length > 0 &&
     !f.typeFilter.includes(t.type ?? "task")
+  ) {
+    return false;
+  }
+  if (
+    f.linkFilter &&
+    f.linkFilter.length > 0 &&
+    !matchesLinkFilter(t.linkSummary, f.linkFilter)
   ) {
     return false;
   }
