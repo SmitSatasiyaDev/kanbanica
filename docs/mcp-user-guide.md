@@ -54,19 +54,21 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `list_projects` | Projects you can see | read |
 | `list_lists` | The lists of a project | read |
 | `list_members` | Active members of a workspace (to find a user id) | read |
-| `list_my_tasks` | Tasks assigned to you | read |
+| `whoami` | Who the connection acts as: you, the named agent and the session, if any, and whether the token is read only | read |
+| `list_my_tasks` | Tasks assigned to you. Can be limited to status roles, or switched to what is waiting on you (`waitingOnMe`) | read |
 | `search_tasks` | Search a workspace by text (title, description, custom fields and reference) | read |
 | `list_tasks` | The tasks of one list, one project or a whole workspace, filtered and paged | read |
 | `list_tags` | A workspace's tags | read |
 | `get_current_sprint` | A project's active sprint and its tasks | read |
-| `get_task` | One task, by id or by number (`#42`), with its type, reference, links, pull requests, comments and attachments. Comment authors are marked human or agent. | read |
+| `get_task` | One task, by id or by number (`#42`), with its type, reference, links, pull requests, comments and attachments. Comment authors are marked human or agent, and as written by this agent (`isMe`), by you (`isOwner`) or by another of your agents (`sameOwner`). | read |
 | `get_attachment` | Download one attachment or image | read |
 | `list_task_statuses` | Statuses available for a task, with their roles | read |
 | `list_statuses` | The statuses of a list, with color, type and role | read |
 | `list_notifications` | Your own notifications (unread by default) | read |
-| `create_task` | Create a task in a list, with an optional type, reference and tags. It is assigned to the agent session unless `assignSelf` is false | write |
-| `create_subtask` | Create a subtask under a task, in a status you choose. Same default as `create_task` | write |
+| `create_task` | Create a task in a list, with an optional type, reference and tags. It is assigned to the agent session unless `assignSelf` is false. `notify: false` creates it without notifying anyone | write |
+| `create_subtask` | Create a subtask under a task, in a status you choose. Same defaults as `create_task`, including `notify` | write |
 | `update_task` | Change title, description, type, priority, start or due date, or the reference | write |
+| `edit_task_description` | Add Markdown to the end of a description, or replace or extend one section under a heading, without sending the rest | write |
 | `set_task_status` | Move a task to a status | write |
 | `complete_task` | Move a task to its list's done status | write |
 | `set_task_tags` | Add and remove tags on a task by name | write |
@@ -76,6 +78,7 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `remove_external_link` | Remove one of those links | write |
 | `assign_task` | Assign or unassign (yourself by default) | write |
 | `add_comment` | Comment in Markdown, with up to 5 PNG/JPEG/GIF/WebP images | write |
+| `update_comment` | Change the text of one of the agent's own comments. Its images stay | write |
 | `upload_attachment` | Attach a file (10 MB max) | write |
 | `mark_notifications_read` | Mark your own notifications as read | write |
 | `create_project` | Create a project with one list, and the default statuses or the full workflow template | write |
@@ -97,7 +100,15 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Descriptions.** `update_task` replaces the whole description. The agent should read the task with `get_task`, edit the Markdown, and send all of it back. Images and files appear as `![alt](attachment:<id>)` and `[name](attachment:<id>)`; keep those links, because images and files the new text no longer links are deleted. Checklists are `- [ ]` and `- [x]`.
 
-**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
+To add to a description, or change one part of it, the agent uses `edit_task_description` instead and sends only what changes. It gives either `append` (Markdown added at the end) or a `section`: a `heading`, the new `content`, and a `mode`. A section is the blocks under the first heading with that text (any level, upper or lower case), up to the next heading of the same or a higher level. `replace` (the default) swaps them and keeps the heading, and `append` adds to their end. If there is no such heading, a new one is added at the end of the description. An empty `content` with `replace` clears the section, and a missing section with empty content is left alone. Images and files linked only from a replaced part are deleted. Two edits made at the same time never overwrite each other. A second `append` adds the text again, so the agent should not repeat one.
+
+**Editing a comment.** `update_comment` changes the text of a comment the agent wrote itself. In `get_task`, each comment author has `isMe` (written by this same agent session), `isOwner` (written by you, by hand) and `sameOwner` (written by another of your agents or sessions); only `isMe` comments can be edited. The comment's images stay. People newly mentioned are notified, and the comment shows "edited". `whoami` tells an agent which identity it is.
+
+**What is waiting on you.** A status can have the role `waiting_on_owner` (the "Waiting on You" status of the full workflow). When an agent moves a task there, you are notified ("`<agent>` is waiting on you"), and the task shows in your **Waiting on you** list. `list_my_tasks` with `waitingOnMe: true` returns that list for the agent: open tasks in such a status that are assigned to you, or that one of your agents moved there, oldest first, each with when the wait began and who moved it. A task a person put there by hand and did not assign to you is not in your list. `statusRoles` on `list_my_tasks` lists your assigned tasks by role instead, such as `["in_progress", "blocked"]`; it can't be combined with `waitingOnMe`.
+
+**Quiet creates.** `create_task` and `create_subtask` take `notify: false` to create without notifying anyone: not the project's members, not the assignees, and not people mentioned in the description. The task is still logged and shows up on the board. Use it for bulk work, such as creating a plan's cards.
+
+**Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. Creating is also capped at 300 an hour, across all five create tools. A call that is refused still counts, so an agent that is told to wait should wait that long before it tries again. The agent is told how many seconds to wait. A large import, such as 500 cards and subtasks, has to be spread over more than one hour. Creating a task is also refused when the workspace has reached its task limit.
 
 Statuses belong to a list, and a list shows them in board order: the Todo-type statuses first, then the in-progress ones, then the done ones. A new status goes at the end of its type group (a new done status goes last), unless the agent passes a `position`. Changing a status's type moves it to the end of its new group the same way. `reorder_statuses` takes every status id of the list exactly once, in the order you want; it is refused if an id is missing, extra or repeated. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
 
