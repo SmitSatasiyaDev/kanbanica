@@ -113,7 +113,7 @@ The name is 1 to 60 characters and the label up to 200. If the session has alrea
 
 **Good to know.**
 
-- Clients that don't send the MCP session id back get no session. Their changes show under your name, as before, and `start_work` and the other session tools return an error.
+- Clients that don't send the MCP session id back get no session. Their changes show under your name, as before, and `start_session`, `start_work` and the other session tools that need an agent identity return an error. `end_session` just answers that nothing ended.
 - Subagents inside one Claude Code process share its connection, so they share one session.
 - A read-only token can look at agent tasks, but it can't name a session or start work.
 - A session on your personal token has the same access as the token. To limit what an agent can reach, use a named agent.

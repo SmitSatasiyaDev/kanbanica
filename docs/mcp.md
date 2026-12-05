@@ -663,12 +663,12 @@ Six tools, 32 in total (counted from `define(...)` in `lib/mcp/server.ts`).
 |---|---|
 | "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token." | `start_session` is called with no session, or `assign_agent`, `start_work`, `stop_work` or `list_agent_tasks` with no agent identity. |
 | "Could not attach this connection's agent session. Try again." | A write tool is called after the session lookup failed (section 14.1). |
-| "Names are 1 to 60 characters." | `start_session` with a name that is empty after cleaning, or too long. |
-| "Keep the label under 200 characters." | `start_session` with a long label. |
+| "Names are 1 to 60 characters." | `start_session` with a name that is empty after cleaning. A longer name never gets here: the schema's `.max(60)` rejects it first. |
+| "Keep the label under 200 characters." | Defense in depth. The schema's `.max(200)` rejects a long label before the handler runs, so this applies only to the cleaned text. |
 | "This agent is already working on 10 tasks. Call stop_work on one first." | `start_work` over the limit. |
-| "Keep the note under 280 characters." | `start_work` with a long note. |
+| "Keep the note under 280 characters." | Defense in depth. The schema's `.max(280)` rejects a long note before the handler runs, so this applies only to the trimmed text. |
 
-All six are in `SAFE_ERRORS`. Anything else a service throws becomes the generic message.
+Over-long input is rejected by the SDK's input validation, as a schema error, before any of these texts could be produced. All six are in `SAFE_ERRORS`. Anything else a service throws becomes the generic message.
 
 ### 14.6 Not changed
 

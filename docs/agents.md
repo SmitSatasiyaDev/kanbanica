@@ -35,7 +35,8 @@ A new session is named `<base> · <first 4 characters of the connection uuid>`, 
 The `start_session` tool names it:
 
 - `name` is 1 to 60 characters. `label` is up to 200 characters and says what the session is doing now. The Agents page shows it. An empty label clears it.
-- Both are cleaned first. Runs of whitespace collapse to one space, and control characters and the marks that reorder or hide text are removed. The length check runs on the cleaned text.
+- Both are cleaned first. Runs of whitespace collapse to one space, and control characters and the marks that reorder or hide text are removed.
+- Over MCP, the tool's input schema caps `name` at 60 and `label` at 200 characters, so the SDK rejects longer input before the handler runs. The fixed texts "Names are 1 to 60 characters." and "Keep the label under 200 characters." are a second check on the cleaned text. In practice a client sees the name text only for a name that is empty after cleaning.
 - When the session has not written anything yet, it is renamed in place.
 - After it has written, the current session ends and a new one starts on the same connection with the new name, so past comments and activity keep the old name.
 - A read-scope token can't call it, because it is a write tool for permission purposes. Calling it without a session returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token."
@@ -203,7 +204,7 @@ Agents assign themselves. People only see the assignment and remove it.
 
 ### Working now
 
-- `start_work` needs Edit. A note is optional, plain text, trimmed, and at most 280 characters. A blank note counts as none. An agent identity can have 10 live claims. At the limit it returns "This agent is already working on 10 tasks. Call stop_work on one first."
+- `start_work` needs Edit. A note is optional, plain text, trimmed, and at most 280 characters. Over MCP the tool's input schema rejects a longer note before the handler runs, so "Keep the note under 280 characters." is a second check that only applies to the trimmed text. A blank note counts as none. An agent identity can have 10 live claims. At the limit it returns "This agent is already working on 10 tasks. Call stop_work on one first."
 - When the claim is already live, `start_work` only refreshes `last_seen_at` (and the note, when one is given), writes no activity row and returns `{ resumed: true }`. Otherwise it starts the claim, writes an `agent_work_started` activity row and returns `{ resumed: false }`.
 - The heartbeat: any successful tool call by an agent identity that names a `taskId` refreshes that task's `last_seen_at`, read tools included. It is throttled to one write per 60 seconds and never changes the tool's result. A failed call doesn't count. After 30 minutes without such a call, the task stops showing as "Working now".
 - `stop_work` clears the claim and its note and keeps the assignment. View on the project is enough. It writes `agent_work_stopped` with `reason: "stopped"`.
@@ -222,7 +223,7 @@ Time tracking stays people-only. `time_entry` allows one running timer per user,
 - Three sections: "Working now", "Assigned to agents" (open tasks) and "Done by agents (last 7 days)".
 - Inside each section, rows are grouped by owner: "Your agents" first, then "`<name>`'s agents". An owner whose account is gone reads "Deleted User's agents".
 - A row shows the task, project, status, the agent's name (with "via `<named agent>`" for a session on a named agent's token), its label, its note, and "working for `<duration>`" or the done time. Times after 24 hours show a date.
-- Ended sessions drop off "Working now". Under "Assigned to agents" they carry an "Ended" badge. An assigned task shows up to three agents, with a "Show N more" control, and the overview keeps at most 20 agents per task, live ones first.
+- Ended sessions drop off "Working now". Under "Assigned to agents" they carry an "Ended" badge. An assigned task shows up to three agents, with a "Show N more" control, and the overview keeps at most 20 agents per task, sessions that haven't ended first.
 - The filter "Everyone" / "Only mine" works in the browser on the owner id.
 - Every task is limited to the projects the viewer can open (`getAccessibleSpaceIds`), regardless of which agent worked on it. Trashed and archived tasks and tasks in archived lists are hidden. Working and assigned also skip tasks in a CLOSED status. A task in a private project the viewer can't open is absent from every section.
 - Caps: 200 rows for working and for assigned, 100 for done.
@@ -230,6 +231,18 @@ Time tracking stays people-only. `time_entry` allows one running timer per user,
 - No page lists sessions.
 
 "Done by agents" lists tasks now in a CLOSED status whose latest `status_changed` activity row, within the last 7 days, was written by an agent (`agent_id` set) and moved the task to its current status (`meta.to`). A later status change by anyone, such as a person reopening and closing the task, removes it. The owner group is that row's `user_id`. No column stores this.
+
+### Where agent assignees show
+
+Agent assignees show in:
+
+- Task detail (panel and full page).
+- List rows.
+- Board cards.
+- The Sprint list view.
+- MCP `get_task`.
+
+They do not show in the Backlog, the closed sprint view, Calendar, the search palette, My Tasks, CSV export or filters. Each surface that shows them adds one `loadAgentAssigneesByTask` call plus the chips component.
 
 An assigned task with agents of several owners is grouped under the owner of its first agent whose session has not ended, or under the first agent's owner when all have ended.
 

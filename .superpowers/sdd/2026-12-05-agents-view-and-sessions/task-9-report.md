@@ -65,3 +65,16 @@ Project map lines:
 4. The doc says a failed claim does not touch and that `end_session` without a session returns `{ ended: false }`; both read from code and covered by tests, not run against a live server.
 5. `DEPLOYMENT.md` and the dev-database reset note are beyond the brief's file list; the lead asked for them.
 6. CHANGELOG is untouched (Task 10 releases).
+
+## Fix round 1
+
+All six review items fixed in one commit (`docs(agents): fix review round 1 for the agent session docs`).
+
+1. `docs/mcp.md` 14.5 table and closing sentence, `docs/agents.md` "Names and labels" and the `start_work` note line: the schema caps (`name` 60, `label` 200, `note` 280) reject over-long input in the SDK before the handler runs. The fixed texts are described as a second check on the cleaned or trimmed text. "Names are 1 to 60 characters." is shown over MCP only for a name that is empty after cleaning.
+2. `docs/agents.md`: new "Where agent assignees show" list from Ruling 17 (task detail panel and full page, List rows, Board cards, the Sprint list view, MCP `get_task`; not the Backlog, closed sprint view, Calendar, search palette, My Tasks, CSV export or filters). Task 8 will confirm it in the UI.
+3. `DEPLOYMENT.md`: the locks are held until the whole 0045 transaction ends, the FK additions also take SHARE ROW EXCLUSIVE on `task` and `workspace`, and the write window is the time to run the whole file, short because 0045 is small.
+4. `docs/agents.md`: "live ones first" is now "sessions that haven't ended first".
+5. `docs/mcp-user-guide.md` "Good to know": `end_session` without a session answers that nothing ended, no error. `start_session` is now listed among the tools that error without an agent identity (matches `docs/mcp.md`: it returns the no-session error).
+6. `CLAUDE.md` Agents bullet: lazy session creation, `touchSession` and `start_session` renames deliberately don't call `refreshWorkspace`, so the "Real-time Sync" rule isn't contradicted.
+
+Check: `docker run --rm -v "$PWD":/w -w /w node:26-bookworm-slim node scripts/sync-readme.mjs --check` (what `pnpm docs:check` runs): "README's image-tag block is already in sync with package.json."
