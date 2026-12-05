@@ -484,12 +484,18 @@ export async function loadBindingForWebhook(
 // is older than the lease (a crash or restart mid-apply). False for a repeat:
 // the same delivery id, or the same body under another delivery id (the header
 // is not signed, so a replayed body must not pass with a fresh id).
+//
+// `claimedAt` is the caller's own time (`new Date()` at the claim). It becomes the
+// claim's `received_at`, which is the lease: pass the same value to
+// `releaseDelivery`, so a request that failed late cannot free a lease another
+// request took over meanwhile.
 export async function claimDelivery(
   bindingId: string,
   deliveryId: string,
-  bodySha256: string
+  bodySha256: string,
+  claimedAt: Date
 ): Promise<boolean> {
-  const now = new Date();
+  const now = claimedAt;
   // Conflict on either unique key (the delivery id or the body hash) does
   // nothing, so a replay under a fresh id is a repeat and not an error.
   const inserted = await db
@@ -527,11 +533,15 @@ export async function claimDelivery(
   return taken.length > 0;
 }
 
-// Gives a claim back after a failed apply, so a redelivery runs. A finished
+// Gives a claim back after a failed apply, so a redelivery runs. Only the lease
+// the caller holds is freed: `claimedAt` is the value it passed to
+// `claimDelivery`, and a takeover rewrites `received_at`, so a slow failing
+// request cannot free the claim of the request that took over. A finished
 // delivery is never released.
 export async function releaseDelivery(
   bindingId: string,
-  deliveryId: string
+  deliveryId: string,
+  claimedAt: Date
 ): Promise<void> {
   await db
     .delete(gitWebhookDelivery)
@@ -539,7 +549,8 @@ export async function releaseDelivery(
       and(
         eq(gitWebhookDelivery.repoLinkId, bindingId),
         eq(gitWebhookDelivery.deliveryId, deliveryId),
-        isNull(gitWebhookDelivery.completedAt)
+        isNull(gitWebhookDelivery.completedAt),
+        eq(gitWebhookDelivery.receivedAt, claimedAt)
       )
     );
 }
