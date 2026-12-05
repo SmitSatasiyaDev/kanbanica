@@ -57,13 +57,3 @@ Also: the `lib/task-duplicate-cue.test.ts` fixture got `hiddenDuplicateOf: false
 3. Ruling, no change: `/api/files/[...key]` keeps serving by key. The key is unguessable and the viewer could already open the task.
 
 Checks (remote host): `pnpm typecheck`, `pnpm lint:tokens`, `pnpm docs:check` clean; `pnpm test` 217 files passed, 1 skipped; 4005 tests passed, 1 skipped. Remote copy cleaned.
-
-## Follow-ups 2 (merge review minors)
-
-1. `lib/services/task-description-service.ts` comment now says two appends both keep their text and two replaces of one section keep the later one.
-2. `docs/mcp.md` row-lock bullet reworded as the lead specified.
-3. `docs/mcp.md` §5.1 notes: new bullet "Files of a deleted comment": `get_task` does not list the kept file, `get_attachment` answers "Attachment not found", the daily job retries.
-4. The daily `trash.auto-purge` job now retries kept files of deleted comments. New `lib/deleted-comment-attachments.ts` (`sweepDeletedCommentAttachments`): selects up to 500 `task_attachment` rows (ordered by id) whose comment `is_deleted` and whose task is not trashed, runs them through `deleteAttachmentFiles` (`lib/storage-cleanup.ts`, storage first), deletes only the rows whose file is gone, returns `{ found, removed, kept }`. `handleTrashAutoPurge` calls it after the trash purge, logs the counts only, and catches a failure so it never fails the job. Tests: `lib/deleted-comment-attachments.test.ts` (where clause rendered with `PgDialect`, batch size, files before rows, kept row on a failed delete, nothing to do) and two new cases in `lib/worker/handlers/trash-auto-purge.test.ts`; both files failed first. `docs/trash.md` describes it next to the auto-purge job.
-   - Limits: a row whose file never deletes stays at the front of the id order each run, so more than 500 permanently failing rows would starve the rest. The shared helper logs the attachment id and the storage error on a failed delete (it did before); the sweep itself logs counts only.
-
-Checks (remote host): typecheck, `pnpm lint:tokens`, `pnpm docs:check` clean; `pnpm test` 218 files passed, 1 skipped; 4013 tests passed, 1 skipped. Remote copy cleaned.

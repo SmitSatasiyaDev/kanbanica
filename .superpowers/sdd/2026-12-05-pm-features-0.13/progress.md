@@ -48,3 +48,7 @@ Merge-step minors: 9f5137d (4013 tests; sweepDeletedCommentAttachments in trash.
 Merge-step re-review: all addressed; feat/pm-agent-workflow fast-forwarded -> 9f5137d (0.13 + 0.12 at 39a26db). Release-step items: docs/trash.md sentence "the sweep logs only counts; the shared delete helper logs each failed file"; map lines for lib/deleted-comment-attachments.ts and lib/storage-cleanup.ts. Ruling: accept 500-delete burst once a day and empty tombstones after the sweep (UI shows "[Comment deleted]") — cost: none visible.
 Still to merge before release: 0.12 round-2 fixes (feat/pm-card-model after 39a26db).
 Release step dispatched: wt-13-release = feat/pm-agent-workflow 9f5137d + origin/main (v0.12.0) + 0.13.0 release changes per release-brief.md; checks on <build-host>; PR to main.
+Release PR #60 (wt-13-release head 8b05db4: merge v0.12.0, Kanbanica 0.13.0, superpowers records, memory note; 4019 tests, pg 1/1, db:generate clean, build ok, scrub grep empty). Ops dispatched: CI watch (+ confirm pg test ran), merge --admin, release watch.
+RELEASED 0.13.0: PR #60 merged 8b47350 (--admin), CI green incl. 'waiting-queue pg test: 1 passed, 0 failed, 0 skipped', Release green, tag v0.13.0, image ghcr.io/stack256org/kanbanica:0.13.0. <server> upgrade dispatched.
+<server> 0.13.0: backup kanbanica-pre-0.13.0-20261205-195332.dump (415,843 B, 600), IMAGE_TAG 0.13.0, app 0.13.0 healthy, 307, migrate exit 0, worker ok.
+Reported 0.13.0 to anthology-84 (43 tools, mcp-signatures-0.13.0.md). Card #88 Done. 0.13.0 complete.
