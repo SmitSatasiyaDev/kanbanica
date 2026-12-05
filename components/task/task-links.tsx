@@ -88,10 +88,10 @@ const EXTERNAL_KIND_ICONS: Record<ExternalLinkKind, PhosphorIcon> = {
 // The pill for a pull request's state. `badge-*` colors the outline and text
 // from the theme, so it follows light and dark.
 const PR_STATE_PILL: Record<PrState, string> = {
-  open: "badge-success",
+  open: "border-success/50 text-success",
   draft: "border-base-300 text-base-content/60",
-  merged: "badge-primary",
-  closed: "badge-error",
+  merged: "border-primary/50 text-primary",
+  closed: "border-error/50 text-error",
 };
 
 const URL_KIND_OPTIONS: {
@@ -436,7 +436,7 @@ function RemoveButton({ onClick }: { onClick: () => void }) {
       <TooltipTrigger asChild>
         <Button
           aria-label="Remove link"
-          className="shrink-0 text-base-content/60 hover:text-error focus-visible:border-transparent focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
+          className="size-9 shrink-0 text-base-content/60 hover:text-error sm:size-7 focus-visible:border-transparent focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
           onClick={onClick}
           size="icon-xs"
           variant="ghost"
@@ -513,7 +513,7 @@ function ExternalLinkRow({
         ) : (
           <Badge
             className={cn(
-              "rounded-full px-2 py-0.5 text-2xs font-medium",
+              "rounded-full border px-2 py-0.5 text-2xs font-medium",
               PR_STATE_PILL[state]
             )}
             variant="outline"

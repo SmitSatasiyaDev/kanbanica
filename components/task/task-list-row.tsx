@@ -812,9 +812,7 @@ export function TaskListRow({
       {agentChips.length > 0 ? (
         <AgentAssigneeChips
           agents={agentChips}
-          hiddenPeople={task.assignees
-            .slice(bubbles.people)
-            .map((a) => a.name)}
+          hiddenPeople={task.assignees.slice(bubbles.people).map((a) => a.name)}
           max={bubbles.agents}
         />
       ) : null}
@@ -1477,7 +1475,7 @@ export function TaskListRow({
             </div>
           </button>
         </div>
-        <div className="@container flex flex-1 items-center gap-2.5 min-w-0 py-1.5 pr-4 pl-1">
+        <div className="@container flex flex-1 items-center gap-2.5 min-w-0 overflow-hidden py-1.5 pr-4 pl-1">
           <span className="text-2xs text-gray-400 font-mono shrink-0 select-none flex items-center gap-1.5">
             <PushPinIcon
               className={cn(
@@ -1510,7 +1508,9 @@ export function TaskListRow({
             />
           ) : (
             <>
-              <span className="text-[13px] font-medium text-base-content truncate group-hover/row:text-primary transition-colors">
+              {/* Keeps about 14 characters while the name cell is narrow, so
+                  the ref chip and link indicators give way before the title. */}
+              <span className="min-w-24 @md:min-w-0 text-[13px] font-medium text-base-content truncate group-hover/row:text-primary transition-colors">
                 {localTitle}
               </span>
               {canEdit && (
@@ -1551,6 +1551,7 @@ export function TaskListRow({
           )}
           <TaskLinkIndicators
             className="shrink-0"
+            compactDuplicate
             summary={task.linkSummary}
           />
           <TrackedTimeBadge
@@ -1558,10 +1559,16 @@ export function TaskListRow({
             seconds={task.trackedSeconds}
           />
           {/* Narrow (max-w-24, truncated) until the name cell is 28rem wide;
-              the whole ref is in the tooltip. */}
+              the whole ref is in the tooltip. A row that also has link
+              indicators drops the chip while the cell is narrow, because the
+              title would otherwise shrink to a few letters; the ref stays on
+              the task panel and page. */}
           {task.externalRef && (
             <ExternalRefChip
-              className="max-w-24 @md:max-w-full"
+              className={cn(
+                "max-w-24 @md:max-w-full",
+                task.linkSummary && "hidden @md:inline-block"
+              )}
               value={task.externalRef}
             />
           )}

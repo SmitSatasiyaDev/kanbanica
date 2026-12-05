@@ -88,9 +88,15 @@ function duplicateLabel(number: number | null) {
 export function TaskLinkIndicators({
   summary,
   className,
+  compactDuplicate = false,
 }: {
   summary: LinkSummary | null | undefined;
   className?: string;
+  /**
+   * For a List row: the "Duplicate" label becomes an icon while the row's name
+   * cell (an `@container`) is narrower than 28rem.
+   */
+  compactDuplicate?: boolean;
 }) {
   if (
     !summary ||
@@ -148,12 +154,27 @@ export function TaskLinkIndicators({
       {summary.isDuplicate && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Badge
-              className="rounded-md border-base-300 px-1.5 py-0.5 text-2xs font-medium text-base-content/60"
-              variant="outline"
+            <span
+              aria-label={duplicateLabel(summary.duplicateOfNumber)}
+              className="inline-flex items-center"
+              role="img"
             >
-              Duplicate
-            </Badge>
+              {compactDuplicate && (
+                <CopyIcon
+                  aria-hidden="true"
+                  className="size-3 text-base-content/60 @md:hidden"
+                />
+              )}
+              <Badge
+                className={cn(
+                  "rounded-md border border-base-300 px-1.5 py-0.5 text-2xs font-medium text-base-content/60",
+                  compactDuplicate && "hidden @md:inline-flex"
+                )}
+                variant="outline"
+              >
+                Duplicate
+              </Badge>
+            </span>
           </TooltipTrigger>
           <TooltipContent>
             {duplicateLabel(summary.duplicateOfNumber)}
