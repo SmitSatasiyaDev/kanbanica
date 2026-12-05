@@ -43,7 +43,7 @@ export function AgentTaskRow({ data, now, workspaceId }: AgentTaskRowProps) {
             #{task.seqNumber}
           </span>
           <Link
-            className="line-clamp-2 min-w-0 rounded-sm font-medium text-sm outline-none transition-[box-shadow] hover:underline focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
+            className="line-clamp-2 min-w-0 break-words rounded-sm font-medium text-sm outline-none transition-[box-shadow] hover:underline focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
             href={`/${workspaceId}/task/${task.taskId}`}
             title={task.title}
           >

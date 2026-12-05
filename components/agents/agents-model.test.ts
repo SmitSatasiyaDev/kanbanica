@@ -100,4 +100,29 @@ describe("filterByOwner", () => {
   it("Only mine keeps nothing when the viewer has no owner entry", () => {
     expect(filterByOwner(rows, "mine", null)).toEqual([]);
   });
+
+  it("Only mine keeps a task my agent shares with another owner's agent, grouped under me", () => {
+    // The colleague's agent leads the task, so `ownerUserId` is theirs.
+    const shared = [
+      { ownerUserId: "u-mia", ownerUserIds: ["u-mia", "u-me"], id: 1 },
+      { ownerUserId: "u-mia", ownerUserIds: ["u-mia"], id: 2 },
+      { ownerUserId: "u-me", ownerUserIds: ["u-me"], id: 3 },
+    ];
+    const mine = filterByOwner(shared, "mine", "u-me");
+    expect(mine.map((r) => [r.id, r.ownerUserId])).toEqual([
+      [1, "u-me"],
+      [3, "u-me"],
+    ]);
+    // The data is not changed in place.
+    expect(shared[0].ownerUserId).toBe("u-mia");
+  });
+
+  it("Everyone leaves a shared task under its lead owner", () => {
+    const shared = [
+      { ownerUserId: "u-mia", ownerUserIds: ["u-mia", "u-me"], id: 1 },
+    ];
+    expect(filterByOwner(shared, "everyone", "u-me")[0].ownerUserId).toBe(
+      "u-mia"
+    );
+  });
 });

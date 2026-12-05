@@ -199,6 +199,12 @@ describe("requireAgentsPage", () => {
     await expect(requireAgentsPage("ws-1")).rejects.toThrow("NOT_FOUND");
   });
 
+  it("requireAgentsPage: MCP off and not a member is not found, not a redirect that confirms the workspace exists", async () => {
+    signedIn();
+    mcpEnabled.mockResolvedValue(false);
+    await expect(requireAgentsPage("ws-1")).rejects.toThrow("NOT_FOUND");
+  });
+
   it("requireAgentsPage: GUEST redirects to the workspace home", async () => {
     signedIn();
     authz.memberships = { "ws-1": "GUEST" };

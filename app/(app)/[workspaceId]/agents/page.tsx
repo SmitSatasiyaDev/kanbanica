@@ -1,5 +1,6 @@
 import { AgentsView } from "@/components/agents/agents-view";
 import { requireAgentsPage } from "@/lib/page-guards";
+import { webActor } from "@/lib/services/actor";
 import { getAgentsOverview } from "@/lib/services/agents-overview";
 
 interface Props {
@@ -15,7 +16,11 @@ export default async function AgentsPage({ params }: Props) {
   // One clock for the query and for every relative time on the page, so the
   // server render and the hydrated page print the same text.
   const now = new Date();
-  const overview = await getAgentsOverview(userId, workspaceId, now);
+  const overview = await getAgentsOverview(
+    webActor({ user: { id: userId } }),
+    workspaceId,
+    now
+  );
 
   return (
     <AgentsView
