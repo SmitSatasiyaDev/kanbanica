@@ -38,6 +38,7 @@ import {
   DELETED_USER_LABEL,
   normalizeAgentFields,
 } from "@/lib/author";
+import { webCreateResult } from "@/lib/card-templates";
 import { db } from "@/lib/db";
 import { EXTERNAL_REF_TAKEN_ERROR } from "@/lib/external-ref";
 import {
@@ -55,6 +56,7 @@ import {
 } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { webActor } from "@/lib/services/actor";
+import type { CustomFieldInput } from "@/lib/services/custom-field-service";
 import {
   authorizeList,
   isDenied,
@@ -151,6 +153,8 @@ export async function createTask(
     tagIds?: string[];
     type?: TaskType;
     externalRef?: string | null;
+    epicId?: string | null;
+    customFields?: CustomFieldInput[];
   }
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -159,13 +163,16 @@ export async function createTask(
   }
 
   // The rules (access, title, dates, task limit, notifications) live in the
-  // shared service, which the MCP endpoint uses too.
-  return createTaskCore(webActor(session), {
-    ...data,
-    workspaceId,
-    spaceId,
-    listId,
-  });
+  // shared service, which the MCP endpoint uses too. A card template refusal
+  // comes back as the sentence the person should read.
+  return webCreateResult(
+    await createTaskCore(webActor(session), {
+      ...data,
+      workspaceId,
+      spaceId,
+      listId,
+    })
+  );
 }
 
 // ─── Get task detail ─────────────────────────────────────────────────────────
@@ -1058,6 +1065,7 @@ export async function createSubtask(
     type?: TaskType;
     externalRef?: string | null;
     tagIds?: string[];
+    customFields?: CustomFieldInput[];
   } = {}
 ): Promise<{ taskId: string; created: boolean } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -1066,16 +1074,19 @@ export async function createSubtask(
   }
 
   // The parent's own list decides the project; the caller's space is ignored.
-  return createSubtaskCore(webActor(session), {
-    parentTaskId,
-    workspaceId,
-    title,
-    // Named one by one: a client can't smuggle other fields into the service.
-    statusId: extra.statusId,
-    type: extra.type,
-    externalRef: extra.externalRef,
-    tagIds: extra.tagIds,
-  });
+  return webCreateResult(
+    await createSubtaskCore(webActor(session), {
+      parentTaskId,
+      workspaceId,
+      title,
+      // Named one by one: a client can't smuggle other fields into the service.
+      statusId: extra.statusId,
+      type: extra.type,
+      externalRef: extra.externalRef,
+      tagIds: extra.tagIds,
+      customFields: extra.customFields,
+    })
+  );
 }
 
 // ─── Get subtasks ─────────────────────────────────────────────────────────────
