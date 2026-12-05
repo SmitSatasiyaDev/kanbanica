@@ -13,6 +13,7 @@ import {
   PaperclipIcon,
   PencilSimpleIcon,
   PlusCircleIcon,
+  RobotIcon,
   TimerIcon,
   TrashIcon,
   UserMinusIcon,
@@ -51,7 +52,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { describeEvent } from "@/lib/activity-descriptions";
+import { activityNote, describeEvent } from "@/lib/activity-descriptions";
 import {
   daysBetween,
   formatDay,
@@ -122,6 +123,11 @@ function eventVisual(entry: SpaceActivityEntry): EventVisual {
       return { icon: ArchiveIcon, className: NEUTRAL };
     case "task_deleted":
       return { icon: TrashIcon, className: "bg-error/10 text-error" };
+    case "agent_assignee_added":
+    case "agent_assignee_removed":
+    case "agent_work_started":
+    case "agent_work_stopped":
+      return { icon: RobotIcon, className: NEUTRAL };
     default:
       return { icon: PencilSimpleIcon, className: NEUTRAL };
   }
@@ -163,9 +169,14 @@ function EventDescription({ entry }: { entry: SpaceActivityEntry }) {
       </span>
     );
   }
+  const workNote =
+    entry.eventType === "agent_work_started"
+      ? activityNote(entry.eventType, meta)
+      : null;
   return (
     <span className="text-base-content/60">
       {describeEvent(entry.eventType, meta)}
+      {workNote ? <> &ldquo;{workNote}&rdquo;</> : null}
     </span>
   );
 }

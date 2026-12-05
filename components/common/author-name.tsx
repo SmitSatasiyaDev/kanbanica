@@ -1,6 +1,6 @@
 import { AgentBadge } from "@/components/common/agent-badge";
 import type { AuthorDisplay } from "@/lib/author";
-import { authorDisplay } from "@/lib/author";
+import { agentByline, authorDisplay, withVia } from "@/lib/author";
 
 // Rows from the activity read models carry the user of record as `actor*` and
 // the agent as `actorAgent*`. The agent fields are optional because a cached
@@ -9,6 +9,7 @@ export type ActorFields = {
   actorAgentId?: string | null;
   actorAgentImage?: string | null;
   actorAgentName?: string | null;
+  actorAgentVia?: string | null;
   actorEmail: string | null;
   actorImage: string | null;
   actorName: string | null;
@@ -26,14 +27,15 @@ export function actorAuthor(
     userEmail: a.actorEmail,
     userImage: a.actorImage,
   });
+  const author = withVia(display, a.actorAgentVia);
   if (
     humanFallback &&
-    display.type === "human" &&
+    author.type === "human" &&
     !(a.actorName ?? a.actorEmail)
   ) {
-    return { ...display, name: humanFallback };
+    return { ...author, name: humanFallback };
   }
-  return display;
+  return author;
 }
 
 // `UserAvatar` props for an activity row. A human row keeps exactly the props
@@ -49,9 +51,9 @@ export function actorAvatarProps(
   return { name: a.actorName, email: a.actorEmail, image: a.actorImage };
 }
 
-// The author's name. For an agent it is followed by the Agent badge and
-// "for <owner>". `className` styles the name only, so each call site keeps
-// its own font classes.
+// The author's name. For an agent it is followed by the Agent badge and the
+// byline. `className` styles the name only, so each call site keeps its own
+// font classes.
 export function AuthorName({
   display,
   className,
@@ -62,13 +64,14 @@ export function AuthorName({
   if (display.type !== "agent") {
     return <span className={className}>{display.name}</span>;
   }
+  const byline = agentByline(display);
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
       <span className={className}>{display.name}</span>
       <AgentBadge />
-      {display.onBehalfOf ? (
+      {byline ? (
         <span className="font-normal text-base-content/60 text-xs">
-          for {display.onBehalfOf}
+          {byline}
         </span>
       ) : null}
     </span>

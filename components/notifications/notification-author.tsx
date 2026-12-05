@@ -1,6 +1,6 @@
 import { AgentBadge } from "@/components/common/agent-badge";
 import type { AuthorDisplay } from "@/lib/author";
-import { authorDisplay } from "@/lib/author";
+import { agentByline, authorDisplay, withVia } from "@/lib/author";
 
 // The agent fields are optional: an older payload carries none, and the
 // notification then reads as a human one. `actorId` / `actorName` are the
@@ -9,18 +9,22 @@ export type NotificationActorFields = {
   actorAgentId?: string | null;
   actorAgentImage?: string | null;
   actorAgentName?: string | null;
+  actorAgentVia?: string | null;
   actorImage: string | null;
   actorName: string | null;
 };
 
 export function notificationAuthor(n: NotificationActorFields): AuthorDisplay {
-  return authorDisplay({
-    agentId: n.actorAgentId ?? null,
-    agentName: n.actorAgentName ?? null,
-    agentImage: n.actorAgentImage ?? null,
-    userName: n.actorName,
-    userImage: n.actorImage,
-  });
+  return withVia(
+    authorDisplay({
+      agentId: n.actorAgentId ?? null,
+      agentName: n.actorAgentName ?? null,
+      agentImage: n.actorAgentImage ?? null,
+      userName: n.actorName,
+      userImage: n.actorImage,
+    }),
+    n.actorAgentVia
+  );
 }
 
 // Avatar props for the row. A human actor keeps exactly what the row carried
@@ -43,12 +47,11 @@ export function NotificationAgentNote({ author }: { author: AuthorDisplay }) {
   if (author.type !== "agent") {
     return null;
   }
+  const byline = agentByline(author);
   return (
     <>
       <AgentBadge className="shrink-0" />
-      {author.onBehalfOf ? (
-        <span className="min-w-0 truncate">for {author.onBehalfOf}</span>
-      ) : null}
+      {byline ? <span className="min-w-0 truncate">{byline}</span> : null}
       <span aria-hidden>·</span>
     </>
   );

@@ -53,6 +53,7 @@ interface Notification {
   actorAgentId?: string | null;
   actorAgentImage?: string | null;
   actorAgentName?: string | null;
+  actorAgentVia?: string | null;
   actorId: string | null;
   actorImage: string | null;
   actorName: string | null;

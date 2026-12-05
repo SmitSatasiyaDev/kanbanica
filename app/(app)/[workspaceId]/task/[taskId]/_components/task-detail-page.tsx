@@ -87,6 +87,7 @@ import {
   TaskActivityFeed,
   type TaskActivityFeedHandle,
 } from "@/components/task/task-activity-feed";
+import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
@@ -1027,6 +1028,7 @@ export function TaskDetailPage({
     subtasks,
     parentTask,
     currentUserId,
+    agentAssignees,
   } = data;
   const backUrl = t.parentTaskId
     ? `/${workspaceId}/task/${t.parentTaskId}`
@@ -2403,6 +2405,22 @@ export function TaskDetailPage({
                 ))}
               </div>
             </div>
+
+            {/* Agents on this task, at every breakpoint. Shown only when an
+              agent is on it. */}
+            {agentAssignees.length > 0 ? (
+              <div className="mb-6 rounded-xl border bg-elevated px-4 py-3">
+                <p className="mb-2 font-medium text-base-content/60 text-sm">
+                  Agents
+                </p>
+                <TaskAgentsBlock
+                  agents={agentAssignees}
+                  canEdit={canEditNow}
+                  onChanged={load}
+                  taskId={taskId}
+                />
+              </div>
+            ) : null}
 
             {/* Description — shared by every breakpoint (single instance;
               the Tiptap editor is too heavy to double-mount). */}

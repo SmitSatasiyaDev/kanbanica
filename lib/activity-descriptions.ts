@@ -95,9 +95,40 @@ export function describeEvent(
       return `added to ${meta.sprint_name}`;
     case "sprint_unassigned":
       return `removed from ${meta.sprint_name}`;
+    case "agent_assignee_added":
+      return "took this task";
+    case "agent_assignee_removed":
+      // A person's removal names the agent (and carries its id as
+      // `targetAgentId`); an agent taking itself off carries neither.
+      return meta.targetAgentId
+        ? `removed ${typeof meta.agent_name === "string" && meta.agent_name ? meta.agent_name : "an agent"} from this task`
+        : "stepped off this task";
+    // Past events only. Work can end without a row (the session ends or goes
+    // idle, or the claim lapses), so the feed never infers a live state.
+    case "agent_work_started":
+      return "started working on this";
+    case "agent_work_stopped":
+      return meta.reason === "completed"
+        ? "finished working on this"
+        : "stopped working on this";
     default:
       return eventType.replace(/_/g, " ");
   }
+}
+
+/**
+ * The free-text note an event carries, shown in quotes under its row: the
+ * note on a logged time entry or on a work claim. Null when there is none.
+ */
+export function activityNote(
+  eventType: string,
+  meta: Record<string, unknown> | null | undefined
+): string | null {
+  if (eventType !== "time_logged" && eventType !== "agent_work_started") {
+    return null;
+  }
+  const note = meta?.note;
+  return typeof note === "string" && note.trim() ? note : null;
 }
 
 const ACTIVITY_ICON: Record<string, string> = {

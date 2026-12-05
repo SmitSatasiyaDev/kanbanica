@@ -65,6 +65,7 @@ import {
   TaskActivityFeed,
   type TaskActivityFeedHandle,
 } from "@/components/task/task-activity-feed";
+import { TaskAgentsBlock } from "@/components/task/task-agents-block";
 import { TaskDependencies } from "@/components/task/task-dependencies";
 import { TaskDescriptionEditor } from "@/components/task/task-description-editor";
 import { TaskTimeTracking } from "@/components/task/task-time-tracking";
@@ -437,6 +438,7 @@ export function TaskDetailPanel({
     statuses,
     currentUserId,
     reporterAgent,
+    agentAssignees,
   } = data;
   const isWatching = watchers.some((w) => w.userId === currentUserId);
   const priority =
@@ -986,6 +988,24 @@ export function TaskDetailPanel({
                 </PopoverContent>
               </Popover>
             </div>
+            {agentAssignees.length > 0 ? (
+              <>
+                <Separator />
+                <div className="flex items-start gap-3">
+                  <span className="w-16 shrink-0 pt-0.5 text-xs text-base-content/60">
+                    Agents
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <TaskAgentsBlock
+                      agents={agentAssignees}
+                      canEdit={canEdit}
+                      onChanged={load}
+                      taskId={taskId}
+                    />
+                  </div>
+                </div>
+              </>
+            ) : null}
             <Separator />
             <div className="flex items-center gap-3">
               <span className="w-16 shrink-0 text-xs text-base-content/60">
@@ -1267,10 +1287,11 @@ export function TaskDetailPanel({
         <div className="w-full border-t px-4 py-4 space-y-5 sm:w-56 sm:shrink-0 sm:overflow-y-auto sm:border-t-0 sm:border-l">
           {/* Assignees + Due date — hidden below `sm` (a compact version
             already sits near the top of the main column on mobile; see
-            above). Unchanged at `sm`+. */}
-          <div className="hidden sm:block space-y-5">
+            above). Unchanged at `sm`+. The Agents block sits between them
+            and (below `sm`) sits in that compact block instead. */}
+          <div className="space-y-5">
             {/* Assignees */}
-            <div>
+            <div className="hidden sm:block">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-xs font-medium text-base-content/60">
                   Assignees
@@ -1324,10 +1345,28 @@ export function TaskDetailPanel({
               )}
             </div>
 
-            <Separator />
+            {/* Agents: shown only when an agent is on the task */}
+            {agentAssignees.length > 0 ? (
+              <>
+                <Separator className="hidden sm:block" />
+                <div className="hidden sm:block">
+                  <span className="mb-1.5 block text-xs font-medium text-base-content/60">
+                    Agents
+                  </span>
+                  <TaskAgentsBlock
+                    agents={agentAssignees}
+                    canEdit={canEdit}
+                    onChanged={load}
+                    taskId={taskId}
+                  />
+                </div>
+              </>
+            ) : null}
+
+            <Separator className="hidden sm:block" />
 
             {/* Due date */}
-            <div>
+            <div className="hidden sm:block">
               <Label className="text-xs font-medium text-base-content/60 block mb-1.5">
                 Due date
               </Label>

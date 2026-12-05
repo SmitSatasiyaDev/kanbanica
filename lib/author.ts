@@ -76,6 +76,30 @@ export function authorDisplay(
   };
 }
 
+// The muted line after an agent's name: "via <agent> · for <owner>" for a
+// session under a named agent, "for <owner>" otherwise, null for neither.
+export function agentByline(
+  display: Pick<AuthorDisplay, "via" | "onBehalfOf">
+): string | null {
+  const parts: string[] = [];
+  if (display.via) {
+    parts.push(`via ${display.via}`);
+  }
+  if (display.onBehalfOf) {
+    parts.push(`for ${display.onBehalfOf}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+// A reader already resolved a session's parent name (or "Deleted agent") into
+// a `via` string. Apply it to an agent author; a person never has one.
+export function withVia(
+  display: AuthorDisplay,
+  via: string | null | undefined
+): AuthorDisplay {
+  return display.type === "agent" && via ? { ...display, via } : display;
+}
+
 export type AuthorFilter = "all" | AuthorType;
 
 export function matchesAuthorFilter(
