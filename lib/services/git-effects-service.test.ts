@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   upsertExternalLinkRow: vi.fn(),
   applySystemStatusChange: vi.fn(),
   statusIdByRole: vi.fn(),
-  doneStatusId: vi.fn(),
+  doneStatus: vi.fn(),
   refreshWorkspace: vi.fn(),
 }));
 
@@ -30,7 +30,7 @@ vi.mock("@/lib/services/task-service", () => ({
 }));
 vi.mock("@/lib/status-landing", () => ({
   statusIdByRole: h.statusIdByRole,
-  doneStatusId: h.doneStatusId,
+  doneStatus: h.doneStatus,
 }));
 vi.mock("@/lib/db", () => ({
   db: {
@@ -135,10 +135,11 @@ beforeEach(() => {
     created: true,
     changed: true,
     skipped: false,
+    stateKept: false,
   });
   h.applySystemStatusChange.mockResolvedValue({ changed: true });
   h.statusIdByRole.mockResolvedValue("s-review");
-  h.doneStatusId.mockResolvedValue("s-done");
+  h.doneStatus.mockResolvedValue({ id: "s-done", role: "done" });
 });
 
 describe("which cards an event reads", () => {
@@ -313,7 +314,7 @@ describe("pull request links", () => {
     expect(
       linkCalls().find(([i]) => i.kind === "pull_request")?.[0].state
     ).toBe("merged");
-    expect(h.doneStatusId).toHaveBeenCalledWith(expect.anything(), "l1");
+    expect(h.doneStatus).toHaveBeenCalledWith(expect.anything(), "l1");
     expect(moveCalls()).toHaveLength(1);
     expect(moveCalls()[0][0]).toMatchObject({ statusId: "s-done" });
   });
@@ -626,13 +627,59 @@ describe("moves by status role", () => {
     h.selectQueue.push([
       card({ statusType: "ACTIVE", statusRole: "in_review" }),
     ]);
-    h.doneStatusId.mockResolvedValue(null);
+    h.doneStatus.mockResolvedValue(null);
     await applyGithubEvent(
       binding(),
       pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
       "d-1"
     );
     expect(moveCalls()).toHaveLength(0);
+  });
+
+  it("a list whose only closed status is cancelled moves nothing on merge", async () => {
+    h.selectQueue.push([
+      card({ statusType: "ACTIVE", statusRole: "in_review" }),
+    ]);
+    h.doneStatus.mockResolvedValue({ id: "s-cancelled", role: "cancelled" });
+    await applyGithubEvent(
+      binding(),
+      pr({ action: "closed", closed: true, merged: true, body: "Fixes KAN-3" }),
+      "d-1"
+    );
+    expect(moveCalls()).toHaveLength(0);
+  });
+
+  it("a late open that left the link's state alone does not move the card", async () => {
+    h.selectQueue.push([card()]);
+    h.upsertExternalLinkRow.mockResolvedValue({
+      created: false,
+      changed: false,
+      skipped: false,
+      stateKept: true,
+    });
+    const res = await applyGithubEvent(binding(), pr(), "d-1");
+    expect(moveCalls()).toHaveLength(0);
+    expect(res.changedTaskIds).toEqual([]);
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a refresh that fails does not fail the delivery or skip the next card", async () => {
+    h.selectQueue.push([
+      card(),
+      card({ id: "t4", seqNumber: 4, statusId: "s-todo" }),
+    ]);
+    h.refreshWorkspace.mockRejectedValueOnce(new TypeError("boom"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const res = await applyGithubEvent(
+      binding(),
+      pr({ title: "KAN-3 and KAN-4" }),
+      "d-1"
+    );
+    expect(res.changedTaskIds).toEqual(["t3", "t4"]);
+    expect(h.refreshWorkspace).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls.flat().join(" ")).toContain("TypeError");
+    expect(spy.mock.calls.flat().join(" ")).not.toContain("boom");
+    spy.mockRestore();
   });
 
   it("a card already in the target status is not asked to move", async () => {

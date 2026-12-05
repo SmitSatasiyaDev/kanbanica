@@ -159,6 +159,15 @@ describe("Ruling 9, row by row", () => {
     expect(ipConsumes()).toHaveLength(4);
   });
 
+  it("2: a bad id from an IP whose failure bucket is spent is 429 and writes nothing", async () => {
+    h.peekRateLimit.mockResolvedValue({ key: "k", ok: false, retryAfter: 9 });
+    const res = await run(req(validBody()), "nope");
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("9");
+    expect(ipConsumes()).toHaveLength(0);
+    expect(h.loadBindingForWebhook).not.toHaveBeenCalled();
+  });
+
   it("3: an IP whose failure bucket is spent is 429 with Retry-After", async () => {
     h.peekRateLimit.mockResolvedValue({ key: "k", ok: false, retryAfter: 37 });
     const res = await run(req(validBody()));

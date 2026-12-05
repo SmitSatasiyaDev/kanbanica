@@ -115,7 +115,7 @@ Route: `app/api/integrations/github/[repoLinkId]/webhook/route.ts`, `runtime = "
 ## Concerns
 
 - The 7-day stale rule uses `updated_at`, which GitHub bumps on any change to the PR; a legitimate event is never stale, and a replay needs a fresh body anyway.
-- A late `opened` after `merged` still rewrites the link title (state is kept). Acceptable; a title is not a state.
+- (Fixed in Fix round 1: a late `opened` after `merged` is now a full no-op on the link and on the card.)
 - Under `next dev` the per-IP limit is off by design (no client-IP header); only `node server.mjs` sets it.
 - `refreshWorkspace` in the route runs in the request context of the route handler (verified on the built app: `revalidatePath` did not throw; the SSE broadcast was not observed in a browser).
 
@@ -126,3 +126,21 @@ Route: `app/api/integrations/github/[repoLinkId]/webhook/route.ts`, `runtime = "
 - `lib/services/git-effects-service.ts`: what a verified event does to cards (links, role-based moves, `canStartFrom` / `canReviewFrom` / `canFinishFrom`); `lib/services/system-writer.ts`: the system writer; `applySystemStatusChange` (task-service) and `upsertExternalLinkRow` (task-link-service) are the only system writes.
 - `lib/worker/handlers/git-delivery-prune.ts`: daily delivery-id prune (`git.delivery-prune`).
 - Cleanup duty: any new system writer id goes in `SYSTEM_ACTORS` (`lib/author.ts`) and every reader of activity or notification rows must pass the user id to `authorDisplay`.
+
+## Fix round 1
+
+Merged `feat/pm-integrations` (a6bf82e, with Task 9) first; the merge was clean.
+
+1. **Stale event is a full no-op.** `upsertExternalLinkTx` returns `{ link: existing, created: false, event: null, stateKept: true }` when `keepTerminalState` drops an incoming `open` or `draft` on a merged or closed link. Nothing is written: the title stays, no `external_link_updated` row. `upsertExternalLinkRow` now returns `{ created, changed, skipped, stateKept }` (`stateKept` is false on every other path). `applyGithubEvent` skips `moveFor` for a card whose PR link reported `stateKept`. Tests: link service (stateKept, no update, no activity row), unit (no move, no refresh), flow (merge, then a late `opened` with a different title: status, link state and title unchanged, no activity row, no notification, no refresh; and a card a person put back in todo is not pulled to in review).
+2. **Refresh failures.** Each post-commit `refreshWorkspace` in `applyGithubEvent` is in its own try/catch and logs `[github] refresh failed: <error name>`. One failure no longer fails the delivery or skips the next card. Test: first refresh rejects, both cards still reported and refreshed, the message text is not logged.
+3. **System status follow-up.** In `applySystemStatusChange` the activity row, the watcher read and the notification are in one try/catch after the commit; a failure logs `[github] status change follow-up failed: <error name>` and the call still returns `{ changed: true }`. Tests: activity log rejects; notification throws.
+4. **No cancelled target on merge.** New `doneStatus(db, listId)` in `lib/status-landing.ts` returns `{ id, role }` for the same pick as `doneStatusId` (which now calls it, same single select, same order). The merge move target is null when that role is `cancelled`, so a list whose only CLOSED status is Cancelled gets no move. Tests: `doneStatus` in `status-landing.test.ts`; unit test for a cancelled-only list.
+5. **IP peek before the id check.** In `lib/git/webhook-handler.ts` the per-IP failure-bucket read (429) now runs before the binding-id shape check, so a spent bucket costs a bad id no limiter write. For Task 13 docs: the Ruling 9 order is now 1 platform switch, 2 IP bucket peek (429), 3 id shape (404, charged as a failure), 4 declared length, then unchanged. A 429 for a bad id logs `binding=-` (the id was not validated). Every other step keeps its order. Test: a bad id from an IP with a spent bucket is 429, nothing is consumed.
+6. **Biome.** `lib/worker/job-types.ts` formatting fixed; the `system-writer` import now sorts before `task-context` in `task-service.ts` and `task-link-service.ts` (and `task-link-service` after `task-context` in `task-service.ts`). Biome still reports older import-order and lint findings in `task-service.ts` and the test files that are not part of these hunks.
+
+### Verification (remote host, Docker)
+
+- `pnpm typecheck`: clean. `pnpm lint:tokens`: clean.
+- `pnpm test`: 240 files passed, 6 skipped; 4579 tests passed, 14 skipped.
+- Effects pg test (`GIT_EFFECTS_PG_TEST=1`, throwaway Postgres 16 with migrations): 6 of 6 passed.
+- Remote copy, volume, Postgres container and network removed.

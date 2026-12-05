@@ -17,7 +17,7 @@ import {
 import { upsertExternalLinkRow } from "@/lib/services/task-link-service";
 import type { SystemStatusRule } from "@/lib/services/task-service";
 import { applySystemStatusChange } from "@/lib/services/task-service";
-import { doneStatusId, statusIdByRole } from "@/lib/status-landing";
+import { doneStatus, statusIdByRole } from "@/lib/status-landing";
 import type { StatusRole, StatusType } from "@/lib/status-templates";
 import type { PrState } from "@/lib/task-links";
 import { notDeleted } from "@/lib/task-visibility";
@@ -163,7 +163,12 @@ function moveFor(event: Event, closing: boolean): Move | null {
       return {
         rule: canFinishFrom,
         trigger: "pull_request_merged",
-        target: (listId) => doneStatusId(db, listId),
+        // The first CLOSED status is the fallback of a list with no `done`;
+        // a merge never files a card as cancelled.
+        target: async (listId) => {
+          const done = await doneStatus(db, listId);
+          return done && done.role !== "cancelled" ? done.id : null;
+        },
       };
     default:
       // edited and converted_to_draft change a link, never a status.
@@ -287,6 +292,9 @@ export async function applyGithubEvent(
   const changed: Card[] = [];
   for (const card of cards) {
     let didChange = false;
+    // A late open or draft event after a merge or close: the link kept its
+    // state, so the event does nothing to this card, its status included.
+    let stale = false;
     const links = isPr
       ? [
           prLink(event),
@@ -304,8 +312,9 @@ export async function applyGithubEvent(
         writer
       );
       didChange = didChange || res.changed;
+      stale = stale || res.stateKept;
     }
-    const move = moveFor(event, closingKeys.has(card.seqNumber));
+    const move = stale ? null : moveFor(event, closingKeys.has(card.seqNumber));
     if (move && (await moveCard(binding, card, move, writer, ref))) {
       didChange = true;
     }
@@ -314,18 +323,27 @@ export async function applyGithubEvent(
     }
   }
 
+  // Everything is committed. A refresh that fails (the broadcast is best
+  // effort) must not fail the delivery or skip the cards after it.
   for (const card of changed) {
-    await refreshWorkspace(
-      binding.workspaceId,
-      card.spaceId
-        ? taskRevalidatePaths({
-            workspaceId: binding.workspaceId,
-            spaceId: card.spaceId,
-            listId: card.listId,
-          })
-        : undefined,
-      { taskId: card.id }
-    );
+    try {
+      await refreshWorkspace(
+        binding.workspaceId,
+        card.spaceId
+          ? taskRevalidatePaths({
+              workspaceId: binding.workspaceId,
+              spaceId: card.spaceId,
+              listId: card.listId,
+            })
+          : undefined,
+        { taskId: card.id }
+      );
+    } catch (error) {
+      console.error(
+        "[github] refresh failed:",
+        error instanceof Error ? error.name : "unknown"
+      );
+    }
   }
   return { changedTaskIds: changed.map((c) => c.id) };
 }

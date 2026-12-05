@@ -23,13 +23,13 @@ import {
   actorCanAccessSpace,
   actorRequireEditAccess,
 } from "@/lib/services/actor-access";
+import type { SystemWriter } from "@/lib/services/system-writer";
 import {
   effectiveTaskSpaceId,
   resolveTaskContext,
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
-import type { SystemWriter } from "@/lib/services/system-writer";
 import type { TaskServiceError } from "@/lib/services/task-service";
 import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
 import {
@@ -644,6 +644,8 @@ type ExternalOutcome =
       link: ExternalRow;
       created: boolean;
       event: "external_link_added" | "external_link_updated" | null;
+      // `keepTerminalState` dropped the incoming state: a stale event.
+      stateKept?: boolean;
     }
   // `atLimit: "skip"` only: the task already has the most external links.
   | { skipped: true };
@@ -684,7 +686,7 @@ async function upsertExternalLinkTx(
   }
 ): Promise<ExternalOutcome> {
   const { taskId, workspaceId, parsed, kind } = a;
-  let input = a.input;
+  const input = a.input;
   await lockTasks(tx, [taskId]);
   const matches = await tx
     .select(externalColumns)
@@ -701,7 +703,8 @@ async function upsertExternalLinkTx(
       TERMINAL_PR_STATES.includes(existing.state) &&
       (input.state === "open" || input.state === "draft")
     ) {
-      input = { ...input, state: undefined };
+      // A stale event: the link, its state and its title stay as they are.
+      return { link: existing, created: false, event: null, stateKept: true };
     }
     const newKind = input.kind ?? existing.kind;
     if (input.state && newKind !== "pull_request") {
@@ -872,7 +875,14 @@ export async function upsertExternalLinkRow(
     keepTerminalState?: boolean;
   },
   writer: SystemWriter
-): Promise<{ created: boolean; changed: boolean; skipped: boolean }> {
+): Promise<{
+  created: boolean;
+  changed: boolean;
+  skipped: boolean;
+  // A merged or closed pull request kept its state against a late open or
+  // draft event: the whole event is a no-op on this link.
+  stateKept: boolean;
+}> {
   const title = input.title
     ? [...input.title].slice(0, MAX_EXTERNAL_TITLE_LENGTH).join("")
     : null;
@@ -900,7 +910,7 @@ export async function upsertExternalLinkRow(
     })
   );
   if ("error" in outcome || "skipped" in outcome) {
-    return { created: false, changed: false, skipped: true };
+    return { created: false, changed: false, skipped: true, stateKept: false };
   }
   if (outcome.event) {
     await writeActivityLog(input.taskId, writer.userId, outcome.event, {
@@ -914,6 +924,7 @@ export async function upsertExternalLinkRow(
     created: outcome.created,
     changed: outcome.event !== null,
     skipped: false,
+    stateKept: outcome.stateKept === true,
   };
 }
 

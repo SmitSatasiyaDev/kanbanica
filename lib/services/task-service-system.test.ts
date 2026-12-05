@@ -205,6 +205,28 @@ describe("applySystemStatusChange", () => {
     expect(h.createNotifications).not.toHaveBeenCalled();
   });
 
+  it("an activity log that fails after the commit is logged by name and does not fail the move", async () => {
+    h.selectQueue.push([taskRow()], [TODO, REVIEW], []);
+    h.writeActivityLog.mockRejectedValueOnce(new RangeError("secret detail"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(await run()).toEqual({ changed: true });
+    expect(h.updates).toHaveLength(1);
+    const logged = spy.mock.calls.flat().join(" ");
+    expect(logged).toContain("RangeError");
+    expect(logged).not.toContain("secret detail");
+    spy.mockRestore();
+  });
+
+  it("a notification that throws after the commit does not fail the move", async () => {
+    h.selectQueue.push([taskRow()], [TODO, REVIEW], [{ userId: "u1" }]);
+    h.createNotifications.mockImplementationOnce(() => {
+      throw new TypeError("notify down");
+    });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(await run()).toEqual({ changed: true });
+    spy.mockRestore();
+  });
+
   it("passes the locked row's current type and role to the rule", async () => {
     const rule = vi.fn(() => true);
     h.selectQueue.push([taskRow()], [TODO, REVIEW], []);

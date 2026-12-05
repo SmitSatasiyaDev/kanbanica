@@ -277,6 +277,44 @@ describe("a pull request event through the real writers", () => {
     expect(h.updates).toBe(updatesAfterFirst);
   });
 
+  it("a late opened after a merge changes nothing: status, link state and title stay, no activity row", async () => {
+    // The merge already ran: the card is done and the link says merged. The
+    // late event brings an older title and an older state.
+    h.selectQueue.push(
+      [
+        card({
+          statusId: "s-done",
+          statusType: "CLOSED",
+          statusRole: "done",
+        }),
+      ],
+      [{ ...prRow, state: "merged", title: "Add login (final)" }],
+      [branchRow]
+    );
+    const res = await applyGithubEvent(
+      binding,
+      { ...event, title: "Add login (draft title)" },
+      "d-late"
+    );
+
+    expect(res).toEqual({ changedTaskIds: [] });
+    expect(h.updates).toBe(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+    expect(h.createNotifications).not.toHaveBeenCalled();
+    expect(h.refreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("a late opened after a merge does not move a card a person put back in todo", async () => {
+    // The merge's link write landed, but the card was moved back by a person
+    // and sits in todo: the stale event must not pull it to in review.
+    h.selectQueue.push([card()], [{ ...prRow, state: "merged" }], [branchRow]);
+    const res = await applyGithubEvent(binding, event, "d-late");
+
+    expect(res).toEqual({ changedTaskIds: [] });
+    expect(h.updates).toBe(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
+  });
+
   it("a card a person moved to done between the read and the write is left alone", async () => {
     h.selectQueue.push(
       [card()],

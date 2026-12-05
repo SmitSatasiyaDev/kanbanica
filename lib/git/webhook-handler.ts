@@ -20,7 +20,9 @@ import { applyGithubEvent } from "@/lib/services/git-effects-service";
 //    that do not exist never makes the server buffer 2 MiB each.
 //  - PF-07: the per-IP bucket counts only FAILED requests. It is read at the
 //    top and charged in the failure branches, so a flood cannot lock GitHub's own
-//    deliveries out, and a delivery that verifies never spends it.
+//    deliveries out, and a delivery that verifies never spends it. The read
+//    comes before the binding-id shape check, so a spent bucket costs a bad id
+//    no limiter write either.
 //  - PF-42: the log line carries `-` for any value that was not validated, and
 //    an error is logged by its name only.
 //
@@ -105,13 +107,9 @@ export async function handleGithubWebhook(
       return respond(404, { error: "Not found" });
     }
 
-    // 2. A binding id has one shape.
-    if (!ID_PATTERN.test(repoLinkId)) {
-      return fail(404, { error: "Not found" });
-    }
-    seen.binding = repoLinkId;
-
-    // 3. The IP's failure bucket, read and not charged. Fails open.
+    // 2. The IP's failure bucket, read and not charged. Fails open. It runs
+    // before the id check, so an IP whose bucket is spent costs the limiter no
+    // further write for a bad id.
     if (ipKey) {
       try {
         const bucket = await peekRateLimit(ipKey, IP_FAILURE_LIMIT, WINDOW_MS);
@@ -128,6 +126,12 @@ export async function handleGithubWebhook(
         // Fails open.
       }
     }
+
+    // 3. A binding id has one shape.
+    if (!ID_PATTERN.test(repoLinkId)) {
+      return fail(404, { error: "Not found" });
+    }
+    seen.binding = repoLinkId;
 
     // 4. A declared length over the cap is refused before anything is read. The
     // body itself is counted while it is read, below.

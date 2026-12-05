@@ -34,7 +34,7 @@ export const RATE_LIMIT_CLEANUP_CRON = "*/15 * * * *";
 // a day is enough.
 export const GIT_DELIVERY_PRUNE_CRON = "45 3 * * *";
 
-export type JobName =(typeof JOB_NAMES)[keyof typeof JOB_NAMES];
+export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 
 export interface EmailSendPayload {
   outboxId: string;

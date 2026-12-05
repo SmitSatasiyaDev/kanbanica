@@ -84,7 +84,6 @@ import {
   type CommentWithReplies,
   loadCommentsPage,
 } from "@/lib/services/comment-service";
-import { loadTaskLinks } from "@/lib/services/task-link-service";
 import {
   encodeCursor,
   INVALID_CURSOR_ERROR,
@@ -108,13 +107,14 @@ import {
   loadTaskEpic,
   writeEpicChange,
 } from "@/lib/services/epic-service";
+import type { SystemWriter } from "@/lib/services/system-writer";
 import {
   effectiveTaskSpaceId,
   resolveTaskContext,
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
-import type { SystemWriter } from "@/lib/services/system-writer";
+import { loadTaskLinks } from "@/lib/services/task-link-service";
 import { actorCanUseWorkspace } from "@/lib/services/workspace-gate";
 import { spaceRecipientUserIds } from "@/lib/space-recipients";
 import { doneStatusId, landingStatusId } from "@/lib/status-landing";
@@ -1437,33 +1437,43 @@ export async function applySystemStatusChange(input: {
     return { changed: false };
   }
 
-  await writeActivityLog(taskId, writer.userId, "status_changed", {
-    from: moved.from.id,
-    to: moved.to.id,
-    from_status_name: moved.from.name,
-    to_status_name: moved.to.name,
-    ...writer.meta,
-    ...input.extraMeta,
-  });
-
-  const watchers = await db
-    .select({ userId: taskWatcher.userId })
-    .from(taskWatcher)
-    .where(eq(taskWatcher.taskId, taskId));
-  if (watchers.length > 0) {
-    const closed = moved.to.type === "CLOSED";
-    createNotifications({
-      workspaceId,
-      actorId: writer.userId,
-      recipientIds: watchers.map((w) => w.userId),
-      triggerType: closed ? "task_completed" : "task_status_changed",
-      entityType: "TASK",
-      entityId: taskId,
-      title: closed
-        ? `${writer.displayName} completed "${moved.title}"`
-        : `${writer.displayName} changed status of "${moved.title}" to "${moved.to.name}"`,
-      muteCheckEntityIds: [taskId],
+  // The status is committed. A failure of the activity row or the
+  // notifications must not fail the delivery: a redelivery would find the card
+  // already moved and never write them, so the failure only costs the log line.
+  try {
+    await writeActivityLog(taskId, writer.userId, "status_changed", {
+      from: moved.from.id,
+      to: moved.to.id,
+      from_status_name: moved.from.name,
+      to_status_name: moved.to.name,
+      ...writer.meta,
+      ...input.extraMeta,
     });
+
+    const watchers = await db
+      .select({ userId: taskWatcher.userId })
+      .from(taskWatcher)
+      .where(eq(taskWatcher.taskId, taskId));
+    if (watchers.length > 0) {
+      const closed = moved.to.type === "CLOSED";
+      createNotifications({
+        workspaceId,
+        actorId: writer.userId,
+        recipientIds: watchers.map((w) => w.userId),
+        triggerType: closed ? "task_completed" : "task_status_changed",
+        entityType: "TASK",
+        entityId: taskId,
+        title: closed
+          ? `${writer.displayName} completed "${moved.title}"`
+          : `${writer.displayName} changed status of "${moved.title}" to "${moved.to.name}"`,
+        muteCheckEntityIds: [taskId],
+      });
+    }
+  } catch (error) {
+    console.error(
+      "[github] status change follow-up failed:",
+      error instanceof Error ? error.name : "unknown"
+    );
   }
   return { changed: true };
 }

@@ -1353,7 +1353,12 @@ describe("upsertExternalLinkRow", () => {
 
     const res = await upsertExternalLinkRow(input(), writer());
 
-    expect(res).toEqual({ created: true, changed: true, skipped: false });
+    expect(res).toEqual({
+      created: true,
+      changed: true,
+      skipped: false,
+      stateKept: false,
+    });
     expect(h.inserts[0].table).toBe(taskExternalLink);
     expect(h.inserts[0].values).toMatchObject({
       workspaceId: "ws-1",
@@ -1420,7 +1425,12 @@ describe("upsertExternalLinkRow", () => {
       writer()
     );
 
-    expect(res).toEqual({ created: false, changed: true, skipped: false });
+    expect(res).toEqual({
+      created: false,
+      changed: true,
+      skipped: false,
+      stateKept: false,
+    });
     expect(h.inserts).toHaveLength(0);
     expect(h.updates[0].set).toMatchObject({
       state: "merged",
@@ -1443,7 +1453,12 @@ describe("upsertExternalLinkRow", () => {
   it("the same link with nothing different writes and logs nothing", async () => {
     h.selectQueue.push([stored({ state: "open", title: "Fix it" })]);
     const res = await upsertExternalLinkRow(input(), writer());
-    expect(res).toEqual({ created: false, changed: false, skipped: false });
+    expect(res).toEqual({
+      created: false,
+      changed: false,
+      skipped: false,
+      stateKept: false,
+    });
     expect(h.updates).toHaveLength(0);
     expect(h.writeActivityLog).not.toHaveBeenCalled();
   });
@@ -1451,7 +1466,12 @@ describe("upsertExternalLinkRow", () => {
   it("the 51st link is skipped without error", async () => {
     h.selectQueue.push([], [{ n: 50 }]);
     const res = await upsertExternalLinkRow(input(), writer());
-    expect(res).toEqual({ created: false, changed: false, skipped: true });
+    expect(res).toEqual({
+      created: false,
+      changed: false,
+      skipped: true,
+      stateKept: false,
+    });
     expect(h.inserts).toHaveLength(0);
     expect(h.writeActivityLog).not.toHaveBeenCalled();
   });
@@ -1460,32 +1480,51 @@ describe("upsertExternalLinkRow", () => {
     h.selectQueue.push([], [{ n: 0 }], [stored()]);
     h.insertQueue.push([]);
     const res = await upsertExternalLinkRow(input(), writer());
-    expect(res).toEqual({ created: false, changed: false, skipped: false });
+    expect(res).toEqual({
+      created: false,
+      changed: false,
+      skipped: false,
+      stateKept: false,
+    });
     expect(h.writeActivityLog).not.toHaveBeenCalled();
   });
 
-  it("a merged or closed state is kept against a late open or draft", async () => {
+  it("a late open after a merge is a full no-op on the link: state, title and log", async () => {
     h.selectQueue.push([stored({ state: "merged", title: "Old" })]);
-    h.updateQueue.push([]);
 
     const res = await upsertExternalLinkRow(
       input({ state: "open", title: "New", keepTerminalState: true }),
       writer()
     );
 
-    expect(res.changed).toBe(true);
-    expect(h.updates[0].set).toMatchObject({ title: "New" });
-    expect(h.updates[0].set).not.toHaveProperty("state");
+    expect(res).toEqual({
+      created: false,
+      changed: false,
+      skipped: false,
+      stateKept: true,
+    });
+    expect(h.updates).toHaveLength(0);
+    expect(h.writeActivityLog).not.toHaveBeenCalled();
   });
 
-  it("a late open that changes nothing else writes nothing", async () => {
+  it("a late draft after a close is also dropped whole", async () => {
     h.selectQueue.push([stored({ state: "closed", title: "Fix it" })]);
     const res = await upsertExternalLinkRow(
-      input({ state: "draft", keepTerminalState: true }),
+      input({ state: "draft", title: "Other", keepTerminalState: true }),
       writer()
     );
+    expect(res.stateKept).toBe(true);
     expect(res.changed).toBe(false);
     expect(h.updates).toHaveLength(0);
+  });
+
+  it("stateKept is false when nothing was dropped", async () => {
+    h.selectQueue.push([stored({ state: "open", title: "Fix it" })]);
+    const res = await upsertExternalLinkRow(
+      input({ state: "open", keepTerminalState: true }),
+      writer()
+    );
+    expect(res.stateKept).toBe(false);
   });
 
   it("a reopen is allowed to take a closed link back to open", async () => {

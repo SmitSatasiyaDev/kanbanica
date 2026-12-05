@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 // records what the helper passes to each builder step, and the test renders
 // that SQL with the Postgres dialect.
 import {
+  doneStatus,
   doneStatusId,
   landingStatusId,
   statusIdByRole,
@@ -118,6 +119,21 @@ describe("doneStatusId", () => {
   it("returns null for a list with no CLOSED status", async () => {
     const { database } = fakeDb([]);
     expect(await doneStatusId(database, "list-1")).toBeNull();
+  });
+});
+
+describe("doneStatus", () => {
+  it("returns the id with the role, so a caller can refuse a cancelled fallback", async () => {
+    const { database } = fakeDb([{ id: "st-x", role: "cancelled" } as never]);
+    expect(await doneStatus(database, "list-1")).toEqual({
+      id: "st-x",
+      role: "cancelled",
+    });
+  });
+
+  it("returns null for a list with no CLOSED status", async () => {
+    const { database } = fakeDb([]);
+    expect(await doneStatus(database, "list-1")).toBeNull();
   });
 });
 
