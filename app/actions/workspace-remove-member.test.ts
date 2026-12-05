@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({
   and: vi.fn(),
   eq: vi.fn(),
   inArray: vi.fn(),
+  isNull: vi.fn(),
+  isNotNull: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
@@ -39,11 +41,26 @@ vi.mock("drizzle-orm", async (orig) => {
   h.and.mockImplementation(actual.and);
   h.eq.mockImplementation(actual.eq);
   h.inArray.mockImplementation(actual.inArray);
-  return { ...actual, and: h.and, eq: h.eq, inArray: h.inArray };
+  h.isNull.mockImplementation(actual.isNull);
+  h.isNotNull.mockImplementation(actual.isNotNull);
+  return {
+    ...actual,
+    and: h.and,
+    eq: h.eq,
+    inArray: h.inArray,
+    isNull: h.isNull,
+    isNotNull: h.isNotNull,
+  };
 });
 
 import { getTableName, type Table } from "drizzle-orm";
-import { channel, channelMember, space, spaceMember } from "@/db/schema";
+import {
+  apiToken,
+  channel,
+  channelMember,
+  space,
+  spaceMember,
+} from "@/db/schema";
 import { removeMember } from "@/app/actions/workspace";
 import { db } from "@/lib/db";
 import { authz, dbState } from "@/test/authz-mock";
@@ -93,6 +110,8 @@ beforeEach(() => {
   h.and.mockClear();
   h.eq.mockClear();
   h.inArray.mockClear();
+  h.isNull.mockClear();
+  h.isNotNull.mockClear();
   h.getSession.mockResolvedValue({ user: { id: "u1" } });
   authz.memberships = { "ws-1": "OWNER" };
 });
@@ -112,6 +131,7 @@ describe("removeMember", () => {
       ["delete", "workspace_member"],
       ["delete", "space_member"],
       ["delete", "channel_member"],
+      ["update", "api_token"],
     ]);
     expect(eqCalled(space.workspaceId, "ws-1")).toBe(true);
     expect(eqCalled(channel.workspaceId, "ws-1")).toBe(true);
@@ -146,6 +166,61 @@ describe("removeMember", () => {
 
     expect(dbState.writes.map((w) => [w.op, getTableName(w.table as Table)])).toEqual([
       ["delete", "workspace_member"],
+      ["update", "api_token"],
+    ]);
+  });
+
+  it("revokes the removed user's agent tokens for this workspace in the same transaction", async () => {
+    dbState.selectQueue.push(
+      [{ role: "MEMBER", userId: "u-T" }],
+      [{ id: "s1" }],
+      [{ id: "c1" }],
+      [{ name: "W1" }]
+    );
+
+    expect(await removeMember(input)).toEqual({ ok: true });
+
+    const revoke = dbState.writes.find((w) => w.table === apiToken);
+    expect(revoke?.op).toBe("update");
+    const set = revoke?.args[revoke.args.indexOf("set") + 1] as Record<
+      string,
+      unknown
+    >;
+    expect(set.revokedAt).toBeInstanceOf(Date);
+    expect(set.updatedAt).toBeInstanceOf(Date);
+    // Scoped to this user's agent tokens in this workspace that are still live.
+    expect(eqCalled(apiToken.userId, "u-T")).toBe(true);
+    expect(eqCalled(apiToken.workspaceId, "ws-1")).toBe(true);
+    expect(
+      h.isNotNull.mock.calls.some((c: unknown[]) => c[0] === apiToken.agentId)
+    ).toBe(true);
+    expect(
+      h.isNull.mock.calls.some((c: unknown[]) => c[0] === apiToken.revokedAt)
+    ).toBe(true);
+    expect(
+      h.and.mock.calls.some(
+        (args: unknown[]) =>
+          args.length === 4 &&
+          args.some(
+            (a) =>
+              h.eq.mock.results.some((r) => r.value === a) &&
+              h.eq.mock.calls[
+                h.eq.mock.results.findIndex((r) => r.value === a)
+              ][0] === apiToken.userId
+          ) &&
+          args.some((a) =>
+            h.isNotNull.mock.results.some((r) => r.value === a)
+          ) &&
+          args.some((a) => h.isNull.mock.results.some((r) => r.value === a))
+      )
+    ).toBe(true);
+    // Same transaction as the membership delete.
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(dbState.writes.map((w) => w.op)).toEqual([
+      "delete",
+      "delete",
+      "delete",
+      "update",
     ]);
   });
 
