@@ -117,7 +117,11 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { db } from "@/lib/db";
-import { getSpacePermission, hasPermissionLevel } from "@/lib/permissions";
+import {
+  getAccessibleSpaceIds,
+  getSpacePermission,
+  hasPermissionLevel,
+} from "@/lib/permissions";
 import { encodeCursor } from "@/lib/services/cursor";
 import {
   assignTask,
@@ -666,6 +670,37 @@ describe("agent access cap", () => {
     // No status row is queued, so it stops at the status lookup.
     expect(res).toEqual({ error: "Status not found" });
     expect(h.requireEditAccess).toHaveBeenCalledWith("u1", "ws-1", "sp-1");
+  });
+
+  // The owner can see sp-1 and sp-2; the agent is granted only sp-2.
+  it("searchTasks only searches the owner's projects that the agent is granted", async () => {
+    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1", "sp-2"]);
+    h.selectQueue.push([]);
+
+    await searchTasks(agentActor({ "sp-2": "view" }), {
+      workspaceId: "ws-1",
+      query: "hello",
+    });
+
+    const params = render(h.wheres[0]).params;
+    expect(params).toContain("sp-2");
+    expect(params).not.toContain("sp-1");
+  });
+
+  it("listMyTasks only lists tasks from the owner's projects that the agent is granted", async () => {
+    vi.mocked(getAccessibleSpaceIds).mockResolvedValue(["sp-1", "sp-2"]);
+    h.selectQueue.push(
+      [{ workspaceId: "ws-1", role: "MEMBER" }],
+      [{ taskId: "t1" }],
+      [],
+      []
+    );
+
+    await listMyTasks(agentActor({ "sp-2": "view" }), {});
+
+    const params = render(h.wheres[2]).params;
+    expect(params).toContain("sp-2");
+    expect(params).not.toContain("sp-1");
   });
 });
 
