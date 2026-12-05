@@ -1,6 +1,6 @@
 # Agents (MCP authors)
 
-Status: built for release 0.11.0, documented 2026-12-05. Named agents shipped in 0.10.0, with the server side, the Workspace Settings screen and the author labels in place. Sessions, agent assignment, the working-now state and the Agents page are new in 0.11.0.
+Status: built for release 0.11.0, documented 2026-12-05. Named agents shipped in 0.10.0, with the server side, the Workspace Settings screen and the author labels in place. Sessions, agent assignment, the working-now state and the Agents page are new in 0.11.0. Comment identity, the "Waiting on you" queue and notice, comment editing and partial description edits are new in 0.13.0 (see "PM workflow and agents").
 
 An agent is an identity for an MCP client, such as Claude Code or a bot that triages tasks. An agent acts for one person, its owner, and every change it makes is marked as the agent's work, shown as "for `<owner>`". There are two kinds:
 
@@ -158,7 +158,7 @@ Services check access only through `lib/services/actor-access.ts`. For a web act
 - The token's own scope column is informational only. The agent's scope decides, and it is read live.
 - Agent tokens don't appear on the personal API tokens page, don't count toward its 20-token cap, and can't be revoked from there.
 - A workspace holds at most 25 named agents. The count runs under the workspace row lock, so two concurrent creates can't go past the limit. Sessions are not counted.
-- Rate limits: each token, agent tokens included, has its own per-token bucket (`mcp:token:<tokenId>`). It shares its owner's per-user budgets (`mcp:user`, `mcp:write` and `mcp:create`), so one busy agent can use up the owner's budget. Sessions use their token's bucket and the owner's budgets, and add no limits for tools.
+- Rate limits: each token, agent tokens included, has its own per-token bucket (`mcp:token:<tokenId>`). It shares its owner's per-user budgets (`mcp:user`, `mcp:write`, `mcp:create` and, since 0.13.0, `mcp:create-hour`), so one busy agent can use up the owner's budget. Sessions use their token's bucket and the owner's budgets, and add no limits for tools.
 
 ### Avatar
 
@@ -277,15 +277,53 @@ Release 0.12.0 added seven MCP tools and new parameters for tasks, links, tags a
 - `list_tasks` can find an agent's own work. `agentAssigneeId: "me"` means the calling agent identity (the session first, then the named agent). Without an agent identity it returns "This connection has no agent session. Use an MCP client that keeps its session (Claude Code does), or an agent token." Any other value is an agent id. Each item lists `agentAssignees` as `[{ id, name, working }]`. `list_agent_tasks` items carry `type`.
 - `create_task` and `create_subtask` with an `externalRef` make retries safe. When the ref is already in the list, the call returns the existing task with `created: false` and assigns nothing.
 - A named agent can't create tags (see "What agents can't do"). The other new tools are open to agents within their grants: `set_task_tags` (existing tags), `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` need Edit, like `assign_agent`. `list_tasks` and `list_tags` are read tools.
-- None of the seven tools counts against `mcp:create`. They all count against `mcp:write`, except the two read tools. They go through `define()`, so a read-scope token is refused, and a connection whose session could not be attached is refused on the write tools.
+- Only `set_task_tags` with `createMissing: true` counts against the create limits. All seven count against `mcp:write`, except the two read tools. They go through `define()`, so a read-scope token is refused, and a connection whose session could not be attached is refused on the write tools.
 - Agent-written rows are stamped. `link_added`, `link_removed`, `external_link_added`, `external_link_updated`, `external_link_removed`, `type_changed`, `external_ref_changed`, `tag_added` and `tag_removed` carry the agent id through `withActorSource`. `task_link.created_by_agent_id` and `task_external_link.created_by_agent_id` hold it too, as plain text with no foreign key. None of these events notify anyone.
 - Naming `taskId` in any of the new calls keeps the agent's working-now claim alive, like every other call.
+
+## PM workflow and agents (0.13.0)
+
+Release 0.13.0 gives an agent a way to know which comments are its own, to ask its owner for input, and to keep running notes on a task. The tools are in `docs/mcp.md` §16.
+
+### What agents can do
+
+- `whoami` tells the agent who it acts as: the owner (`user`), the named agent, the session, its scope and its workspace restriction. Any token may call it, a read-only one included.
+- `update_comment` edits the text of a comment the agent wrote itself. Over MCP, `commentMarkers(...).isMe` must be true; see "Comment identity". The comment's images stay, and only newly mentioned people are notified. It needs View on the project, like commenting does, so a named agent with a View grant can edit its own comments. A read-scope token is refused.
+- `edit_task_description` appends to a description or replaces or extends one section, without sending the rest. It needs Edit. Concurrent edits are merged under a row lock, so two agents appending at the same moment both keep their text. It writes a `description_updated` row stamped with the agent, and newly added mentions notify. Inline images and files linked only from a replaced part are deleted. `update_task` stays the tool for replacing a whole description.
+- `list_my_tasks` takes `statusRoles` and `waitingOnMe`. "Me" is the owner, limited to the projects the agent holds a grant on.
+- `create_task` and `create_subtask` take `notify: false` for quiet bulk creation. The agent's own activity row and the board refresh still happen.
+- `update_comment`, `edit_task_description` and every create tool count against `mcp:write`. The create tools also count against `mcp:create` and, since 0.13.0, `mcp:create-hour` (300 an hour, shared by all of a person's agents and tokens). Rejected calls count too.
+
+### Comment identity
+
+`get_task` marks every comment author, and every reply author, with `isMe`, `isOwner` and `sameOwner`. `commentMarkers` (`lib/author.ts`) computes them for the viewer. At most one is true.
+
+| Viewer | `isMe` | `isOwner` | `sameOwner` |
+|---|---|---|---|
+| A session, or a named agent's token | The comment carries the viewer's agent id | The owner wrote it as a person (no agent id) | Another agent id wrote it for the same owner |
+| A personal token without a session | The person wrote it as a person (no agent id) | Always false | Any of the person's agents wrote it |
+
+The identity is the agent id the comment is stamped with (`actorAgentId`). A session that calls `start_session` after it has written, or a connection that is new, has a new id, so its earlier comments read `sameOwner` there, and `author.via` and `author.session` still describe them. Nothing new is stored.
+
+Editing follows the identity. Over MCP only `isMe` comments can be edited, so a session can't change its owner's human comment or a sibling session's. The web keeps its older rule: a person edits every comment whose author column is theirs, which includes the comments their own agents wrote, because an agent's comment keeps the owner's id in `comment.author_id`. The same `editComment` service (`lib/services/comment-service.ts`) enforces both.
+
+An agent's edit leaves no activity row and no copy of the old text. The "edited" mark on the comment (`editedAt`) is the only trace. Web edits write none either. Editing now also notifies newly mentioned people, on the web as well as over MCP, and refuses a deleted comment ("Comment not found").
+
+### Waiting on owner
+
+A status with the role `waiting_on_owner` (the "Waiting on You" status of the full workflow template) is how an agent asks its owner for input. The agent moves the card there with `set_task_status`, after choosing the status by role from `list_task_statuses`.
+
+- **The owner is told.** The move sends the notification `waiting_on_you`, titled `<agent> is waiting on you: "<task>"` (a session reads `<session> (agent for <owner>)`). Its recipients are the task's human assignees and the owner. The owner is the notification's actor, and the usual filter that skips the actor is turned off for this one move (`includeActorUser`). Those recipients don't also get "status changed" for the same move.
+- **The queue.** The owner's "Waiting on you" queue holds the open tasks in such a status that the owner is assigned to, or that an agent acting for the owner moved there. It shows as the first group on My Tasks and as a count on the My Tasks item in the sidebar, and `list_my_tasks` with `waitingOnMe: true` returns it, with `waiting.since` and `waiting.movedBy`. Nothing is stored: the queue is read from the task's status, its human assignees and the activity log's `status_changed` rows. See `docs/mcp.md` §16.7.
+- **Agent-moved attribution.** The latest `status_changed` row into the task's current status decides who moved it. A person's own manual move doesn't queue the card for that person unless they are assigned. A list move writes no `status_changed` row (only `task_moved`), so it ends the agent-moved queue entry: the card then stays only for its human assignees.
+- **Not queued: cards created in the waiting status.** An agent that creates a card directly in Waiting on You is not queued, and sends no notice. A duplicate, an import and a status that gets the role later behave the same. The agent should create the card and then move it with `set_task_status`.
+- **Cut-offs.** The queue only shows tasks in projects the viewer can open, and a named agent only reads what its grants reach. A guest has no token access. Muting a task stops its `waiting_on_you` notices.
 
 ## Notifications
 
 - A notification keeps the owner in `actor_id` and records the agent in `actor_agent_id`.
 - Titles use the agent's name with "(agent)", for example "Release Bot (agent) assigned you to "Fix login"". A session's title names its owner too: "Claude Code laptop · 3fa2 (agent for Dana) assigned you to "Fix login"". Email, push and the live toast use the stored title. An in-app row that shows the Agent badge and "for `<owner>`" cuts that suffix, so the name isn't repeated (`notificationTitle`, `components/notifications/notification-author.tsx`). The stored title is never changed.
-- The self-notification filter compares against the owner's id, so by default the owner is not notified of the owner's own agent's actions. There is one exception: when an agent addresses its owner directly, the owner is notified. The direct-address triggers are `task_assigned` (an assignment, including `assign_task` without a `userId`, which assigns the owner) and the mention triggers `mention_comment` and `mention_description`. Watcher and broadcast traffic from the owner's own agent (comment, status, priority and due date changes, `task_created`) stays filtered. A person who assigns or mentions themselves still gets nothing.
+- The self-notification filter compares against the owner's id, so by default the owner is not notified of the owner's own agent's actions. There is one exception: when an agent addresses its owner directly, the owner is notified. The direct-address triggers are `task_assigned` (an assignment, including `assign_task` without a `userId`, which assigns the owner) and the mention triggers `mention_comment` and `mention_description`. Watcher and broadcast traffic from the owner's own agent (comment, status, priority and due date changes, `task_created`) stays filtered. A person who assigns or mentions themselves still gets nothing. A second exception is `waiting_on_you`: when an agent or a token moves a task into a `waiting_on_owner` status, `setTaskStatus` passes `includeActorUser`, so the owner is told too (see "Waiting on owner"). A move by a person on the web never notifies that person.
 - `/api/me/notifications` items include `actorType` (`human` or `agent`), `actorAgentId`, `actorAgentName`, `actorAgentImage` and `actorAgentVia`.
 - The `actor` query filter matches the owner's id, so an agent's actions appear under its owner's filter.
 - Inbox search (`q`) matches the title, the body, the actor's person name, the agent's name and the workspace name. The list and both count queries join `agent`, so the counts match the search. Project activity search matches agent names too.
@@ -464,6 +502,9 @@ The four author columns have no FK because deleting an agent must not delete wha
 | Agents page | `lib/services/agents-overview.test.ts`, `lib/page-guards.test.ts`, `components/agents/agents-model.test.ts`, `components/agents/format-agent-time.test.ts`, `components/common/agent-assignee-chips.test.ts` |
 | Authorship and MCP output | `lib/services/comment-service.test.ts`, `lib/services/task-service.test.ts`, `lib/mcp/server.test.ts`, `app/actions/task-activity-agent.test.ts`, `app/actions/space-activity-agent.test.ts`, `app/actions/workspace-overview-agent.test.ts` |
 | Card model tools (grants, tags, `list_tasks` agent filter) | `lib/services/task-list-service.test.ts`, `lib/services/tag-service.test.ts`, `lib/services/task-link-service.test.ts`, `lib/mcp/server.test.ts` |
-| Notifications | `lib/notifications/create-notification.test.ts`, `app/api/me/notifications/route.test.ts` |
+| Notifications | `lib/notifications/create-notification.test.ts`, `lib/notifications/types.test.ts`, `app/api/me/notifications/route.test.ts` |
+| Comment identity and editing | `lib/author.test.ts`, `lib/services/comment-service.test.ts`, `lib/services/task-context.test.ts`, `app/actions/comment-edit.test.ts` |
+| Waiting queue and notice | `lib/services/waiting-queue.test.ts` (and `waiting-queue.pg.test.ts`, which needs `WAITING_QUEUE_PG_TEST=1` and a migrated scratch `DATABASE_URL`), `app/api/me/waiting-on-me/route.test.ts`, `app/actions/my-tasks-waiting.test.ts`, `app/actions/task-bulk-waiting.test.ts`, `lib/services/task-service-write.test.ts`, `lib/my-tasks-waiting.test.ts` |
+| Description edits | `lib/description-sections.test.ts`, `lib/services/task-description-service.test.ts`, `lib/activity-descriptions.test.ts` |
 | Avatar and workspace delete | `app/api/workspaces/[workspaceId]/agents/[agentId]/avatar/route.test.ts`, `app/api/admin/workspaces/[id]/route.test.ts` |
 | Activity feeds | `app/actions/activity-agent-joins.test.ts`, `app/actions/task-activity-agent.test.ts` |
