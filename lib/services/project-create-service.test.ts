@@ -310,6 +310,26 @@ describe("createProject", () => {
       }
     });
 
+    it("keeps the source's board order exactly, without regrouping by type", async () => {
+      dbState.selectQueue.push(
+        [{ id: "list-S1" }],
+        [shipped, backlog],
+        lockedWorkspace(),
+        [],
+        [{ value: 3 }]
+      );
+
+      await createProject(web, { ...projectInput, copyStatusesFrom: "space-S" });
+
+      const statusW = dbState.writes.find((w) => w.table === listStatus);
+      const rows = statusW?.args[1] as Record<string, unknown>[];
+      // CLOSED first, then OPEN, as the source has them.
+      expect(rows.map((r) => [r.name, r.type, r.orderIndex])).toEqual([
+        ["Shipped", "CLOSED", 1000],
+        ["Backlog", "OPEN", 2000],
+      ]);
+    });
+
     it("a bad copy source writes nothing", async () => {
       authz.spaces = { "space-A": "ws-1", "space-S": "ws-2" };
       dbState.selectQueue.push([]);
@@ -491,6 +511,21 @@ describe("createList", () => {
 
     expect(res).toEqual({ error: "List name is required" });
     expect(dbState.writes).toEqual([]);
+  });
+
+  it("the default statuses are ordered OPEN, ACTIVE, CLOSED with rising indexes", async () => {
+    dbState.selectQueue.push([ownSpace()], [{ maxIdx: 2000 }]);
+
+    await createList(web, "space-A", { name: "Backlog" });
+
+    const statusW = dbState.writes.find((w) => w.table === listStatus);
+    const rows = statusW?.args[1] as { type: string; orderIndex: number }[];
+    const rank = { OPEN: 0, ACTIVE: 1, CLOSED: 2 } as const;
+    const ranks = rows.map((r) => rank[r.type as keyof typeof rank]);
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect(rows.map((r) => r.orderIndex)).toEqual([1000, 2000, 3000, 4000]);
+    expect(rows[0].type).toBe("OPEN");
+    expect(rows.at(-1)?.type).toBe("CLOSED");
   });
 
   it("creates the list with default statuses", async () => {

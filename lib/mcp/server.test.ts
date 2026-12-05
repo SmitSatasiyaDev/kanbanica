@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   listStatuses: vi.fn(),
   createStatus: vi.fn(),
   updateStatus: vi.fn(),
+  reorderStatuses: vi.fn(),
   deleteStatus: vi.fn(),
   createProject: vi.fn(),
   createList: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock("@/lib/services/status-service", async (orig) => ({
   listStatuses: mocks.listStatuses,
   createStatus: mocks.createStatus,
   updateStatus: mocks.updateStatus,
+  reorderStatuses: mocks.reorderStatuses,
   deleteStatus: mocks.deleteStatus,
 }));
 vi.mock("@/lib/services/project-create-service", async (orig) => ({
@@ -109,7 +111,11 @@ vi.mock("@/lib/services/attachment-service", () => ({
 }));
 
 import { createMcpServer } from "@/lib/mcp/server";
-import { INVALID_STATUS_VALUE_ERROR } from "@/lib/services/status-service";
+import {
+  INVALID_STATUS_VALUE_ERROR,
+  REORDER_FORBIDDEN_ERROR,
+  STATUS_ORDER_MISMATCH_ERROR,
+} from "@/lib/services/status-service";
 
 const writeActor: Actor = {
   userId: "u1",
@@ -186,7 +192,7 @@ beforeEach(() => {
 });
 
 describe("tool list", () => {
-  it("registers the twenty-six tools with the right annotations", async () => {
+  it("registers the twenty-seven tools with the right annotations", async () => {
     const client = await connect(writeActor);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
@@ -212,6 +218,7 @@ describe("tool list", () => {
         "list_task_statuses",
         "list_workspaces",
         "mark_notifications_read",
+        "reorder_statuses",
         "search_tasks",
         "set_task_status",
         "update_status",
@@ -242,6 +249,7 @@ describe("tool list", () => {
       "assign_task",
       "update_task",
       "update_status",
+      "reorder_statuses",
       "mark_notifications_read",
     ]) {
       expect(byName.get(name)?.annotations).toMatchObject({
@@ -292,6 +300,7 @@ describe("read-only tokens", () => {
       { listId: "l1", name: "QA", color: "#112233", type: "OPEN" },
     ],
     ["update_status", { statusId: "st1", name: "X" }],
+    ["reorder_statuses", { listId: "l1", statusIds: ["st1"] }],
     ["delete_status", { statusId: "st1" }],
   ];
 
@@ -314,6 +323,7 @@ describe("read-only tokens", () => {
       mocks.createList,
       mocks.createStatus,
       mocks.updateStatus,
+      mocks.reorderStatuses,
       mocks.deleteStatus,
     ]) {
       expect(mock).not.toHaveBeenCalled();
@@ -1934,9 +1944,11 @@ describe("project, list and status tools", () => {
 
   it.each<[string, Record<string, unknown>]>([
     ["update_status", { statusId: "st1", name: "X" }],
+    ["reorder_statuses", { listId: "l1", statusIds: ["st1"] }],
     ["delete_status", { statusId: "st1" }],
   ])("%s counts against the write limit only", async (name, args) => {
     mocks.updateStatus.mockResolvedValue({ error: "Status not found" });
+    mocks.reorderStatuses.mockResolvedValue({ error: "List not found" });
     mocks.deleteStatus.mockResolvedValue({ error: "Status not found" });
     await call(writeActor, name, args);
     expect(lastKeys()).toEqual(["mcp:write:u1"]);
@@ -2009,9 +2021,132 @@ describe("project, list and status tools", () => {
     const res = await call(writeActor, "update_status", { statusId: "st1" });
     expect(res).toMatchObject({
       isError: true,
-      text: "Pass at least one of name, color, type or dashboardCategory.",
+      text: "Pass at least one of name, color, type, dashboardCategory or position.",
     });
     expect(mocks.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("create_status and update_status pass position to the service", async () => {
+    mocks.createStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: statusRow,
+    });
+    mocks.updateStatus.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      status: statusRow,
+    });
+    await call(writeActor, "create_status", {
+      listId: "l1",
+      name: "QA",
+      color: "#112233",
+      type: "OPEN",
+      position: 2,
+    });
+    await call(writeActor, "update_status", { statusId: "st1", position: 0 });
+    expect(mocks.createStatus).toHaveBeenCalledWith(
+      writeActor,
+      "l1",
+      expect.objectContaining({ position: 2 })
+    );
+    expect(mocks.updateStatus).toHaveBeenCalledWith(writeActor, "st1", {
+      position: 0,
+    });
+  });
+
+  it("a position alone is a valid update_status, and a bad one never reaches the service", async () => {
+    mocks.updateStatus.mockResolvedValue({ error: "Status not found" });
+    const ok = await call(writeActor, "update_status", {
+      statusId: "st1",
+      position: 1,
+    });
+    expect(ok.text).not.toContain("Pass at least one");
+
+    for (const position of [-1, 1.5, "first"]) {
+      const bad = await call(writeActor, "update_status", {
+        statusId: "st1",
+        position,
+      });
+      expect(bad.isError).toBe(true);
+    }
+    expect(mocks.updateStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("reorder_statuses returns the statuses in the new order", async () => {
+    mocks.reorderStatuses.mockResolvedValue({
+      ok: true,
+      workspaceId: "w1",
+      listId: "l1",
+      statuses: [
+        { ...statusRow, id: "st2", name: "Done", type: "CLOSED", orderIndex: 1000 },
+        { ...statusRow, id: "st1", name: "Todo", orderIndex: 2000 },
+      ],
+    });
+    const res = await call(writeActor, "reorder_statuses", {
+      listId: "l1",
+      statusIds: ["st2", "st1"],
+    });
+    expect(mocks.reorderStatuses).toHaveBeenCalledWith(writeActor, {
+      listId: "l1",
+      statusIds: ["st2", "st1"],
+    });
+    expect(JSON.parse(res.text)).toEqual([
+      {
+        id: "st2",
+        name: "Done",
+        type: "CLOSED",
+        color: "#6B7280",
+        dashboardCategory: "OPEN",
+      },
+      {
+        id: "st1",
+        name: "Todo",
+        type: "OPEN",
+        color: "#6B7280",
+        dashboardCategory: "OPEN",
+      },
+    ]);
+  });
+
+  it("reorder_statuses maps its fixed refusals", async () => {
+    mocks.reorderStatuses.mockResolvedValueOnce({
+      error: STATUS_ORDER_MISMATCH_ERROR,
+    });
+    mocks.reorderStatuses.mockResolvedValueOnce({
+      error: REORDER_FORBIDDEN_ERROR,
+    });
+    mocks.reorderStatuses.mockResolvedValueOnce({ error: "List not found" });
+    const args = { listId: "l1", statusIds: ["st1"] };
+
+    expect(await call(writeActor, "reorder_statuses", args)).toMatchObject({
+      isError: true,
+      text: STATUS_ORDER_MISMATCH_ERROR,
+    });
+    expect(await call(writeActor, "reorder_statuses", args)).toMatchObject({
+      isError: true,
+      text: "You need Full Access on this project to reorder statuses.",
+    });
+    expect(await call(writeActor, "reorder_statuses", args)).toMatchObject({
+      isError: true,
+      text: "List not found",
+    });
+  });
+
+  it("reorder_statuses refuses an empty or oversized id list before the service", async () => {
+    const empty = await call(writeActor, "reorder_statuses", {
+      listId: "l1",
+      statusIds: [],
+    });
+    const huge = await call(writeActor, "reorder_statuses", {
+      listId: "l1",
+      statusIds: Array.from({ length: 201 }, (_, i) => `st${i}`),
+    });
+    expect(empty.isError).toBe(true);
+    expect(huge.isError).toBe(true);
+    expect(mocks.reorderStatuses).not.toHaveBeenCalled();
   });
 
   it("update_status sends only the given fields and returns the status", async () => {

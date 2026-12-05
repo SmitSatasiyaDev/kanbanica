@@ -52,12 +52,18 @@ import {
   COPY_SOURCE_NO_LIST,
   COPY_SOURCE_NOT_FOUND,
   createStatus,
+  DASHBOARD_CATEGORIES,
+  DASHBOARD_CATEGORY_BY_TYPE,
   DUPLICATE_NAME_CODE,
   deleteStatus,
   INVALID_STATUS_VALUE_ERROR,
   LAST_CLOSED_STATUS_ERROR,
   listStatuses,
+  REORDER_FORBIDDEN_ERROR,
+  reorderStatuses,
   STATUS_IN_USE_CODE,
+  STATUS_ORDER_MISMATCH_ERROR,
+  STATUS_TYPES,
   STATUS_USED_BY_HIDDEN_TASKS_ERROR,
   updateStatus,
 } from "@/lib/services/status-service";
@@ -91,6 +97,7 @@ export const MAX_RESOURCE_BYTES = 5 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 50_000;
 const MAX_DESCRIPTION_LENGTH = 100_000;
 const MAX_ASSIGNEES = 20;
+const MAX_STATUS_IDS = 200;
 
 // Per-user limits for the tools, per minute. The HTTP request limits live in
 // the route. All of them are shared across processes (lib/rate-limit-db.ts).
@@ -204,6 +211,11 @@ const SAFE_ERRORS = new Map<string, string>([
   [LAST_CLOSED_STATUS_ERROR, LAST_CLOSED_STATUS_ERROR],
   [STATUS_USED_BY_HIDDEN_TASKS_ERROR, STATUS_USED_BY_HIDDEN_TASKS_ERROR],
   [INVALID_STATUS_VALUE_ERROR, INVALID_STATUS_VALUE_ERROR],
+  [STATUS_ORDER_MISMATCH_ERROR, STATUS_ORDER_MISMATCH_ERROR],
+  [
+    REORDER_FORBIDDEN_ERROR,
+    "You need Full Access on this project to reorder statuses.",
+  ],
   [COPY_SOURCE_NOT_FOUND, COPY_SOURCE_NOT_FOUND],
   [COPY_SOURCE_NO_LIST, COPY_SOURCE_NO_LIST],
   [COPY_SOURCE_NO_CLOSED, COPY_SOURCE_NO_CLOSED],
@@ -303,21 +315,6 @@ function statusView(
   };
 }
 
-// Default dashboardCategory per status type. Tool level only: the service
-// default stays "OPEN" for parity with the web action.
-const DASHBOARD_CATEGORY_BY_TYPE = {
-  OPEN: "OPEN",
-  ACTIVE: "WORKING",
-  CLOSED: "COMPLETED",
-} as const;
-
-const STATUS_TYPES = ["OPEN", "ACTIVE", "CLOSED"] as const;
-const DASHBOARD_CATEGORIES = [
-  "OPEN",
-  "WORKING",
-  "REVIEW",
-  "COMPLETED",
-] as const;
 const DEFAULT_PROJECT_COLOR = "#3B82F6";
 
 // `#123` as shown in the app, next to the plain number get_task accepts.
@@ -386,6 +383,15 @@ const cursorField = z
   .max(1000)
   .optional()
   .describe("The nextCursor of the previous page, to get the next page.");
+
+const positionField = z
+  .number()
+  .int()
+  .min(0)
+  .optional()
+  .describe(
+    "0-based place in the list's board order (0 is first). A value past the end puts it last."
+  );
 
 const dayField = z
   .string()
@@ -1620,7 +1626,7 @@ export function createMcpServer(actor: Actor): McpServer {
 
   define("create_status", {
     description:
-      "Add a status to a list. color is a hex value like #3B82F6. type decides the board behavior: OPEN, ACTIVE or CLOSED (CLOSED counts as done). dashboardCategory (OPEN, WORKING, REVIEW, COMPLETED) only affects workspace analytics; it defaults from type. Names must be unique in the list. Needs Full Access on the project.",
+      "Add a status to a list. color is a hex value like #3B82F6. type decides the board behavior: OPEN, ACTIVE or CLOSED (CLOSED counts as done). dashboardCategory (OPEN, WORKING, REVIEW, COMPLETED) only affects workspace analytics; it defaults from type. Names must be unique in the list. The board order is OPEN statuses, then ACTIVE, then CLOSED: without position the new status goes at the end of its type group. Pass position (0-based) to put it somewhere else. Needs Full Access on the project.",
     readOnly: false,
     creates: true,
     shape: {
@@ -1629,14 +1635,18 @@ export function createMcpServer(actor: Actor): McpServer {
       color: z.string().max(20),
       type: z.enum(STATUS_TYPES),
       dashboardCategory: z.enum(DASHBOARD_CATEGORIES).optional(),
+      position: positionField,
     },
     run: async (args) => {
       const res = await createStatus(actor, args.listId, {
         name: args.name,
         color: args.color,
         type: args.type,
+        // Default dashboardCategory per status type. Tool level only: the
+        // service default stays "OPEN" for parity with the web action.
         dashboardCategory:
           args.dashboardCategory ?? DASHBOARD_CATEGORY_BY_TYPE[args.type],
+        position: args.position,
       });
       if ("error" in res) {
         return serviceError(res);
@@ -1647,7 +1657,7 @@ export function createMcpServer(actor: Actor): McpServer {
 
   define("update_status", {
     description:
-      "Rename a status or change its color, type or dashboardCategory. Pass only the fields to change. A list must keep at least one CLOSED status. Needs Full Access on the project.",
+      "Rename a status, change its color, type or dashboardCategory, or move it with position (0-based place in the board order; to reorder the whole list at once use reorder_statuses). Pass only the fields to change. Changing the type without a position moves the status to the end of its new type group. A list must keep at least one CLOSED status. Needs Full Access on the project.",
     readOnly: false,
     idempotent: true,
     shape: {
@@ -1656,16 +1666,18 @@ export function createMcpServer(actor: Actor): McpServer {
       color: z.string().max(20).optional(),
       type: z.enum(STATUS_TYPES).optional(),
       dashboardCategory: z.enum(DASHBOARD_CATEGORIES).optional(),
+      position: positionField,
     },
     run: async (args) => {
       if (
         args.name === undefined &&
         args.color === undefined &&
         args.type === undefined &&
-        args.dashboardCategory === undefined
+        args.dashboardCategory === undefined &&
+        args.position === undefined
       ) {
         return errorResult(
-          "Pass at least one of name, color, type or dashboardCategory."
+          "Pass at least one of name, color, type, dashboardCategory or position."
         );
       }
       const res = await updateStatus(actor, args.statusId, {
@@ -1673,6 +1685,7 @@ export function createMcpServer(actor: Actor): McpServer {
         color: args.color,
         type: args.type,
         dashboardCategory: args.dashboardCategory,
+        position: args.position,
       });
       if ("error" in res) {
         return res.error === STATUS_ID_NOT_FOUND
@@ -1680,6 +1693,35 @@ export function createMcpServer(actor: Actor): McpServer {
           : serviceError(res);
       }
       return jsonResult(statusView(res.status, res.listId));
+    },
+  });
+
+  define("reorder_statuses", {
+    description:
+      "Set the board order of a list's statuses. statusIds must be every status id of the list (from list_statuses) exactly once, in the order you want. Nothing is changed when an id is missing, extra or repeated. Returns the statuses in the new order. Needs Full Access on the project.",
+    readOnly: false,
+    idempotent: true,
+    shape: {
+      listId: z.string(),
+      statusIds: z.array(z.string()).min(1).max(MAX_STATUS_IDS),
+    },
+    run: async (args) => {
+      const res = await reorderStatuses(actor, {
+        listId: args.listId,
+        statusIds: args.statusIds,
+      });
+      if ("error" in res) {
+        return serviceError(res);
+      }
+      return jsonResult(
+        res.statuses.map((s) => ({
+          id: s.id,
+          name: s.name,
+          type: s.type,
+          color: s.color,
+          dashboardCategory: s.dashboardCategory,
+        }))
+      );
     },
   });
 

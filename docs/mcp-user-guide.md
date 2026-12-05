@@ -9,7 +9,7 @@ Kanbanica has an MCP server. MCP is the protocol tools like Claude Code and Curs
 - assign a task to you, change its status, or mark it done
 - post a comment, with up to 5 images (screenshots work well), and mention teammates
 - attach a file to a task
-- create projects, lists and statuses, and rename, recolor or retype statuses. With a **Read & write** token it can also permanently delete a status, but only when no task uses it
+- create projects, lists and statuses, rename, recolor, retype or reorder statuses. With a **Read & write** token it can also permanently delete a status, but only when no task uses it
 - read your notifications and mark them as read
 
 The agent acts **as you**. It can only see and do what you can in the web app. Task changes show in the activity feed and notify watchers, the same as when you do them yourself. Changes to projects, lists and statuses write no activity entries and send no notifications, the same as in the web app. All changes update open boards live.
@@ -69,8 +69,9 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `mark_notifications_read` | Mark your own notifications as read | write |
 | `create_project` | Create a project with one list and the default statuses | write |
 | `create_list` | Create a list in a project | write |
-| `create_status` | Add a status to a list | write |
-| `update_status` | Rename a status or change its color, type or dashboard category | write |
+| `create_status` | Add a status to a list (at the end of its type group, or at a `position` you name) | write |
+| `update_status` | Rename a status, change its color, type or dashboard category, or move it to a `position` | write |
+| `reorder_statuses` | Put all of a list's statuses in a new order | write |
 | `delete_status` | Delete a status from a list | write |
 
 **Paging.** Every tool that returns a list gives `{ items, nextCursor }`. When `nextCursor` is not null, the agent calls the tool again with `cursor` set to it to get the next page. `get_task` pages older comments the same way with `commentsCursor`.
@@ -81,7 +82,7 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 
 **Limits.** To keep things fair, each user can make 60 changes a minute, 30 of them creating tasks, projects, lists or statuses, and 300 requests a minute in total across all their tokens. The agent is told how many seconds to wait. Creating a task is also refused when the workspace has reached its task limit.
 
-Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+Statuses belong to a list, and a list shows them in board order: the Todo-type statuses first, then the in-progress ones, then the done ones. A new status goes at the end of its type group (a new done status goes last), unless the agent passes a `position`. Changing a status's type moves it to the end of its new group the same way. `reorder_statuses` takes every status id of the list exactly once, in the order you want; it is refused if an id is missing, extra or repeated. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`). `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
 
 ## Agents
 

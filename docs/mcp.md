@@ -239,7 +239,7 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
 | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
 
-Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total).
+Phase 5 added `list_projects`, `list_lists`, `list_members`, `create_task`, `create_subtask`, `update_task`, `list_notifications`, `mark_notifications_read` and `get_current_sprint`. They are specified in §11.1. Phase 6 added `list_statuses`, `create_project`, `create_list`, `create_status`, `update_status` and `delete_status`, specified in §12 (26 tools in total). `reorder_statuses` makes 27.
 
 Notes:
 
@@ -533,15 +533,16 @@ Timestamps travel as the database's own text (`created_at::text`) and are cast b
 
 ## 12. Phase 6: projects, lists and statuses (decided 2026-12-05)
 
-Six tools. The logic lives in `lib/services/project-create-service.ts` (`createProject`, `createList`) and `lib/services/status-service.ts` (`listStatuses`, `createStatus`, `updateStatus`, `deleteStatus`), the same code the web actions call, so the permission levels and safeguards are identical for the web and MCP.
+Seven tools (`reorder_statuses` was added in 0.10.0). The logic lives in `lib/services/project-create-service.ts` (`createProject`, `createList`) and `lib/services/status-service.ts` (`listStatuses`, `createStatus`, `updateStatus`, `reorderStatuses`, `deleteStatus`), the same code the web actions call, so the permission levels and safeguards are identical for the web and MCP.
 
 | Tool | Input | Returns | Needs |
 |------|-------|---------|-------|
 | `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory }]`, board order | read · view |
 | `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false), `copyStatusesFrom?` (a `projectId` in the same workspace) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
 | `create_list` | `projectId`, `name` (1-100) | `{ id, name, projectId, statuses: [{ id, name, type }], url }` | write · **full access** |
-| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?` | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
-| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory` | same shape as `create_status` | write · **full access** |
+| `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?`, `position?` (integer from 0) | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
+| `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory`, `position` | same shape as `create_status` | write · **full access** |
+| `reorder_statuses` | `listId`, `statusIds` (1-200 ids) | `[{ id, name, type, color, dashboardCategory }]` in the new board order | write (not create) · idempotent · **full access** |
 | `delete_status` | `statusId` | `{ deleted: true, id, listId }` | write · **full access** |
 
 `url` for a project or list is `${env.APP_URL}/${workspaceId}/${projectId}/list/${listId}`.
@@ -551,6 +552,14 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 **Copy statuses.** `create_project` (and the web "New project" form, through `createSpace`) can take `copyStatusesFrom`, a project id in the same workspace. The new project's first list then gets the statuses of the source project's first active list instead of the four defaults. The source list is the first non-archived list ordered by `orderIndex`, `createdAt`, `id`, the same order as the sidebar. Name, color, type and dashboard category are copied, in board order, and renumbered 1000, 2000, and so on. The caller needs View on the source project (`canAccessSpace`: same workspace, not archived, visible to them). Nothing is written when the copy is refused, with one of three fixed errors: "Project to copy statuses from not found" (missing, other workspace, archived or not visible; one message, so a project cannot be probed), "That project has no lists to copy statuses from", or "That project's first list has no closed status, so its statuses can't be copied". Without `copyStatusesFrom` the defaults are used. The logic is `statusSeedsFromProject` in `lib/services/status-service.ts`.
 
 **Defaults.** `create_status` without `dashboardCategory` uses the default for its type: `OPEN` gives `OPEN`, `ACTIVE` gives `WORKING`, `CLOSED` gives `COMPLETED`. This is done in the tool only; the service default stays `OPEN` for web parity.
+
+**Board order.** Board order is `orderIndex`, then id. By convention it is the OPEN statuses, then the ACTIVE ones, then the CLOSED ones, and the indexes are 1000, 2000, and so on.
+
+- **Where a new status lands.** Without `position`, `createStatus` puts a new OPEN status right after the last OPEN one, a new ACTIVE status right after the last ACTIVE one (after the last OPEN one when the list has no ACTIVE status, and first when it has no OPEN either), and a new CLOSED status at the end. The list is renumbered 1000, 2000, ... in the same transaction, under the list lock. An OPEN status in a list with no OPEN status goes first.
+- **Type change.** `updateStatus` with a changed `type` and no `position` moves the status to the end of its new type group by the same rule. The same type, or no `type`, doesn't move it.
+- **`position`.** A 0-based index in board order on `create_status` and `update_status`. It overrides the type-group rule. A value past the end puts the status last. The service clamps a negative value to 0; the tools accept integers from 0.
+- **`reorder_statuses`.** `reorderStatuses(actor, { listId, statusIds })`: Full Access (message "You need Full Access to reorder statuses", mapped to "You need Full Access on this project to reorder statuses." for the tools), the list-row lock first, then `statusIds` must be exactly the list's current statuses, each once. A missing, extra, foreign or repeated id returns "The status ids must list every status of this list exactly once." and writes nothing. It renumbers 1000, 2000, ... (only rows whose index changes are written), calls `refreshWorkspace`, and returns the statuses in the new order. An archived list or a list in an archived project answers "List not found". The web action `reorderListStatuses` is a thin wrapper over it, so the web now refuses a stale or partial id list instead of writing a partial order.
+- **Other paths.** `create_project` with `copyStatusesFrom` keeps the source's board order exactly. `create_list` and `DEFAULT_STATUSES` are ordered OPEN, ACTIVE, CLOSED. `duplicateList` copies the source's status types and indexes as they are. The web "add status" action goes through `createStatus` and gets the same placement.
 
 **Service rules** (shared by the web action and the tools, in `lib/services/status-service.ts` and `project-create-service.ts`):
 
@@ -568,7 +577,7 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 - Refused for the last `CLOSED` status of a list. Changing the type of the last `CLOSED` status is refused too.
 - The last `OPEN` status may be deleted, as on the web: `createTask` falls back to the list's first status.
 
-**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) as well as `mcp:write` (60 a minute). `update_status` and `delete_status` count against `mcp:write` only.
+**Rate limits.** `create_project`, `create_list` and `create_status` count against `mcp:create` (30 a minute) as well as `mcp:write` (60 a minute). `update_status`, `reorder_statuses` and `delete_status` count against `mcp:write` only.
 
 **Side effects.** No activity log entries and no notifications, like the web actions. Every mutation calls `refreshWorkspace`, so open browser tabs update live.
 

@@ -42,6 +42,7 @@ vi.mock("@/lib/services/status-service", async (orig) => ({
   listStatuses: vi.fn(),
   createStatus: vi.fn(),
   updateStatus: vi.fn(),
+  reorderStatuses: vi.fn(),
   deleteStatus: vi.fn(),
 }));
 vi.mock("@/lib/storage", () => ({ MAX_FILE_SIZE: 10 * 1024 * 1024 }));
@@ -246,7 +247,7 @@ describe("/api/mcp checks", () => {
 });
 
 describe("/api/mcp protocol", () => {
-  it("answers initialize and then lists the twenty-six tools", async () => {
+  it("answers initialize and then lists the twenty-seven tools", async () => {
     const init = await post(INITIALIZE);
     expect(init.status).toBe(200);
     expect(init.headers.get("Content-Type")).toContain("application/json");
@@ -276,7 +277,7 @@ describe("/api/mcp protocol", () => {
     const listBody = (await list.json()) as {
       result: { tools: { name: string }[] };
     };
-    expect(listBody.result.tools).toHaveLength(26);
+    expect(listBody.result.tools).toHaveLength(27);
     expect(listBody.result.tools.map((t) => t.name)).toContain("add_comment");
   });
 
