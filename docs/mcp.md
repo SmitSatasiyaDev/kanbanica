@@ -272,7 +272,7 @@ Notes:
 - **`url`:** `${env.APP_URL}/${workspaceId}/task/${taskId}`.
 - **Phase 2 candidates:** timer tools. (`create_task` and `update_task` shipped in Phase 5.)
 - **Never exposed:** bulk operations, the Trash and settings. Delete and archive tools exist only where they enforce exactly the matching web action's permission and safeguards (today: `delete_status`, section 12). Members are read-only through `list_members`.
-- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6).
+- **Removing links and tags.** `unlink_tasks`, `remove_external_link` and `set_task_tags` (with `remove`) delete link and tag rows, but they are not delete tools: nothing is lost that one call can't put back, like `assign_task` with `unassign`. They need Edit, the same level the web actions need, are not marked `destructiveHint`, and count against `mcp:write` only (§15.6). `set_task_tags` with `createMissing: true` also counts against `mcp:create`.
 
 ### 5.2 Tool descriptions and annotations
 
@@ -509,7 +509,7 @@ The Phase 3 limiter was in memory: per process, reset on restart, and per token 
   | `mcp:token:<id>` | 120 | every request (HTTP 429 + `Retry-After`) |
   | `mcp:user:<id>` | 300 | every request, across all of a user's tokens (429) |
   | `mcp:write:<userId>` | 60 | every write tool (`isError` "Rate limit reached, try again in N seconds") |
-  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status` |
+  | `mcp:create:<userId>` | 30 | `create_task`, `create_subtask`, `create_project`, `create_list`, `create_status`, and `set_task_tags` when `createMissing` is true |
   | `task-attachment:<userId>` | 60 | per uploaded file, MCP uploads only (the web upload route keeps its in-memory limiter) |
 
 - If the database limiter errors, fail **open** for reads and **closed** for writes, and log it.
@@ -645,7 +645,7 @@ The product side is in `docs/agents.md`. This section covers the MCP route and t
 - **Lazy creation.** The first `tools/call` creates the row, with `last_seen_at` set. It counts against 300 new sessions per user per hour (`mcp:session:<userId>`, the shared limiter), checked only when an insert is about to happen. Over the limit, or with the limiter down, the call runs as the token and without a session.
 - **Parallel first calls.** A unique index on active `(token_id, connection_id)` lets one insert win. The others select the winner's row.
 - **Idle sessions.** A session unused for 8 hours is ended when its connection returns. That call gets a fresh session.
-- **Fail closed.** If the lookup, the idle end or the insert fails with a database error, the route builds the server with `sessionAttachFailed`. Every non-read-only tool, `start_session` and `end_session` included, returns "Could not attach this connection's agent session. Try again." It does so after the read-only check and before the write rate limit, so a refused call costs nothing. `list_agent_tasks` is refused the same way, since it would answer for the named agent behind the token instead of the session. Other read tools run as the token. The caller held a verified connection id, so a write would otherwise land under the owner's own name.
+- **Fail closed.** If the lookup, the idle end or the insert fails with a database error, the route builds the server with `sessionAttachFailed`. Every non-read-only tool, `start_session` and `end_session` included, returns "Could not attach this connection's agent session. Try again." It does so after the read-only check and before the write rate limit, so a refused call costs nothing. `list_agent_tasks` is refused the same way, since it would answer for the named agent behind the token instead of the session. So is `list_tasks` with `agentAssigneeId: "me"` (every other `list_tasks` call runs). Other read tools run as the token. The caller held a verified connection id, so a write would otherwise land under the owner's own name.
 - **First write.** Before a write tool runs, `markSessionWrite` sets `agent.first_write_at` (once per session). If that update fails, the call is refused. `start_session` and `end_session` are exempt, so naming a session doesn't mark it as having written. Only sessions that wrote are kept by the sweep (see `docs/agents.md`, "Scale and disposal").
 
 ### 14.2 `actor.session` and `actor.agent`
@@ -808,7 +808,7 @@ A status may carry a role, which says what it means apart from its name: `backlo
 
 ### 15.5 Links
 
-- `link_tasks` and `unlink_tasks` take `{ taskId, targetTaskId, type }` and return `{ changed, links }` with the task's links as `get_task` shows them. `type`:
+- `link_tasks` and `unlink_tasks` take `{ taskId, targetTaskId, type }` and return `{ changed, links }` with the task's links as `get_task` shows them. `links` is `null` when the task can't be re-read after the change (the change itself is made). `type`:
   - `blocks`: `taskId` blocks the target (the target waits for it). Stored as a dependency. Needs Edit on both tasks' projects.
   - `blocked_by`: `taskId` waits for the target. Stored as a dependency. Needs Edit on `taskId`'s project.
   - `relates_to`: symmetric, stored once.
@@ -820,6 +820,6 @@ A status may carry a role, which says what it means apart from its name: `backlo
 
 ### 15.6 Gates and limits
 
-The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). None of the new tools counts against `mcp:create`: they create at most a link, a tag name or an external link on an existing task. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
+The seven tools go through `define()` like every tool. A write tool is refused for a read-scope token ("This token is read-only."), then for a connection whose session could not be attached ("Could not attach this connection's agent session. Try again."), then counted against `mcp:write` (60 a minute). Only `set_task_tags` with `createMissing: true` also counts against `mcp:create` (30 a minute), because it can create tags for the whole workspace; without `createMissing` it counts against `mcp:write` only, like the other four write tools, which create at most a link or an external link on an existing task. `list_tasks` with `agentAssigneeId: "me"` is refused with the attach text when the session could not be attached. The agent refusals of §13 don't apply; a named agent may call all seven, within its grants (`list_tasks` and `list_tags` only see what it may see, and tag creation is refused as described). A call naming `taskId` keeps the agent's working-now claim alive (`touchWork`), as every call does.
 
 Tool flags: `list_tasks` and `list_tags` are read tools (`readOnlyHint`). `set_task_tags`, `link_tasks`, `unlink_tasks`, `add_external_link` and `remove_external_link` are write tools with `destructiveHint: false` and `idempotentHint: true`.
