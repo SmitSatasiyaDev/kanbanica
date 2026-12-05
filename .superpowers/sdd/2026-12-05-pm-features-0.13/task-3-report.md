@@ -72,6 +72,19 @@ Notes for Task 6 (MCP) and Task 7 (UI):
 - Preflight: `preflight.md` (read at 73 lines) names F2, F5, F15 and F17 against Task 3 but the finding texts were not in the file yet. Applied from the facts and the per-task row: the movers query joins `task` without `notDeleted()` (the ids already come from candidates that exclude trashed tasks; a code comment says so), the local `selectDistinctOn` mock (F15), the `CursorKind` union entry, and a moved task (no row with `to` = its status) reading `updated_at` as `since`. Re-check F5 and F17 when the finding texts land.
 - Known drift, by design (F2): a task moved to a list by `moveTask` and later moved back lands in its old status again, so an old `status_changed` row with the same `to` matches and `since` can be stale. The read model has no way to tell; Ruling 1's stored column is the escape.
 
+## Fix round 1
+
+Interfaces unchanged (`listWaitingOnMe`, `countWaitingOnMe`, `WaitingTask`, `getWaitingOnMe`, route `{ count }`).
+
+1. **F5, filter in SQL.** The candidate select now keeps a waiting-status task only when `exists (task_assignee for actor.userId)` OR the latest `status_changed` row of the task whose `meta->>'to'` = `task.status_id` (correlated subquery, `order by created_at desc, id desc limit 1`) has `user_id` = the actor, `agent_id is not null or meta->>'source' = 'mcp'`, and no `task_moved` row of the task is newer. The JS keep rule is gone. Movers, `since` and `movedBy` run on the narrowed set. `countWaitingOnMe` runs the candidate select only (no movers, no tags); a test pins that both calls give the database the same WHERE.
+2. **F2, a list move ends agent attribution.** The movers query ignores a `status_changed` row when a `task_moved` row of the same task is newer (`not exists`). An assignee's card stays, with `movedBy` null and `since` = `updated_at`. This closes the stale `since` after a move round trip (the "known drift" above no longer applies). Tests: `"a task moved to another list leaves the agent queue unless assigned"` (SQL assertions on both queries plus the fallback result) and the round trip in the real-Postgres test (tasks M, N, O, P: moved out = out; assigned = stays, no mover; out and back = out; out, back, then a new agent move = in with that move's time).
+3. **`notDeleted()` in the movers query**, with a SQL assertion.
+4. **`getWaitingOnMe` tests** (`app/actions/my-tasks-waiting.test.ts`): no session gives `{ error: "Unauthorized" }` and reads nothing; the service gets the web actor and `{ limit: null }`; a service error passes through.
+
+Because SQL now decides the queue, the mocked tests assert the rendered SQL. The behavior runs on a real Postgres in `lib/services/waiting-queue.pg.test.ts`, which is skipped unless `WAITING_QUEUE_PG_TEST=1` and `DATABASE_URL` point at a migrated scratch database (it writes rows under the `wqpg-` prefix and deletes them). It failed against the old code (tasks M and O appeared) and passes now.
+
+Verification: new unit tests failed first; the real-Postgres test failed on the old code, passes on the new (Postgres 16 in Docker, removed afterwards). `pnpm typecheck` and `pnpm lint:tokens` clean. Full `pnpm test`: 197 files passed, 1 skipped (the Postgres test), 3354 tests passed, 1 skipped. Biome: no new finding kinds beyond the repo baseline (`useImportsFirst` after `vi.mock`). Docker used its own volume `kanbanica-13t3-node-modules`.
+
 ## Cleanup
 
 Test container, scratch Postgres, its network and the per-worktree `node_modules` volume were removed (see the end of the session). The run used a per-worktree volume instead of `kanbanica_node_modules` so it could not race another task's `pnpm install`.

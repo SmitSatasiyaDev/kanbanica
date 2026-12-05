@@ -137,6 +137,8 @@ const mover = (taskId: string, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const norm = (s: string) => s.replace(/\s+/gu, " ");
+
 const selects = () => h.calls.filter((c) => c.kind === "select");
 const distincts = () => h.calls.filter((c) => c.kind === "selectDistinctOn");
 
@@ -228,25 +230,61 @@ describe("listWaitingOnMe", () => {
     });
   });
 
-  it("a person's own manual move doesn't", async () => {
-    h.queue = [member, [cand("t1")], [mover("t1")], []];
+  // The database decides who is in the queue, so the mock can't: these tests
+  // read the SQL the candidate select is given. The behavior itself is
+  // checked on a real Postgres in waiting-queue.pg.test.ts.
+  describe("the candidate select narrows to the actor in SQL", () => {
+    const candidateWhere = async () => {
+      h.queue = [member, [], []];
+      await listWaitingOnMe(actor(), {});
+      const [, candidates] = selects();
+      const where = render(candidates.where);
+      return { text: norm(where.sql), params: where.params };
+    };
 
-    const res = await listWaitingOnMe(actor({ source: "web" }), {});
+    it("a person's own manual move doesn't: the latest row must come from an agent or an MCP call by the actor", async () => {
+      const { text, params } = await candidateWhere();
 
-    expect(res).toEqual({ ok: true, tasks: [], nextCursor: null });
+      expect(text).toContain("latest.user_id = $");
+      expect(text).toContain(
+        "(latest.agent_id is not null or latest.meta->>'source' = 'mcp')"
+      );
+      // Both the assignee and the mover branch are bound to the actor, and
+      // nothing else: another person's agent has another user_id.
+      expect(params.filter((p) => p === "u1")).toHaveLength(2);
+    });
+
+    it("the assignee branch asks task_assignee for the actor", async () => {
+      const { text } = await candidateWhere();
+
+      expect(text).toContain(
+        'exists (select 1 from "task_assignee" where "task_assignee"."task_id" = "task"."id" and "task_assignee"."user_id" = $'
+      );
+      // Either branch keeps the task.
+      expect(text).toMatch(
+        /\(exists \(select 1 from "task_assignee".*\) or exists \(/u
+      );
+    });
   });
 
-  it("an agent of someone else doesn't put the task in my queue", async () => {
+  it("an agent of someone else doesn't change the mover shown to an assignee", async () => {
     h.queue = [
       member,
-      [cand("t1")],
+      [cand("t1", { assignedToMe: true })],
       [mover("t1", { userId: "u2", agentId: "ag9", agentName: "Their bot" })],
       [],
     ];
 
     const res = await listWaitingOnMe(actor(), {});
 
-    expect(res).toEqual({ ok: true, tasks: [], nextCursor: null });
+    if (!("tasks" in res)) {
+      throw new Error("expected tasks");
+    }
+    expect(res.tasks[0].waiting.movedBy).toEqual({
+      type: "agent",
+      id: "ag9",
+      name: "Their bot",
+    });
   });
 
   it("an assigned person still sees a task that someone else moved, with the mover named", async () => {
@@ -308,15 +346,22 @@ describe("listWaitingOnMe", () => {
   });
 
   it("the latest move into the current status decides the mover", async () => {
-    // The owner's manual move is the latest row: it wins over an earlier
-    // agent move, so the unassigned owner doesn't see the task.
+    // How "latest" and "into the current status" are asked of the database,
+    // for the queue test and for the mover shown: status_changed rows whose
+    // meta.to is the task's current status, newest first, ties by id, one
+    // row per task. An owner's manual move that is the latest row wins over
+    // an earlier agent move, so it keeps an unassigned owner out.
     h.queue = [member, [cand("t1")], [mover("t1", { source: null })], []];
-    const res = await listWaitingOnMe(actor({ source: "web" }), {});
-    expect(res).toEqual({ ok: true, tasks: [], nextCursor: null });
+    await listWaitingOnMe(actor({ source: "web" }), {});
 
-    // How "latest" and "into the current status" are asked of the database:
-    // one row per task, status_changed rows whose meta.to is the task's
-    // current status, newest first, ties by id.
+    const [, candidates] = selects();
+    const queueTest = norm(render(candidates.where).sql);
+    expect(queueTest).toContain("wl.event_type = 'status_changed'");
+    expect(queueTest).toContain(`wl.meta->>'to' = "task"."status_id"`);
+    expect(queueTest).toContain(
+      "order by wl.created_at desc, wl.id desc limit 1"
+    );
+
     const [movers] = distincts();
     expect(movers.distinctOn).toHaveLength(1);
     expect(render(movers.distinctOn?.[0]).sql).toBe('"activity_log"."task_id"');
@@ -329,12 +374,44 @@ describe("listWaitingOnMe", () => {
     expect(where.sql).toContain('"activity_log"."task_id" in ($1)');
     expect(where.sql).toContain('"activity_log"."event_type" = $2');
     expect(where.params).toEqual(["t1", "status_changed"]);
+    // The task is joined, so a trashed one must not be read.
+    expect(where.sql).toContain('"task"."deleted_at" is null');
     const order = (movers.orderBy ?? []).map((o) => render(o).sql);
     expect(order).toEqual([
       '"activity_log"."task_id"',
       '"activity_log"."created_at" desc',
       '"activity_log"."id" desc',
     ]);
+  });
+
+  it("a task moved to another list leaves the agent queue unless assigned", async () => {
+    // A list move writes task_moved and no status_changed. A status_changed
+    // row older than a task_moved row of the same task is ignored, by the
+    // queue test and by the mover lookup alike, so the agent attribution ends
+    // and an assignee's card falls back to updatedAt with no mover.
+    h.queue = [
+      member,
+      [cand("t1", { assignedToMe: true, updatedMs: String(T0 + 9000) })],
+      [],
+      [],
+    ];
+    const res = await listWaitingOnMe(actor(), {});
+
+    if (!("tasks" in res)) {
+      throw new Error("expected tasks");
+    }
+    expect(res.tasks[0].waiting.movedBy).toBeNull();
+    expect(res.tasks[0].waiting.since).toBe(new Date(T0 + 9000).toISOString());
+
+    const [, candidates] = selects();
+    const queueTest = norm(render(candidates.where).sql);
+    expect(queueTest).toContain(
+      'not exists (select 1 from activity_log wm where wm.task_id = "task"."id" and wm.event_type = \'task_moved\' and wm.created_at > latest.created_at)'
+    );
+    const [movers] = distincts();
+    expect(norm(render(movers.where).sql)).toContain(
+      'not exists (select 1 from activity_log wm where wm.task_id = "activity_log"."task_id" and wm.event_type = \'task_moved\' and wm.created_at > "activity_log"."created_at")'
+    );
   });
 
   it("a task without a move row uses updatedAt as since", async () => {
@@ -523,31 +600,31 @@ describe("listWaitingOnMe", () => {
 
 describe("countWaitingOnMe", () => {
   it("countWaitingOnMe counts the same set", async () => {
+    // The candidate select already holds exactly the queue, so the count is
+    // its length and both calls hand the database the same WHERE.
     const rows = [
       cand("t1", { assignedToMe: true }),
       cand("t2"), // agent move by me
-      cand("t3"), // my own manual move: out
-      cand("t4"), // nobody's: out
     ];
-    const movers = [
-      mover("t2", { agentId: "ag1", agentName: "Bot" }),
-      mover("t3"),
-    ];
+    const movers = [mover("t2", { agentId: "ag1", agentName: "Bot" })];
 
     h.queue = [member, rows, movers, []];
     const listed = await listWaitingOnMe(actor(), { limit: null });
     if (!("tasks" in listed)) {
       throw new Error("expected tasks");
     }
+    const listedWhere = render(selects()[1].where);
 
-    h.queue = [member, rows, movers];
+    h.queue = [member, rows];
     h.calls = [];
     const count = await countWaitingOnMe(actor());
 
     expect(count).toBe(listed.tasks.length);
     expect(count).toBe(2);
-    // Steps 1-7 only: no tag query.
+    expect(render(selects()[1].where)).toEqual(listedWhere);
+    // No movers and no tags.
     expect(selects()).toHaveLength(2);
+    expect(distincts()).toHaveLength(0);
   });
 
   it("counts 0 with no accessible project", async () => {
