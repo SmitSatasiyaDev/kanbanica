@@ -6,6 +6,10 @@ import type { db } from "@/lib/db";
 // (lib/status-templates.ts): the same order, as one query, for callers that do
 // not already hold the list's statuses. Use the pure pickers where the rows are
 // loaded; use these in a service that has only a list id.
+//
+// Ties on `order_index` break by id with COLLATE "C" (code-unit order), the
+// same as `<` on a string in the pure pickers. The database's default
+// collation would order ids such as `a-b` and `ab` differently.
 type StatusDb = Pick<typeof db, "select">;
 
 // The status a task created without one lands in: the first with role `todo`
@@ -22,7 +26,7 @@ export async function landingStatusId(
     .orderBy(
       sql`case when ${listStatus.role} = 'todo' then 0 when ${listStatus.type} = 'OPEN' then 1 else 2 end`,
       asc(listStatus.orderIndex),
-      asc(listStatus.id)
+      sql`${listStatus.id} collate "C"`
     )
     .limit(1);
   return row?.id ?? null;
@@ -42,7 +46,7 @@ export async function doneStatusId(
     .orderBy(
       sql`case when ${listStatus.role} = 'done' then 0 else 1 end`,
       asc(listStatus.orderIndex),
-      asc(listStatus.id)
+      sql`${listStatus.id} collate "C"`
     )
     .limit(1);
   return row?.id ?? null;

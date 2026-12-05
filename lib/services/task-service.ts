@@ -79,6 +79,7 @@ import {
   type CommentWithReplies,
   loadCommentsPage,
 } from "@/lib/services/comment-service";
+import { loadTaskLinks } from "@/lib/services/task-link-service";
 import {
   encodeCursor,
   INVALID_CURSOR_ERROR,
@@ -909,6 +910,15 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
   const agentAssignees =
     (await loadAgentAssigneesByTask([taskId])).get(taskId) ?? [];
 
+  // Card links as the viewer may see them. Runs after every select above, and
+  // reuses the blocker rows read above instead of selecting them again (so a
+  // detail load costs the task_link and external link selects, plus one project
+  // lookup when there are blockers).
+  const { links, externalLinks } = await loadTaskLinks(actor, ctx, {
+    blockedBy,
+    blocks,
+  });
+
   return {
     ok: true as const,
     task: t,
@@ -925,6 +935,8 @@ export async function loadTaskDetail(actor: Actor, taskId: string) {
     parentTask: parentTaskInfo,
     reporterAgent,
     agentAssignees,
+    links,
+    externalLinks,
     canEdit,
   };
 }

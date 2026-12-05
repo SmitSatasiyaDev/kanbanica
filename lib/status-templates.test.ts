@@ -292,6 +292,19 @@ describe("pickLandingStatus", () => {
     expect(pickLandingStatus(rows)?.id).toBe("x");
   });
 
+  // The SQL twin orders ids with COLLATE "C" (lib/status-landing.ts), which is
+  // code-unit order: the same as `<` on an ASCII string in JavaScript.
+  it("breaks an order index tie by code-unit id order, like COLLATE C", () => {
+    const tie = (a: string, b: string) =>
+      pickLandingStatus([
+        row(b, "OPEN", null, 1000),
+        row(a, "OPEN", null, 1000),
+      ])?.id;
+    expect(tie("B", "a")).toBe("B");
+    expect(tie("9", "a")).toBe("9");
+    expect(tie("a-b", "ab")).toBe("a-b");
+  });
+
   it("treats a missing role like null and returns the row itself", () => {
     const legacy = { id: "t", type: "OPEN" as const, orderIndex: 1 };
     expect(pickLandingStatus([legacy])).toBe(legacy);

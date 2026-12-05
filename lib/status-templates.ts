@@ -232,6 +232,8 @@ export type StatusPickRow = {
   orderIndex: number;
 };
 
+// Rank, then `orderIndex`, then id. `<` on strings is code-unit order, which is
+// what the SQL twins (lib/status-landing.ts) get with `id COLLATE "C"`.
 function firstByRank<T extends StatusPickRow>(
   rows: readonly T[],
   rank: (row: T) => number

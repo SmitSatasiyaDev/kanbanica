@@ -408,7 +408,9 @@ describe("getTask", () => {
       [],
       [],
       [], // 9 detail queries (listless: no statuses)
-      [], // agent assignees (the last select of loadTaskDetail)
+      [], // agent assignees
+      [], // task_link rows
+      [], // external links (the last selects of loadTaskDetail)
       [], // comments
       [{ id: "a1", fileName: "shot.png", mimeType: "image/png", size: 10 }]
     );
@@ -497,9 +499,10 @@ describe("loadTaskDetail reporter agent", () => {
   });
 
   it("loadTaskDetail makes no agent query when reporterAgentId is null", async () => {
-    // The one select after the detail queries is the agent assignees; the
-    // sentinel behind it would be the reporter lookup.
-    h.selectQueue.push(taskRow(null), ...detailQueries(), [], [
+    // After the detail queries come the agent assignees, then the task_link
+    // rows and the external links; the sentinel behind them would be the
+    // reporter lookup.
+    h.selectQueue.push(taskRow(null), ...detailQueries(), [], [], [], [
       { id: "unused" },
     ]);
     const res = await loadTaskDetail(actor(), "t1");
@@ -688,6 +691,163 @@ describe("loadTaskDetail agent assignees", () => {
 
   it("makes no assignee query for a task the actor cannot see", async () => {
     h.resolveTaskContext.mockResolvedValue(null);
+    h.selectQueue.push([{ id: "unused" }]);
+    expect(await loadTaskDetail(actor(), "t1")).toEqual({
+      error: "Task not found",
+    });
+    expect(h.selectQueue).toHaveLength(1);
+  });
+});
+
+describe("loadTaskDetail links", () => {
+  const taskRow = [
+    { id: "t1", listId: null, parentTaskId: null, title: "Task" },
+  ];
+  const blockerRow = {
+    id: "dep1",
+    taskId: "b1",
+    seqNumber: 3,
+    title: "Blocker",
+    statusName: "Open",
+    statusColor: "#fff",
+    statusType: "OPEN",
+    // The detail's own selects read task.spaceId, which can be null or stale
+    // (a subtask); the link view uses the real project instead.
+    spaceId: null,
+    spaceName: null,
+    listId: null,
+    listName: null,
+  };
+  const linkRow = {
+    kind: "relates_to",
+    sourceId: "t1",
+    taskId: "r1",
+    seqNumber: 8,
+    title: "Related",
+    statusName: null,
+    statusColor: null,
+    statusType: null,
+    projectId: "sp-1",
+    projectName: "Alpha",
+  };
+  const externalRow = {
+    id: "e1",
+    kind: "pull_request",
+    url: "https://github.com/o/r/pull/12",
+    title: null,
+    state: "open",
+    provider: "github",
+    createdAt: new Date("2026-12-01T10:00:00Z"),
+  };
+
+  beforeEach(() => {
+    h.resolveTaskContext.mockResolvedValue(
+      ctx({ listId: null, statusId: null })
+    );
+    h.accessibleSpaces = { "ws-1": ["sp-1"] };
+  });
+
+  it("loadTaskDetail returns links and externalLinks from selects after all existing ones", async () => {
+    h.selectQueue.push(
+      taskRow,
+      [], // assignees
+      [], // watchers
+      [], // tags
+      [], // checklists
+      [blockerRow], // blockedBy: reused for links.blockedBy, not selected again
+      [], // blocks
+      [], // time entries
+      [], // description snapshot
+      [], // subtasks
+      [], // agent assignees (the last of the existing selects)
+      [{ id: "b1", projectId: "sp-1", projectName: "Alpha" }], // where the blocker lives
+      [linkRow], // task_link rows
+      [externalRow] // external links
+    );
+
+    const res = await loadTaskDetail(actor(), "t1");
+
+    expect(res).toMatchObject({
+      ok: true,
+      // The existing web data is as it was.
+      blockedBy: [expect.objectContaining({ id: "dep1", taskId: "b1" })],
+      links: {
+        blockedBy: [
+          {
+            taskId: "b1",
+            seqNumber: 3,
+            title: "Blocker",
+            status: { name: "Open", color: "#fff", type: "OPEN" },
+            projectId: "sp-1",
+            projectName: "Alpha",
+          },
+        ],
+        blocks: [],
+        relatesTo: [expect.objectContaining({ taskId: "r1", seqNumber: 8 })],
+        duplicateOf: null,
+        duplicates: [],
+        hiddenCount: 0,
+      },
+      externalLinks: [
+        {
+          id: "e1",
+          kind: "pull_request",
+          url: "https://github.com/o/r/pull/12",
+          state: "open",
+          label: "o/r#12",
+          createdAt: "2026-12-01T10:00:00.000Z",
+        },
+      ],
+    });
+    expect(h.selectQueue).toHaveLength(0);
+  });
+
+  it("makes no blocker query of its own and skips the project lookup without blockers", async () => {
+    h.selectQueue.push(
+      taskRow,
+      ...Array.from({ length: 9 }, () => [] as unknown[]),
+      [], // agent assignees
+      [linkRow], // task_link rows come straight after
+      [] // external links
+    );
+
+    const res = await loadTaskDetail(actor(), "t1");
+
+    expect(res).toMatchObject({
+      links: { relatesTo: [expect.objectContaining({ taskId: "r1" })] },
+    });
+    expect(h.selectQueue).toHaveLength(0);
+  });
+
+  it("counts a blocker in a project the viewer can't open instead of naming it", async () => {
+    h.selectQueue.push(
+      taskRow,
+      [],
+      [],
+      [],
+      [],
+      [],
+      [{ ...blockerRow, id: "dep2", taskId: "b2", spaceId: "sp-1" }], // blocks
+      [],
+      [],
+      [],
+      [],
+      [{ id: "b2", projectId: "sp-private", projectName: "Secret" }],
+      [],
+      []
+    );
+
+    const res = await loadTaskDetail(actor(), "t1");
+
+    expect(res).toMatchObject({
+      links: { blocks: [], hiddenCount: 1 },
+      // The web's own blocks list is unchanged and still carries it.
+      blocks: [expect.objectContaining({ taskId: "b2" })],
+    });
+  });
+
+  it("a task the actor can't view makes no link query", async () => {
+    h.perm = null;
     h.selectQueue.push([{ id: "unused" }]);
     expect(await loadTaskDetail(actor(), "t1")).toEqual({
       error: "Task not found",

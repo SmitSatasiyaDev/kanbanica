@@ -25,6 +25,7 @@ import {
   type TaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
+import { wouldCreateCycle } from "@/lib/task-dependency-cycle";
 import { notDeleted } from "@/lib/task-visibility";
 
 // `taskId` lets an open task detail view skip refetching for other tasks. The
@@ -34,34 +35,6 @@ function revalidateTask(ctx: TaskContext) {
   void refreshWorkspace(ctx.workspaceId, taskRevalidatePaths(ctx), {
     taskId: ctx.taskId,
   });
-}
-
-// DFS cycle detection: returns true if adding taskId -> dependsOnTaskId would create a cycle
-async function wouldCreateCycle(
-  taskId: string,
-  dependsOnTaskId: string
-): Promise<boolean> {
-  const visited = new Set<string>();
-  const queue = [dependsOnTaskId];
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (current === taskId) {
-      return true;
-    }
-    if (visited.has(current)) {
-      continue;
-    }
-    visited.add(current);
-
-    const deps = await db
-      .select({ dependsOnTaskId: taskDependency.dependsOnTaskId })
-      .from(taskDependency)
-      .where(eq(taskDependency.taskId, current));
-
-    queue.push(...deps.map((d) => d.dependsOnTaskId));
-  }
-  return false;
 }
 
 export async function addDependency(

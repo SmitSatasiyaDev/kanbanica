@@ -234,6 +234,47 @@ describe("parseExternalUrl", () => {
     ).toBe("https://github.com/o/r/tree/feat/x");
   });
 
+  it("lowercases the repo path and the sha in externalId, and keeps the typed case in url and label", () => {
+    expect(parseExternalUrl("https://github.com/Acme/Web/pull/12")).toEqual({
+      url: "https://github.com/Acme/Web/pull/12",
+      kind: "pull_request",
+      provider: "github",
+      label: "Acme/Web#12",
+      externalId: "acme/web#12",
+    });
+    expect(
+      parseExternalUrl("https://github.com/Acme/Web/commit/ABC1234DEF")
+    ).toMatchObject({
+      label: "Acme/Web@ABC1234",
+      externalId: "acme/web@abc1234def",
+    });
+    expect(
+      parseExternalUrl("https://gitlab.com/Group/Proj/-/merge_requests/7")
+    ).toMatchObject({
+      url: "https://gitlab.com/Group/Proj/-/merge_requests/7",
+      label: "Group/Proj!7",
+      externalId: "group/proj!7",
+    });
+    expect(
+      parseExternalUrl("https://gitlab.com/Group/Proj/-/commit/ABC1234DEF")
+    ).toMatchObject({ externalId: "group/proj@abc1234def" });
+  });
+
+  it("gives two case variants of one repo the same externalId", () => {
+    expect(
+      parseExternalUrl("https://github.com/Acme/Web/pull/12")?.externalId
+    ).toBe(parseExternalUrl("https://github.com/acme/web/pull/12")?.externalId);
+  });
+
+  it("keeps the case of a branch name in externalId, since branch names are case-sensitive", () => {
+    expect(
+      parseExternalUrl("https://github.com/Acme/Web/tree/Feat/X")
+    ).toMatchObject({ externalId: "acme/web:Feat/X" });
+    expect(
+      parseExternalUrl("https://gitlab.com/Group/Proj/-/tree/Feat/X")
+    ).toMatchObject({ externalId: "group/proj:Feat/X" });
+  });
+
   it("does not read a malformed pull request path as one", () => {
     expect(parseExternalUrl("https://github.com/o/r/pull/abc")).toMatchObject({
       kind: "url",
