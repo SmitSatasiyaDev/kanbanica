@@ -31,7 +31,7 @@ import {
   resolveTaskContext,
   taskRevalidatePaths,
 } from "@/lib/services/task-context";
-import { storage } from "@/lib/storage";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 import { notDeleted } from "@/lib/task-visibility";
 
 export type DescriptionEdit =
@@ -209,23 +209,21 @@ export async function updateTaskDescription(
   }
 
   // The write is committed: delete the storage object, then the row, of each
-  // inline attachment the edit dropped. A storage failure must not block.
+  // inline attachment the edit dropped. A row goes only once its storage object
+  // is gone, so a failed storage delete leaves the row for a later cleanup. Any
+  // failure here is logged: the edit is committed and must not look failed, or
+  // skip the activity row, mentions and refresh below.
   if (committed.dropped.length > 0) {
-    await Promise.all(
-      committed.dropped.map(async (a) => {
-        try {
-          await storage.delete(a.fileUrl);
-        } catch {
-          // Best-effort, as in updateTask.
-        }
-      })
-    );
-    await db.delete(taskAttachment).where(
-      inArray(
-        taskAttachment.id,
-        committed.dropped.map((a) => a.id)
-      )
-    );
+    try {
+      const removable = await deleteAttachmentFiles(committed.dropped);
+      if (removable.length > 0) {
+        await db
+          .delete(taskAttachment)
+          .where(inArray(taskAttachment.id, removable));
+      }
+    } catch (error) {
+      console.error("[task-description] inline image cleanup failed", error);
+    }
   }
 
   await writeActivityLog(

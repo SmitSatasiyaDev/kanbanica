@@ -105,6 +105,13 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
 
+      # The waiting queue is decided by SQL that the mocked unit tests can only
+      # read. This runs it on the migrated database; it cleans up its own rows.
+      - name: Run the waiting-queue test against the migrated database
+        run: WAITING_QUEUE_PG_TEST=1 pnpm vitest run lib/services/waiting-queue.pg.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
       - name: Fail if the schema has uncommitted migrations
         run: |
           pnpm db:generate

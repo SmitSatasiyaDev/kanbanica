@@ -89,12 +89,13 @@ async function _create(params: CreateNotificationParams) {
   // the owner directly (an assignment or a mention) the owner is still told.
   // Watcher and broadcast traffic from the owner's own agent stays filtered.
   // `includeActorUser` keeps the actor for any trigger the caller says is aimed
-  // at them (`waiting_on_you`).
-  const addressesOwner =
+  // at them (`waiting_on_you`). The mute check and preferences below still
+  // apply to the actor like any other recipient.
+  const keepActor =
     includeActorUser === true ||
     (Boolean(actorAgentId) && DIRECT_ADDRESS_TRIGGERS.has(triggerType));
   const eligibleIds = [
-    ...new Set(recipientIds.filter((id) => addressesOwner || id !== actorId)),
+    ...new Set(recipientIds.filter((id) => keepActor || id !== actorId)),
   ];
   if (eligibleIds.length === 0) {
     return;

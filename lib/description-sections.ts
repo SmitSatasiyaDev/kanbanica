@@ -174,7 +174,9 @@ export function editSection(
     };
   }
 
-  const matched = normalizeHeading(headingText(doc.content[start]));
+  // The heading as the document holds it (a leading `#` is part of its text),
+  // with whitespace collapsed.
+  const matched = headingText(doc.content[start]).replace(/\s+/gu, " ").trim();
 
   const level = levelOf(doc.content[start]);
   const next = doc.content.findIndex(

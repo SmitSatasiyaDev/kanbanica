@@ -64,7 +64,7 @@ In "### Notifications", after the per-trigger defaults bullet:
 In "### My Tasks (global)":
 
 ```markdown
-- My Tasks opens with a **"Waiting on you"** group (`getWaitingOnMe`, `app/actions/my-tasks.ts`, backed by `lib/services/waiting-queue.ts`); those tasks are left out of the groups below it, and a `?focus=` link hides the group. The sidebar My Tasks item shows the queue count as a badge, read from `GET /api/me/waiting-on-me` (`{ count }`, refreshed every 30 s and on realtime `data_changed`). Not on the Workspace Overview.
+- My Tasks opens with a **"Waiting on you"** group (`getWaitingOnMe`, `app/actions/my-tasks.ts`, backed by `lib/services/waiting-queue.ts`); a task in the Waiting group leaves the other groups, so no card shows twice, and a `?focus=` link hides the group. The sidebar My Tasks item shows the queue count as a badge, read from `GET /api/me/waiting-on-me` (`{ count }`, refreshed every 30 s and on realtime `data_changed`). Not on the Workspace Overview.
 ```
 
 In "### Agents as Authors":

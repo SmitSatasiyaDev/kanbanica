@@ -29,6 +29,12 @@ vi.mock("@/lib/notifications/create-notification", () => ({
 vi.mock("@/lib/notifications/create-bulk-notifications", () => ({
   createBulkNotifications: h.createBulkNotifications,
 }));
+// Only the one test that runs the real fan-out reaches these.
+vi.mock("@/lib/sse-clients", () => ({ pushToUser: vi.fn() }));
+vi.mock("@/lib/notifications/push", () => ({
+  sendPushToUser: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/smtp/client", () => ({ isSmtpConfigured: vi.fn(() => false) }));
 vi.mock("@/lib/permissions", async () =>
   (await import("@/test/authz-mock")).permissionsMock()
 );
@@ -38,6 +44,8 @@ vi.mock("@/lib/services/task-context", async (importOriginal) =>
 );
 
 import { bulkUpdateStatus } from "@/app/actions/task";
+import { notification } from "@/db/schema";
+import { db } from "@/lib/db";
 
 type BulkCall = {
   triggerType: string;
@@ -78,6 +86,9 @@ beforeEach(() => {
   authz.reset();
   dbState.reset();
   vi.clearAllMocks();
+  // One test swaps in the real fan-out; the rest record calls only.
+  h.createNotifications.mockReset();
+  h.createBulkNotifications.mockReset();
   h.getSession.mockResolvedValue({
     user: { id: "user-1", name: "Mallory", email: "m@example.com" },
   });
@@ -178,6 +189,65 @@ describe("bulkUpdateStatus into a waiting_on_owner status", () => {
     expect(bulkCall("task_status_changed")?.tasks).toEqual([
       { taskId: "t1", recipientIds: ["w1"], data: { title: "First" } },
     ]);
+  });
+
+  it("a failure while notifying is logged; the committed move still reports ok and revalidates", async () => {
+    dbState.selectQueue = [
+      [waitingStatus()],
+      [affectedRow("t1", "First")],
+      [{ taskId: "t1", userId: "w1" }],
+    ];
+    // The status look-up and the affected rows read normally; the watcher
+    // select fails.
+    const real = vi.mocked(db.select).getMockImplementation() as never;
+    vi.mocked(db.select)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce((() => {
+        throw new Error("select failed");
+      }) as never);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await run(["t1"])).toEqual({ ok: true });
+
+    expect(errorSpy).toHaveBeenCalled();
+    expect(h.refreshWorkspace).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("through the real notification fan-out, a web mover who is an assignee gets no waiting_on_you", async () => {
+    const bulk = await vi.importActual<
+      typeof import("@/lib/notifications/create-bulk-notifications")
+    >("@/lib/notifications/create-bulk-notifications");
+    const create = await vi.importActual<
+      typeof import("@/lib/notifications/create-notification")
+    >("@/lib/notifications/create-notification");
+    h.createBulkNotifications.mockImplementation(bulk.createBulkNotifications);
+    h.createNotifications.mockImplementation(create.createNotifications);
+    dbState.selectQueue = [
+      [waitingStatus()],
+      [affectedRow("t1", "First")],
+      // watchers
+      [],
+      // assignees: the mover (user-1) and a1
+      [
+        { taskId: "t1", userId: "user-1" },
+        { taskId: "t1", userId: "a1" },
+      ],
+      // bulk mute check, then a1's workspace name, mute check and preferences
+      [],
+      [{ name: "Workspace", icon: null }],
+      [],
+      [],
+    ];
+
+    await run(["t1"]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const stored = dbState.writes
+      .filter((w) => w.op === "insert" && w.table === notification)
+      .flatMap((w) => w.args[1] as { recipientId: string }[]);
+    expect(stored.map((row) => row.recipientId)).toEqual(["a1"]);
   });
 
   it("a task already in the waiting status sends nothing and makes no assignee select", async () => {

@@ -890,7 +890,11 @@ function CommentItem({
   }
 
   async function handleEdit(body: unknown, _files: File[]) {
-    await editComment(workspaceId, spaceId, listId, comment.id, body);
+    const res = await editComment(workspaceId, spaceId, listId, comment.id, body);
+    if ("error" in res) {
+      toast.error(res.error);
+      return;
+    }
     setEditing(false);
     onRefresh();
   }

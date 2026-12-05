@@ -14,6 +14,7 @@ import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { isExternalRefConflict } from "@/lib/external-ref";
 import { storage } from "@/lib/storage";
+import { isMissingFileError } from "@/lib/storage-cleanup";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -215,17 +216,6 @@ export type PurgeOutcome =
   | { error: string; rootId: string; status: "failed" };
 
 class StoragePurgeError extends Error {}
-
-// A file that is already gone counts as cleaned up; any other error is real.
-// (files-sdk's fs driver and S3 deletes don't throw for missing keys, but a
-// provider may surface FilesError code "NotFound".)
-function isMissingFileError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { code?: unknown }).code === "NotFound"
-  );
-}
 
 export async function purgeTrashedTask(
   rootId: string,

@@ -1,7 +1,10 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/lib/services/actor";
 
 const h = vi.hoisted(() => ({
+  and: vi.fn(),
+  inArray: vi.fn(),
   selectQueue: [] as unknown[][],
   limits: [] as number[],
   inserts: [] as unknown[],
@@ -24,6 +27,14 @@ const h = vi.hoisted(() => ({
   transaction: vi.fn(),
 }));
 
+// Record the conditions the service builds; the real builders still run. The
+// db mock never evaluates WHERE, so scope guards are asserted on rendered SQL.
+vi.mock("drizzle-orm", async (orig) => {
+  const actual = await orig<typeof import("drizzle-orm")>();
+  h.and.mockImplementation(actual.and);
+  h.inArray.mockImplementation(actual.inArray);
+  return { ...actual, and: h.and, inArray: h.inArray };
+});
 vi.mock("@/lib/activity-log", () => ({ writeActivityLog: h.writeActivityLog }));
 vi.mock("@/lib/realtime/refresh", () => ({
   refreshWorkspace: h.refreshWorkspace,
@@ -108,6 +119,8 @@ import {
   editComment,
   listComments,
 } from "@/lib/services/comment-service";
+
+const dialect = new PgDialect();
 
 const actor = (over: Partial<Actor> = {}): Actor => ({
   userId: "u1",
@@ -607,6 +620,14 @@ describe("editComment", () => {
       textDoc(para("new"), noteImage("att-9"))
     );
     expect(h.updateSets[1]).toEqual({ commentId: "c1" });
+    // The link is scoped to this task, to inline rows and to unlinked ones.
+    const link = h.and.mock.results
+      .map((r) => dialect.sqlToQuery(r.value))
+      .find((q) => q.params.includes("att-9"));
+    expect(link?.sql).toContain('"task_id" = $');
+    expect(link?.sql).toContain('"is_inline" = $');
+    expect(link?.sql).toContain('"comment_id" is null');
+    expect(link?.params).toContain("t1");
   });
 
   it("orphaned inline images are deleted storage first", async () => {
@@ -619,12 +640,41 @@ describe("editComment", () => {
     expect(h.order).toEqual(["storage-delete", "db-delete"]);
   });
 
-  it("a failed storage delete does not block the edit", async () => {
+  it("a failed storage delete does not block the edit, and the row stays", async () => {
     h.selectQueue.push([{ id: "a1", fileUrl: "k1" }]);
     h.storageDelete.mockRejectedValue(new Error("gone"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(
       await editComment(webUser(), "c1", textDoc(para("new")))
     ).toMatchObject({ ok: true, changed: true });
+    expect(h.order).toEqual([]);
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("deletes only the rows whose storage delete worked", async () => {
+    h.selectQueue.push([
+      { id: "a1", fileUrl: "k1" },
+      { id: "a2", fileUrl: "k2" },
+    ]);
+    h.storageDelete.mockImplementation(async (key: string) => {
+      if (key === "k1") {
+        throw new Error("gone");
+      }
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await editComment(webUser(), "c1", textDoc(para("new")));
+    // The row delete's where is a bare inArray over the ids that worked.
+    expect(h.inArray).toHaveBeenCalledWith(expect.anything(), ["a2"]);
+    errorSpy.mockRestore();
+  });
+
+  it("an already-missing storage object counts as removed", async () => {
+    h.selectQueue.push([{ id: "a1", fileUrl: "k1" }]);
+    h.storageDelete.mockRejectedValue(
+      Object.assign(new Error("nf"), { code: "NotFound" })
+    );
+    await editComment(webUser(), "c1", textDoc(para("new")));
     expect(h.order).toEqual(["db-delete"]);
   });
 

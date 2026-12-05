@@ -46,7 +46,7 @@ All in `lib/mcp/server.test.ts`: tool count is N + 3; whoami returns user, agent
 - GREEN after the code: `pnpm vitest run lib/mcp app/api/mcp` -> 565 passed, 1 failed (blank section content produced `[{type:"paragraph"}]`, not `[]`); fixed, see decision 3. Typecheck clean on that state.
 - Final, after both merges (Docker `node:26-bookworm-slim`, own volume `kanbanica-13t6-node-modules`): `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm test` 205 files, 3853 tests passed. The `545f64f` merge also brought the 0.12.0 UI tasks into this branch; the run covers them.
 - Biome on `lib/mcp/server.ts`: only finding kinds that were already there at `ef94d4d` (`useImportType` on the same 10 import lines, `useUnicodeRegex` x2, `noAwaitInLoops`, `useDestructuring`); formatted with `biome format`, so no format finding. `server.test.ts` and `route.test.ts` keep their baseline `useImportsFirst`, `noAwaitInLoops`, `useUnicodeRegex` and format findings; the new tests add `noAwaitInLoops` in a few `for ... await call` loops, the same pattern the file already uses.
-- Manual check (brief step 5) not run: no running app in this environment. The behavior is covered by the mocked tool tests and the service tests of Tasks 2 to 5.
+- ~~Manual check (brief step 5) not run: no running app in this environment. The behavior is covered by the mocked tool tests and the service tests of Tasks 2 to 5.~~ Superseded (final fix wave).
 
 ## Notes for the lead
 

@@ -801,7 +801,7 @@ export async function listAgentTasks(
       name: r.statusName,
       color: r.statusColor,
       type: r.statusType as MyTask["status"]["type"],
-      role: (r.statusRole ?? null) as MyTask["status"]["role"],
+      role: r.statusRole ?? null,
     },
     list: { id: r.listId, name: r.listName },
     space: {
