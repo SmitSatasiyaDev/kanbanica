@@ -232,7 +232,7 @@ Tools only, no MCP resources or prompts. Client support is best for tools.
 | `get_attachment` | `attachmentId` | images → MCP `image` content (base64). Other files → `resource` content (base64 blob) up to 5 MB, else an error with the file name and size. | read · view |
 | `list_task_statuses` | `taskId` | the task's list statuses, `[{ id, name, type }]`, ordered by `orderIndex` | read · view |
 | `set_task_status` | `taskId`, `statusId` | new status | write · **edit** |
-| `complete_task` | `taskId` | new status: the first `CLOSED` status by `orderIndex` of the task's list. Every list has at least one (`list.ts:820`). | write · **edit** |
+| `complete_task` | `taskId` | new status: the first `CLOSED` status by `orderIndex` of the task's list. Every list has at least one (new lists are seeded with one, and `lib/services/status-service.ts` refuses to retype or delete the last one, under a lock on the list row). | write · **edit** |
 | `assign_task` | `taskId`, `userId?` (default me), `unassign?` | assignee list | write · edit |
 | `add_comment` | `taskId`, `text` (Markdown), `images?` (§5.4), `parentCommentId?` | `{ commentId, url }` | write · view. With images: upload rule (§4.3). |
 | `upload_attachment` | `taskId`, `fileName`, `dataBase64` | `{ attachmentId, fileName, size }` | write · upload rule |
@@ -255,7 +255,7 @@ Notes:
 
 ### 5.2 Tool descriptions and annotations
 
-Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`. Mark `set_task_status`, `complete_task`, `assign_task`, `update_task` and `mark_notifications_read` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
+Write each description for the model reading it: what it does, when to use it, what not to do. Mark read tools `readOnlyHint: true` and write tools `destructiveHint: false`, except `delete_status`, which is `destructiveHint: true`. Mark `set_task_status`, `complete_task`, `assign_task`, `update_task`, `update_status` and `mark_notifications_read` `idempotentHint: true`. A write tool called with a `read` token returns `isError` "This token is read-only."
 
 ### 5.3 Text format (Markdown ↔ Tiptap)
 
@@ -424,7 +424,7 @@ Each phase ships on its own and is additive. Every phase ends with `pnpm test`, 
 | No API-key plugin in installed Better Auth | no `./plugins/api-key` export; `@better-auth/api-key` needs `^1.7` | OK, own table |
 | `banned` / `banExpires` columns exist | `db/schema/auth.ts:16-21` | OK, checked live |
 | Tasks may have no list | `task.listId`/`spaceId`/`statusId` nullable; `getTaskLocation` uses `COALESCE` | Left join |
-| Every list has a CLOSED status | `list.ts:820-847` | OK for `complete_task` |
+| Every list has a CLOSED status | `lib/services/status-service.ts` (last-CLOSED guards in `updateStatus` and `deleteStatus`, list-row lock) | OK for `complete_task` |
 | Sprint board uses statuses across lists | `sprint.ts:1085`, `sprint-list-view.tsx:1698` | Web rule = same space |
 | Side-effect helpers need no request context | no `headers()`/`cookies()` in activity-log, notifications, realtime | OK |
 | Inline images: storage key in `fileKey`, top-level block node | `hooks/use-note-image-upload.ts`, `note-image.tsx` | OK |
@@ -536,7 +536,7 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 | Tool | Input | Returns | Needs |
 |------|-------|---------|-------|
 | `list_statuses` | `listId` | `[{ id, name, type, color, dashboardCategory }]`, board order | read · view |
-| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
+| `create_project` | `workspaceId`, `name` (1-100), `color?` (hex, default `#3B82F6`), `isPrivate?` (default false), `copyStatusesFrom?` (a `projectId` in the same workspace) | `{ id, name, workspaceId, isPrivate, list: { id, name }, statuses: [{ id, name, type }], url }` | write · workspace Owner or Admin |
 | `create_list` | `projectId`, `name` (1-100) | `{ id, name, projectId, statuses: [{ id, name, type }], url }` | write · **full access** |
 | `create_status` | `listId`, `name` (1-100), `color` (hex), `type` (`OPEN`, `ACTIVE`, `CLOSED`), `dashboardCategory?` | `{ id, name, type, color, dashboardCategory, listId }` | write · **full access** |
 | `update_status` | `statusId`, any of `name`, `color`, `type`, `dashboardCategory` | same shape as `create_status` | write · **full access** |
@@ -545,6 +545,8 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 `url` for a project or list is `${env.APP_URL}/${workspaceId}/${projectId}/list/${listId}`.
 
 **Status scoping.** A status belongs to a list (`list_status.list_id`), never to a project. A new project starts with one list named "List", and every new list starts with the same four statuses: Todo, In Progress, Review, Done. That is why `create_status` and `list_statuses` take a `listId`, and `update_status` and `delete_status` take a `statusId`.
+
+**Copy statuses.** `create_project` (and the web "New project" form, through `createSpace`) can take `copyStatusesFrom`, a project id in the same workspace. The new project's first list then gets the statuses of the source project's first active list instead of the four defaults. The source list is the first non-archived list ordered by `orderIndex`, `createdAt`, `id`, the same order as the sidebar. Name, color, type and dashboard category are copied, in board order, and renumbered 1000, 2000, and so on. The caller needs View on the source project (`canAccessSpace`: same workspace, not archived, visible to them). Nothing is written when the copy is refused, with one of three fixed errors: "Project to copy statuses from not found" (missing, other workspace, archived or not visible; one message, so a project cannot be probed), "That project has no lists to copy statuses from", or "That project's first list has no closed status, so its statuses can't be copied". Without `copyStatusesFrom` the defaults are used. The logic is `statusSeedsFromProject` in `lib/services/status-service.ts`.
 
 **Defaults.** `create_status` without `dashboardCategory` uses the default for its type: `OPEN` gives `OPEN`, `ACTIVE` gives `WORKING`, `CLOSED` gives `COMPLETED`. This is done in the tool only; the service default stays `OPEN` for web parity.
 

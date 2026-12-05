@@ -46,6 +46,9 @@ import {
   listProjects,
 } from "@/lib/services/project-service";
 import {
+  COPY_SOURCE_NO_CLOSED,
+  COPY_SOURCE_NO_LIST,
+  COPY_SOURCE_NOT_FOUND,
   createStatus,
   DUPLICATE_NAME_CODE,
   deleteStatus,
@@ -192,6 +195,9 @@ const SAFE_ERRORS = new Map<string, string>([
   ],
   [LAST_CLOSED_STATUS_ERROR, LAST_CLOSED_STATUS_ERROR],
   [STATUS_USED_BY_HIDDEN_TASKS_ERROR, STATUS_USED_BY_HIDDEN_TASKS_ERROR],
+  [COPY_SOURCE_NOT_FOUND, COPY_SOURCE_NOT_FOUND],
+  [COPY_SOURCE_NO_LIST, COPY_SOURCE_NO_LIST],
+  [COPY_SOURCE_NO_CLOSED, COPY_SOURCE_NO_CLOSED],
 ]);
 
 // update_status and delete_status take a statusId, so the shared "Status not
@@ -1489,7 +1495,7 @@ export function createMcpServer(actor: Actor): McpServer {
 
   define("create_project", {
     description:
-      "Create a project (also called a space) in a workspace. It starts with one list named List with the statuses Todo, In Progress, Review and Done. Needs the Owner or Admin role in the workspace. Returns the new project, its list and statuses, and a url. Project names must be unique in the workspace. Only create what the user asked for.",
+      "Create a project (also called a space) in a workspace. It starts with one list named List with the statuses Todo, In Progress, Review and Done. Needs the Owner or Admin role in the workspace. Returns the new project, its list and statuses, and a url. Project names must be unique in the workspace. Only create what the user asked for. Pass copyStatusesFrom to reuse another project's statuses.",
     readOnly: false,
     creates: true,
     shape: {
@@ -1504,6 +1510,12 @@ export function createMcpServer(actor: Actor): McpServer {
         .boolean()
         .optional()
         .describe("Only invited people see a private project. Default false."),
+      copyStatusesFrom: z
+        .string()
+        .optional()
+        .describe(
+          "A projectId (from list_projects, same workspace). The new project's list gets the statuses of that project's first list. Default: Todo, In Progress, Review, Done."
+        ),
     },
     run: async (args) => {
       const isPrivate = args.isPrivate ?? false;
@@ -1512,6 +1524,7 @@ export function createMcpServer(actor: Actor): McpServer {
         name: args.name,
         color: args.color ?? DEFAULT_PROJECT_COLOR,
         isPrivate,
+        copyStatusesFrom: args.copyStatusesFrom,
       });
       if ("error" in res) {
         return serviceError(res);

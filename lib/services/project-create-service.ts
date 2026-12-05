@@ -1,6 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { and, count, eq, max } from "drizzle-orm";
-import { list, listStatus, space, spaceMember } from "@/db/schema";
+import { list, listStatus, space, spaceMember, workspace } from "@/db/schema";
 import { db } from "@/lib/db";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
@@ -8,6 +8,7 @@ import type { Actor } from "@/lib/services/actor";
 import { READ_ONLY_ERROR } from "@/lib/services/actor";
 import { resolveSpaceContext } from "@/lib/services/resource-context";
 import type {
+  StatusSeed,
   StatusServiceError,
   StatusView,
 } from "@/lib/services/status-service";
@@ -15,6 +16,7 @@ import {
   DEFAULT_STATUSES,
   DUPLICATE_NAME_CODE,
   statusRowsFor,
+  statusSeedsFromProject,
 } from "@/lib/services/status-service";
 import { allowedWorkspaces } from "@/lib/services/task-context";
 import { authorizeWithGate } from "@/lib/services/workspace-gate";
@@ -31,6 +33,9 @@ export type CreateProjectInput = {
   color: string;
   isPrivate: boolean;
   logoEmoji?: string | null;
+  // A project in the same workspace: the new list gets that project's first
+  // list's statuses instead of the defaults.
+  copyStatusesFrom?: string | null;
 };
 
 export type CreateListInput = {
@@ -102,56 +107,83 @@ export async function createProject(
     return { error: "Space name is required" };
   }
 
-  const existing = await db
-    .select({ id: space.id })
-    .from(space)
-    .where(and(eq(space.workspaceId, workspaceId), eq(space.name, name)))
-    .limit(1);
-  if (existing.length > 0) {
-    return {
-      error: `A space named "${name}" already exists in this workspace`,
-      code: DUPLICATE_NAME_CODE,
-    };
+  const copied = input.copyStatusesFrom
+    ? await statusSeedsFromProject(actor, workspaceId, input.copyStatusesFrom)
+    : null;
+  if (copied && !("ok" in copied)) {
+    return copied;
   }
-
-  const [{ value: projectCount }] = await db
-    .select({ value: count() })
-    .from(space)
-    .where(eq(space.workspaceId, workspaceId));
+  const seeds: readonly StatusSeed[] = copied?.seeds ?? DEFAULT_STATUSES;
 
   const projectId = createId();
   const listId = createId();
-  const statusRows = statusRowsFor(listId, DEFAULT_STATUSES);
+  const statusRows = statusRowsFor(listId, seeds);
 
-  await db.transaction(async (tx) => {
-    await tx.insert(space).values({
-      id: projectId,
-      workspaceId,
-      name,
-      color: input.color,
-      logoEmoji: input.logoEmoji ?? null,
-      isPrivate: input.isPrivate,
-      createdBy: actor.userId,
-      orderIndex: projectCount,
-    });
+  const outcome = await db.transaction(
+    async (tx): Promise<StatusServiceError | null> => {
+      // Lock the workspace row first (the row the task and member limit gates
+      // lock). The unique-name check and the next order index are checks
+      // against the workspace's other projects; the lock makes parallel
+      // creates take turns, so each sees the project before it.
+      const [locked] = await tx
+        .select({ id: workspace.id })
+        .from(workspace)
+        .where(eq(workspace.id, workspaceId))
+        .for("update");
+      if (!locked) {
+        return { error: WORKSPACE_NOT_FOUND };
+      }
 
-    await tx.insert(spaceMember).values({
-      id: createId(),
-      spaceId: projectId,
-      userId: actor.userId,
-      permission: "FULL_ACCESS",
-    });
+      const existing = await tx
+        .select({ id: space.id })
+        .from(space)
+        .where(and(eq(space.workspaceId, workspaceId), eq(space.name, name)))
+        .limit(1);
+      if (existing.length > 0) {
+        return {
+          error: `A space named "${name}" already exists in this workspace`,
+          code: DUPLICATE_NAME_CODE,
+        };
+      }
 
-    await tx.insert(list).values({
-      id: listId,
-      spaceId: projectId,
-      name: FIRST_LIST_NAME,
-      createdBy: actor.userId,
-      orderIndex: 0,
-    });
+      const [{ value: projectCount }] = await tx
+        .select({ value: count() })
+        .from(space)
+        .where(eq(space.workspaceId, workspaceId));
 
-    await tx.insert(listStatus).values(statusRows);
-  });
+      await tx.insert(space).values({
+        id: projectId,
+        workspaceId,
+        name,
+        color: input.color,
+        logoEmoji: input.logoEmoji ?? null,
+        isPrivate: input.isPrivate,
+        createdBy: actor.userId,
+        orderIndex: projectCount,
+      });
+
+      await tx.insert(spaceMember).values({
+        id: createId(),
+        spaceId: projectId,
+        userId: actor.userId,
+        permission: "FULL_ACCESS",
+      });
+
+      await tx.insert(list).values({
+        id: listId,
+        spaceId: projectId,
+        name: FIRST_LIST_NAME,
+        createdBy: actor.userId,
+        orderIndex: 0,
+      });
+
+      await tx.insert(listStatus).values(statusRows);
+      return null;
+    }
+  );
+  if (outcome) {
+    return outcome;
+  }
 
   void refreshWorkspace(workspaceId);
   return {

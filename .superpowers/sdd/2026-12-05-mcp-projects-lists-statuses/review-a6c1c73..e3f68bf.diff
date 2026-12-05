@@ -1,0 +1,195 @@
+# Review package: a6c1c73..e3f68bf
+
+## Commits
+e3f68bf feat(projects): statuses picker in the create-project dialog
+
+## Files changed
+ components/workspace/create-space-modal.tsx | 50 +++++++++++++++++++++++++++++
+ components/workspace/workspace-shell.tsx    |  8 +++++
+ 2 files changed, 58 insertions(+)
+
+## Diff
+diff --git a/components/workspace/create-space-modal.tsx b/components/workspace/create-space-modal.tsx
+index 9ea64b0..961497b 100644
+--- a/components/workspace/create-space-modal.tsx
++++ b/components/workspace/create-space-modal.tsx
+@@ -7,75 +7,98 @@ import { createSpace } from "@/app/actions/space";
+ import { EmojiPickerPopover } from "@/components/common/emoji-picker-popover";
+ import { Button } from "@/components/ui/button";
+ import {
+   Dialog,
+   DialogContent,
+   DialogHeader,
+   DialogTitle,
+ } from "@/components/ui/dialog";
+ import { Input } from "@/components/ui/input";
+ import { Label } from "@/components/ui/label";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/select";
+ import { Spinner } from "@/components/ui/spinner";
+ import { cn } from "@/lib/utils";
+ 
+ const COLORS = [
+   "#EF4444",
+   "#F97316",
+   "#F59E0B",
+   "#22C55E",
+   "#14B8A6",
+   "#3B82F6",
+   "#8B5CF6",
+   "#EC4899",
+   "#6B7280",
+   "#0EA5E9",
+ ];
+ 
++export interface CopyStatusSource {
++  firstListName: string;
++  id: string;
++  logoEmoji: string | null;
++  name: string;
++}
++
+ interface CreateSpaceModalProps {
++  /** Projects whose statuses can be copied. Empty or omitted hides the Statuses field. */
++  copySources?: CopyStatusSource[];
+   onOpenChange: (open: boolean) => void;
+   open: boolean;
+   workspaceId: string;
+ }
+ 
++const DEFAULT_STATUSES_VALUE = "default";
++
+ export function CreateSpaceModal({
++  copySources = [],
+   open,
+   onOpenChange,
+   workspaceId,
+ }: CreateSpaceModalProps) {
+   const router = useRouter();
+   const [pending, startTransition] = useTransition();
+   const [name, setName] = useState("");
+   const [color, setColor] = useState(COLORS[5]);
+   const [logoEmoji, setLogoEmoji] = useState<string | null>(null);
+   const [isPrivate, setIsPrivate] = useState(false);
++  const [copyFrom, setCopyFrom] = useState(DEFAULT_STATUSES_VALUE);
++  const copySource = copySources.find((s) => s.id === copyFrom);
+ 
+   function handleSubmit(e: React.FormEvent) {
+     e.preventDefault();
+     if (!name.trim()) {
+       return;
+     }
+     startTransition(async () => {
+       const result = await createSpace(workspaceId, {
+         name,
+         color,
+         logoEmoji,
+         isPrivate,
++        copyStatusesFrom: copyFrom === DEFAULT_STATUSES_VALUE ? null : copyFrom,
+       });
+       if ("error" in result) {
+         toast.error(result.error);
+         return;
+       }
+       toast.success("Project created");
+       setName("");
+       setColor(COLORS[5]);
+       setLogoEmoji(null);
+       setIsPrivate(false);
++      setCopyFrom(DEFAULT_STATUSES_VALUE);
+       onOpenChange(false);
+       router.push(`/${workspaceId}/${result.spaceId}/list/${result.listId}`);
+     });
+   }
+ 
+   return (
+     <Dialog onOpenChange={onOpenChange} open={open}>
+       <DialogContent className="sm:max-w-md">
+         <DialogHeader>
+           <DialogTitle>Create a Project</DialogTitle>
+@@ -140,20 +163,47 @@ export function CreateSpaceModal({
+                   <p className="mt-0.5 font-normal text-base-content/60 text-xs">
+                     {v === "public"
+                       ? "All workspace members"
+                       : "Only invited members"}
+                   </p>
+                 </button>
+               ))}
+             </div>
+           </div>
+ 
++          {copySources.length > 0 && (
++            <div className="space-y-1.5">
++              <Label htmlFor="space-statuses">Statuses</Label>
++              <Select onValueChange={setCopyFrom} value={copyFrom}>
++                <SelectTrigger className="w-full" id="space-statuses">
++                  <SelectValue />
++                </SelectTrigger>
++                <SelectContent className="p-1.5">
++                  <SelectItem value={DEFAULT_STATUSES_VALUE}>
++                    Default (Todo, In Progress, Review, Done)
++                  </SelectItem>
++                  {copySources.map((source) => (
++                    <SelectItem key={source.id} value={source.id}>
++                      {`${source.logoEmoji ? `${source.logoEmoji} ` : ""}${source.name}`}
++                    </SelectItem>
++                  ))}
++                </SelectContent>
++              </Select>
++              {copySource && (
++                <p className="text-base-content/60 text-xs">
++                  Copies the statuses of the {copySource.firstListName} list in{" "}
++                  {copySource.name}.
++                </p>
++              )}
++            </div>
++          )}
++
+           <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+             <Button
+               className="w-full sm:w-auto"
+               disabled={pending}
+               onClick={() => onOpenChange(false)}
+               type="button"
+               variant="outline"
+             >
+               Cancel
+             </Button>
+diff --git a/components/workspace/workspace-shell.tsx b/components/workspace/workspace-shell.tsx
+index 230731f..42a61e0 100644
+--- a/components/workspace/workspace-shell.tsx
++++ b/components/workspace/workspace-shell.tsx
+@@ -408,20 +408,28 @@ function WorkspaceShellInner({
+       <SearchPalette
+         onClose={() => setSearchOpen(false)}
+         open={searchOpen}
+         workspaceId={workspace.id}
+       />
+       <KeyboardShortcutsDialog
+         onOpenChange={setShortcutsOpen}
+         open={shortcutsOpen}
+       />
+       <CreateSpaceModal
++        copySources={spaces
++          .filter((s) => s.lists.length > 0)
++          .map((s) => ({
++            id: s.id,
++            name: s.name,
++            logoEmoji: s.logoEmoji,
++            firstListName: s.lists[0].name,
++          }))}
+         onOpenChange={setCreateSpaceOpen}
+         open={createSpaceOpen}
+         workspaceId={workspace.id}
+       />
+ 
+       {createListForSpace && (
+         <CreateListModal
+           onOpenChange={(open) => !open && setCreateListForSpace(null)}
+           open
+           spaceId={createListForSpace.spaceId}

@@ -38,6 +38,10 @@ vi.mock("@/lib/services/status-service", () => ({
   createStatus: vi.fn(),
   updateStatus: vi.fn(),
   deleteStatus: vi.fn(),
+  COPY_SOURCE_NOT_FOUND: "Project to copy statuses from not found",
+  COPY_SOURCE_NO_LIST: "That project has no lists to copy statuses from",
+  COPY_SOURCE_NO_CLOSED:
+    "That project's first list has no closed status, so its statuses can't be copied",
   DUPLICATE_NAME_CODE: "DUPLICATE_NAME",
   STATUS_IN_USE_CODE: "STATUS_IN_USE",
   LAST_CLOSED_STATUS_ERROR: "A list must have at least one closed status",

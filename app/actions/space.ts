@@ -53,6 +53,7 @@ export async function createSpace(
     color: string;
     isPrivate: boolean;
     logoEmoji?: string | null;
+    copyStatusesFrom?: string | null;
   }
 ): Promise<{ spaceId: string; listId: string } | { error: string }> {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -60,7 +61,7 @@ export async function createSpace(
     return { error: "Unauthorized" };
   }
 
-  const res = await createProject(webActor(session), { workspaceId, ...data });
+  const res = await createProject(webActor(session), { ...data, workspaceId });
   if (!("ok" in res)) {
     return { error: res.error };
   }

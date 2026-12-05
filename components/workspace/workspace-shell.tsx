@@ -415,6 +415,14 @@ function WorkspaceShellInner({
         open={shortcutsOpen}
       />
       <CreateSpaceModal
+        copySources={spaces
+          .filter((s) => s.lists.length > 0)
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            logoEmoji: s.logoEmoji,
+            firstListName: s.lists[0].name,
+          }))}
         onOpenChange={setCreateSpaceOpen}
         open={createSpaceOpen}
         workspaceId={workspace.id}
