@@ -45,3 +45,17 @@ Seed: owner "Maya Torres", teammate "Jonas Weber", one project, a `waiting_on_ow
 ## Cleanup
 
 Preview stack, its postgres, its volumes and the per-task `kanbanica-13t7-node-modules` volume are removed. No remote host used. No background tasks remain.
+
+## Fix round 1
+
+Review minors, all fixed on top of `546435d`:
+
+1. **Fetch no longer drops a half.** `Promise.all` became `Promise.allSettled`. New pure helper `tasksFromSettled(result)` in `lib/my-tasks-waiting.ts` returns the tasks of a fulfilled result, or `null` for a rejected call or an `{ error }` answer; the view then keeps the previous data for that half. No unhandled rejection on the realtime path.
+2. **One date formatter per time zone.** New `formatWaitingDate(iso, timeZone)` in `lib/my-tasks-waiting.ts` caches `Intl.DateTimeFormat` in a module-level Map; `WaitingSubLine` uses it instead of building one per row per render.
+3. **Group header focus ring.** The group header button has `rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100`.
+4. **Sidebar link `title` removed.** The badge keeps its `title`; the sr-only span still gives the name.
+5. **Dropped the redundant `groups.length === 0`** from the "Clear search" condition (it sits inside the empty-groups branch).
+
+Tests (written first, 5 failed for the missing exports, then passed): `lib/my-tasks-waiting.test.ts` now has 12 tests, adding three for `tasksFromSettled` (fulfilled, error result, rejected) and two for `formatWaitingDate` (zone conversion, one formatter reused per zone). `pnpm typecheck` clean, `pnpm lint:tokens` clean, biome clean on the two lib files with the same findings as before in the view, full `pnpm test` 203 files and 3759 tests passed.
+
+Re-rendered at 1440 dark on a fresh preview stack (torn down afterward): Tab from the Group By button lands on the "Waiting on you" header and shows a 2 px ring (`rgb(240, 242, 245)` with a 1 px offset gap), no outline. The sidebar link name reads "My Tasks 5 waiting on you", the link has no `title`, and the badge `title` is "5 waiting on you".

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { splitWaitingFirst, waitingSubLine } from "@/lib/my-tasks-waiting";
+import {
+  formatWaitingDate,
+  splitWaitingFirst,
+  tasksFromSettled,
+  waitingSubLine,
+} from "@/lib/my-tasks-waiting";
 
 describe("splitWaitingFirst", () => {
   it("waiting tasks come first and leave the rest", () => {
@@ -38,6 +43,57 @@ describe("splitWaitingFirst", () => {
 
     expect(out.waiting).toEqual([{ id: "agent-task" }]);
     expect(out.rest).toEqual([{ id: "a" }]);
+  });
+});
+
+describe("tasksFromSettled", () => {
+  it("returns the tasks of a fulfilled result", () => {
+    const out = tasksFromSettled({
+      status: "fulfilled",
+      value: { tasks: [{ id: "a" }] },
+    });
+
+    expect(out).toEqual([{ id: "a" }]);
+  });
+
+  it("returns null for an error result so the caller keeps its data", () => {
+    const out = tasksFromSettled<{ id: string }>({
+      status: "fulfilled",
+      value: { error: "Unauthorized" },
+    });
+
+    expect(out).toBeNull();
+  });
+
+  it("returns null for a rejected call", () => {
+    const out = tasksFromSettled<{ id: string }>({
+      status: "rejected",
+      reason: new Error("network"),
+    });
+
+    expect(out).toBeNull();
+  });
+});
+
+describe("formatWaitingDate", () => {
+  it("formats the instant in the given time zone", () => {
+    const since = "2026-12-05T23:30:00.000Z";
+
+    expect(formatWaitingDate(since, "UTC")).toBe("Dec 5, 2026, 11:30 PM");
+    expect(formatWaitingDate(since, "Asia/Kolkata")).toBe(
+      "Dec 6, 2026, 5:00 AM"
+    );
+  });
+
+  it("reuses one formatter per time zone", () => {
+    const spy = vi.spyOn(Intl, "DateTimeFormat");
+    const zone = "America/Denver";
+
+    formatWaitingDate("2026-12-05T10:00:00.000Z", zone);
+    formatWaitingDate("2026-12-05T11:00:00.000Z", zone);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 });
 
