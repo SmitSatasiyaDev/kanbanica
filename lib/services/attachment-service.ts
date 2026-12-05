@@ -1,6 +1,6 @@
 import { createId } from "@paralleldrive/cuid2";
 import { eq } from "drizzle-orm";
-import { taskAssignee, taskAttachment } from "@/db/schema";
+import { comment, taskAssignee, taskAttachment } from "@/db/schema";
 import { writeActivityLog } from "@/lib/activity-log";
 import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
@@ -275,11 +275,15 @@ export async function readAttachment(
       fileName: taskAttachment.fileName,
       mimeType: taskAttachment.mimeType,
       fileSize: taskAttachment.fileSize,
+      commentIsDeleted: comment.isDeleted,
     })
     .from(taskAttachment)
+    .leftJoin(comment, eq(taskAttachment.commentId, comment.id))
     .where(eq(taskAttachment.id, attachmentId))
     .limit(1);
-  if (!row) {
+  // A deleted comment can keep an attachment row when its file delete failed.
+  // That file is not offered any more, so it reads as missing.
+  if (!row || row.commentIsDeleted === true) {
     return { error: "Attachment not found" };
   }
 

@@ -376,7 +376,9 @@ async function assembleComments(
       agentParentName: row.agentId ? row.agentParentName : null,
       body: row.body,
       reactions: buildReactions(row.id),
-      attachments: attachmentMap.get(row.id) ?? [],
+      // A deleted comment keeps its row when a file delete failed; the file
+      // is then no longer listed or linked.
+      attachments: row.isDeleted ? [] : (attachmentMap.get(row.id) ?? []),
       replies: [],
     });
   }

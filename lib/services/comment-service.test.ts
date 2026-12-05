@@ -741,6 +741,36 @@ describe("listComments", () => {
     });
   });
 
+  it("returns no attachments for a deleted comment, even when a row is kept", async () => {
+    // A deleted comment whose file delete failed keeps its attachment row (the
+    // tombstone). Its file must not be listed or linked any more.
+    const attachment = (id: string, commentId: string) => ({
+      id,
+      commentId,
+      fileName: `${id}.pdf`,
+      fileUrl: `attachments/ws-1/t1/${id}/${id}.pdf`,
+      mimeType: "application/pdf",
+      fileSize: 10,
+      isInline: false,
+    });
+    h.selectQueue.push(
+      [{ ...row("c1"), isDeleted: true }, row("c2")],
+      [],
+      [attachment("a1", "c1"), attachment("a2", "c2")]
+    );
+    const res = await listComments(actor(), "t1");
+    expect(res).toMatchObject({ ok: true });
+    if (!("comments" in res)) {
+      throw new Error("expected comments");
+    }
+    expect(res.comments.map((c) => [c.id, c.attachments.map((a) => a.id)])).toEqual(
+      [
+        ["c1", []],
+        ["c2", ["a2"]],
+      ]
+    );
+  });
+
   it("refuses someone without View access and passes the actor on", async () => {
     h.canAccess = false;
     const a = actor();
