@@ -114,10 +114,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { db } from "@/lib/db";
 import {
   assignTask,
   completeTask,
   getTask,
+  getTaskCard,
   listMyTasks,
   listTaskStatuses,
   listWorkspaces,
@@ -306,11 +308,13 @@ describe("completeTask", () => {
     expect(closedWhere.params).toEqual(
       expect.arrayContaining(["l1", "CLOSED"])
     );
+    // Board order still decides between statuses of the same kind.
     expect(
-      dialect.sqlToQuery(
-        h.orderBys[0][0] as Parameters<PgDialect["sqlToQuery"]>[0]
-      ).sql
-    ).toContain("order_index");
+      h.orderBys[0].map(
+        (o) =>
+          dialect.sqlToQuery(o as Parameters<PgDialect["sqlToQuery"]>[0]).sql
+      )
+    ).toEqual(expect.arrayContaining([expect.stringContaining("order_index")]));
     // The update used the CLOSED status found above.
     expect(h.updateSets[0]).toMatchObject({ statusId: "s-done" });
     // And it was applied with the same-list rule.
@@ -352,6 +356,24 @@ describe("listTaskStatuses", () => {
         h.orderBys[0][0] as Parameters<PgDialect["sqlToQuery"]>[0]
       ).sql
     ).toContain("order_index");
+  });
+
+  it("listTaskStatuses returns role", async () => {
+    h.selectQueue.push([
+      { id: "s1", name: "Todo", type: "OPEN", color: "#fff", role: "todo" },
+      { id: "s2", name: "Misc", type: "OPEN", color: "#eee", role: null },
+    ]);
+    const res = await listTaskStatuses(actor(), "t1");
+    expect(res).toMatchObject({
+      ok: true,
+      statuses: [{ role: "todo" }, { role: null }],
+    });
+    // The select asks for the role column.
+    const fields = vi.mocked(db.select).mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(fields)).toContain("role");
   });
 
   it("errors for a listless task", async () => {
@@ -813,6 +835,26 @@ describe("listMyTasks", () => {
     expect(h.limits).toEqual([]);
   });
 
+  it("listMyTasks returns type", async () => {
+    h.accessibleSpaces = { "ws-1": ["sp-1"] };
+    h.selectQueue.push(
+      memberOf(["ws-1", "MEMBER"]),
+      [{ taskId: "t1" }],
+      [{ ...taskRow("t1"), type: "spike" }],
+      []
+    );
+    const res = await listMyTasks(actor(), {});
+    expect(res).toMatchObject({
+      ok: true,
+      tasks: [{ id: "t1", type: "spike" }],
+    });
+    const fields = vi.mocked(db.select).mock.calls[2][0] as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(fields)).toContain("type");
+  });
+
   it("filters completed tasks in SQL unless includeCompleted", async () => {
     arrange();
     await listMyTasks(actor(), {});
@@ -903,6 +945,31 @@ describe("searchTasks", () => {
     });
     expect(h.limits).toEqual([101]);
     expect(render(h.wheres[0]).sql).not.toContain('"task"."is_archived" = $');
+  });
+
+  it("search matches the external ref and returns type", async () => {
+    h.memberships = { "ws-1": { role: "MEMBER", status: "ACTIVE" } };
+    h.accessibleSpaces = { "ws-1": ["sp-1"] };
+    h.selectQueue.push([{ ...found, type: "bug", externalRef: "JIRA-12" }], []);
+    const res = await searchTasks(actor(), {
+      workspaceId: "ws-1",
+      query: "jira-1",
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      tasks: [{ id: "t1", type: "bug", externalRef: "JIRA-12" }],
+    });
+    // The ref is one more column the text matches, as a substring.
+    const q = render(h.wheres[0]);
+    expect(q.sql).toContain('"task"."external_ref" ILIKE');
+    expect(q.params).toContain("%jira-1%");
+    const fields = vi.mocked(db.select).mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(fields)).toEqual(
+      expect.arrayContaining(["type", "externalRef"])
+    );
   });
 
   it("narrows to one project", async () => {
@@ -1003,5 +1070,53 @@ describe("assignTask", () => {
     });
     expect(res).toMatchObject({ ok: true });
     expect(h.writeActivityLog.mock.calls[0][3]).not.toHaveProperty("source");
+  });
+});
+
+describe("getTaskCard", () => {
+  const cardRow = (over: Record<string, unknown> = {}) => ({
+    id: "t1",
+    seqNumber: 4,
+    title: "Fix it",
+    priority: "NONE",
+    dueDateStart: null,
+    dueDateEnd: null,
+    statusId: "s1",
+    statusName: "Todo",
+    statusType: "OPEN",
+    listId: "l1",
+    listName: "L",
+    spaceName: "S",
+    workspaceName: "W",
+    type: "task",
+    externalRef: null,
+    isArchived: false,
+    ...over,
+  });
+
+  it("getTaskCard returns type, externalRef and archived", async () => {
+    h.selectQueue.push([
+      cardRow({ type: "bug", externalRef: "JIRA-1", isArchived: true }),
+    ]);
+    const res = await getTaskCard(actor(), "t1");
+    expect(res).toMatchObject({
+      ok: true,
+      card: { type: "bug", externalRef: "JIRA-1", archived: true },
+    });
+    const fields = vi.mocked(db.select).mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(fields)).toEqual(
+      expect.arrayContaining(["type", "externalRef", "isArchived"])
+    );
+  });
+
+  it("a plain task has the default type, no ref and is not archived", async () => {
+    h.selectQueue.push([cardRow()]);
+    const res = await getTaskCard(actor(), "t1");
+    expect(res).toMatchObject({
+      card: { type: "task", externalRef: null, archived: false },
+    });
   });
 });

@@ -5,6 +5,7 @@ import {
   findExpiredTrashedTaskIds,
   purgeTasks,
   purgeTrashedTask,
+  restoreTasks,
   softDeleteTasks,
 } from "@/lib/trash";
 
@@ -117,6 +118,122 @@ describe("softDeleteTasks", () => {
       deletedBy: "admin1",
       deletedWithParentId: "p1",
     });
+  });
+});
+
+// ─── Restore ─────────────────────────────────────────────────────────────────
+
+const dialect = new PgDialect();
+const render = (q: unknown) =>
+  dialect.sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+
+// A scripted transaction for restoreTasks: `execute` is the ref-clearing
+// statement (it answers `cleared`), `update` is the restore itself.
+function restoreTx(script: {
+  cleared?: { id: string; ref: string }[];
+  restored?: string[];
+}) {
+  const calls: string[] = [];
+  const executed: unknown[] = [];
+  const tx = {
+    execute: (query: unknown) => {
+      calls.push("execute");
+      executed.push(query);
+      return Promise.resolve(script.cleared ?? []);
+    },
+    update: (table: unknown) => {
+      expect(table).toBe(task);
+      return {
+        set: () => ({
+          where: () => {
+            calls.push("update");
+            return {
+              returning: () =>
+                Promise.resolve((script.restored ?? []).map((id) => ({ id }))),
+              // biome-ignore lint/suspicious/noThenProperty: thenable for awaiting without returning()
+              then: (ok: (v: unknown) => unknown) =>
+                Promise.resolve(undefined).then(ok),
+            };
+          },
+        }),
+      };
+    },
+  };
+  return { tx, calls, executed };
+}
+
+describe("restoreTasks", () => {
+  it("restore clears a ref that a live task holds", async () => {
+    const { tx, calls, executed } = restoreTx({
+      cleared: [{ id: "t1", ref: "R-1" }],
+      restored: ["t1", "t2"],
+    });
+
+    const res = await restoreTasks(tx as never, ["t1", "t2"]);
+
+    expect(res).toEqual({
+      restored: ["t1", "t2"],
+      clearedRefs: [{ id: "t1", ref: "R-1" }],
+    });
+    // The ref is cleared first, while the rows are still in the Trash.
+    expect(calls).toEqual(["execute", "update", "update"]);
+    const q = render(executed[0]);
+    // A live task holding the same ref in the same list is a clash.
+    expect(q.sql).toContain("o.list_id = t.list_id");
+    expect(q.sql).toContain("o.external_ref = t.external_ref");
+    expect(q.sql).toContain("o.deleted_at IS NULL");
+    expect(q.sql).toContain("SET external_ref = NULL");
+    expect(q.sql).toContain("RETURNING clash.id, clash.ref");
+    // The ids are bound as separate parameters, never as one array.
+    expect(q.params).toEqual(["t1", "t2", "t1", "t2", "t1", "t2", "t1", "t2"]);
+  });
+
+  it("two restored tasks with one ref keep it on the smaller id", async () => {
+    const { tx, executed } = restoreTx({
+      cleared: [{ id: "t9", ref: "R-1" }],
+      restored: ["t1", "t9"],
+    });
+
+    const res = await restoreTasks(tx as never, ["t1", "t9"]);
+
+    expect(res.clearedRefs).toEqual([{ id: "t9", ref: "R-1" }]);
+    // A trashed task counts as a rival only when it is restored in this call
+    // and has the smaller id, so exactly one of the pair keeps the ref.
+    const q = render(executed[0]);
+    expect(q.sql).toContain("o.id < t.id");
+    expect(q.sql).toContain("o.id <> t.id");
+  });
+
+  it("restore without clashes clears nothing", async () => {
+    const { tx } = restoreTx({ cleared: [], restored: ["t1"] });
+
+    const res = await restoreTasks(tx as never, ["t1"]);
+
+    expect(res).toEqual({ restored: ["t1"], clearedRefs: [] });
+  });
+
+  it("restores subtasks that were trashed with their parent", async () => {
+    const { tx, calls } = restoreTx({ restored: ["p1"] });
+    await restoreTasks(tx as never, ["p1"]);
+    expect(calls.filter((c) => c === "update")).toHaveLength(2);
+  });
+
+  it("does nothing for an empty id list", async () => {
+    const { tx, calls } = restoreTx({});
+    expect(await restoreTasks(tx as never, [])).toEqual({
+      restored: [],
+      clearedRefs: [],
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("does not touch subtasks when nothing was restored", async () => {
+    const { tx, calls } = restoreTx({ restored: [] });
+    expect(await restoreTasks(tx as never, ["gone"])).toEqual({
+      restored: [],
+      clearedRefs: [],
+    });
+    expect(calls).toEqual(["execute", "update"]);
   });
 });
 

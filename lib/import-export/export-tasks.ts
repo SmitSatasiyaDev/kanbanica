@@ -21,6 +21,7 @@ export const EXPORT_BASE_COLUMNS = [
   "Description",
   "Status",
   "Priority",
+  "Type",
   "Assignees",
   "Start Date",
   "Due Date",
@@ -28,6 +29,7 @@ export const EXPORT_BASE_COLUMNS = [
   "Project",
   "List",
   "Parent Task",
+  "External Ref",
   "Created At",
   "Updated At",
 ] as const;
@@ -93,6 +95,8 @@ export async function getExportableTasks(
       title: task.title,
       description: task.description,
       priority: task.priority,
+      type: task.type,
+      externalRef: task.externalRef,
       dueDateStart: task.dueDateStart,
       dueDateEnd: task.dueDateEnd,
       parentTaskId: task.parentTaskId,
@@ -239,6 +243,7 @@ export async function getExportableTasks(
       Description: tiptapToPlainText(t.description),
       Status: t.statusName ?? "",
       Priority: t.priority,
+      Type: t.type,
       Assignees: (assigneesByTask.get(t.id) ?? []).join("; "),
       "Start Date": formatDay(t.dueDateStart),
       "Due Date": formatDay(t.dueDateEnd),
@@ -248,6 +253,7 @@ export async function getExportableTasks(
       "Parent Task": t.parentTaskId
         ? `#${parentById.get(t.parentTaskId) ?? ""}`
         : "",
+      "External Ref": t.externalRef ?? "",
       "Created At": formatDate(t.createdAt),
       "Updated At": formatDate(t.updatedAt),
     };

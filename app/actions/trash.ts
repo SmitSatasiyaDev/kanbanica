@@ -3,7 +3,7 @@
 import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { list, space, task, user } from "@/db/schema";
-import { writeActivityLog } from "@/lib/activity-log";
+import { writeActivityLog, writeActivityLogBulk } from "@/lib/activity-log";
 import { audit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -161,7 +161,7 @@ export async function restoreDeletedTasks(
     return { error: "Restore the parent task first" };
   }
 
-  const restoredIds = await db.transaction((tx) =>
+  const { restored: restoredIds, clearedRefs } = await db.transaction((tx) =>
     restoreTasks(
       tx,
       restorable.map((r) => r.id)
@@ -172,6 +172,17 @@ export async function restoreDeletedTasks(
       writeActivityLog(id, auth_.session.user.id, "task_restored")
     )
   );
+  // A restored task that lost its external ref to a live task says so.
+  if (clearedRefs.length > 0) {
+    await writeActivityLogBulk(
+      clearedRefs.map((c) => ({
+        taskId: c.id,
+        userId: auth_.session.user.id,
+        eventType: "external_ref_cleared_on_restore" as const,
+        meta: { ref: c.ref },
+      }))
+    );
+  }
   await refreshWorkspace(workspaceId);
   return { ok: true, restored: restoredIds.length };
 }

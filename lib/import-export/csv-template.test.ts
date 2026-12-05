@@ -26,6 +26,15 @@ describe("buildCsvTemplate", () => {
     ]);
   });
 
+  it("has a Type column after Priority, with a valid example type", () => {
+    const { headers, rows } = parseCsv(buildCsvTemplate());
+    expect(headers.indexOf("Type")).toBe(headers.indexOf("Priority") + 1);
+    expect(CSV_TEMPLATE_HEADERS.type).toBe("Type");
+    expect(["task", "feature", "bug", "chore", "spike", "epic"]).toContain(
+      rows[0].Type
+    );
+  });
+
   it("auto-maps every header to its own field", () => {
     const { headers } = parseCsv(buildCsvTemplate());
     const mapping = autoDetectMapping(headers, []);
