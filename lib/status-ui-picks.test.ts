@@ -47,6 +47,54 @@ describe("landingStatusOf", () => {
   });
 });
 
+describe("landingStatusOf with a list id", () => {
+  // The Sprint view merges the statuses of every list that has a task in the
+  // sprint, but a new task is created in just one of those lists.
+  const merged = [
+    { id: "a-open", listId: "list-a", type: "OPEN", orderIndex: 1000 },
+    { id: "a-done", listId: "list-a", type: "CLOSED", orderIndex: 2000 },
+    {
+      id: "b-plans",
+      listId: "list-b",
+      type: "OPEN",
+      role: "backlog",
+      orderIndex: 1000,
+    },
+    {
+      id: "b-todo",
+      listId: "list-b",
+      type: "OPEN",
+      role: "todo",
+      orderIndex: 2000,
+    },
+  ] as const;
+
+  it("picks Todo from the create list's own statuses", () => {
+    expect(landingStatusOf(merged, "list-b")?.id).toBe("b-todo");
+  });
+
+  it("does not borrow another list's todo role", () => {
+    expect(landingStatusOf(merged, "list-a")?.id).toBe("a-open");
+  });
+
+  it("looks at every status when none carries a list id", () => {
+    const noListIds = [
+      { id: "plans", type: "OPEN", role: "backlog", orderIndex: 1000 },
+      { id: "todo", type: "OPEN", role: "todo", orderIndex: 2000 },
+    ] as const;
+    expect(landingStatusOf(noListIds, "list-b")?.id).toBe("todo");
+  });
+
+  it("looks at every status when no list id is given", () => {
+    expect(landingStatusOf(merged)?.id).toBe("b-todo");
+    expect(landingStatusOf(merged, "")?.id).toBe("b-todo");
+  });
+
+  it("looks at every status when none belongs to the given list", () => {
+    expect(landingStatusOf(merged, "list-gone")?.id).toBe("b-todo");
+  });
+});
+
 describe("doneStatusOf", () => {
   it("completes into the done role, even when Cancelled sorts first", () => {
     const cancelledFirst = [
