@@ -130,10 +130,7 @@ describe("getSpaceActivity: link and dependency targets in other projects", () =
     }
     expect(res.entries.map((e) => [e.id, e.meta])).toEqual([
       ["a1", { kind: "duplicate_of", targetTaskId: "t-hidden" }],
-      [
-        "a2",
-        { dependsOnTaskId: "t-open", depends_on_task_title: "Open task" },
-      ],
+      ["a2", { dependsOnTaskId: "t-open", depends_on_task_title: "Open task" }],
     ]);
   });
 });
