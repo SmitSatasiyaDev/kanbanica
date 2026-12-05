@@ -6,7 +6,8 @@ import { workspace } from "./workspace";
 // A named, workspace-scoped identity that acts through an API token on behalf of
 // an owner. Not a Better Auth user: it never signs in and holds no seat.
 // `ownerUserId` is plain text (like `comment.authorId`), so account deletion
-// does not need to cascade here; owner-side cleanup happens in `purgeUser`.
+// does not need to cascade here. `purgeUser` deletes the owner's agent tokens;
+// the agent row stays.
 export const agent = pgTable(
   "agent",
   {

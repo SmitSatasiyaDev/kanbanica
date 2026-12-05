@@ -1,6 +1,7 @@
 import { count, eq, inArray, sql } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import {
+  agent,
   comment,
   space,
   task,
@@ -12,6 +13,7 @@ import { getAdminSession } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
+import { storage } from "@/lib/storage";
 
 export async function GET(
   _req: NextRequest,
@@ -127,6 +129,21 @@ export async function DELETE(
     description: `Admin force deleted workspace "${ws.name}"`,
     metadata: { reason },
   });
+
+  // The workspace delete cascades to its agents, which leaves their avatar
+  // files unreachable. Delete them first; a failure does not stop the delete.
+  const agentImages = await db
+    .select({ image: agent.image })
+    .from(agent)
+    .where(eq(agent.workspaceId, id));
+  for (const { image } of agentImages) {
+    if (!image) {
+      continue;
+    }
+    try {
+      await storage.delete(image);
+    } catch {}
+  }
 
   await db.delete(workspace).where(eq(workspace.id, id));
 

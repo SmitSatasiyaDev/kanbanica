@@ -26,6 +26,8 @@ vi.mock("drizzle-orm", async (orig) => {
 });
 
 import { agent, agentSpaceGrant, apiToken, workspace } from "@/db/schema";
+import * as constants from "@/lib/agent-constants";
+import * as agentsModule from "@/lib/agents";
 import {
   AgentError,
   createAgent,
@@ -39,6 +41,18 @@ import {
 } from "@/lib/agents";
 import { db } from "@/lib/db";
 import { dbState } from "@/test/authz-mock";
+
+describe("agent constants re-export", () => {
+  it("lib/agents re-exports the values from lib/agent-constants", () => {
+    expect(agentsModule.MAX_AGENTS_PER_WORKSPACE).toBe(
+      constants.MAX_AGENTS_PER_WORKSPACE
+    );
+    expect(agentsModule.AGENT_NAME_MAX_LENGTH).toBe(
+      constants.AGENT_NAME_MAX_LENGTH
+    );
+    expect(agentsModule.AGENT_GRANT_LEVELS).toBe(constants.AGENT_GRANT_LEVELS);
+  });
+});
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -340,8 +354,8 @@ describe("createAgent", () => {
 
 describe("issueAgentToken", () => {
   it("revokes the active token and makes the issuer the owner", async () => {
-    // Load, grant count, then the agent row lock inside the transaction.
-    dbState.selectQueue.push([agentRow()], [{ n: 2 }], [agentRow()]);
+    // Load, then the agent row lock and the grant count inside the transaction.
+    dbState.selectQueue.push([agentRow()], [agentRow()], [{ n: 2 }]);
     const result = await issueAgentToken({
       workspaceId: "ws-1",
       agentId: "ag1",
@@ -378,7 +392,7 @@ describe("issueAgentToken", () => {
   });
 
   it("locks the agent row before it revokes or inserts anything", async () => {
-    dbState.selectQueue.push([agentRow()], [{ n: 0 }], [agentRow()]);
+    dbState.selectQueue.push([agentRow()], [agentRow()], [{ n: 0 }]);
     await issueAgentToken({
       workspaceId: "ws-1",
       agentId: "ag1",
@@ -395,8 +409,30 @@ describe("issueAgentToken", () => {
     ).toBe(true);
   });
 
+  it("builds the audit info from the locked row, not the earlier read", async () => {
+    // The agent was renamed and made read-only while this call waited for the lock.
+    dbState.selectQueue.push(
+      [agentRow()],
+      [agentRow({ name: "Renamed Bot", scope: "read" })],
+      [{ n: 5 }]
+    );
+    const result = await issueAgentToken({
+      workspaceId: "ws-1",
+      agentId: "ag1",
+      ownerUserId: "owner2",
+      expiresInDays: null,
+    });
+    expect(result).toMatchObject({
+      name: "Renamed Bot",
+      scope: "read",
+      grantCount: 5,
+    });
+    // The new token row carries the locked row's name too.
+    expect(valuesOf(dbState.writes[1])).toMatchObject({ name: "Renamed Bot" });
+  });
+
   it("answers NOT_FOUND when the agent is deleted while waiting for the lock", async () => {
-    dbState.selectQueue.push([agentRow()], [{ n: 0 }], []);
+    dbState.selectQueue.push([agentRow()], []);
     await expect(
       issueAgentToken({
         workspaceId: "ws-1",
@@ -425,6 +461,7 @@ describe("issueAgentToken", () => {
 
 describe("revokeAgentToken", () => {
   it("revokes the agent's active tokens", async () => {
+    // The agent row lock, then the grant count, both inside the transaction.
     dbState.selectQueue.push([agentRow()], [{ n: 3 }]);
     const info = await revokeAgentToken("ws-1", "ag1");
     expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
@@ -436,6 +473,24 @@ describe("revokeAgentToken", () => {
       scope: "write",
       grantCount: 3,
     });
+  });
+
+  it("takes the agent row lock in a transaction before it revokes", async () => {
+    dbState.selectQueue.push([agentRow()], [{ n: 0 }]);
+    await revokeAgentToken("ws-1", "ag1");
+    // A concurrent re-issue holds the same lock, so a revoke cannot slip in
+    // between its revoke-old and insert-new and leave the new token live.
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(locks).toEqual([{ strength: "update", writesBefore: 0 }]);
+    expect(loadScopedTo("ag1", "ws-1")).toBe(true);
+  });
+
+  it("answers NOT_FOUND, and writes nothing, when the agent is gone", async () => {
+    dbState.selectQueue.push([]);
+    await expect(revokeAgentToken("ws-1", "ag1")).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(dbState.writes).toEqual([]);
   });
 });
 
@@ -508,6 +563,30 @@ describe("updateAgent", () => {
     expect(setOf(dbState.writes[0])).toMatchObject({ name: "Triage Bot" });
   });
 
+  it("renames the agent's token rows in the same transaction", async () => {
+    dbState.selectQueue.push([agentRow()], [], [{ n: 0 }]);
+    await updateAgent({
+      workspaceId: "ws-1",
+      agentId: "ag1",
+      name: "Triage Bot",
+    });
+
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(dbState.writes.map((w) => [w.op, tableOf(w)])).toEqual([
+      ["update", "agent"],
+      ["update", "api_token"],
+    ]);
+    const tokenSet = setOf(dbState.writes[1]);
+    expect(tokenSet).toMatchObject({ name: "Triage Bot" });
+    expect(tokenSet).toHaveProperty("updatedAt");
+    // Scoped to this agent's tokens, revoked ones included.
+    expect(
+      h.eq.mock.calls.some(
+        (c: unknown[]) => c[0] === apiToken.agentId && c[1] === "ag1"
+      )
+    ).toBe(true);
+  });
+
   it("refuses a rename onto another agent's name, ignoring itself", async () => {
     dbState.selectQueue.push([agentRow()], [{ id: "ag2" }]);
     await expect(
@@ -552,9 +631,33 @@ describe("image, delete and list", () => {
     });
 
     dbState.reset();
+    installSelectLocks();
     dbState.selectQueue.push([agentRow()]);
     await setAgentImage("ws-1", "ag1", null);
     expect(setOf(dbState.writes[0])).toMatchObject({ image: null });
+  });
+
+  it("setAgentImage locks the agent row and returns the previous key", async () => {
+    dbState.selectQueue.push([
+      agentRow({ image: "avatars/agents/ag1/old.webp" }),
+    ]);
+    const previous = await setAgentImage(
+      "ws-1",
+      "ag1",
+      "avatars/agents/ag1/new.webp"
+    );
+
+    // Two concurrent uploads serialize here, so each one gets the key the
+    // other one just wrote and deletes it: no stored file is left behind.
+    expect(previous).toBe("avatars/agents/ag1/old.webp");
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(locks).toEqual([{ strength: "update", writesBefore: 0 }]);
+    expect(loadScopedTo("ag1", "ws-1")).toBe(true);
+  });
+
+  it("setAgentImage returns null when there was no image", async () => {
+    dbState.selectQueue.push([agentRow({ image: null })]);
+    expect(await setAgentImage("ws-1", "ag1", "k.webp")).toBeNull();
   });
 
   it("deleteAgent deletes only the agent row (cascade does the rest)", async () => {
