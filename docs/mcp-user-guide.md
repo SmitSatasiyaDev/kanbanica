@@ -52,7 +52,7 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 | `list_my_tasks` | Tasks assigned to you | read |
 | `search_tasks` | Search a workspace by text | read |
 | `get_current_sprint` | A project's active sprint and its tasks | read |
-| `get_task` | One task, by id or by number (`#42`), with comments and attachments | read |
+| `get_task` | One task, by id or by number (`#42`), with comments and attachments. Comment authors are marked human or agent. | read |
 | `get_attachment` | Download one attachment or image | read |
 | `list_task_statuses` | Statuses available for a task | read |
 | `list_statuses` | The statuses of a list, with color and type | read |
@@ -83,6 +83,20 @@ Then ask your agent things like "show my Kanbanica tasks", "read task #42", "cre
 `create_project` can copy the statuses of another project in the same workspace (`copyStatusesFrom`).
 
 Statuses belong to a list. Creating a project needs the Owner or Admin role; creating a list or creating, changing or deleting a status needs Full Access on the project. `delete_status` is the only delete tool: it is refused while any task (including archived or trashed ones) uses the status, and a list always keeps at least one done status. There are no archive or bulk tools.
+
+## Agents
+
+An agent is a named identity for an AI tool. An Owner or Admin creates it and gives it a token and an avatar. It works through MCP under its own name, and it takes no seat and can't sign in.
+
+When an agent comments, creates a task, changes a status or assigns someone, the item shows the agent's name and avatar. A badge marks it as an agent, and the line "for" names the admin it acts for. Activity and the inbox show the same. When a task's activity feed holds agent items, you can narrow the feed to people or to agents.
+
+To create an agent, open Workspace Settings → Agents as an Owner or Admin. Set its name, its scope, the projects it can reach and the level for each, and how long its token lasts. The token is shown once, as your own token is. Connect the agent as in section 2, using the agent's token.
+
+An agent never gets more access than the admin it acts for, and it sees no project it has no grant on. With View, it can comment and upload files, the same as a viewer. A View grant doesn't let it change tasks.
+
+Some things are refused for agents. They can't create projects. `list_notifications` and `mark_notifications_read` return an error, because an agent has no inbox. An agent can't be assigned to a task or mentioned, and `assign_task` without a `userId` assigns the admin the agent acts for.
+
+If that admin leaves the workspace, the agent's tokens stop working, and an admin has to issue a new one. Whoever issues a token becomes the agent's owner. Deleting an agent keeps its comments and activity, which then show as "Deleted agent".
 
 ## Safety
 

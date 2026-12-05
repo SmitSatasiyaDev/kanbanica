@@ -70,6 +70,7 @@ Migration: one additive `CREATE TABLE` (`pnpm db:generate`) plus a sibling `db/m
   - `user.banned` is true **and** `user.banExpires` is null or in the future.
 - The ban is read live on every call because Orbit's `toggleUserBanAction` (`app/actions/orbit-users.ts:51`) sets `banned` but does not delete sessions.
 - Max 20 active tokens per user.
+- Agent tokens (`api_token.agent_id`) are managed in Workspace Settings → Agents, never on this page; see `docs/agents.md`. They don't count toward the 20-token cap.
 - **Guests get no token access.** "Guest" is a role per workspace, not a user type: one person can be GUEST in workspace A and MEMBER in B. So the rule is per workspace, checked live on every call: a token **never** reaches a workspace where its owner's role is `GUEST`.
   - `list_workspaces` leaves those workspaces out, and `resolveTaskContext` returns `null` for their tasks ("Task not found").
   - If a member is changed to guest, token access to that workspace stops at once. If a guest is promoted, it starts.
@@ -89,6 +90,7 @@ type Actor = {
   tokenId?: string;
   scope: "read" | "write";      // web actors are always "write"
   workspaceId: string | null;   // token restriction; null for web
+  agent?: ActorAgent;           // agent tokens only; see section 13
 };
 ```
 
@@ -564,3 +566,19 @@ Six tools. The logic lives in `lib/services/project-create-service.ts` (`createP
 **Side effects.** No activity log entries and no notifications, like the web actions. Every mutation calls `refreshWorkspace`, so open browser tabs update live.
 
 **Not built:** `archive_status`. Statuses have no archive state, so there is no web action to mirror.
+
+---
+
+## 13. Agents (0.10.0)
+
+The product side of agents is in `docs/agents.md`. This section covers what the MCP server does with them.
+
+- **Token path.** `resolveApiToken` (`lib/api-token.ts`) left-joins `agent` for a token with `agent_id`. It returns `null` when the agent row is gone. It then reads the agent's grants from `agent_space_grant` in one query and returns an `Actor` with `userId` set to the owner and `agent: { id, name, image, workspaceId, grants }`. The scope and workspace come from the agent row on every request. A personal token makes no extra query and gets no `agent` key.
+- **Actor helpers.** `ActorAgent` and `actorAgentId`, `actorDisplayName` (`"<name> (agent)"`) and `withActorSource` live in `lib/services/actor.ts`. `withActorSource` adds `agentId` to activity meta for agent actors, and `writeActivityLog` moves it into `activity_log.agent_id`.
+- **Access wrappers.** Services check access through `lib/services/actor-access.ts` (`actorCanAccessSpace`, `actorCheckSpaceAccess`, `actorAccessibleSpaceIds` and the rest). Each wrapper calls the owner's `lib/permissions` function once and caps the answer by the agent's grant. A project without a grant is treated as missing, with no query. `resolveTaskContext` and `getListLocation` return `null` for such projects, so `create_task` on a list in one answers like a missing list. `actorAccessibleSpaceIds` keeps only the owner's project ids that the agent holds a grant on. The project, list, sprint, search and my-tasks services use it.
+- **Refusals.** `create_project` returns `"Agents can't create projects."` (`AGENT_PROJECT_ERROR`, in `SAFE_ERRORS`), before any query. `list_notifications` and `mark_notifications_read` return `"Agents have no inbox."` (`AGENT_NO_INBOX_ERROR`), before the service call.
+- **Read-only.** A read-scope agent is refused on every mutation, the same as a read-scope person. The check reads the agent's scope from its row.
+- **Defaults that name the owner.** `assign_task` without `userId` assigns the owner. `list_members` is not capped by grants and returns every active workspace member.
+- **Author output.** `get_task` marks each comment author as a person or an agent. An agent comment has `author: { type: "agent", id: <agentId>, name, onBehalfOf: { id: <ownerUserId>, name } }`. A person has `{ type: "human", id, name }`. A deleted agent's name is `"Deleted agent"`. Replies use the same shape.
+- **Log line.** Each call logs `[mcp] tool=<name> token=<tokenId|-> agent=<agentId|-> user=<ownerUserId> ms=<n> result=<ok|error>`.
+- **Rate limits.** An agent token has its own `mcp:token:<tokenId>` bucket and shares the owner's `mcp:user:<userId>`, `mcp:write:<userId>` and `mcp:create:<userId>` buckets.
