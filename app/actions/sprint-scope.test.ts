@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { taskSprint } from "@/db/schema";
 import { effectiveTaskSpaceId } from "@/lib/services/task-context";
@@ -304,6 +306,47 @@ describe("markAllSprintTasksDone", () => {
       "ws-1",
       expect.arrayContaining(["/ws-1/space-A/list/list-A"])
     );
+  });
+
+  it("picks the done-role status before any other CLOSED one, and logs its name", async () => {
+    dbState.selectQueue = [
+      [ownSprint()],
+      [listRow({ listId: "list-A", spaceId: "space-A", workspaceId: "ws-1" })],
+      [{ id: "done-1", name: "Done" }],
+      [{ taskId: "task-1", statusType: "ACTIVE" }],
+    ];
+
+    await markAllSprintTasksDone("ws-1", "space-A", "list-A", "sprint-A");
+
+    // The status lookup is the third select. The mocked db returns the row it
+    // is given, so the ORDER BY is what proves "Done" wins over a Cancelled
+    // status that sits earlier on the board.
+    const lookup = dbState.selectLog[2];
+    const order = (lookup.orderBy ?? []).map(
+      (o) => new PgDialect().sqlToQuery(o as SQL).sql
+    );
+    expect(order[0]).toBe(
+      `case when "list_status"."role" = 'done' then 0 else 1 end`
+    );
+    expect(h.writeActivityLog).toHaveBeenCalledWith(
+      "task-1",
+      "u1",
+      "status_changed",
+      expect.objectContaining({ to: "done-1", to_status_name: "Done" })
+    );
+  });
+
+  it("a list with no CLOSED status is refused", async () => {
+    dbState.selectQueue = [
+      [ownSprint()],
+      [listRow({ listId: "list-A", spaceId: "space-A", workspaceId: "ws-1" })],
+      [],
+    ];
+
+    expect(
+      await markAllSprintTasksDone("ws-1", "space-A", "list-A", "sprint-A")
+    ).toEqual({ error: "No closed status found in this list" });
+    expect(dbState.writes).toEqual([]);
   });
 
   it("a list of another workspace is refused", async () => {
