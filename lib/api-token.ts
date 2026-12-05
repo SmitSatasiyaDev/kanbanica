@@ -1,12 +1,22 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, count, desc, eq, gt, isNull, lt, ne, or } from "drizzle-orm";
-import { apiToken, user, workspace, workspaceMember } from "@/db/schema";
+import {
+  agent,
+  agentSpaceGrant,
+  apiToken,
+  user,
+  workspace,
+  workspaceMember,
+} from "@/db/schema";
 import { db } from "@/lib/db";
-import type { Actor } from "@/lib/services/actor";
+import type { SpaceLevel } from "@/lib/permissions";
+import type { Actor, ActorAgent } from "@/lib/services/actor";
 
 // Personal API tokens for the MCP endpoint. The plain token is returned once at
 // creation and never stored; only its SHA-256 hash is. Token auth is separate
-// from session auth: nothing here touches Better Auth.
+// from session auth: nothing here touches Better Auth. Agent tokens (rows with
+// `agent_id`) live in the same table and resolve here too, but the personal
+// create/list/revoke functions never see them (lib/agents.ts manages those).
 
 export const TOKEN_PREFIX = "kbn_";
 export const MAX_ACTIVE_TOKENS_PER_USER = 20;
@@ -120,6 +130,7 @@ export async function createApiToken(
     .where(
       and(
         eq(apiToken.userId, input.userId),
+        isNull(apiToken.agentId),
         isNull(apiToken.revokedAt),
         or(isNull(apiToken.expiresAt), gt(apiToken.expiresAt, now))
       )
@@ -158,6 +169,11 @@ export async function createApiToken(
  * Resolves a presented token to an Actor, or null when it is unknown, revoked,
  * expired, or its owner is banned. The ban is read live on every call because
  * banning a user does not delete their sessions.
+ *
+ * An agent token resolves to the owner's Actor plus `agent` (id, name, image
+ * and the project grants, loaded here once so services run no grant query).
+ * Scope and workspace come from the agent row, live, not from the token row.
+ * Personal tokens make no extra query.
  */
 export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
   if (!rawToken.startsWith(TOKEN_PREFIX)) {
@@ -177,9 +193,15 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
       email: user.email,
       banned: user.banned,
       banExpires: user.banExpires,
+      agentId: apiToken.agentId,
+      agentName: agent.name,
+      agentImage: agent.image,
+      agentWorkspaceId: agent.workspaceId,
+      agentScope: agent.scope,
     })
     .from(apiToken)
     .innerJoin(user, eq(apiToken.userId, user.id))
+    .leftJoin(agent, eq(apiToken.agentId, agent.id))
     .where(eq(apiToken.tokenHash, hashToken(rawToken)))
     .limit(1);
 
@@ -201,6 +223,37 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
     return null;
   }
 
+  let actorAgent: ActorAgent | undefined;
+  if (row.agentId) {
+    // The agent row is gone: refuse rather than fall back to personal-token
+    // behavior.
+    if (
+      row.agentName === null ||
+      row.agentWorkspaceId === null ||
+      row.agentScope === null
+    ) {
+      return null;
+    }
+    const grantRows = await db
+      .select({
+        spaceId: agentSpaceGrant.spaceId,
+        level: agentSpaceGrant.level,
+      })
+      .from(agentSpaceGrant)
+      .where(eq(agentSpaceGrant.agentId, row.agentId));
+    const grants: Record<string, SpaceLevel> = {};
+    for (const g of grantRows) {
+      grants[g.spaceId] = g.level as SpaceLevel;
+    }
+    actorAgent = {
+      id: row.agentId,
+      name: row.agentName,
+      image: row.agentImage,
+      workspaceId: row.agentWorkspaceId,
+      grants,
+    };
+  }
+
   touchLastUsed(row.id, row.lastUsedAt, now);
 
   return {
@@ -209,8 +262,11 @@ export async function resolveApiToken(rawToken: string): Promise<Actor | null> {
     email: row.email,
     source: "mcp",
     tokenId: row.id,
-    scope: row.scope === "write" ? "write" : "read",
-    workspaceId: row.workspaceId,
+    // An agent's scope and workspace are read live from its own row.
+    scope:
+      (actorAgent ? row.agentScope : row.scope) === "write" ? "write" : "read",
+    workspaceId: actorAgent ? actorAgent.workspaceId : row.workspaceId,
+    ...(actorAgent && { agent: actorAgent }),
   };
 }
 
@@ -252,7 +308,13 @@ export async function revokeApiToken(
   const [owned] = await db
     .select({ id: apiToken.id, revokedAt: apiToken.revokedAt })
     .from(apiToken)
-    .where(and(eq(apiToken.id, tokenId), eq(apiToken.userId, userId)))
+    .where(
+      and(
+        eq(apiToken.id, tokenId),
+        eq(apiToken.userId, userId),
+        isNull(apiToken.agentId)
+      )
+    )
     .limit(1);
   if (!owned) {
     return false;
@@ -289,6 +351,12 @@ export async function listApiTokens(
     })
     .from(apiToken)
     .leftJoin(workspace, eq(apiToken.workspaceId, workspace.id))
-    .where(and(eq(apiToken.userId, userId), isNull(apiToken.revokedAt)))
+    .where(
+      and(
+        eq(apiToken.userId, userId),
+        isNull(apiToken.agentId),
+        isNull(apiToken.revokedAt)
+      )
+    )
     .orderBy(desc(apiToken.createdAt));
 }
