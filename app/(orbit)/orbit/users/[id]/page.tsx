@@ -139,7 +139,7 @@ export default async function OrbitUserDetailPage({
           <CardTitle>Workspaces ({workspaces.length})</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table className="min-w-[36rem]">
             <TableHeader>
               <TableRow>
                 <TableHead>Workspace</TableHead>
@@ -161,9 +161,9 @@ export default async function OrbitUserDetailPage({
               ) : (
                 workspaces.map((w) => (
                   <TableRow key={w.workspaceId}>
-                    <TableCell className="max-w-64">
+                    <TableCell className="min-w-40 max-w-64 whitespace-normal wrap-anywhere">
                       <Link
-                        className={`break-words font-semibold hover:underline ${LINK_FOCUS}`}
+                        className={`font-semibold hover:underline ${LINK_FOCUS}`}
                         href={`/orbit/workspaces/${w.workspaceId}`}
                       >
                         {w.workspaceName}
@@ -191,7 +191,7 @@ export default async function OrbitUserDetailPage({
           <CardTitle>Sessions ({sessions.length})</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table className="min-w-[36rem]">
             <TableHeader>
               <TableRow>
                 <TableHead>Created</TableHead>

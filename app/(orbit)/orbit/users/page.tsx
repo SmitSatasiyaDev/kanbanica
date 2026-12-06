@@ -80,7 +80,7 @@ export default async function OrbitUsersPage({
               defaultValue={params.q}
               maxLength={100}
               name="q"
-              placeholder="Search by name or email"
+              placeholder="Name or email"
               type="search"
             />
             <input name="status" type="hidden" value={params.status} />
@@ -198,7 +198,7 @@ export default async function OrbitUsersPage({
                             This is you
                           </span>
                         ) : (
-                          <div className="flex flex-wrap gap-2">
+                          <div className="flex flex-nowrap gap-2">
                             <UserRoleForm role={item.role} userId={item.id} />
                             <UserBanForm
                               banned={item.banned}
