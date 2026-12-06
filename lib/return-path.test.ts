@@ -37,6 +37,27 @@ describe("parseSafePath", () => {
       expect(parseSafePath(v)).toBeNull();
     }
   });
+
+  it("rejects values that normalize into a scheme-relative path", () => {
+    // URL normalization collapses the dot segments, so the shape checks on the
+    // raw input are not enough: each of these comes out as "//evil.com".
+    for (const v of [
+      "/..//evil.com",
+      "/.//evil.com",
+      "/a/..//evil.com",
+      "/%2e%2e//evil.com",
+      "/a/%2E%2E//evil.com",
+    ]) {
+      expect(parseSafePath(v)).toBeNull();
+      expect(safeReturnPath(v)).toBeNull();
+    }
+  });
+
+  it("rejects an input whose normalized form is over-long", () => {
+    // Each inner space becomes %20, so a short input can grow past the cap.
+    expect(parseSafePath(`/${"a ".repeat(600)}x`)).toBeNull();
+    expect(parseSafePath(`/${"a ".repeat(300)}x`)).not.toBeNull();
+  });
 });
 
 describe("safeReturnPath", () => {

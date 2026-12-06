@@ -6,10 +6,18 @@ const h = vi.hoisted(() => ({
   readPendingInvite: vi.fn(),
   readPendingJoin: vi.fn(),
   activate: vi.fn(),
-  liveAdminRow: vi.fn(),
   landing: vi.fn(),
   completeProfileUrl: vi.fn(),
 }));
+
+// State for the fake db below. liveAdminRow is NOT mocked: the real one runs
+// against this user row, so a banned or demoted row is really refused.
+const dbState = vi.hoisted(
+  (): {
+    userRow: { email: string; role: string; banned: boolean } | null;
+    fromTables: unknown[];
+  } => ({ userRow: null, fromTables: [] })
+);
 
 class Redirect extends Error {
   constructor(public url: string) {
@@ -27,12 +35,26 @@ vi.mock("next/headers", () => ({
   cookies: vi.fn(async () => ({ get: () => undefined })),
 }));
 vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
-vi.mock("@/lib/db", () => {
+vi.mock("@/lib/db", async () => {
+  const { user: userTable } = await import("@/db/schema");
+  let last: unknown;
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "innerJoin", "where", "orderBy"]) {
+  for (const m of ["select", "innerJoin", "where", "orderBy"]) {
     chain[m] = () => chain;
   }
-  chain.limit = () => Promise.resolve([{ workspaceId: "wsA", role: "OWNER" }]);
+  chain.from = (table: unknown) => {
+    last = table;
+    dbState.fromTables.push(table);
+    return chain;
+  };
+  chain.limit = () =>
+    Promise.resolve(
+      last === userTable
+        ? dbState.userRow
+          ? [dbState.userRow]
+          : []
+        : [{ workspaceId: "wsA", role: "OWNER" }]
+    );
   return { db: chain };
 });
 vi.mock("@/lib/setup", () => ({ redirectToSetupIfNeeded: vi.fn() }));
@@ -47,13 +69,13 @@ vi.mock("@/lib/pending-join", () => ({
   readPendingInvite: h.readPendingInvite,
   readPendingJoin: h.readPendingJoin,
 }));
-vi.mock("@/lib/admin-auth", () => ({ liveAdminRow: h.liveAdminRow }));
 vi.mock("@/lib/profile-name", () => ({
   userHasDisplayName: h.hasName,
   completeProfileUrl: h.completeProfileUrl,
 }));
 
 import PostAuthPage from "@/app/post-auth/page";
+import { user } from "@/db/schema";
 
 async function run(next?: string | string[]) {
   try {
@@ -75,7 +97,8 @@ beforeEach(() => {
   h.hasName.mockResolvedValue(true);
   h.readPendingInvite.mockResolvedValue(null);
   h.readPendingJoin.mockResolvedValue(null);
-  h.liveAdminRow.mockResolvedValue(null);
+  dbState.userRow = { email: "u@example.com", role: "user", banned: false };
+  dbState.fromTables = [];
   h.landing.mockResolvedValue({
     kind: "ACTIVE_SPACE",
     spaceId: "spA",
@@ -88,35 +111,38 @@ beforeEach(() => {
 
 describe("/post-auth with a next path", () => {
   it("an admin follows next into Orbit", async () => {
-    h.liveAdminRow.mockResolvedValue({
-      email: "a@example.com",
-      role: "admin",
-      banned: false,
-    });
+    dbState.userRow = { email: "a@example.com", role: "admin", banned: false };
     expect(await run("/orbit/users")).toBe("/orbit/users");
-    expect(h.liveAdminRow).toHaveBeenCalledWith("u1");
   });
 
   it("a non-admin never lands in Orbit", async () => {
-    h.liveAdminRow.mockResolvedValue(null);
     expect(await run("/orbit/users")).toBe("/wsA/spA");
   });
 
   it("a banned admin is treated as a non-admin", async () => {
-    // liveAdminRow is the one check: it returns null for a banned admin.
-    h.liveAdminRow.mockResolvedValue(null);
-    const url = await run("/admin/users");
-    expect(url).not.toBe("/admin/users");
-    expect(url).toBe("/wsA/spA");
+    // A real admin row that is banned: the real liveAdminRow refuses it.
+    dbState.userRow = { email: "a@example.com", role: "admin", banned: true };
+    expect(await run("/admin/users")).toBe("/wsA/spA");
+    expect(await run("/orbit/users")).toBe("/wsA/spA");
+  });
+
+  it("a user row that no longer exists is treated as a non-admin", async () => {
+    dbState.userRow = null;
+    expect(await run("/orbit/users")).toBe("/wsA/spA");
   });
 
   it("a non-admin follows an app path", async () => {
     expect(await run("/ws-1")).toBe("/ws-1");
-    expect(h.liveAdminRow).not.toHaveBeenCalled();
+    expect(dbState.fromTables).not.toContain(user);
   });
 
   it("next=//evil.com is ignored", async () => {
     expect(await run("//evil.com")).toBe("/wsA/spA");
+  });
+
+  it("next=/..//evil.com is ignored, not normalized into //evil.com", async () => {
+    expect(await run("/..//evil.com")).toBe("/wsA/spA");
+    expect(await run("/%2e%2e//evil.com")).toBe("/wsA/spA");
   });
 
   it("an array next is ignored", async () => {

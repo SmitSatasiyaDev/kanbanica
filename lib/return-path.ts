@@ -69,7 +69,20 @@ export function parseSafePath(raw: unknown): string | null {
   if (url.origin !== PLACEHOLDER_ORIGIN) {
     return null;
   }
-  return url.pathname + url.search + url.hash;
+  const out = url.pathname + url.search + url.hash;
+  // Validate the OUTPUT too. URL parsing collapses dot segments (including
+  // %2e), so "/..//evil.com" comes out as "//evil.com", a scheme-relative URL
+  // that the shape checks on the raw input cannot see. Encoding can also make
+  // the output longer than the input.
+  if (
+    out.length > RETURN_PATH_MAX_LENGTH ||
+    out[0] !== "/" ||
+    out[1] === "/" ||
+    out[1] === "\\"
+  ) {
+    return null;
+  }
+  return out;
 }
 
 /** `parseSafePath`, minus the auth and API targets that must never be a return path. */

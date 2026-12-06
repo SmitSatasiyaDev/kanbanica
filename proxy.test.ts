@@ -1,5 +1,8 @@
 import { NextRequest } from "next/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/env", () => ({ env: { APP_URL: "https://tasks.example.com" } }));
+
 import { config, proxy } from "./proxy";
 
 describe("proxy", () => {
@@ -10,6 +13,23 @@ describe("proxy", () => {
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toMatch(
       /\/login\?next=%2Forbit%2Fusers%3Fstatus%3Dbanned$/u
+    );
+  });
+
+  it("builds the login URL on APP_URL, not on the request's own host", () => {
+    // Behind a reverse proxy the server sees an internal host (and a client can
+    // send any Host or x-forwarded-host); the redirect must still point at the
+    // configured public URL.
+    const res = proxy(
+      new NextRequest("http://internal-host:3000/orbit", {
+        headers: {
+          host: "internal-host:3000",
+          "x-forwarded-host": "evil.example",
+        },
+      })
+    );
+    expect(res.headers.get("location")).toBe(
+      "https://tasks.example.com/login?next=%2Forbit"
     );
   });
 

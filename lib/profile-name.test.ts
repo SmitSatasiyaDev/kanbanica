@@ -9,6 +9,11 @@ describe("safeNextPath", () => {
     expect(safeNextPath("/\\evil.com")).toBe("/post-auth");
   });
 
+  it("refuses a path that normalizes to a scheme-relative one", () => {
+    expect(safeNextPath("/..//evil.com")).toBe("/post-auth");
+    expect(safeNextPath("/%2e%2e//evil.com")).toBe("/post-auth");
+  });
+
   it("refuses a scheme-relative path and a missing value", () => {
     expect(safeNextPath("//evil.com")).toBe("/post-auth");
     expect(safeNextPath(null)).toBe("/post-auth");

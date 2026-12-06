@@ -1,6 +1,7 @@
 import { getSessionCookie } from "better-auth/cookies";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { env } from "@/lib/env";
 import { loginUrl } from "@/lib/return-path";
 
 // Next 16's name for middleware. Orbit pages can't read their own path on the
@@ -16,8 +17,11 @@ export function proxy(request: NextRequest): NextResponse {
     return NextResponse.next();
   }
   const { pathname, search } = request.nextUrl;
+  // Built on APP_URL like the other redirects in the app's route handlers
+  // (app/api/join, app/api/invite), not on request.url: behind a reverse proxy
+  // request.url carries the internal host, not the public one.
   return NextResponse.redirect(
-    new URL(loginUrl(pathname + search), request.url)
+    new URL(loginUrl(pathname + search), env.APP_URL)
   );
 }
 
