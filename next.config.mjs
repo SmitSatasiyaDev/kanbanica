@@ -34,6 +34,65 @@ const nextConfig = {
     root: resolve(__dirname),
   },
   transpilePackages: ["@emoji-mart/react"],
+  // The legacy /admin panel now lives in Orbit. Every old URL redirects to its
+  // Orbit page. 307 (permanent: false) on purpose: browsers cache 308 forever
+  // and this map may change. Next passes the incoming query string through.
+  // Order matters: first match wins. /api/admin is not affected (the sources
+  // all start with /admin).
+  async redirects() {
+    return [
+      {
+        source: "/admin/login",
+        missing: [{ type: "query", key: "next" }],
+        destination: "/login?next=%2Forbit",
+        permanent: false,
+      },
+      { source: "/admin/login", destination: "/login", permanent: false },
+      { source: "/admin", destination: "/orbit", permanent: false },
+      { source: "/admin/users", destination: "/orbit/users", permanent: false },
+      {
+        source: "/admin/users/:id",
+        destination: "/orbit/users/:id",
+        permanent: false,
+      },
+      {
+        source: "/admin/workspaces",
+        destination: "/orbit/workspaces",
+        permanent: false,
+      },
+      {
+        source: "/admin/workspaces/:id",
+        destination: "/orbit/workspaces/:id",
+        permanent: false,
+      },
+      {
+        source: "/admin/analytics",
+        destination: "/orbit/analytics",
+        permanent: false,
+      },
+      {
+        source: "/admin/audit-log",
+        destination: "/orbit/audit-log",
+        permanent: false,
+      },
+      {
+        source: "/admin/tickets",
+        destination: "/orbit/tickets",
+        permanent: false,
+      },
+      {
+        source: "/admin/tickets/:id",
+        destination: "/orbit/tickets/:id",
+        permanent: false,
+      },
+      {
+        source: "/admin/help-center",
+        destination: "/orbit/help-center",
+        permanent: false,
+      },
+      { source: "/admin/:path*", destination: "/orbit", permanent: false },
+    ];
+  },
   // Always revalidate the service worker so a CDN (e.g. Cloudflare, which caches
   // .js by default) or the browser never serves a stale /sw.js after a deploy.
   async headers() {

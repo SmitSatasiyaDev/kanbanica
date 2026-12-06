@@ -1,10 +1,7 @@
-import { eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { ADMIN_ROLE } from "@/config/platform";
-import { user } from "@/db/schema";
+import { liveAdminRow } from "@/lib/admin-auth";
 import { auth } from "@/lib/auth";
-import { db } from "@/lib/db";
 
 export async function getCurrentSession() {
   return auth.api.getSession({ headers: await headers() });
@@ -20,19 +17,10 @@ export async function requireSession() {
 
 export async function requireAdmin() {
   const session = await requireSession();
-  const [freshUser] = await db
-    .select({
-      banned: user.banned,
-      email: user.email,
-      id: user.id,
-      role: user.role,
-    })
-    .from(user)
-    .where(eq(user.id, session.user.id))
-    .limit(1);
+  const freshUser = await liveAdminRow(session.user.id);
 
-  if (!freshUser || freshUser.banned || freshUser.role !== ADMIN_ROLE) {
-    redirect("/dashboard");
+  if (!freshUser) {
+    redirect("/post-auth");
   }
 
   return {

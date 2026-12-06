@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getAdminSession } from "@/lib/admin-auth";
+import { getAdminSession, liveAdminRow } from "@/lib/admin-auth";
 
 const { headersMock, getSessionMock, selectMock } = vi.hoisted(() => ({
   headersMock: vi.fn(),
@@ -46,6 +46,26 @@ beforeEach(() => {
   getSessionMock.mockReset();
   selectMock.mockReset();
   headersMock.mockResolvedValue(requestHeaders);
+});
+
+describe("liveAdminRow", () => {
+  it("returns null for a banned admin, a user role and a missing row, and the row for an active admin", async () => {
+    queueUserRow([{ email: "a@example.com", role: "admin", banned: true }]);
+    expect(await liveAdminRow("u1")).toBeNull();
+
+    queueUserRow([{ email: "a@example.com", role: "user", banned: false }]);
+    expect(await liveAdminRow("u1")).toBeNull();
+
+    queueUserRow([]);
+    expect(await liveAdminRow("u1")).toBeNull();
+
+    queueUserRow([{ email: "a@example.com", role: "admin", banned: false }]);
+    expect(await liveAdminRow("u1")).toEqual({
+      email: "a@example.com",
+      role: "admin",
+      banned: false,
+    });
+  });
 });
 
 describe("getAdminSession", () => {
