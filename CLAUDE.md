@@ -36,10 +36,9 @@ app/                       ← Next.js App Router
 ├── (auth)/                ← sign-in, onboarding (unauthenticated layout)
 ├── (app)/                 ← main app (authenticated layout)
 │   └── [workspaceId]/     ← workspace-scoped routes
-├── (orbit)/               ← platform admin panel (canonical — session-based)
+├── (orbit)/               ← platform admin panel (the only one; /admin/* redirects here)
 ├── actions/               ← server actions (primary location — most mutations live here)
-├── api/                   ← API route handlers
-└── admin/                 ← platform admin panel (legacy — password-based login)
+└── api/                   ← API route handlers
 components/
 ├── ui/                    ← UI primitives (DaisyUI + hand-rolled, see "UI Components" below)
 └── common/                ← shared app components
@@ -53,6 +52,7 @@ lib/
 ├── db.ts                  ← Drizzle client singleton
 ├── auth.ts                ← Better Auth server instance
 └── utils.ts               ← shared utilities
+proxy.ts                   ← Next 16 middleware: sends /orbit requests with no session cookie to /login?next=…
 public/                    ← static assets served at "/"
 scripts/                   ← CLI scripts (migrations, admin bootstrap, local dev DB)
 server/                    ← pinned-task / list-pin server actions (see app/actions/ for the primary location)
@@ -115,12 +115,13 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - **Project settings pages** (`[spaceId]/settings/*`) call `requireSpaceSettingsPage()` (`lib/page-guards.ts`) first; the layout check alone doesn't protect a direct page request.
 
 ### Auth
-- Magic link is always available. Email + Password (sign-in always; sign-up is an opt-in switch in Orbit → Settings → Authentication, `/orbit/settings/authentication`, stored in `integration_settings.password_signup_enabled`, resolved per request with `.env` `ALLOW_PASSWORD_SIGNUP=true` as the fallback when the column is `null` — see `isPasswordSignupEnabled()`; enforced by a `before` hook on `/sign-up/email` in `lib/auth.ts`, so no restart is needed) and Google OAuth (when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set) are additional, independently-configurable methods — all three converge on the same `session`/`user` rows. See `docs/authentication.md`.
+- Magic link is always available. `/login` always shows email + password (primary) for everyone, plus "Email me a magic link instead" when SMTP is configured or `NODE_ENV` isn't production, and Google when configured; the layout comes from `loginFormLayout` (`lib/login-form-layout.ts`). Sign-up is still only the switch in Orbit → Settings → Authentication ("Open sign-up", `/orbit/settings/authentication`, `integration_settings.password_signup_enabled`, `.env` `ALLOW_PASSWORD_SIGNUP` fallback, `isPasswordSignupEnabled()`, enforced by the `before` hook on `/sign-up/email` in `lib/auth.ts`, so no restart is needed). The login form never calls `signUp`. "Forgot password?", `/forgot-password` and `/reset-password` follow SMTP only. All methods converge on the same `session`/`user` rows. See `docs/authentication.md`.
+- **Return path:** `next` is read only through `lib/return-path.ts` (`safeReturnPath`, or `parseSafePath` for `/complete-profile`); `/post-auth` is the only place that follows it, and it follows `/orbit` or `/admin` targets only for a live admin (`liveAdminRow`, `lib/admin-auth.ts`). `proxy.ts` sends `/orbit` requests with no session cookie to `/login?next=…` (built on `APP_URL`, so with `APP_URL` unset in development the redirect goes to `http://localhost:3000`). Never redirect to a raw query value.
 - **Invite-only gate:** with the password sign-up switch off, no method (password, magic link, sign-in code, Google) can create an account unless the person is invited. `validateUserInfoGate` (`lib/signup-gate.ts`, wired as `user.validateUserInfo` in `lib/auth.ts`) applies the policy `evaluateSignup` (`lib/signup-policy.ts`). Allowed: admin-created users, switch on (open by every method), an empty instance (first user), a verified email with an unexpired `INVITED` row, a valid `pending_invite_token`, or a valid `pending_join_token` invite link. It checks only new users, so existing users always sign in. Email verification (`requireEmailVerification`) is resolved per request from `isSmtpConfigured()`, so SMTP changes need no restart. `activatePendingInvites` auto-accepts only verified emails. Magic links and sign-in codes last 10 minutes.
 - Better Auth handles sessions. Use `auth.api.getSession()` server-side.
 - **No session cookie cache** (`session.cookieCache.enabled: false` in `lib/auth.ts`): every session read goes to the `session` table, so revocation (sign out elsewhere, ban, account deletion, password reset) is immediate. The notification SSE stream (`app/api/me/notifications/stream/route.ts`) re-checks its session every 60 s and closes when it is gone. Don't turn the cache back on.
 - `emailVerification.sendOnSignIn` is on: an unverified password user who signs in with the right password while SMTP is configured gets a fresh verification email. With SMTP unconfigured, verification isn't required and nothing is sent.
-- **Legacy admin impersonation** (`app/api/admin/users/[id]/impersonate/route.ts`): the route forwards Better Auth's `Set-Cookie` headers and returns `{ url: "/" }`, never the session token. Because it calls `auth.api.impersonateUser` server-side, Better Auth's own origin check doesn't run, so the route returns 403 `{ error: "Forbidden" }` itself when an `Origin` header is present and differs from the `APP_URL` origin (requests without an `Origin` header are unchanged). The workspace layout (`app/(app)/[workspaceId]/layout.tsx`) shows `ImpersonationBanner` (exit button) while `session.impersonatedBy` is set. **Known limitation:** the banner only shows inside `[workspaceId]` pages, not on other routes such as `/orbit`, `/admin`, `/onboarding` or the auth pages.
+- **One admin panel: Orbit** (`/orbit`, `requireAdmin()` on every page; `/api/admin/**` handlers call `getAdminSession()`; both use `liveAdminRow`). `/admin/*` and `/admin/login` redirect (307) via `next.config.mjs`. **Impersonation** starts from Orbit → Users → a user (`app/api/admin/users/[id]/impersonate/route.ts`): the route forwards Better Auth's `Set-Cookie` headers and returns `{ url: "/" }`, never the session token, and returns 403 when an `Origin` header differs from `APP_URL`. The route also returns 403 for an admin target and for the caller's own id. While `session.impersonatedBy` is set the workspace layout shows `ImpersonationBanner` (`components/orbit/impersonation-banner.tsx`), whose exit returns to `/orbit/users/<id>`. **Known limitation:** the banner only shows inside `[workspaceId]` pages.
 - All API routes check session first, return 401 if missing. Exception: the GitHub webhook route authenticates by HMAC (see "Epics, Card Templates, Token Scopes and GitHub").
 
 ### Integrations (Service Configuration)
@@ -209,7 +210,7 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
 - **Every read of `task` must AND in `notDeleted()`** (`lib/task-visibility.ts`). Exceptions: the Trash itself, the task-limit count, and hard-delete cascades.
 - **Trashed tasks still count toward `workspace.maxTasks`** until permanently deleted (restore needs no capacity check).
 - Trash UI/actions are **Owner/Admin only**: bottom user menu → Trash (`/[workspaceId]/trash`, `app/actions/trash.ts`; not a Workspace Settings tab). Permanent delete = `purgeTasks()` (storage files first, then rows), also run automatically: job `trash.auto-purge` (daily + on worker boot) purges tasks whose `deletedAt` is 30+ days old (`lib/trash-retention.ts`, `lib/worker/handlers/trash-auto-purge.ts`). Manual *Delete forever*, *Empty trash* and the job all go through the shared locked, storage-first `purgeTrashedTask()` (a storage failure leaves the task in Trash and retries next run). The same job also retries the kept files of deleted comments (`sweepDeletedCommentAttachments`, `lib/deleted-comment-attachments.ts`, storage-first through `deleteAttachmentFiles` in `lib/storage-cleanup.ts`; up to 500 rows a run, counts only in the log).
-- Deleting a list/project/workspace is still a hard cascade (trashed tasks inside are lost); `deleteList`/`deleteSpace` delete files first via `deleteStorageForTasks`.
+- Deleting a list/project/workspace is still a hard cascade (trashed tasks inside are lost); `deleteList`/`deleteSpace` delete files first via `deleteStorageForTasks`. The Orbit workspace force delete (`DELETE /api/admin/workspaces/[id]`) requires the exact workspace name in `confirmName` (400 otherwise), deletes the attachment and inline-image files of every task (trashed ones too), the channel message attachment files and the agent avatars first, in batches of 50, and answers 502 and keeps the workspace if any file can't be deleted. A missing file counts as deleted.
 - Full spec: `docs/trash.md`.
 
 ### Folder
