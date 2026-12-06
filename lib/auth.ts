@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
 import { admin } from "better-auth/plugins/admin";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { magicLink } from "better-auth/plugins/magic-link";
@@ -36,6 +36,12 @@ import {
   loginProof,
   proofMatches,
 } from "@/lib/login-proof";
+import {
+  checkSignInAllowed,
+  recordSignInFailure,
+  SIGN_IN_LOCKED_CODE,
+  signInLockedMessage,
+} from "@/lib/sign-in-limit";
 import { validateUserInfoGate } from "@/lib/signup-gate";
 
 // Top-level await: resolved once, the first time this module is imported in
@@ -400,6 +406,42 @@ export const auth = betterAuth({
             code: "TOO_MANY_REQUESTS",
           });
         }
+      }
+      // Per-account guess limit on password sign-in (the per-IP limit above
+      // does nothing against guessing spread over many addresses). Counts only
+      // failures (the `after` hook below); a refused attempt costs nothing.
+      if (ctx.path === "/sign-in/email") {
+        const email = (ctx.body as { email?: unknown } | undefined)?.email;
+        if (typeof email === "string") {
+          const gate = await checkSignInAllowed(email);
+          if (!gate.ok) {
+            throw new APIError(
+              "TOO_MANY_REQUESTS",
+              {
+                message: signInLockedMessage(gate.retryAfter),
+                code: SIGN_IN_LOCKED_CODE,
+              },
+              { "Retry-After": String(gate.retryAfter) }
+            );
+          }
+        }
+      }
+    }),
+    // Counts a failed password sign-in against the submitted email. Only a 401
+    // (unknown email, no password, or wrong password) counts: a correct
+    // password refused for another reason (unverified email, banned) and a
+    // malformed request do not.
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== "/sign-in/email") {
+        return;
+      }
+      const returned = ctx.context.returned;
+      if (!isAPIError(returned) || returned.statusCode !== 401) {
+        return;
+      }
+      const email = (ctx.body as { email?: unknown } | undefined)?.email;
+      if (typeof email === "string") {
+        await recordSignInFailure(email);
       }
     }),
   },
