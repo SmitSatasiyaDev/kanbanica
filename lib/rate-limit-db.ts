@@ -57,11 +57,16 @@ export async function consumeRateLimits(
     throw new Error("Duplicate rate limit key in one call");
   }
 
-  const rows = checks.map((c) => ({
-    key: c.key,
-    windowStart: new Date(windowStartFor(now, c.windowMs)),
-    count: Math.max(1, Math.floor(c.cost ?? 1)),
-  }));
+  // Sorted by key: a multi-row upsert locks its rows in VALUES order, so two
+  // concurrent calls that share keys must list them in the same order or they
+  // can deadlock (refundRateLimit also works in key order).
+  const rows = checks
+    .map((c) => ({
+      key: c.key,
+      windowStart: new Date(windowStartFor(now, c.windowMs)),
+      count: Math.max(1, Math.floor(c.cost ?? 1)),
+    }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
   const counted = await db
     .insert(rateLimitCounter)
@@ -125,6 +130,40 @@ export async function peekRateLimit(
     .limit(1);
   const ok = (row?.count ?? 0) < limit;
   return { key, ok, retryAfter: ok ? 0 : retryAfterSeconds(now, windowMs) };
+}
+
+// Gives back one slot taken with `consumeRateLimits`: each counter drops by
+// one, never below zero. `now` must be the time the slot was taken, so the
+// refund lands in the same window even if it ends meanwhile. For a bucket that
+// charges before the work is done and refunds when the work turns out not to
+// count (a sign-in that was not a failed guess). Throws when the database fails.
+//
+// One statement per counter, in key order, never one statement over several
+// rows: a single UPDATE locks rows in scan order, which can cross the key order
+// of a concurrent upsert and deadlock (found by lib/rate-limit-db.pg.test.ts).
+// Each statement holds one row lock and ends, so no lock waits on another.
+export async function refundRateLimit(
+  checks: { key: string; windowMs: number }[],
+  now: number = Date.now()
+): Promise<void> {
+  const ordered = [...checks].sort((a, b) =>
+    a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+  );
+  for (const c of ordered) {
+    // biome-ignore lint/performance/noAwaitInLoops: one lock at a time, in key order, on purpose
+    await db
+      .update(rateLimitCounter)
+      .set({ count: sql`GREATEST(${rateLimitCounter.count} - 1, 0)` })
+      .where(
+        and(
+          eq(rateLimitCounter.key, c.key),
+          eq(
+            rateLimitCounter.windowStart,
+            new Date(windowStartFor(now, c.windowMs))
+          )
+        )
+      );
+  }
 }
 
 // Deletes counters from windows that ended more than an hour ago. Returns how

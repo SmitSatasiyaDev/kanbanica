@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   order: [] as string[],
   // A copy of `order` for each delete of unsent upload rows.
   orderAtUnsentDelete: [] as string[][],
+  // Each status update: the status written and a copy of `order` at that time.
+  statusSets: [] as { order: string[]; status: unknown }[],
   // How many unsent-upload deletes had run when each audit call was made.
   unsentDeletesAtAudit: [] as number[],
 }));
@@ -34,6 +36,13 @@ vi.mock("@/lib/db", async () => {
   return {
     db: {
       select: vi.fn(select),
+      update: vi.fn(() => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async () => {
+            h.statusSets.push({ order: [...h.order], status: values.status });
+          },
+        }),
+      })),
       delete: vi.fn((table: unknown) => ({
         where: async () => {
           if (table === workspace) {
@@ -63,6 +72,7 @@ beforeEach(() => {
   h.selectQueue.length = 0;
   h.order.length = 0;
   h.orderAtUnsentDelete.length = 0;
+  h.statusSets.length = 0;
   h.unsentDeletesAtAudit.length = 0;
   h.getAdminSession.mockResolvedValue({
     user: { id: "admin1", email: "admin@example.com" },
@@ -231,6 +241,46 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
       ],
     ]);
     expect(h.unsentDeletesAtAudit).toEqual([1]);
+  });
+
+  describe("hiding the workspace while its files go", () => {
+    it("sets DELETING before the first file is deleted, so uploads and visits stop", async () => {
+      queueWorkspace(
+        [{ image: "avatars/agents/ag1/a.webp" }],
+        [{ fileUrl: "attachments/ws-1/t1/u1/report.pdf" }]
+      );
+
+      const res = await DELETE(request(), ctx);
+
+      expect(res.status).toBe(200);
+      expect(h.statusSets).toEqual([{ order: [], status: "DELETING" }]);
+    });
+
+    it("leaves the workspace DELETING when a file cannot be deleted, and a retry finishes the job", async () => {
+      queueWorkspace([], [{ fileUrl: "attachments/a/1" }]);
+      h.storageDelete.mockRejectedValueOnce(new Error("storage down"));
+      const first = await DELETE(request(), ctx);
+      expect(first.status).toBe(502);
+      // Not put back to ACTIVE: the delete was asked for, so it stays hidden.
+      expect(h.statusSets).toEqual([{ order: [], status: "DELETING" }]);
+
+      // The retry finds the workspace by id whatever its status.
+      queueWorkspace([], [{ fileUrl: "attachments/a/1" }]);
+      const retry = await DELETE(request(), ctx);
+
+      expect(retry.status).toBe(200);
+      expect(h.order).toContain("delete-workspace");
+    });
+
+    it("does not touch the status for a wrong name or an unknown workspace", async () => {
+      queueWorkspace([], [], "Acme");
+      await DELETE(request({ confirmName: "nope" }), ctx);
+      h.selectQueue.length = 0;
+      h.selectQueue.push([]);
+      await DELETE(request(), ctx);
+
+      expect(h.statusSets).toEqual([]);
+    });
   });
 
   describe("when a stored file cannot be deleted", () => {

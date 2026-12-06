@@ -29,8 +29,8 @@ vi.mock("@/lib/integration-settings", () => ({
   isSmtpConfigured: async () => false,
 }));
 vi.mock("@/lib/rate-limit-db", () => ({
-  peekRateLimit: async () => ({ ok: true, retryAfter: 0, key: "k" }),
   consumeRateLimits: async () => [],
+  refundRateLimit: async () => undefined,
 }));
 
 import { auth } from "@/lib/auth";

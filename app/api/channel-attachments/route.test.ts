@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
   unsentCount: 0,
   // The status of the workspace row, or null for no such workspace.
   workspaceStatus: "ACTIVE" as string | null,
+  // What the workspace row reads as once the file has been uploaded (the
+  // workspace may have started deleting meanwhile). Undefined: unchanged.
+  statusAfterUpload: undefined as string | null | undefined,
   order: [] as string[],
 }));
 
@@ -32,11 +35,16 @@ vi.mock("@/lib/db", async () => {
       select: () => ({
         from: (table: unknown) => ({
           where: () => {
+            const status =
+              h.upload.mock.calls.length > 0 &&
+              h.statusAfterUpload !== undefined
+                ? h.statusAfterUpload
+                : h.workspaceStatus;
             const rows =
               table === workspace
-                ? h.workspaceStatus === null
+                ? status === null
                   ? []
-                  : [{ status: h.workspaceStatus }]
+                  : [{ status }]
                 : [{ count: h.unsentCount }];
             return Object.assign(Promise.resolve(rows), {
               limit: async () => rows,
@@ -67,6 +75,7 @@ beforeEach(() => {
   h.order.length = 0;
   h.unsentCount = 0;
   h.workspaceStatus = "ACTIVE";
+  h.statusAfterUpload = undefined;
   h.getSession.mockResolvedValue({ user: { id: "u1" } });
   h.getWorkspaceMembership.mockResolvedValue({ role: "MEMBER" });
   h.rateLimit.mockReturnValue({ ok: true });
@@ -138,6 +147,45 @@ describe("POST /api/channel-attachments", () => {
       const res = await POST(uploadRequest());
 
       expect(res.status).toBe(403);
+    });
+  });
+
+  describe("when the workspace starts deleting while the file uploads", () => {
+    it("removes the file and the row, and answers 404, so nothing is orphaned", async () => {
+      h.statusAfterUpload = "DELETING";
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Workspace not found" });
+      const [values] = h.insertValues.mock.calls[0];
+      expect(h.remove).toHaveBeenCalledWith(values.fileUrl);
+      expect(h.order).toEqual([
+        "insert-row",
+        "upload-file",
+        "delete-file",
+        "delete-row",
+      ]);
+    });
+
+    it("keeps the row when the file cannot be removed, so the sweep finds the key", async () => {
+      h.statusAfterUpload = "DELETING";
+      h.remove.mockRejectedValue(new Error("storage down"));
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(404);
+      expect(h.deleteWhere).not.toHaveBeenCalled();
+    });
+
+    it("keeps the upload when the workspace is still ACTIVE", async () => {
+      h.statusAfterUpload = "ACTIVE";
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(200);
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.deleteWhere).not.toHaveBeenCalled();
     });
   });
 

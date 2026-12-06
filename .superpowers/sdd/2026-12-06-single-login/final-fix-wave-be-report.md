@@ -72,7 +72,7 @@ Only one fix is for a bug that exists on main. The others were introduced and fi
 - New audit actions: `workspace_deleted` (owner delete) and `orbit.user_password_set`.
 - M4 landed (FOR NO KEY UPDATE).
 - New CI step: "Run the last-admin guard test against the migrated database" (`ADMIN_GUARD_PG_TEST=1`).
-- Sign-in limit: 10 failures per account per 15 minutes, 429 code `TOO_MANY_SIGN_IN_ATTEMPTS`, DB-backed, so it survives restarts and covers every instance. Anyone can lock a known address out for the rest of the window (accepted cost). The per-IP limit (10 a minute, in memory) stays.
+- Sign-in limit (superseded by "Fix round 1" below: two buckets, 10 per account and address plus 100 per account, so one attacker cannot lock the owner out): 429 code `TOO_MANY_SIGN_IN_ATTEMPTS`, DB-backed, so it survives restarts and covers every instance. The per-IP limit (10 a minute, in memory) stays.
 - Orbit user detail has "Set password" (not for yourself, not for a banned user); the user is signed out everywhere; the HTTP route `/api/auth/admin/set-user-password` still answers 404.
 - The owner workspace delete refuses while impersonating, and the upload route refuses a DELETING workspace.
 - Stuck DELETING (task-5 Minor 3): unchanged, still for the docs.
@@ -86,3 +86,61 @@ Add to `reference-project-map.md`: `lib/sign-in-limit.ts` (per-account failed pa
 None. The audit action is `orbit.user_password_set`, matching the other Orbit user actions (lead's follow-up). Earlier mentions of `user_password_set` in this report mean this action.
 
 Skills used: anthology-superpowers:test-driven-development, anthology-superpowers:verification-before-completion. No background commands remain.
+
+## Fix round 1 (security review `final-fix-wave-be-review.md`)
+
+### I1: a burst of parallel wrong passwords got past the limit
+The old hook counted a failure after the password check, so 30 parallel guesses all passed a count that nobody had added to yet. Now `reserveSignInAttempt` (`lib/sign-in-limit.ts`) takes a slot in one atomic upsert BEFORE the password is checked (`consumeRateLimits`, both buckets in one statement). The after hook keeps the slot only for a 401; a success, a 403 (correct password, unverified email), a malformed request and a refused attempt all give it back through the new `refundRateLimit` (`lib/rate-limit-db.ts`, `GREATEST(count - 1, 0)`, in the window the slot was taken in). A refused attempt therefore costs nothing and does not extend the lock. If the counter store is down the sign-in fails open (the slot is `null`, nothing to give back), as before.
+Tests: `lib/auth-sign-in-limit.test.ts` (real Better Auth on the memory adapter): 30 parallel wrong passwords from one address give exactly 10 x 401 and 20 locked; 130 parallel from many addresses give exactly 100 x 401. Real SQL on postgres:16: `lib/rate-limit-db.pg.test.ts` (new, flag `RATE_LIMIT_PG_TEST=1`, own CI step "Run the rate-limit counter test against the migrated database"): 30 parallel callers get exactly 10 slots, 30 parallel `reserveSignInAttempt` give 10 slots and leave both counters at 10, a refund floors at 0 and touches only its key and window.
+
+### I3: one attacker could lock the owner out (lead ruling: two keys)
+Both keys are hashed; no email or IP is stored in clear.
+- Account plus client address: `sign-in-fail-ip:<sha256(lower(trim(email)) + "\n" + ip)>`, limit 10 per 15 minutes. The address is read with `clientIpHeaderName()` (the same trusted-header setting the rest of the app uses).
+- Account across all addresses: `sign-in-fail:<sha256(lower(trim(email)))>`, limit 100 per 15 minutes.
+An attempt is refused (429 `TOO_MANY_SIGN_IN_ATTEMPTS`, `Retry-After` set to the longer wait) when either is full. Tests: one address locked while another address still signs in to the same account; the account-wide cap of 100 holds across 100 addresses and then locks everyone; other accounts are unaffected; keys hold no `@`, address or IP.
+
+For the docs (recovery SQL for an admin; the email is lower-case and trimmed):
+```sql
+-- Clear the whole account (every address):
+DELETE FROM rate_limit_counter
+ WHERE key = 'sign-in-fail:' || encode(sha256(convert_to(lower(trim('<email>')), 'UTF8')), 'hex');
+-- Clear one address only:
+DELETE FROM rate_limit_counter
+ WHERE key = 'sign-in-fail-ip:' || encode(sha256(convert_to(lower(trim('<email>')) || E'\n' || '<ip>', 'UTF8')), 'hex');
+```
+The counters also clear on their own when the 15-minute window ends.
+
+### Found while verifying I1: a deadlock in the counter SQL
+Running the pg tests with all three pg files at once produced `deadlock detected` on the upsert. Cause: a multi-row upsert locks its rows in VALUES order and the first refund was one UPDATE over two rows, which locks in scan order, so a refund and an upsert could each hold one counter and wait for the other. A failed reserve fails open, so the symptom would have been a guess that skipped the limit. Fix in `lib/rate-limit-db.ts`: `consumeRateLimits` sorts its rows by key, and `refundRateLimit` runs one UPDATE per counter in key order (each holds one lock and ends). New tests: key order in both functions (unit), and a pg stress test of 120 parallel reserve and release calls from 12 addresses sharing one account counter, which asserts no reserve failed open. Five repeated runs pass. Branch-only, so no bug pair.
+
+### I2: Set password on an admin account (lead ruling)
+`setUserPasswordAction` refuses an admin target: "Admins can't have their password set from Orbit. Demote them first, or ask them to use Profile." The target select now reads `role`, and the check runs after the banned check and before `auth.api.setUserPassword`. `users/[id]/page.tsx` hides the Set password button for an admin target (and for a banned one, as before). Tests in `orbit-users.test.ts` (admin target refused, nothing written, no audit, no session delete) and `page.test.ts` (button hidden for an admin).
+For the docs: a forgotten admin password needs demote, then set the password (each step is audited), or the CLI.
+
+### M1: audit before the session delete
+The audit row `orbit.user_password_set` is written right after `auth.api.setUserPassword` succeeds. Ending the sessions is in try/catch: on failure it logs, calls `refreshUsers()` and returns "Password set, but their sessions could not be ended. Run it again." Running it again sets the same password and retries the delete. The order test and the failure and retry tests are in `orbit-users.test.ts`.
+
+### M2: first refresh awaited
+`deleteWorkspace` now awaits the first `refreshWorkspace` (members are told before the files go). Test: a slow first refresh finishes before the file delete starts (`workspace-delete.test.ts`).
+
+### M3: upload racing a delete
+`app/api/channel-attachments/route.ts`: after a successful upload the route re-reads the workspace status. If it is no longer ACTIVE it deletes the file through `deleteAttachmentFiles`, deletes the row, and returns 404 `{ error: "Workspace not found" }`. If the file delete fails the row is kept and logged (the storage-first rule), so a later sweep can retry.
+Force delete (`app/api/admin/workspaces/[id]/route.ts`): the route now sets the workspace to DELETING before `deleteWorkspaceFiles`, so no new upload starts once cleanup begins. Choice for a partial failure: if the file delete fails (502) the workspace STAYS in DELETING. It is hidden from everyone, and a retry of the same route works because the route finds the workspace by id alone, so the admin runs force delete again. A 400 (bad id) or 404 leaves the status untouched. Tests cover DELETING before files, stays DELETING then the retry succeeds, and untouched on 400 and 404.
+
+### M4: dialog
+`UserPasswordButton` (`components/orbit/user-actions.tsx`): `try { ... } catch { setError("Couldn't set the password. Try again.") } finally { setSaving(false) }`, so a thrown action no longer leaves the button stuck on Saving. Source-level test in `components/orbit/user-actions.test.ts`.
+
+### M5
+The rename test edit was already committed in 14c37a0; this round's tests all use `orbit.user_password_set`.
+
+### Verification (Docker, `node:26-bookworm-slim`)
+- `pnpm vitest run app lib components test`: 319 files passed, 11 skipped (opt-in pg files); 5604 tests passed, 40 skipped, 0 failed.
+- `pnpm typecheck` clean; `pnpm lint:tokens` clean.
+- Opt-in pg tests on postgres:16 after `pnpm db:migrate`, all three files together, 5 repeated runs: `rate-limit-db.pg` 6, `channel-attachments.pg` 12, `admin-change-guard.pg` 3 (21), plus the unit file; all passed. The channel and admin-guard files are gated by `CHANNEL_ATTACHMENT_PG_TEST=1` and `ADMIN_GUARD_PG_TEST=1`.
+- No separate RED run for the I1/I3 tests (written together with the code). The deadlock was seen red on the first multi-file pg run before its fix.
+
+### Bug-pair facts
+Everything in this round was introduced and fixed inside this branch, so no new pairs. The only pre-existing bug pair is still the admin list routes above.
+
+### Project-map line (replaces the `lib/sign-in-limit.ts` text above)
+`lib/sign-in-limit.ts` (two per-account buckets for failed password sign-ins: reserve a slot before the check, release it unless the result is a 401; used by the hooks in `lib/auth.ts`, DB-backed through `lib/rate-limit-db.ts` with `consumeRateLimits` and `refundRateLimit`, both in key order).

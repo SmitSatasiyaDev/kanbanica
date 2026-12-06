@@ -186,7 +186,12 @@ export async function setUserPasswordAction(
   }
 
   const target = await db
-    .select({ banned: user.banned, email: user.email, id: user.id })
+    .select({
+      banned: user.banned,
+      email: user.email,
+      id: user.id,
+      role: user.role,
+    })
     .from(user)
     .where(eq(user.id, userId))
     .limit(1)
@@ -197,6 +202,15 @@ export async function setUserPasswordAction(
   if (target.banned) {
     return {
       error: "This account is banned. Unban it before setting a password.",
+    };
+  }
+  // Impersonating an admin is refused for the same reason: setting another
+  // admin's password hands the caller a durable second login for that admin,
+  // which a hijacked admin session could use to outlive its own revocation.
+  if (target.role === ADMIN_ROLE) {
+    return {
+      error:
+        "Admins can't have their password set from Orbit. Demote them first, or ask them to use Profile.",
     };
   }
 
@@ -212,10 +226,8 @@ export async function setUserPasswordAction(
     throw error;
   }
 
-  await db
-    .delete(session)
-    .where(or(eq(session.userId, userId), eq(session.impersonatedBy, userId)));
-
+  // The audit row comes first: once the password has changed it must leave a
+  // trace even if ending the sessions fails below.
   await audit({
     action: "orbit.user_password_set",
     actorEmail: admin.user.email,
@@ -224,6 +236,25 @@ export async function setUserPasswordAction(
     entityId: userId,
     entityType: "user",
   });
+
+  try {
+    await db
+      .delete(session)
+      .where(
+        or(eq(session.userId, userId), eq(session.impersonatedBy, userId))
+      );
+  } catch (error) {
+    console.error(
+      "[orbit] could not end the sessions after a password set",
+      error
+    );
+    refreshUsers();
+    // Running it again is safe: the same new password is set again.
+    return {
+      error:
+        "Password set, but their sessions could not be ended. Run it again.",
+    };
+  }
 
   refreshUsers();
   return {};

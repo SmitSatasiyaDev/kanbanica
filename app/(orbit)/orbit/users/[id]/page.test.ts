@@ -33,6 +33,7 @@ import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import {
   UserBanForm,
   UserPasswordButton,
+  UserRoleForm,
 } from "@/components/orbit/user-actions";
 import OrbitUserDetailPage from "./page";
 
@@ -158,6 +159,19 @@ describe("/orbit/users/[id]", () => {
       expect(findAll(tree, UserPasswordButton)).toEqual([]);
       // The other controls are still there.
       expect(findAll(tree, UserBanForm)).toHaveLength(1);
+    });
+
+    it("is not offered for another admin (demote them first)", async () => {
+      h.getOrbitUserDetail.mockResolvedValue({
+        ...detail,
+        user: { ...detail.user, role: "admin" },
+      });
+
+      const tree = await OrbitUserDetailPage(params("u1"));
+
+      expect(findAll(tree, UserPasswordButton)).toEqual([]);
+      // The role form is still there, so the admin can be demoted.
+      expect(findAll(tree, UserRoleForm)).toHaveLength(1);
     });
 
     it("is not offered on your own account (use Profile)", async () => {

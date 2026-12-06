@@ -137,17 +137,24 @@ export function UserPasswordButton({
     data.set("userId", userId);
     data.set("newPassword", newPassword);
     data.set("confirmPassword", confirmPassword);
-    const result = await setUserPasswordAction(data);
-    setSaving(false);
-
-    if (result.error) {
-      setError(result.error);
-      return;
+    try {
+      const result = await setUserPasswordAction(data);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      changeOpen(false);
+      toast.success(`Password set for ${email}`, {
+        description: "They are signed out everywhere.",
+      });
+    } catch {
+      // A network error or an unexpected server failure: keep the dialog open
+      // and let the admin try again.
+      setError("Couldn't set the password. Try again.");
+    } finally {
+      // Without this the fields and Cancel stay disabled after a failure.
+      setSaving(false);
     }
-    changeOpen(false);
-    toast.success(`Password set for ${email}`, {
-      description: "They are signed out everywhere.",
-    });
   }
 
   return (

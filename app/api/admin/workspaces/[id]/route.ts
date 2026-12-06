@@ -149,6 +149,16 @@ export async function DELETE(
         .then((r) => r[0] ?? null)
     : null;
 
+  // Shut the workspace first (it reads as not found everywhere, and the channel
+  // upload route refuses it), so nothing new is stored while its files go. If a
+  // file then cannot be deleted it stays DELETING, hidden: the delete was asked
+  // for, and this route finds a workspace by id whatever its status, so the
+  // admin just runs it again.
+  await db
+    .update(workspace)
+    .set({ status: "DELETING", updatedAt: new Date() })
+    .where(eq(workspace.id, id));
+
   // Storage first, then rows. The workspace delete cascades to every row that
   // holds a storage key, so the files go before it. If any file cannot be
   // deleted the rows stay, so a retry still finds the keys.

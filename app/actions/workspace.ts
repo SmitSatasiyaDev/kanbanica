@@ -1446,8 +1446,10 @@ export async function deleteWorkspace(data: {
     .set({ status: "DELETING", updatedAt: new Date() })
     .where(eq(workspace.id, data.workspaceId));
   // Tell the members' open tabs now, while their member rows still exist: the
-  // broadcast reads them, and the cascade below removes them.
-  void refreshWorkspace(data.workspaceId);
+  // broadcast reads them, and the cascade below removes them. Awaited so the
+  // read is done before the delete can start (the broadcast swallows its own
+  // errors, so this cannot fail the delete).
+  await refreshWorkspace(data.workspaceId);
 
   const files = await deleteWorkspaceFiles(data.workspaceId);
   if (files.failed > 0) {

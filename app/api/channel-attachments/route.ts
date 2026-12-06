@@ -30,6 +30,33 @@ function isAllowedMime(mime: string): boolean {
   return ALLOWED_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix));
 }
 
+async function workspaceIsActive(workspaceId: string): Promise<boolean> {
+  const [ws] = await db
+    .select({ status: workspace.status })
+    .from(workspace)
+    .where(eq(workspace.id, workspaceId))
+    .limit(1);
+  return ws?.status === "ACTIVE";
+}
+
+// Deletes an upload's file, then its row, only when the file is gone (a missing
+// file counts as deleted). The row is the only holder of the key, so if the
+// file cannot be deleted the row stays and the daily sweep retries both.
+async function discardUpload(attachmentId: string, key: string): Promise<void> {
+  try {
+    const removable = await deleteAttachmentFiles([
+      { id: attachmentId, fileUrl: key },
+    ]);
+    if (removable.length > 0) {
+      await db
+        .delete(channelMessageAttachment)
+        .where(eq(channelMessageAttachment.id, attachmentId));
+    }
+  } catch (err) {
+    console.error("[channel-attachments] could not clean up an upload", err);
+  }
+}
+
 export async function POST(request: NextRequest) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
@@ -64,12 +91,7 @@ export async function POST(request: NextRequest) {
   // A workspace that is being deleted reads as not found, like everywhere
   // else. A file stored after its files were listed for the delete would be
   // orphaned by the cascade.
-  const [ws] = await db
-    .select({ status: workspace.status })
-    .from(workspace)
-    .where(eq(workspace.id, workspaceId))
-    .limit(1);
-  if (ws?.status !== "ACTIVE") {
+  if (!(await workspaceIsActive(workspaceId))) {
     return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
   }
 
@@ -142,30 +164,20 @@ export async function POST(request: NextRequest) {
     await storage.upload(key, buffer, { contentType: file.type });
   } catch (err) {
     console.error("[channel-attachments] could not store the file", err);
-    // A failed upload may still have written the object (a lost response), and
-    // the row is its only holder of the key. Delete the file first (a missing
-    // file counts as deleted) and the row only when that worked; otherwise the
-    // row stays and the daily sweep retries both.
-    try {
-      const removable = await deleteAttachmentFiles([
-        { id: attachmentId, fileUrl: key },
-      ]);
-      if (removable.length > 0) {
-        await db
-          .delete(channelMessageAttachment)
-          .where(eq(channelMessageAttachment.id, attachmentId));
-      }
-    } catch (deleteErr) {
-      // Left behind, the row is swept after 24 h.
-      console.error(
-        "[channel-attachments] could not clean up after a failed upload",
-        deleteErr
-      );
-    }
+    // A failed upload may still have written the object (a lost response).
+    await discardUpload(attachmentId, key);
     return NextResponse.json(
       { error: "Couldn't upload this file." },
       { status: 500 }
     );
+  }
+
+  // The status was read before the upload, which can take seconds for a large
+  // file. A workspace that started deleting meanwhile has already had its files
+  // listed, so this one would be orphaned by the cascade: take it back.
+  if (!(await workspaceIsActive(workspaceId))) {
+    await discardUpload(attachmentId, key);
+    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
   }
 
   return NextResponse.json({

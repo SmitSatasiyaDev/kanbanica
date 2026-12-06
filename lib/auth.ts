@@ -37,9 +37,10 @@ import {
   proofMatches,
 } from "@/lib/login-proof";
 import {
-  checkSignInAllowed,
-  recordSignInFailure,
+  releaseSignInAttempt,
+  reserveSignInAttempt,
   SIGN_IN_LOCKED_CODE,
+  type SignInSlot,
   signInLockedMessage,
 } from "@/lib/sign-in-limit";
 import { validateUserInfoGate } from "@/lib/signup-gate";
@@ -113,6 +114,26 @@ let authRef:
       };
     }
   | undefined;
+
+// The sign-in slot taken by the `before` hook, handed to the `after` hook of
+// the same request (both see the same `ctx.context` object).
+const signInSlots = new WeakMap<
+  object,
+  { email: string; ip: string; slot: SignInSlot }
+>();
+
+// The client address server.mjs put on the internal header (never a
+// client-sent one). Without it (no server.mjs) every client shares one bucket,
+// the same as Better Auth's own per-IP limiter.
+function signInClientIp(ctx: {
+  headers?: Headers;
+  request?: { headers: Headers };
+}): string {
+  const name = clientIpHeaderName();
+  return (
+    ctx.headers?.get(name) ?? ctx.request?.headers.get(name) ?? "unknown"
+  );
+}
 
 export const auth = betterAuth({
   database: drizzleAdapter(db, {
@@ -407,13 +428,15 @@ export const auth = betterAuth({
           });
         }
       }
-      // Per-account guess limit on password sign-in (the per-IP limit above
-      // does nothing against guessing spread over many addresses). Counts only
-      // failures (the `after` hook below); a refused attempt costs nothing.
+      // Guess limits on password sign-in (lib/sign-in-limit.ts): per account
+      // and client address, and per account. A slot is taken here, before the
+      // password is checked, so parallel guesses cannot all pass an unchecked
+      // counter. The `after` hook gives it back unless the attempt was a 401.
       if (ctx.path === "/sign-in/email") {
         const email = (ctx.body as { email?: unknown } | undefined)?.email;
         if (typeof email === "string") {
-          const gate = await checkSignInAllowed(email);
+          const ip = signInClientIp(ctx);
+          const gate = await reserveSignInAttempt(email, ip);
           if (!gate.ok) {
             throw new APIError(
               "TOO_MANY_REQUESTS",
@@ -424,25 +447,30 @@ export const auth = betterAuth({
               { "Retry-After": String(gate.retryAfter) }
             );
           }
+          if (gate.slot) {
+            signInSlots.set(ctx.context, { email, ip, slot: gate.slot });
+          }
         }
       }
     }),
-    // Counts a failed password sign-in against the submitted email. Only a 401
-    // (unknown email, no password, or wrong password) counts: a correct
-    // password refused for another reason (unverified email, banned) and a
-    // malformed request do not.
+    // Keeps the slot only for a failed guess: a 401 (unknown email, no
+    // password, or wrong password). Anything else gives it back: a success, a
+    // correct password refused for another reason (unverified email, banned)
+    // and a malformed request.
     after: createAuthMiddleware(async (ctx) => {
       if (ctx.path !== "/sign-in/email") {
         return;
       }
-      const returned = ctx.context.returned;
-      if (!isAPIError(returned) || returned.statusCode !== 401) {
+      const taken = signInSlots.get(ctx.context);
+      if (!taken) {
         return;
       }
-      const email = (ctx.body as { email?: unknown } | undefined)?.email;
-      if (typeof email === "string") {
-        await recordSignInFailure(email);
+      signInSlots.delete(ctx.context);
+      const returned = ctx.context.returned;
+      if (isAPIError(returned) && returned.statusCode === 401) {
+        return;
       }
+      await releaseSignInAttempt(taken.email, taken.ip, taken.slot);
     }),
   },
   databaseHooks: {

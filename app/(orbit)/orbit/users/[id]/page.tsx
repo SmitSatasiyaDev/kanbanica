@@ -79,8 +79,9 @@ export default async function OrbitUserDetailPage({
           <UserRoleForm role={target.role} userId={target.id} />
           <UserBanForm banned={target.banned} userId={target.id} />
           {/* A banned user cannot sign in, so there is nothing to reset until
-              they are unbanned. */}
-          {!target.banned && (
+              they are unbanned. An admin's password is not set from Orbit (the
+              action refuses it): demote first, or they use Profile. */}
+          {!(target.banned || isAdminTarget) && (
             <UserPasswordButton email={target.email} userId={target.id} />
           )}
           {/* Better Auth refuses to impersonate an admin, so the button is not

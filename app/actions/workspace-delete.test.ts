@@ -115,6 +115,24 @@ describe("deleteWorkspace", () => {
     expect(h.writesAtRefresh).toEqual([["update"], ["update", "delete"]]);
   });
 
+  it("waits for the first refresh to finish before it deletes any file or row", async () => {
+    dbState.selectQueue.push([{ name: "Acme" }], []);
+    // The broadcast reads the member rows asynchronously: a slow one must
+    // still be done before the cascade removes them.
+    h.refresh.mockImplementationOnce(async () => {
+      h.writesAtRefresh.push(opsSoFar());
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      h.order.push("refresh-done");
+    });
+
+    await deleteWorkspace(input);
+
+    expect(h.order.indexOf("refresh-done")).toBeGreaterThanOrEqual(0);
+    expect(h.order.indexOf("refresh-done")).toBeLessThan(
+      h.order.indexOf("files")
+    );
+  });
+
   it("writes an audit row before the workspace rows are deleted", async () => {
     dbState.selectQueue.push([{ name: "Acme" }], []);
 

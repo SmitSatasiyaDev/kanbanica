@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   guardMock: vi.fn(),
   setUserPasswordMock: vi.fn(),
   targetRows: [] as unknown[],
+  // Makes the next delete of a session row fail.
+  deleteFails: false,
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: h.revalidatePathMock }));
@@ -55,7 +57,9 @@ function makeWriter() {
       return {
         where: (condition: unknown) => {
           h.deleteWheres.push({ condition, table });
-          return Promise.resolve(undefined);
+          return h.deleteFails
+            ? Promise.reject(new Error("db down"))
+            : Promise.resolve(undefined);
         },
       };
     },
@@ -131,6 +135,7 @@ function expectNoWrites() {
 beforeEach(() => {
   vi.clearAllMocks();
   h.deleteWheres.length = 0;
+  h.deleteFails = false;
   h.targetRows = [{ email: "target@example.com", id: "target1", image: null }];
   h.requireAdminMock.mockResolvedValue({
     user: { id: "admin1", email: "admin@example.com" },
@@ -426,7 +431,12 @@ describe("setUserPasswordAction", () => {
 
   beforeEach(() => {
     h.targetRows = [
-      { banned: false, email: "target@example.com", id: "target1" },
+      {
+        banned: false,
+        email: "target@example.com",
+        id: "target1",
+        role: "user",
+      },
     ];
   });
 
@@ -454,14 +464,66 @@ describe("setUserPasswordAction", () => {
     expect(params).toEqual(["target1", "target1"]);
   });
 
-  it("changes the password first, then ends the sessions, then audits", async () => {
+  it("changes the password, audits it at once, then ends the sessions", async () => {
     await setUserPasswordAction(passwordForm("target1", PASSWORD));
 
     const [password] = h.setUserPasswordMock.mock.invocationCallOrder;
-    const [sessions] = h.deleteMock.mock.invocationCallOrder;
     const [audited] = h.auditMock.mock.invocationCallOrder;
-    expect(password).toBeLessThan(sessions);
-    expect(sessions).toBeLessThan(audited);
+    const [sessions] = h.deleteMock.mock.invocationCallOrder;
+    expect(password).toBeLessThan(audited);
+    expect(audited).toBeLessThan(sessions);
+  });
+
+  it("when the sessions cannot be ended, the password change is still audited and the admin is told to run it again", async () => {
+    h.deleteFails = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result).toEqual({
+      error:
+        "Password set, but their sessions could not be ended. Run it again.",
+    });
+    expect(h.auditMock).toHaveBeenCalledTimes(1);
+    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+  });
+
+  it("running it again after a failed session delete works (the password change is idempotent)", async () => {
+    h.deleteFails = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await setUserPasswordAction(passwordForm("target1", PASSWORD));
+
+    h.deleteFails = false;
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result).toEqual({});
+    expect(h.setUserPasswordMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses another admin: a forgotten admin password needs demote first, or Profile", async () => {
+    h.targetRows = [
+      {
+        banned: false,
+        email: "other-admin@example.com",
+        id: "admin2",
+        role: "admin",
+      },
+    ];
+
+    const result = await setUserPasswordAction(
+      passwordForm("admin2", PASSWORD)
+    );
+
+    expect(result).toEqual({
+      error:
+        "Admins can't have their password set from Orbit. Demote them first, or ask them to use Profile.",
+    });
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
   });
 
   it("audits orbit.user_password_set and never records the password", async () => {
