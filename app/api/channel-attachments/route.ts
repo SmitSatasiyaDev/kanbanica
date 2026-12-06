@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
   try {
     await db.insert(channelMessageAttachment).values({
       id: attachmentId,
-      messageId: "pending", // Will be updated when message is sent
+      messageId: null, // Linked by sendChannelMessage; swept after 24 h if never sent
       uploadedBy: session.user.id,
       fileName: file.name,
       fileUrl: key,

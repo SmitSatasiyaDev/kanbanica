@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Channel actions must derive the channel's workspace from the channel row and
@@ -123,17 +125,21 @@ describe("channel ids are bound to the caller's workspace", () => {
       (w) => w.op === "update" && w.table === channelMessageAttachment
     );
     expect(link).toBeDefined();
-    // One and() of the attachment id filter (inArray, the one extra argument),
-    // the uploader and the "pending" guard.
-    expect(
-      builtAnd(
-        [
-          [channelMessageAttachment.uploadedBy, "u1"],
-          [channelMessageAttachment.messageId, "pending"],
-        ],
-        1
-      )
-    ).toBe(true);
+    // Only the caller's own, still-unsent uploads of this workspace: the id
+    // filter, the uploader, message_id IS NULL and the workspace key prefix.
+    const where = link?.args[link.args.indexOf("where") + 1];
+    const query = new PgDialect().sqlToQuery(where as SQL);
+    expect(query.sql).toContain('"channel_message_attachment"."id" in ($1)');
+    expect(query.sql).toContain(
+      '"channel_message_attachment"."uploaded_by" = $2'
+    );
+    expect(query.sql).toContain(
+      '"channel_message_attachment"."message_id" is null'
+    );
+    expect(query.sql).toContain(
+      '"channel_message_attachment"."file_url" like $3'
+    );
+    expect(query.params).toEqual(["att-V", "u1", "channels/ws-1/%"]);
   });
 
   it("sendChannelMessage: mentions of non-members are dropped", async () => {

@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, like, lt } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
   channel,
@@ -541,6 +541,10 @@ export async function getChannelMessages(
       .orderBy(asc(channelMessageAttachment.createdAt));
 
     for (const a of attachments) {
+      // The query matches message ids, so none is null; this narrows the type.
+      if (!a.messageId) {
+        continue;
+      }
       if (!attachmentMap.has(a.messageId)) {
         attachmentMap.set(a.messageId, []);
       }
@@ -616,7 +620,10 @@ export async function sendChannelMessage(
   });
 
   // Link pre-uploaded attachments to this message: only the caller's own,
-  // still-unsent uploads.
+  // still-unsent uploads (no message yet), stored for this workspace. A row has
+  // no channel or workspace column; the upload route puts the workspace id in
+  // the key (`channels/<workspaceId>/...`), so a file from another workspace
+  // cannot be linked here.
   if (attachmentIds && attachmentIds.length > 0) {
     await db
       .update(channelMessageAttachment)
@@ -625,7 +632,8 @@ export async function sendChannelMessage(
         and(
           inArray(channelMessageAttachment.id, attachmentIds),
           eq(channelMessageAttachment.uploadedBy, sessionUser.id),
-          eq(channelMessageAttachment.messageId, "pending")
+          isNull(channelMessageAttachment.messageId),
+          like(channelMessageAttachment.fileUrl, `channels/${workspaceId}/%`)
         )
       );
   }

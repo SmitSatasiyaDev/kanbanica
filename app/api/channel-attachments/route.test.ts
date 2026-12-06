@@ -54,6 +54,15 @@ describe("POST /api/channel-attachments", () => {
     expect(h.remove).not.toHaveBeenCalled();
   });
 
+  it("saves an unsent upload with no message id", async () => {
+    await POST(uploadRequest());
+
+    const [values] = h.insertValues.mock.calls[0];
+    expect(values.messageId).toBeNull();
+    expect(values.uploadedBy).toBe("u1");
+    expect(values.fileUrl).toMatch(/^channels\/ws-1\//);
+  });
+
   it("deletes the stored file when the row insert fails", async () => {
     h.insertValues.mockRejectedValue(new Error("fk violation"));
 

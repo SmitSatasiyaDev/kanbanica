@@ -89,8 +89,8 @@ async function canReadChannelFile(
     return false;
   }
 
-  // A sent file resolves to its channel; a pending upload ("pending"
-  // messageId) has no message row, so both joins come back null.
+  // A sent file resolves to its channel; an unsent upload (null message_id)
+  // has no message row, so both joins come back null.
   const [attachment] = await db
     .select({
       uploadedBy: channelMessageAttachment.uploadedBy,
