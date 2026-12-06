@@ -1,6 +1,6 @@
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { McpSettingsForm } from "@/components/orbit/settings/mcp-settings-form";
 import { requireAdmin } from "@/lib/authz";
 import { getIntegrationSettingsSummary } from "@/lib/integration-settings";

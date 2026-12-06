@@ -5,7 +5,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { authClient } from "@/lib/auth-client";
 
-export function ImpersonationBanner({ name }: { name: string }) {
+export function ImpersonationBanner({
+  name,
+  userId,
+}: {
+  name: string;
+  userId: string;
+}) {
   const [pending, setPending] = useState(false);
 
   async function handleStop() {
@@ -15,7 +21,7 @@ export function ImpersonationBanner({ name }: { name: string }) {
       if (error) {
         throw new Error(error.message);
       }
-      window.location.assign("/admin/users");
+      window.location.assign(`/orbit/users/${userId}`);
     } catch {
       toast.error("Couldn't exit impersonation. Sign out to end it.");
       setPending(false);

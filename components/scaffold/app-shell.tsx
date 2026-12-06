@@ -44,7 +44,7 @@ export function AppShell({
           <div className="flex items-center gap-3">
             {isAdmin && (
               <Button asChild size="sm" variant="outline">
-                <Link href="/orbit">Admin Panel</Link>
+                <Link href="/orbit">Admin Console</Link>
               </Button>
             )}
             <span className="hidden max-w-56 truncate text-base-content/60 text-sm sm:block">
@@ -73,7 +73,7 @@ export function AppShell({
               className="rounded-none px-3 py-2 text-xs font-semibold uppercase tracking-ui text-base-content/60 hover:bg-base-200 hover:text-base-content"
               href="/orbit"
             >
-              Admin Panel
+              Admin Console
             </Link>
           )}
         </nav>
