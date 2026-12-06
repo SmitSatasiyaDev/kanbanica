@@ -2,7 +2,7 @@ import type { Job } from "pg-boss";
 import { sweepDeletedCommentAttachments } from "@/lib/deleted-comment-attachments";
 import { findExpiredTrashedTaskIds, purgeTrashedTask } from "@/lib/trash";
 import { trashRetentionCutoff } from "@/lib/trash-retention";
-import { sweepUnsentChannelAttachments } from "@/lib/unsent-channel-attachments";
+import { sweepChannelAttachments } from "@/lib/channel-attachment-sweep";
 
 export interface TrashAutoPurgeStats {
   batches: number;
@@ -81,12 +81,13 @@ export async function handleTrashAutoPurge(
     console.error("[trash-auto-purge] deleted-comment file sweep failed", err);
   }
 
-  // Channel uploads that were never sent (no message after 24 h) are deleted
+  // Channel uploads that were never sent (no message after 24 h) and files of
+  // deleted channel messages that could not be deleted at the time are deleted
   // the same way: file first, then the row. Counts only in the log.
   try {
-    const swept = await sweepUnsentChannelAttachments();
-    console.log("[trash-auto-purge] unsent channel uploads", swept);
+    const swept = await sweepChannelAttachments();
+    console.log("[trash-auto-purge] channel attachments", swept);
   } catch (err) {
-    console.error("[trash-auto-purge] unsent channel upload sweep failed", err);
+    console.error("[trash-auto-purge] channel attachment sweep failed", err);
   }
 }

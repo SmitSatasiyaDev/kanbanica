@@ -1,14 +1,9 @@
-import { count, eq, inArray, like, or, sql } from "drizzle-orm";
+import { count, eq, inArray, sql } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import {
-  agent,
-  channel,
-  channelMessage,
-  channelMessageAttachment,
   comment,
   space,
   task,
-  taskAttachment,
   user,
   workspace,
   workspaceMember,
@@ -18,8 +13,7 @@ import { getAdminSession } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
-import { storage } from "@/lib/storage";
-import { isMissingFileError } from "@/lib/storage-cleanup";
+import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -28,33 +22,6 @@ const HTML_ESCAPES: Record<string, string> = {
   '"': "&quot;",
   "'": "&#39;",
 };
-
-// Keys deleted at once. A large workspace can hold thousands of files.
-const DELETE_BATCH_SIZE = 50;
-
-// Where the channel upload route stores a workspace's files.
-function channelKeyPrefix(workspaceId: string): string {
-  return `channels/${workspaceId}/`;
-}
-
-// Deletes stored files in batches and never throws. Every key is tried. A file
-// that is already missing counts as deleted. Returns how many could not be
-// deleted; the caller decides what that means (keys are never logged).
-async function deleteFiles(keys: string[]): Promise<number> {
-  let failed = 0;
-  for (let i = 0; i < keys.length; i += DELETE_BATCH_SIZE) {
-    const results = await Promise.allSettled(
-      // An async callback turns a synchronous throw into a rejection.
-      keys
-        .slice(i, i + DELETE_BATCH_SIZE)
-        .map(async (key) => storage.delete(key))
-    );
-    failed += results.filter(
-      (r) => r.status === "rejected" && !isMissingFileError(r.reason)
-    ).length;
-  }
-  return failed;
-}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, (ch) => HTML_ESCAPES[ch]);
@@ -179,50 +146,11 @@ export async function DELETE(
         .then((r) => r[0] ?? null)
     : null;
 
-  // The workspace delete cascades to its tasks and their attachment rows, which
-  // leaves the stored files unreachable (rows hold the only keys). Delete the
-  // files of every task, trashed ones included, first.
-  const taskFiles = await db
-    .select({ fileUrl: taskAttachment.fileUrl })
-    .from(taskAttachment)
-    .innerJoin(task, eq(taskAttachment.taskId, task.id))
-    .where(eq(task.workspaceId, id));
-
-  // Channel message attachments cascade the same way (workspace, channel,
-  // message, attachment row). A row not yet tied to a message has no channel
-  // to join through, so it is found by its key prefix too.
-  const channelFiles = await db
-    .select({ fileUrl: channelMessageAttachment.fileUrl })
-    .from(channelMessageAttachment)
-    .leftJoin(
-      channelMessage,
-      eq(channelMessageAttachment.messageId, channelMessage.id)
-    )
-    .leftJoin(channel, eq(channelMessage.channelId, channel.id))
-    .where(
-      or(
-        eq(channel.workspaceId, id),
-        like(channelMessageAttachment.fileUrl, `${channelKeyPrefix(id)}%`)
-      )
-    );
-
-  // The same cascade reaches the workspace's agents and their avatar files.
-  const agentImages = await db
-    .select({ image: agent.image })
-    .from(agent)
-    .where(eq(agent.workspaceId, id));
-
-  // Storage first, then rows. If any file cannot be deleted the rows stay, so a
-  // retry still finds the keys; a file that is already missing counts as deleted.
-  const failedFiles = await deleteFiles([
-    ...taskFiles.map((f) => f.fileUrl),
-    ...channelFiles.map((f) => f.fileUrl),
-    ...agentImages.flatMap(({ image }) => (image ? [image] : [])),
-  ]);
-  if (failedFiles > 0) {
-    console.error(
-      `[admin] ${failedFiles} file(s) of workspace ${id} could not be deleted from storage; the workspace was kept`
-    );
+  // Storage first, then rows. The workspace delete cascades to every row that
+  // holds a storage key, so the files go before it. If any file cannot be
+  // deleted the rows stay, so a retry still finds the keys.
+  const files = await deleteWorkspaceFiles(id);
+  if (files.failed > 0) {
     return NextResponse.json(
       { error: "Some files could not be deleted. Try again." },
       { status: 502 }

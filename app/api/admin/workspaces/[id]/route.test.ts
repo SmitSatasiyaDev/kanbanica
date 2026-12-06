@@ -1,5 +1,3 @@
-import type { SQL } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,8 +7,6 @@ const h = vi.hoisted(() => ({
   enqueueEmail: vi.fn(),
   storageDelete: vi.fn(),
   selectQueue: [] as unknown[][],
-  // One entry per select, in call order: its where clause and its join conditions.
-  selects: [] as { where: unknown; joins: unknown[] }[],
   order: [] as string[],
 }));
 
@@ -21,21 +17,9 @@ vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
 vi.mock("@/lib/db", () => {
   const select = () => {
     const rows = h.selectQueue.shift() ?? [];
-    const record = { where: undefined as unknown, joins: [] as unknown[] };
-    h.selects.push(record);
     const chain: Record<string, unknown> = {};
-    for (const m of ["from", "limit"]) {
+    for (const m of ["from", "where", "limit", "leftJoin", "innerJoin"]) {
       chain[m] = () => chain;
-    }
-    chain.where = (clause: unknown) => {
-      record.where = clause;
-      return chain;
-    };
-    for (const m of ["leftJoin", "innerJoin"]) {
-      chain[m] = (_table: unknown, on: unknown) => {
-        record.joins.push(on);
-        return chain;
-      };
     }
     // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
     chain.then = (resolve: (v: unknown) => unknown) =>
@@ -65,17 +49,9 @@ const request = (body: Record<string, unknown> | null = {}) =>
     ),
   });
 
-const render = (clause: unknown) => new PgDialect().sqlToQuery(clause as SQL);
-
-// Select positions, matching the handler: workspace, creator, task files,
-// channel files, agent images.
-const TASK_FILES = 2;
-const CHANNEL_FILES = 3;
-
 beforeEach(() => {
   vi.clearAllMocks();
   h.selectQueue.length = 0;
-  h.selects.length = 0;
   h.order.length = 0;
   h.getAdminSession.mockResolvedValue({
     user: { id: "admin1", email: "admin@example.com" },
@@ -309,31 +285,8 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
     expect(peak).toBeLessThanOrEqual(50);
   });
 
-  describe("file selects are scoped to the workspace", () => {
-    beforeEach(async () => {
-      queueWorkspace([]);
-      await DELETE(request(), ctx);
-    });
-
-    it("selects task files by the workspace id, trashed tasks included", () => {
-      const where = render(h.selects[TASK_FILES].where);
-      expect(where.params).toEqual(["ws-1"]);
-      expect(where.sql).toContain('"task"."workspace_id"');
-      // No soft-delete filter: files of trashed tasks must be swept too.
-      expect(where.sql).not.toContain("deleted_at");
-      const join = render(h.selects[TASK_FILES].joins[0]).sql;
-      expect(join).toContain('"task_attachment"."task_id" = "task"."id"');
-      expect(join).not.toContain("deleted_at");
-    });
-
-    it("selects channel files by the workspace id, including pending uploads", () => {
-      const where = render(h.selects[CHANNEL_FILES].where);
-      expect(where.sql).toContain('"channel"."workspace_id"');
-      expect(where.sql).toContain('"channel_message_attachment"."file_url"');
-      // The workspace id binds to the channel match and to the key prefix.
-      expect(where.params).toEqual(["ws-1", "channels/ws-1/%"]);
-    });
-  });
+  // How the file selects are scoped to the workspace is proven where they live,
+  // in lib/workspace-storage.test.ts.
 
   it("escapes the workspace name and the reason in the notice email", async () => {
     const name = `<img src=x onerror="alert(1)"> & Co`;

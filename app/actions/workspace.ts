@@ -47,6 +47,7 @@ import {
   MIN_TASK_LIMIT,
 } from "@/lib/task-limit";
 import { requireMemberCapacity } from "@/lib/workspace-limits";
+import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
 
 /** "ADMIN" → "Admin" for user-facing notification titles. */
 function roleLabel(role: string): string {
@@ -1424,10 +1425,23 @@ export async function deleteWorkspace(data: {
     return { error: "Workspace name does not match" };
   }
 
+  // Shut the workspace first (it reads as not found everywhere), then delete
+  // for good. The database cascade never touches storage and the rows are the
+  // only holders of the file keys, so the files go before the rows. If a file
+  // cannot be deleted the rows stay, and the workspace stays DELETING: the
+  // owner can run this again, and an admin can finish it in Orbit.
   await db
     .update(workspace)
     .set({ status: "DELETING", updatedAt: new Date() })
     .where(eq(workspace.id, data.workspaceId));
+
+  const files = await deleteWorkspaceFiles(data.workspaceId);
+  if (files.failed > 0) {
+    return { error: "Some files could not be deleted. Try again." };
+  }
+
+  await db.delete(workspace).where(eq(workspace.id, data.workspaceId));
+  void refreshWorkspace(data.workspaceId);
 
   // Where should the owner land now that this workspace is gone? Pick their
   // next active workspace (if any) so the client can navigate straight there;

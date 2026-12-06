@@ -248,6 +248,18 @@ describe("canReadStoredFile: channel files", () => {
     expect(await canReadStoredFile("u1", KEY)).toBe(false);
   });
 
+  it("refuses a file whose message was deleted, even for the owner", async () => {
+    queueRows([fileRow({ messageDeleted: true })], [{ status: "ACTIVE" }]);
+    membershipMock.mockResolvedValue({ role: "OWNER" });
+    expect(await canReadStoredFile("u1", KEY)).toBe(false);
+  });
+
+  it("allows a file whose message is not deleted", async () => {
+    queueRows([fileRow({ messageDeleted: false })], [{ status: "ACTIVE" }]);
+    membershipMock.mockResolvedValue({ role: "MEMBER" });
+    expect(await canReadStoredFile("u1", KEY)).toBe(true);
+  });
+
   it("refuses when no attachment row exists", async () => {
     queueRows([]);
     membershipMock.mockResolvedValue({ role: "OWNER" });

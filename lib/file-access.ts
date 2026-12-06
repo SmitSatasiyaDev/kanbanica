@@ -96,6 +96,7 @@ async function canReadChannelFile(
       uploadedBy: channelMessageAttachment.uploadedBy,
       channelId: channel.id,
       channelWorkspaceId: channel.workspaceId,
+      messageDeleted: channelMessage.isDeleted,
     })
     .from(channelMessageAttachment)
     .leftJoin(
@@ -106,6 +107,12 @@ async function canReadChannelFile(
     .where(eq(channelMessageAttachment.fileUrl, key))
     .limit(1);
   if (!attachment) {
+    return false;
+  }
+
+  // A deleted message's files are gone for everyone. The file may still be in
+  // storage when its delete failed (its row is kept so the sweep can retry).
+  if (attachment.messageDeleted) {
     return false;
   }
 

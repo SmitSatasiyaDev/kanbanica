@@ -20,15 +20,18 @@ describe("channel_message_attachment.message_id migration", () => {
     expect(existsSync(join(dir, `${entry?.tag}.sql`))).toBe(true);
   });
 
-  it("sets a lock timeout first, clears stray pending rows, then drops NOT NULL", () => {
+  // No row can hold the old placeholder: the foreign key refused it, so the
+  // insert never succeeded. The migration deletes nothing, because a deleted
+  // row would be the only record of its file's key.
+  it("sets a lock timeout first, then drops NOT NULL, and deletes nothing", () => {
     const statements = readFileSync(join(dir, `${entry?.tag}.sql`), "utf8")
       .split("--> statement-breakpoint")
       .map((s) => s.trim());
     expect(statements).toEqual([
       "SET LOCAL lock_timeout = '5s';",
-      `DELETE FROM "channel_message_attachment" WHERE "message_id" = 'pending';`,
       `ALTER TABLE "channel_message_attachment" ALTER COLUMN "message_id" DROP NOT NULL;`,
     ]);
+    expect(statements.join("\n")).not.toMatch(/DELETE/i);
   });
 
   it("keeps the foreign key to channel_message", () => {

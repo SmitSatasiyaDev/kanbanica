@@ -14,8 +14,8 @@ vi.mock("@/lib/trash", () => ({
 vi.mock("@/lib/deleted-comment-attachments", () => ({
   sweepDeletedCommentAttachments: sweepMock,
 }));
-vi.mock("@/lib/unsent-channel-attachments", () => ({
-  sweepUnsentChannelAttachments: unsentSweepMock,
+vi.mock("@/lib/channel-attachment-sweep", () => ({
+  sweepChannelAttachments: unsentSweepMock,
 }));
 
 import {
@@ -158,7 +158,7 @@ describe("handleTrashAutoPurge", () => {
 
     expect(unsentSweepMock).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(
-      "[trash-auto-purge] unsent channel uploads",
+      "[trash-auto-purge] channel attachments",
       { found: 4, removed: 3, kept: 1 }
     );
   });
