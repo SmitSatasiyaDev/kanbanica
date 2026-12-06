@@ -109,3 +109,4 @@ T14: release PR #61 (wt-14-release 0563f08: fb7f20b release, 304f4dd superpowers
 MCP 0.14.0 signatures: mcp-signatures-0.14.0.md (49 tools: 6 new, 6 changed, 37 unchanged; scopes read 18 / comment 5 / tasks 20 / write 6). Docs-writer memory note committed as ea9aa84 on worktree-agent-a8f7137c331b0ea2e; carry it to main with the next chore(memory) commit.
 Released: PR #61 merged --admin (3526b45), CI green (7 pg steps 0 skipped), release run green, tag v0.14.0, image ghcr 0.14.0 (sha256:166ac0ed...).
 <server>: backup kanbanica-pre-0.14.0-20261205-220030.dump (chmod 600, PGDMP, 76 tables); IMAGE_TAG 0.14.0; migrate ok (48 migrations, epic_id, git_repository_link, task_template); app healthy, 307, version 0.14.0.
+Post-release records: PR #62 merged --admin (66a8aac): scrubbed ledgers, MCP signature files, docs-writer memory note. 0.14.0 complete. Owner summary: .superpowers/owner-summary-2026-12-06.md.
