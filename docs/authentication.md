@@ -49,7 +49,7 @@ After any method succeeds the browser lands on `/post-auth` (section 6), with th
 | Subtitle | `magicLink` | "Sign in with your password, or get a magic link by email." |
 | Subtitle | not `magicLink` (production without SMTP) | "Sign in with your email and password." |
 | Hint inside the error alert, only for `INVALID_EMAIL_OR_PASSWORD` | `magicLink` | `Haven't set a password? Use "Email me a magic link instead".` |
-| Note under the buttons | Neither `magicLink` nor `passwordReset` (production without SMTP) | "Forgot your password? Ask your admin to reset it." |
+| Note under the buttons | Neither `magicLink` nor `passwordReset` (production without SMTP) | "Forgot your password? Ask your admin to reset it." (an admin does that with "Set password" on the user's page in Orbit, section 8) |
 
 In practice there are four situations. Google, when configured, adds its button and the divider to each of them.
 
@@ -233,6 +233,7 @@ Every revocation path deletes `session` rows:
 | Password change | `authClient.changePassword({ revokeOtherSessions: true })` in `components/profile/password-card.tsx` | Keeps this session, deletes the rest |
 | Password reset | `revokeSessionsOnPasswordReset: true` in `lib/auth.ts` | Deletes all sessions of the user |
 | Ban | `toggleUserBanAction` (`app/actions/orbit-users.ts`), the only ban path | Sets `banned` and deletes the user's sessions in one transaction, including sessions they opened as someone else (`session.impersonated_by`) |
+| Admin sets a password | `setUserPasswordAction` (`app/actions/orbit-users.ts`) | Deletes every session of the user, including sessions they opened as someone else, after the password and the audit row are written (section 8) |
 | Demotion from admin | `setUserRoleAction` (`app/actions/orbit-users.ts`) | Deletes the sessions the demoted admin opened as someone else, in the same transaction as the role change |
 | Account deletion | `purgeUser` (`lib/user-deletion.ts`) | Deletes sessions (and those opened as someone else), then `account`, then `user` |
 | CLI password reset | `upsertAdmin` (`scripts/admin-cli.ts`) | Deletes the user's sessions when it updates an existing account |
@@ -310,13 +311,23 @@ Access is checked in three places, and each one re-reads `role` and `banned` fro
 | Every handler under `app/api/admin/**` | `getAdminSession()` (`lib/admin-auth.ts`) before anything else, answering 403 `{ error: "Forbidden" }`. A test enforces it. The impersonate route runs its origin check first, which is synchronous. |
 | `proxy.ts` | Only the optimistic cookie check described in section 1. It never grants access. |
 
-**Keeping an admin.** Demoting, banning or deleting an account runs `assertAdminChangeAllowed` (`lib/orbit/admin-change-guard.ts`) as the first statement of its transaction. It locks every live admin row (`role = "admin"`, not banned) with `FOR UPDATE`, in id order, and then refuses in three cases, each with a message the page shows:
+**Keeping an admin.** Demoting, banning or deleting an account runs `assertAdminChangeAllowed` (`lib/orbit/admin-change-guard.ts`) as the first statement of its transaction. It locks every live admin row (`role = "admin"`, not banned) with `FOR NO KEY UPDATE`, in id order, and then refuses in three cases, each with a message the page shows:
 
 - The target does not exist: "User not found."
 - The acting admin is no longer a live admin: "Your admin access ended. Reload the page to sign in again."
 - The change would remove the last live admin: "This is the last active admin. Make another user an admin before ..."
 
-The lock matters when two admins act on each other at the same moment. Without it both pass their `requireAdmin()` check, both writes run, and no admin is left, which only `pnpm create:admin` can repair. With it the second one waits, sees the new state and is refused. A refusal writes and audits nothing. An admin also cannot demote, ban or delete their own account from Orbit. For a deletion the check runs once before the avatar file is removed and again inside the `purgeUser` transaction.
+The lock matters when two admins act on each other at the same moment. Without it both pass their `requireAdmin()` check, both writes run, and no admin is left, which only `pnpm create:admin` can repair. With it the second one waits, sees the new state and is refused. A refusal writes and audits nothing. An admin also cannot demote, ban or delete their own account from Orbit. For a deletion the check runs once before the avatar file is removed and again inside the `purgeUser` transaction. `lib/orbit/admin-change-guard.pg.test.ts` runs the race on a real Postgres (opt-in with `ADMIN_GUARD_PG_TEST=1` and an explicit `DATABASE_URL`, and a CI step does it): it shows the second admin refused with one admin left, and that a sign-in is not held up while the lock is held.
+
+**Setting a password for someone else.** Orbit → Users → a user → "Set password" is for a person who lost their password on an instance with no SMTP, where the login form says "Ask your admin to reset it". `setUserPasswordAction` (`app/actions/orbit-users.ts`, dialog in `components/orbit/user-actions.tsx`):
+
+- It runs `requireAdmin()` first, so a banned, demoted or impersonated session is refused.
+- It refuses your own account ("Change your own password from your Profile, not from Orbit."), an unknown user, a banned user ("Unban it before setting a password.") and an admin ("Admins can't have their password set from Orbit. Demote them first, or ask them to use Profile."). The button is hidden in those cases. An admin target is refused because setting another admin's password would hand a hijacked admin session a lasting second login.
+- The password must be 8 to 128 characters and match its confirmation field. The server checks both, not only the dialog.
+- It calls Better Auth's `auth.api.setUserPassword` on the server, with the admin's own request headers, so the plugin checks the admin session again. The HTTP route `/api/auth/admin/set-user-password` stays switched off (section 9): `disabledPaths` applies to the router only, and a test calls the route with an admin cookie (404) and the server-side call (works). The call also gives a user who has no password (a magic-link or Google user) a sign-in password.
+- Right after the password changes it writes the audit entry `orbit.user_password_set` ("Set a new password for `<email>`"; the password is never in it). Then it deletes every session of that user, including sessions they opened as someone else. If that delete fails the action answers "Password set, but their sessions could not be ended. Run it again." Running it again sets the same password and retries the delete.
+
+A forgotten admin password has two routes. Another admin demotes the account (Role, audited as the role change), sets the password (audited), and promotes it again. Or run `pnpm create:admin <email> --password-stdin` from the CLI, which also works for the only admin, who cannot be demoted.
 
 `/orbit` pages: Overview, Users and a user's detail, Workspaces and a workspace's detail, Tickets and a ticket, Help center, Analytics, Audit log, Email, Queues, Integrations and Settings. The sidebar (`components/orbit/orbit-nav.ts`) groups them as People, Support, Insights and System. Overview, Analytics and the Users pages read on the server (`lib/orbit/overview.ts`, `lib/orbit/analytics.ts`, `lib/orbit/users.ts`); the Workspaces, Tickets, Help center and Audit log pages are client components over the routes below.
 
@@ -347,6 +358,8 @@ An old bookmark to `/admin/login` therefore lands in Orbit after sign-in for an 
 | `tickets/[id]/assign` PATCH | Nothing in the UI |
 | `support/help` GET, POST; `support/help/[id]` PATCH, DELETE | `/orbit/help-center` |
 | `users/[id]/impersonate` POST | The user detail page |
+
+The three list routes (`workspaces`, `tickets`, `audit-log`) read `page` and `search` through `parseAdminListParams` (`lib/admin-list-params.ts`). A page that is not 1 to 7 digits, or is over 1,000,000, becomes page 1 instead of an error. Search loses control characters (a NUL byte included), is trimmed and is cut to 100 characters, and `%` and `_` in it match themselves (`likeContains`). The page size is fixed at 50 and there is no size parameter.
 
 Overview, Analytics and the user pages read through `lib/orbit/*` on the server, so the old `dashboard`, `analytics/feature-usage`, `users` and `users/[id]/ban` and `unban` routes no longer exist. Bans, role changes and user deletion are the server actions in `app/actions/orbit-users.ts`. A script that called a removed route gets 404; these routes only ever accepted a browser session.
 
@@ -391,7 +404,7 @@ It then returns the normalized `pathname + search + hash` and checks that result
 
 `safeReturnPath` adds the block list from section 1. `safeNextPath` on `/complete-profile` (`lib/profile-name.ts`) calls `parseSafePath`. The invite and join cookies hold only a token and the destination is rebuilt from it. `proxy.ts` builds its redirect on `APP_URL`. The impersonation route checks `Origin` (section 8).
 
-**Better Auth's admin routes answer 404.** The `admin` plugin is mounted only for impersonation, but it registers its endpoints on the public catch-all `/api/auth/*`. Through them any admin session, including a stolen one, could change roles, ban, delete, set passwords and impersonate without Orbit's last-admin check, session cleanup, `purgeUser` or audit row, and `list-user-sessions` returned live session tokens. `DISABLED_AUTH_PATHS` lists 13 of them (`set-role`, `get-user`, `create-user`, `update-user`, `list-users`, `list-user-sessions`, `unban-user`, `ban-user`, `impersonate-user`, `revoke-user-session`, `revoke-user-sessions`, `remove-user`, `set-user-password`). Two stay on purpose: `stop-impersonating` (the banner) and `has-permission` (read-only, answers only about the caller). Impersonation starts through `app/api/admin/users/[id]/impersonate/route.ts`, a server-side `auth.api.impersonateUser` call, which the list does not affect. A test fails when the plugin gains an admin route that is neither listed nor kept on purpose.
+**Better Auth's admin routes answer 404.** The `admin` plugin is mounted only for impersonation, but it registers its endpoints on the public catch-all `/api/auth/*`. Through them any admin session, including a stolen one, could change roles, ban, delete, set passwords and impersonate without Orbit's last-admin check, session cleanup, `purgeUser` or audit row, and `list-user-sessions` returned live session tokens. `DISABLED_AUTH_PATHS` lists 13 of them (`set-role`, `get-user`, `create-user`, `update-user`, `list-users`, `list-user-sessions`, `unban-user`, `ban-user`, `impersonate-user`, `revoke-user-session`, `revoke-user-sessions`, `remove-user`, `set-user-password`). Two stay on purpose: `stop-impersonating` (the banner) and `has-permission` (read-only, answers only about the caller). Impersonation starts through `app/api/admin/users/[id]/impersonate/route.ts`, a server-side `auth.api.impersonateUser` call, which the list does not affect. The same holds for Orbit's "Set password", a server-side `auth.api.setUserPassword` call (section 8). A test fails when the plugin gains an admin route that is neither listed nor kept on purpose.
 
 **Unused email-OTP routes answer 404.** The `emailOTP` plugin is mounted only so `/sign-in/email-otp` can verify the code that `sendMagicLink` mints. The plugin's other routes (send, check, verify email, password reset, change email) would let an unauthenticated caller request a code for any email and brute-force it. They are listed in `DISABLED_AUTH_PATHS` (`lib/auth-disabled-paths.ts`) and passed as `disabledPaths`, so the HTTP router returns 404. Server-side `auth.api.*` calls are not affected; `/sign-in/email-otp` is deliberately not listed.
 
@@ -410,6 +423,34 @@ It then returns the normalized `pathname + search + hash` and checks that result
 
 On top of this, `lib/auth-code.ts` adds per-email limits that do not depend on the source IP (section 1), using the in-memory `lib/rate-limit.ts`. A throttled request returns `TOO_MANY_REQUESTS`.
 
+**Failed password sign-ins, per account.** Better Auth's limiter is per client address and in memory, so it does nothing against guessing that is spread over many addresses, and it resets on restart. Password sign-in is always on, so `/sign-in/email` also has a database-backed limit (`lib/sign-in-limit.ts`, hooks in `lib/auth.ts`). It covers only `/sign-in/email`: magic link, the sign-in code and Google are not affected. Each attempt is counted in two fixed 15-minute windows, and it is refused when either is full:
+
+| Key | Limit per 15 minutes | Effect |
+|---|---|---|
+| This account from this client address | 10 failed attempts | One address locks only itself out, so one attacker cannot keep a known address locked for everyone |
+| This account from all addresses | 100 failed attempts | Caps guessing spread over many addresses; when it fills, nobody can sign in to the account with a password until the window ends |
+
+- A refused attempt answers 429 `{ code: "TOO_MANY_SIGN_IN_ATTEMPTS", message: "Too many failed sign-in attempts for this account. Try again in N minutes." }` with a `Retry-After` header (seconds, from the longer of the two waits). The login form shows that message.
+- A slot is taken in one atomic upsert before the password is checked, so a burst of parallel guesses cannot all pass an unchecked counter. Only a 401 keeps its slot (unknown email, an account with no password, or a wrong password). A success, a correct password refused for another reason (unverified email, banned), a malformed request and a refused attempt all give the slot back. A success resets nothing and never touches another account.
+- Unknown emails count the same, so a refusal does not reveal whether an account exists.
+- Keys hold no address: `sign-in-fail:<sha256 of the trimmed, lower-cased email>` and `sign-in-fail-ip:<sha256 of the email, a newline and the client address>`. The email and the IP are never in a key, a log line or the table. The client address is the trusted header `server.mjs` sets. Without `server.mjs` every client shares the address `unknown`, so the first limit then counts all failures for the account together.
+- Counters live in `rate_limit_counter` (`lib/rate-limit-db.ts`), so every process and every restart sees the same counts. If the database errors, the sign-in goes ahead without the limit rather than locking everyone out.
+- The counter's `consumeRateLimits` sorts its rows by key, and `refundRateLimit` updates one counter at a time in key order. Two concurrent calls that share a key then lock in the same order and cannot deadlock (a stress test in `lib/rate-limit-db.pg.test.ts` found the deadlock before this was fixed).
+
+To let a locked-out person in before the window ends, an admin deletes the counters in the database. Put the account's email in lower case, without padding:
+
+```sql
+-- Clear the account for every address:
+DELETE FROM rate_limit_counter
+ WHERE key = 'sign-in-fail:' || encode(sha256(convert_to(lower(trim('<email>')), 'UTF8')), 'hex');
+
+-- Clear one address only:
+DELETE FROM rate_limit_counter
+ WHERE key = 'sign-in-fail-ip:' || encode(sha256(convert_to(lower(trim('<email>')) || E'\n' || '<ip>', 'UTF8')), 'hex');
+```
+
+A person locked out by the first limit alone (one address) can also sign in from another address, or use a magic link when it is available.
+
 **Client IP.** The limiter and session records need the real client address. The app finds it automatically; there are no settings. `server.mjs` (what `pnpm start` runs) takes the TCP peer address and, while that address is a trusted hop (loopback, private ranges, link-local, `fc00::/7` or Cloudflare's published ranges), steps one entry left in `X-Forwarded-For`. The first untrusted address is the visitor. `CF-Connecting-IP` is read only when the walk stands on a Cloudflare address. `X-Real-IP`, `Forwarded` and `True-Client-IP` are never read.
 
 The server hands the result to Better Auth in an internal header whose name is random for each process. It deletes any client copy of that header first, and Better Auth reads only that header (`advanced.ipAddress.ipAddressHeaders` in `lib/auth.ts`). A malformed or over-long chain falls back to the last trusted proxy address, so users behind it share one bucket. If the app starts without `server.mjs`, all auth rate limits share one bucket and a warning is logged when the auth module first loads.
@@ -420,7 +461,7 @@ The old `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` variables are gone; if still 
 
 **Mixed-case emails.** The gate and the invite checks lower-case emails. Per the `CHANGELOG.md` upgrade notes, an account stored with a mixed-case email is treated as a new user on magic-link and Google sign-in, and an invite-only instance then refuses it. Check with `select email from "user" where email <> lower(email);` and lowercase those rows before upgrading; re-running `pnpm create:admin <email> --password-stdin` fixes an admin's row.
 
-**Audit log.** Auth events written to `audit_logs` include `user.created`, `auth.magic_link_sent`, `auth.password_reset_requested`, `auth.password_reset_completed`, `auth.password_set`, `auth.logout`, `setup.first_admin_created`, `user.first_admin_promoted`, `profile.session_revoked`, `profile.other_sessions_revoked`, `profile.account_deleted`, `orbit.user_banned`, `orbit.user_unbanned` and `impersonation_started`.
+**Audit log.** Auth events written to `audit_logs` include `user.created`, `auth.magic_link_sent`, `auth.password_reset_requested`, `auth.password_reset_completed`, `auth.password_set`, `auth.logout`, `setup.first_admin_created`, `user.first_admin_promoted`, `profile.session_revoked`, `profile.other_sessions_revoked`, `profile.account_deleted`, `orbit.user_banned`, `orbit.user_unbanned`, `orbit.user_password_set` and `impersonation_started`.
 
 ---
 
@@ -442,6 +483,7 @@ The old `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` variables are gone; if still 
 | `INVALID_OTP` | Incorrect verification code. Please try again. |
 | `OTP_EXPIRED` | Verification code expired. Please request a new code. |
 | `TOO_MANY_ATTEMPTS` | Too many attempts. Please request a new code. |
+| `TOO_MANY_SIGN_IN_ATTEMPTS` | The server's own text: "Too many failed sign-in attempts for this account. Try again in N minutes." (section 9) |
 | `TOO_MANY_REQUESTS` (and a bare HTTP 429) | Too many attempts. Please wait a moment and try again. |
 | `account_not_linked`, `ACCOUNT_NOT_LINKED` | An account already exists with this email but isn't linked to Google. Sign in with your password or a magic link first, then verify your email to enable Google sign-in. |
 

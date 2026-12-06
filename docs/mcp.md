@@ -512,7 +512,7 @@ Rules:
 
 The Phase 3 limiter was in memory: per process, reset on restart, and per token only.
 
-- New table `rate_limit_counter (key text, window_start timestamptz, count int, primary key (key, window_start))`. `lib/rate-limit-db.ts` does a fixed-window `INSERT … ON CONFLICT DO UPDATE SET count = count + 1 RETURNING count` (one round trip, correct across processes and restarts).
+- New table `rate_limit_counter (key text, window_start timestamptz, count int, primary key (key, window_start))`. `lib/rate-limit-db.ts` does a fixed-window `INSERT … ON CONFLICT DO UPDATE SET count = count + 1 RETURNING count` (one round trip, correct across processes and restarts). `consumeRateLimits` takes several keys in one statement and sorts them by key, and `refundRateLimit` (gives one slot back, never below zero) updates one counter at a time in key order, so concurrent calls that share keys lock rows in the same order and can't deadlock. The per-account sign-in limit (`docs/authentication.md` § 9) is the user of both.
 - Rows older than 1 hour are deleted by the existing worker (`lib/worker/`, a small periodic job) and opportunistically.
 - Limits per minute, and one per hour:
 
