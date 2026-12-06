@@ -5,6 +5,13 @@ import { LOGO_PATH, PRODUCT_NAME } from "@/config/platform";
 import { getAuthMethods } from "@/lib/auth-config";
 import { authErrorMessage } from "@/lib/auth-errors";
 import { getCurrentSession } from "@/lib/authz";
+import { loginFormLayout } from "@/lib/login-form-layout";
+// SWAP(task-1): import from "@/lib/return-path" once Task 1 has merged.
+import {
+  postAuthUrl,
+  safeReturnPath,
+  singleParam,
+} from "@/lib/return-path-swap";
 import { redirectToSetupIfNeeded } from "@/lib/setup";
 import { LoginFormFlat } from "../_components/auth-form";
 import { WatermarkBackground } from "../_components/watermark-background";
@@ -14,17 +21,22 @@ export const metadata = { title: `Sign in — ${PRODUCT_NAME}` };
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string | string[] }>;
 }) {
   await redirectToSetupIfNeeded();
+  // Better Auth redirects OAuth callback failures here (see `onAPIError`).
+  const sp = await searchParams;
+  const { error } = sp;
+  // Only a sanitized same-origin path is ever followed or carried onward.
+  const next = safeReturnPath(singleParam(sp.next));
+
   const session = await getCurrentSession();
   if (session) {
-    redirect("/post-auth");
+    redirect(postAuthUrl(next));
   }
 
   const methods = await getAuthMethods();
-  // Better Auth redirects OAuth callback failures here (see `onAPIError`).
-  const { error } = await searchParams;
+  const layout = loginFormLayout(methods);
 
   return (
     <div className="force-light relative flex min-h-screen items-center justify-center bg-[#eef2ee] p-4 sm:p-6">
@@ -52,9 +64,7 @@ export default async function LoginPage({
               Sign in
             </h1>
             <p className="mt-1 text-sm leading-relaxed text-base-content/70">
-              {methods.passwordSignup
-                ? "Welcome back. Sign in to pick up where you left off."
-                : "Enter your work email and we'll send a secure sign-in link — no password to remember."}
+              {layout.subtitle}
             </p>
           </div>
 
@@ -64,7 +74,7 @@ export default async function LoginPage({
             </Alert>
           )}
 
-          <LoginFormFlat methods={methods} />
+          <LoginFormFlat methods={methods} next={next} />
         </div>
 
         {/* Right — illustration */}
