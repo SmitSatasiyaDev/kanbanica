@@ -30,6 +30,115 @@ dated section, e.g.:
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-06
+
+### Added
+- Orbit is now the only admin panel. It has an Overview with live counts and recent
+  activity, a searchable Users list with a page per user (workspaces, sessions, ban,
+  role, set password, delete, impersonation), Workspaces with force delete, Support
+  (Tickets and Help center), Analytics and an Audit log. They replace the old `/admin`
+  pages, and nothing the old pages did is gone.
+- Orbit → Users → a user has "Set password" for people who lost theirs on an instance
+  with no email. It signs the user out everywhere and is written to the audit log. It
+  refuses your own account, banned users and admins (demote an admin first, or use
+  `pnpm create:admin`).
+- Email and password sign-in is on `/login` for everyone. "Email me a magic link
+  instead" is the secondary button when SMTP is configured or the app is not in
+  production. "Forgot password?" shows whenever SMTP is configured. In production
+  without SMTP the form says to ask an admin.
+- Failed password sign-ins are limited per account: 10 failures per account and client
+  address, and 100 per account across all addresses, in each 15-minute window. Then
+  `/sign-in/email` answers 429 with a wait time. Magic link, the sign-in code and
+  Google are not affected. If someone is locked out, an admin can clear the counters
+  (SQL in `docs/authentication.md` § 9).
+- A signed-out visit to an Orbit page returns you to that page after sign-in. An admin
+  lands on it; anyone else lands in the normal place.
+- Orbit keeps the last live admin. Demoting, banning or deleting the only active admin
+  is refused, even when two admins act at the same moment. The only active admin also
+  can't delete their own account from the Profile page.
+
+### Changed
+- The `/admin` panel is gone. Every `/admin/*` URL redirects (307) to its Orbit page,
+  and `/admin/login` redirects to `/login`.
+- The link to Orbit is called "Admin Console" everywhere, and shows on small screens.
+- The sign-up switch in Orbit → Settings → Authentication is now called "Open
+  sign-up". It controls only who can create an account. The login form no longer
+  changes with it.
+- `/forgot-password` and `/reset-password` follow SMTP only (they used to need Open
+  sign-up as well). A reset also lets a magic-link or Google user add a password.
+- Impersonation starts from Orbit → Users → a user, and "Exit impersonation" returns to
+  that user's page. Admins and your own account can't be impersonated, and the route
+  says so with a 403.
+- Better Auth's own admin endpoints under `/api/auth/admin/` now answer 404, except
+  exit-impersonation and the permission check. Orbit does these jobs with the
+  last-admin check, session cleanup and audit log.
+- Workspace force delete needs the workspace name in the request. It hides the
+  workspace first, deletes the stored files (task files including the trash, channel
+  files, unsent uploads, agent pictures) and answers 502 if a file can't be deleted.
+  The workspace then stays hidden, and running the delete again finishes it.
+- A workspace owner's "Delete forever" now deletes the workspace and its files for
+  good, and it is written to the audit log. Before, it only hid the workspace and kept
+  every row and file. It is refused while an admin impersonates the owner, and members'
+  open tabs update at once. If a file can't be deleted, the workspace stays closed: the
+  owner can try again while the dialog is open, or an admin can finish it in Orbit.
+- Deleting a channel deletes its files first. Deleting a channel message deletes its
+  files and they are no longer readable at once; a file that can't be deleted is
+  retried by the daily `trash.auto-purge` job.
+- Migration `0048` makes `channel_message_attachment.message_id` nullable. A file
+  attached in a channel waits as an unsent upload until the message is sent. A person
+  can have 20 unsent channel uploads at a time, and the daily `trash.auto-purge` job
+  deletes uploads that were never sent after 24 hours. Uploading to a workspace that is
+  being deleted is refused.
+- Help articles and support tickets check their input: malformed requests now answer
+  400, and a duplicate help article slug answers 409.
+
+### Removed
+- `GET /api/admin/dashboard`, `GET /api/admin/analytics/feature-usage`,
+  `GET /api/admin/users`, `GET` and `DELETE /api/admin/users/[id]`, and
+  `POST /api/admin/users/[id]/ban` and `/unban`. Orbit pages read the data on the
+  server.
+- The "Recent Email Outbox" card on `/dashboard`.
+
+### Fixed
+- A password set on the Profile page could not be used on `/login`, and a first admin
+  on an instance without SMTP could not sign in there at all.
+- `/complete-profile?next=/\evil.com` could redirect to another site.
+- `/dashboard` showed every signed-in user the subjects of the instance's five newest
+  emails.
+- Force deleting a workspace left its task attachments, inline images and channel files
+  in storage, and put the unescaped workspace name into the notice email.
+- Attaching a file in a channel always failed with a 500 and left the file in storage.
+- Deleting a channel left its files in storage, and deleting a channel message left its
+  files downloadable.
+- The first support ticket on a new install failed with a 500, and two people filing
+  tickets at the same moment could skip or burn a ticket number or pass the
+  open-ticket limit.
+- A person's own support ticket page showed them the id of the admin who handled it.
+- The Publish switch did nothing when creating a help article.
+- `%` and `_` in the Orbit audit log search matched as wildcards.
+- The Orbit workspaces, tickets and audit log lists answered 500 for a page that wasn't
+  a number or a search with a NUL byte in it, and `%` and `_` in the workspaces and
+  tickets search matched as wildcards.
+- Banning, demoting or deleting an admin left the sessions they had opened as other
+  users alive for up to an hour.
+- Two admins demoting or banning each other at once could leave the instance with no
+  admin.
+- Any admin session could call Better Auth's admin endpoints and skip Orbit's rules,
+  and `list-user-sessions` returned live session tokens.
+- In a channel, a long file name pushed the download icon off the screen, and file
+  cards lagged behind the theme when you switched between light and dark.
+
+### Upgrade notes
+- Back up first. Migration `0048` runs automatically and is a quick `DROP NOT NULL`
+  with a 5-second lock timeout. See DEPLOYMENT.md § 8, "Upgrading to 0.15.0".
+- A workspace an owner deleted before this release stays `DELETING` with its rows.
+  Finish it with the force delete in Orbit → Workspaces.
+- Reverse-proxy rules that special-cased `/admin` can be removed. Scripts that called
+  `/api/auth/admin/*` or the removed `/api/admin/users` routes get 404.
+- Password sign-in now has the per-account limit above. Behind a proxy that doesn't
+  pass the client address, every visitor counts as one address, so the 10-failure
+  limit then applies to the account as a whole.
+
 ## [0.14.0] - 2026-12-05
 
 ### Added
