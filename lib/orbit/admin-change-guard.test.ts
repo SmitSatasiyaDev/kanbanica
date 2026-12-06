@@ -59,7 +59,7 @@ describe("the live admin lock query", () => {
     return selects[0];
   }
 
-  it("selects admin AND not banned, ordered by id, FOR UPDATE", async () => {
+  it("selects admin AND not banned, ordered by id, FOR NO KEY UPDATE", async () => {
     const steps = await liveAdminSteps(
       (tx) =>
         assertAdminChangeAllowed(tx, {
@@ -85,9 +85,12 @@ describe("the live admin lock query", () => {
     expect(params).toEqual(["admin", false]);
 
     // Locking in id order is what keeps two admins acting on each other from
-    // deadlocking.
+    // deadlocking. NO KEY UPDATE still excludes a second guard, a role or ban
+    // UPDATE and a user DELETE, but not the FOR KEY SHARE lock a foreign-key
+    // insert takes (a sign-in's session row), so a long purge does not stall
+    // admin sign-ins.
     expect(steps.find((s) => s.method === "orderBy")?.arg).toBe(user.id);
-    expect(steps.find((s) => s.method === "for")?.arg).toBe("update");
+    expect(steps.find((s) => s.method === "for")?.arg).toBe("no key update");
   });
 
   it("the account-deletion variant locks the same rows the same way", async () => {
@@ -105,7 +108,7 @@ describe("the live admin lock query", () => {
     const where = steps.find((s) => s.method === "where")?.arg as SQL;
     expect(new PgDialect().sqlToQuery(where).params).toEqual(["admin", false]);
     expect(steps.find((s) => s.method === "orderBy")?.arg).toBe(user.id);
-    expect(steps.find((s) => s.method === "for")?.arg).toBe("update");
+    expect(steps.find((s) => s.method === "for")?.arg).toBe("no key update");
   });
 });
 
