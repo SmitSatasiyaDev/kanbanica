@@ -24,7 +24,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { errorMessage, sendJson } from "./send-json";
 import {
+  subjectNeedsFullText,
   TICKET_STATUSES,
+  ticketApiUrl,
   type TicketMessageTone,
   ticketMessageTone,
   ticketStatusLabel,
@@ -63,7 +65,7 @@ const TONE_CLASSES: Record<TicketMessageTone, string> = {
 
 export function OrbitTicketDetail({ id }: { id: string }) {
   const { data, error, mutate } = useSWR<TicketResponse>(
-    `/api/admin/tickets/${id}`,
+    ticketApiUrl(id),
     orbitFetcher
   );
   const [reply, setReply] = useState("");
@@ -78,7 +80,7 @@ export function OrbitTicketDetail({ id }: { id: string }) {
     setSending(true);
     try {
       await sendJson(
-        `/api/admin/tickets/${id}/messages`,
+        ticketApiUrl(id, "/messages"),
         "POST",
         { body: reply, isInternalNote },
         "Couldn't send this message."
@@ -97,7 +99,7 @@ export function OrbitTicketDetail({ id }: { id: string }) {
     setChangingStatus(true);
     try {
       await sendJson(
-        `/api/admin/tickets/${id}/status`,
+        ticketApiUrl(id, "/status"),
         "PATCH",
         { status },
         "Couldn't change the status."
@@ -112,7 +114,17 @@ export function OrbitTicketDetail({ id }: { id: string }) {
   }
 
   if (error) {
-    return <OrbitLoadError error={error} />;
+    // A header keeps the page's h1 and its place when the ticket is gone.
+    return (
+      <div>
+        <OrbitPageHeader eyebrow="Admin" title="Ticket" />
+        <OrbitLoadError
+          backHref="/orbit/tickets"
+          backLabel="Back to tickets"
+          error={error}
+        />
+      </div>
+    );
   }
 
   if (!data) {
@@ -133,6 +145,17 @@ export function OrbitTicketDetail({ id }: { id: string }) {
         eyebrow={ticket.ticketNumber}
         title={ticket.subject}
       />
+
+      {/* The header clamps a long title to two lines. Show the whole subject
+          here, as text, so touch and keyboard users can read it too. */}
+      {subjectNeedsFullText(ticket.subject) && (
+        <div className="-mt-4 mb-6 rounded-xl border border-base-300 bg-base-200/30 p-4">
+          <p className="mb-1 text-base-content/60 text-xs">Full subject</p>
+          <p className="whitespace-pre-wrap break-words text-sm">
+            {ticket.subject}
+          </p>
+        </div>
+      )}
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <Button asChild size="sm" variant="ghost">

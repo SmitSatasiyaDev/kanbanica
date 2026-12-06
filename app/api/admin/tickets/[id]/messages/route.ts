@@ -4,6 +4,9 @@ import { type NextRequest, NextResponse } from "next/server";
 import { supportTicket, supportTicketMessage } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
+import { readJsonObject } from "@/lib/support/read-json-object";
+
+const MAX_MESSAGE_LENGTH = 10_000;
 
 export async function POST(
   req: NextRequest,
@@ -15,11 +18,26 @@ export async function POST(
   }
 
   const { id } = await params;
-  const body = await req.json();
-  const { body: messageBody, isInternalNote = false } = body;
+  const read = await readJsonObject(req);
+  if (!read.ok) {
+    return read.response;
+  }
+  const { body: messageBody, isInternalNote = false } = read.value;
 
-  if (!messageBody?.trim()) {
+  if (typeof messageBody !== "string" || !messageBody.trim()) {
     return NextResponse.json({ error: "Body is required" }, { status: 400 });
+  }
+  if (messageBody.length > MAX_MESSAGE_LENGTH) {
+    return NextResponse.json(
+      { error: `Body must be at most ${MAX_MESSAGE_LENGTH} characters` },
+      { status: 400 }
+    );
+  }
+  if (typeof isInternalNote !== "boolean") {
+    return NextResponse.json(
+      { error: "isInternalNote must be true or false" },
+      { status: 400 }
+    );
   }
 
   const ticket = await db

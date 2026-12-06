@@ -4,6 +4,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { supportTicket } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { readJsonObject } from "@/lib/support/read-json-object";
 import { createTicket } from "@/lib/support/tickets";
 
 export async function GET(req: NextRequest) {
@@ -58,30 +59,36 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const read = await readJsonObject(req);
+  if (!read.ok) {
+    return read.response;
   }
+  const { subject, body: messageBody, category } = read.value;
 
-  const {
-    subject,
-    body: messageBody,
-    category,
-  } = body as Record<string, string>;
-
-  if (!subject || subject.length < 5 || subject.length > 200) {
+  // Types first: a number or an object has no usable .length, so it would
+  // otherwise slip past the length checks below.
+  if (
+    typeof subject !== "string" ||
+    subject.length < 5 ||
+    subject.length > 200
+  ) {
     return NextResponse.json(
       { error: "Subject must be between 5 and 200 characters" },
       { status: 400 }
     );
   }
-  if (!messageBody || messageBody.length < 20 || messageBody.length > 5000) {
+  if (
+    typeof messageBody !== "string" ||
+    messageBody.length < 20 ||
+    messageBody.length > 5000
+  ) {
     return NextResponse.json(
       { error: "Message must be between 20 and 5000 characters" },
       { status: 400 }
     );
+  }
+  if (category !== undefined && typeof category !== "string") {
+    return NextResponse.json({ error: "Invalid category" }, { status: 400 });
   }
   const validCategories = ["GENERAL", "TASKS", "BILLING", "TECHNICAL", "OTHER"];
   const cat = (category?.toUpperCase() ?? "GENERAL") as

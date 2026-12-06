@@ -7,6 +7,11 @@ const SCANNED = ["app", "components", "lib", "hooks"];
 // A quoted string that starts with the legacy /admin UI path. `/api/admin`
 // does not match: the quote must be directly followed by `/admin`.
 const LEGACY_ADMIN_LINK = /["'`]\/admin(?:\/|["'`?])/u;
+// Files that name `/admin` on purpose. `lib/return-path.ts` lists `/admin` and
+// `/admin/login` as paths a return target may never point at (the old URLs
+// redirect to Orbit, so a stale `next=/admin/...` must be refused, not followed).
+// That is a block list, not a link to the removed pages.
+const EXEMPT_FILES = new Set(["lib/return-path.ts"]);
 const TEST_FILE = /\.test\.tsx?$/u;
 const SOURCE_FILE = /\.(?:ts|tsx)$/u;
 
@@ -36,9 +41,12 @@ describe("legacy /admin UI", () => {
     const offenders: string[] = [];
     for (const top of SCANNED) {
       for (const file of sourceFiles(join(ROOT, top))) {
-        const source = readFileSync(file, "utf8");
-        if (LEGACY_ADMIN_LINK.test(source)) {
-          offenders.push(file.replace(`${ROOT}/`, ""));
+        const relative = file.replace(`${ROOT}/`, "");
+        if (EXEMPT_FILES.has(relative)) {
+          continue;
+        }
+        if (LEGACY_ADMIN_LINK.test(readFileSync(file, "utf8"))) {
+          offenders.push(relative);
         }
       }
     }

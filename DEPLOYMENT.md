@@ -222,7 +222,7 @@ Kanbanica ships three login methods. They all create the same session and the sa
 |--------|---------------|--------------|
 | **Magic link** | SMTP (in production) | always on |
 | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | both are set |
-| **Email + password** | nothing | sign-**in** is always accepted; sign-**up** needs the sign-up switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). With the switch off, password users sign in at `/admin/login`. |
+| **Email + password** | nothing | sign-**in** is always accepted, and the login form always shows the password field. Sign-**up** needs the "Open sign-up" switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). |
 
 "Who can create an account" follows the same switch. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. On = open registration by every method.
 
@@ -253,7 +253,7 @@ account (for example, one created while SMTP is off) joins through the workspace
 instead.
 
 Password rules: **8–128 characters**, enforced server-side. `/forgot-password` only exists
-when SMTP is configured and password sign-up is on — without a mail path the reset link could never be delivered, and without password sign-up nobody has a password to reset.
+when SMTP is configured, because without a mail path the reset link could never be delivered. The sign-up switch plays no part. "Forgot password?" shows on the login form whenever SMTP is configured.
 
 Full reference: [`docs/authentication.md`](./docs/authentication.md).
 
@@ -328,13 +328,13 @@ curl -f http://localhost:3000/api/health     # → {"ok":true,"db":"connected"}
 
 ## 5. Create your first admin
 
-**First-run setup (recommended):** open the app in a browser right after deploying. On a brand-new install (empty user table) every entry point redirects to the **`/setup` wizard** — enter a name, email, and password and you get the platform (Orbit) admin account, signed straight in. No environment flag, no terminal step. The page disappears the moment the first user exists, so it can't be used to create a second admin.
+**First-run setup (recommended):** open the app in a browser right after deploying. On a brand-new install (empty user table) every entry point redirects to the **`/setup` wizard** — enter a name, email, and password and you get the platform (Orbit) admin account, signed straight in. After that you sign in at `/login` with the same email and password, like every other user. No environment flag, no terminal step. The page disappears the moment the first user exists, so it can't be used to create a second admin.
 
 ### Advanced / recovery options
 
 Not needed for a normal first launch — use these only if you prefer a different bootstrap or an instance ends up with zero admins.
 
-- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup`, `/post-auth` and `/admin/login` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
+- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup` and `/post-auth` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
 - **CLI scripts** — the recovery path if the sole admin was removed:
 
 ```bash
@@ -346,7 +346,7 @@ docker compose exec app pnpm make:admin you@yourcompany.com
 | Script | Use when |
 |---|---|
 | `scripts/make-admin.ts <email>` | The user **already signed in** — promotes that existing account. |
-| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
+| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
 
 Pipe the password in so it never lands in your shell history or the process list:
 
@@ -663,6 +663,25 @@ What changes for people on the instance:
 - Rotating `APP_SECRET` also makes each repository's webhook secret unreadable. The webhook answers 503 until you open Workspace Settings → Integrations and choose "Regenerate secret" for each repository, then paste the new secret into GitHub. See `docs/integrations.md` § 5.
 
 A local development database that applied an earlier draft of 0047 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran.
+
+### Upgrading to 0.15.0 (migration 0048, channel uploads)
+
+Back up the database first, as always (§ 7). Migration `0048_channel_attachment_pending` deletes no real data. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running. What to expect while it runs:
+
+- It limits its own lock wait: the first statement is `SET LOCAL lock_timeout = '5s'`. If the lock on `channel_message_attachment` can't be taken within 5 seconds, the migration rolls back and nothing is half applied. Run it again at a quieter time. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0048 get the same 5-second limit.
+- It deletes any `channel_message_attachment` row whose `message_id` is `'pending'`. No such row can exist, because the foreign key refused them. Then it runs `ALTER COLUMN "message_id" DROP NOT NULL`, which is a metadata change with no table rewrite.
+- Why: attaching a file in a channel never worked, because the upload inserted a placeholder message id that the foreign key rejected. A channel upload now waits with a null `message_id` until the message is sent. The daily `trash.auto-purge` job also deletes uploads that were never sent after 24 hours, files first. Nothing to configure; its log line `[trash-auto-purge] unsent channel uploads` shows counts only.
+
+What changes for you and your users:
+
+- **`/admin` is gone and its URLs redirect.** Every `/admin/*` URL answers a 307 redirect to its Orbit page (`/admin/users` goes to `/orbit/users`, and anything unmapped goes to `/orbit`). `/admin/login` goes to `/login`, and it brings an old bookmark to Orbit after sign-in. `/api/admin/**` is not redirected. A reverse-proxy rule that special-cased `/admin` can be removed. Admins use Orbit at `/orbit`, which you reach from "Admin Console" in the app's sidebar.
+- **The password field is always on `/login`.** Everyone, admins included, sees email and password first. "Email me a magic link instead" shows when SMTP is configured or the app is not running in production. Who may create an account is unchanged: it is still the sign-up switch, now labeled "Open sign-up" in Orbit → Settings → Authentication, and the login form never creates an account.
+- **"Forgot password?" now shows whenever SMTP is configured**, whether or not sign-up is open. `/forgot-password` and `/reset-password` return 404 without SMTP.
+- **Signed-out visits to Orbit return to where they were.** A request to `/orbit` with no session cookie goes to `/login?next=<that page>`, and an admin lands back on it after sign-in. The redirect is built on `APP_URL`, so the proxy needs no change, but `APP_URL` must be the address people use. In development with `APP_URL` unset it points at `http://localhost:3000`.
+- **Impersonation starts from Orbit → Users → a user**, and "Exit impersonation" returns to that user's page.
+- **Removed admin API routes.** `GET /api/admin/dashboard`, `GET /api/admin/analytics/feature-usage` and the user routes `GET /api/admin/users`, `GET` and `DELETE /api/admin/users/[id]`, and `POST .../ban` and `.../unban` no longer exist. Only a browser session ever called them. Use Orbit.
+- **Workspace force delete is stricter.** The request must carry the workspace name, and the app deletes the workspace's stored files before its rows. If a file can't be deleted it answers 502 and keeps the workspace, so you can retry.
+- **`/dashboard` no longer lists email subjects.** The instance-wide "Recent Email Outbox" panel is gone from that page. Admins still see the outbox in Orbit → Email.
 
 ---
 

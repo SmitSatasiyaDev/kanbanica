@@ -68,7 +68,7 @@ Migration: one additive `CREATE TABLE` (`pnpm db:generate`) plus a sibling `db/m
 - Lookup: hash the presented token, then select by `token_hash` **joined to `user`**. Reject (`401`, one fixed message) when any of these holds:
   - the token is revoked or expired;
   - `user.banned` is true **and** `user.banExpires` is null or in the future.
-- The ban is read live on every call because Orbit's `toggleUserBanAction` (`app/actions/orbit-users.ts:51`) sets `banned` but does not delete sessions.
+- The ban is read live on every call. An API token is not a session, so the session delete in Orbit's `toggleUserBanAction` (`app/actions/orbit-users.ts`) does not reach it.
 - Max 20 active tokens per user.
 - Agent tokens (`api_token.agent_id`) are managed in Workspace Settings → Agents, never on this page; see `docs/agents.md`. They don't count toward the 20-token cap.
 - **Guests get no token access.** "Guest" is a role per workspace, not a user type: one person can be GUEST in workspace A and MEMBER in B. So the rule is per workspace, checked live on every call: a token **never** reaches a workspace where its owner's role is `GUEST`.
@@ -78,7 +78,7 @@ Migration: one additive `CREATE TABLE` (`pnpm db:generate`) plus a sibling `db/m
   - The workspace-restriction picker lists only those non-guest workspaces.
   - Why: guests are usually outside people (clients, contractors). A token is long-lived and works outside the browser, and the workspace Owner can neither see nor revoke it. There is also no workspace-level opt-out (§9.3). Letting guests hold tokens would give owners no way to stop a guest pulling every task they can see into an outside tool.
 - Workspace and project access are computed live on every call. `removeMember` hard-deletes the `workspace_member` row (`app/actions/workspace.ts:1173`), so access ends at once.
-- Audit entries go through `audit()`: `api_token.created` and `api_token.revoked`. They show in the legacy admin audit log only. Orbit has no audit view today.
+- Audit entries go through `audit()`: `api_token.created` and `api_token.revoked`. They show in Orbit → Audit log (`/orbit/audit-log`).
 - **Account deletion:** in `lib/user-deletion.ts` `purgeUser`, add `tx.delete(apiToken).where(eq(apiToken.userId, userId))` next to the `pushSubscription` delete. Update `lib/user-deletion.test.ts` and the "Full transaction order" line in `CLAUDE.md`.
 
 ```ts

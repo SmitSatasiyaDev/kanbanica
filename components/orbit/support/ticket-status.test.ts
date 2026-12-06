@@ -1,9 +1,42 @@
 import { describe, expect, it } from "vitest";
 import {
+  SUBJECT_HEADER_FIT,
+  subjectNeedsFullText,
   TICKET_STATUSES,
+  ticketApiUrl,
   ticketMessageTone,
   ticketStatusLabel,
 } from "./ticket-status";
+
+describe("ticketApiUrl", () => {
+  it("builds the admin ticket URL", () => {
+    expect(ticketApiUrl("abc")).toBe("/api/admin/tickets/abc");
+    expect(ticketApiUrl("abc", "/messages")).toBe(
+      "/api/admin/tickets/abc/messages"
+    );
+  });
+
+  it("encodes the id so it cannot reach another path", () => {
+    expect(ticketApiUrl("..%2Fusers%2Fx")).toBe(
+      "/api/admin/tickets/..%252Fusers%252Fx"
+    );
+    expect(ticketApiUrl("a/b", "/status")).toBe(
+      "/api/admin/tickets/a%2Fb/status"
+    );
+    expect(ticketApiUrl("a?b#c")).toBe("/api/admin/tickets/a%3Fb%23c");
+  });
+});
+
+describe("subjectNeedsFullText", () => {
+  it("is false for a short subject the header shows whole", () => {
+    expect(subjectNeedsFullText("Cannot log in")).toBe(false);
+  });
+
+  it("is true once the header may clamp it", () => {
+    expect(subjectNeedsFullText("x".repeat(SUBJECT_HEADER_FIT))).toBe(false);
+    expect(subjectNeedsFullText("x".repeat(SUBJECT_HEADER_FIT + 1))).toBe(true);
+  });
+});
 
 describe("ticket status", () => {
   it("lists the three statuses in workflow order", () => {

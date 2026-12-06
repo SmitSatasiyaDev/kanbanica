@@ -5,6 +5,7 @@ import useSWR from "swr";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPagination } from "@/components/orbit/orbit-pagination";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { SearchInput } from "@/components/ui/search-input";
@@ -109,34 +110,36 @@ export function OrbitAuditLog({ timeZone }: { timeZone: string }) {
                 isValidating && !isLoading ? "opacity-60" : null
               )}
             >
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Time</TableHead>
-                    <TableHead>Action</TableHead>
-                    <TableHead>Actor</TableHead>
-                    <TableHead>Entity</TableHead>
-                    <TableHead>Description</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isLoading ? (
-                    SKELETON_ROWS.map((key) => (
-                      <TableRow key={key}>
-                        <TableCell colSpan={COLUMN_COUNT}>
-                          <Skeleton className="h-4 w-full rounded-md" />
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  ) : (
-                    <AuditRows
-                      logs={data?.logs ?? []}
-                      onClearSearch={searching ? clearQuery : null}
-                      timeZone={timeZone}
-                    />
-                  )}
-                </TableBody>
-              </Table>
+              <OrbitTableScroll label="Audit log entries">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Time</TableHead>
+                      <TableHead>Action</TableHead>
+                      <TableHead>Actor</TableHead>
+                      <TableHead>Entity</TableHead>
+                      <TableHead>Description</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {isLoading ? (
+                      SKELETON_ROWS.map((key) => (
+                        <TableRow key={key}>
+                          <TableCell colSpan={COLUMN_COUNT}>
+                            <Skeleton className="h-4 w-full rounded-md" />
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    ) : (
+                      <AuditRows
+                        logs={data?.logs ?? []}
+                        onClearSearch={searching ? clearQuery : null}
+                        timeZone={timeZone}
+                      />
+                    )}
+                  </TableBody>
+                </Table>
+              </OrbitTableScroll>
             </CardContent>
           </Card>
           <OrbitPagination

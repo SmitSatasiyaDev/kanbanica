@@ -11,6 +11,18 @@ function slugify(title: string): string {
     .replace(/^-|-$/g, "");
 }
 
+// Postgres unique_violation. The driver may wrap the original error in `cause`.
+function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current; depth++) {
+    if ((current as { code?: unknown }).code === "23505") {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export async function createHelpArticle({
   title,
   slug,
@@ -28,7 +40,10 @@ export async function createHelpArticle({
   authorId: string;
   authorEmail: string;
 }) {
-  const finalSlug = slug?.trim() || slugify(title);
+  const id = createId();
+  // A title with no ASCII letters or digits slugifies to "", which would be
+  // stored as an empty slug and make the next such article clash.
+  const finalSlug = slug?.trim() || slugify(title) || `article-${id}`;
 
   // Check for slug collision
   const existing = await db
@@ -42,25 +57,33 @@ export async function createHelpArticle({
     return { error: "Slug already in use", status: 409 } as const;
   }
 
-  const id = createId();
   const now = new Date();
 
-  const [article] = await db
-    .insert(helpArticle)
-    .values({
-      id,
-      title,
-      slug: finalSlug,
-      category,
-      body: body as Record<string, unknown>,
-      isPublished,
-      publishedAt: isPublished ? now : null,
-      authorId,
-      orderIndex: 0,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning();
+  let article: typeof helpArticle.$inferSelect;
+  try {
+    [article] = await db
+      .insert(helpArticle)
+      .values({
+        id,
+        title,
+        slug: finalSlug,
+        category,
+        body: body as Record<string, unknown>,
+        isPublished,
+        publishedAt: isPublished ? now : null,
+        authorId,
+        orderIndex: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+  } catch (error) {
+    // Two creates can both pass the check above; the unique index decides.
+    if (isUniqueViolation(error)) {
+      return { error: "Slug already in use", status: 409 } as const;
+    }
+    throw error;
+  }
 
   void audit({
     action: "article.created",
@@ -128,23 +151,31 @@ export async function updateHelpArticle({
   const now = new Date();
   const isPublishing = updates.isPublished === true && !existing.isPublished;
 
-  const [article] = await db
-    .update(helpArticle)
-    .set({
-      ...(updates.title !== undefined && { title: updates.title }),
-      ...(updates.slug !== undefined && { slug: updates.slug }),
-      ...(updates.category !== undefined && { category: updates.category }),
-      ...(updates.body !== undefined && {
-        body: updates.body as Record<string, unknown>,
-      }),
-      ...(updates.isPublished !== undefined && {
-        isPublished: updates.isPublished,
-        publishedAt: isPublishing ? now : undefined,
-      }),
-      updatedAt: now,
-    })
-    .where(eq(helpArticle.id, id))
-    .returning();
+  let article: typeof helpArticle.$inferSelect;
+  try {
+    [article] = await db
+      .update(helpArticle)
+      .set({
+        ...(updates.title !== undefined && { title: updates.title }),
+        ...(updates.slug !== undefined && { slug: updates.slug }),
+        ...(updates.category !== undefined && { category: updates.category }),
+        ...(updates.body !== undefined && {
+          body: updates.body as Record<string, unknown>,
+        }),
+        ...(updates.isPublished !== undefined && {
+          isPublished: updates.isPublished,
+          publishedAt: isPublishing ? now : undefined,
+        }),
+        updatedAt: now,
+      })
+      .where(eq(helpArticle.id, id))
+      .returning();
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      return { error: "Slug already in use", status: 409 } as const;
+    }
+    throw error;
+  }
 
   if (isPublishing) {
     void audit({

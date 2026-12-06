@@ -1,14 +1,16 @@
 "use client";
 
-import { TrashIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, TrashIcon } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
+import { StatBlock } from "@/components/orbit/insights/stat-block";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,6 +30,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { formatCount } from "@/lib/orbit/format";
 import { canForceDelete } from "./force-delete";
 
 interface WorkspaceMemberRow {
@@ -59,7 +62,17 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
 
   if (error) {
-    return <OrbitLoadError error={error} />;
+    // A header keeps the page's h1 and its place when the workspace is gone.
+    return (
+      <div>
+        <OrbitPageHeader eyebrow="Admin" title="Workspace" />
+        <OrbitLoadError
+          backHref="/orbit/workspaces"
+          backLabel="Back to workspaces"
+          error={error}
+        />
+      </div>
+    );
   }
   if (isLoading || !data) {
     return (
@@ -126,7 +139,13 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
       />
 
       <div className="space-y-6">
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Button asChild size="sm" variant="ghost">
+            <Link href="/orbit/workspaces">
+              <ArrowLeftIcon data-icon="inline-start" />
+              Back to workspaces
+            </Link>
+          </Button>
           <Button
             onClick={() => setOpen(true)}
             size="sm"
@@ -139,14 +158,7 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           {statCards.map(({ label, value }) => (
-            <Card className="text-center" key={label} size="sm">
-              <CardContent>
-                <div className="font-bold text-2xl">
-                  {value.toLocaleString()}
-                </div>
-                <div className="text-base-content/60 text-sm">{label}</div>
-              </CardContent>
-            </Card>
+            <StatBlock key={label} label={label} value={formatCount(value)} />
           ))}
         </div>
 
@@ -154,53 +166,55 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
           <CardHeader>
             <CardTitle>Members ({members.length})</CardTitle>
           </CardHeader>
-          <CardContent className="overflow-x-auto p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Email</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {members.length === 0 ? (
+          <CardContent className="p-0">
+            <OrbitTableScroll label="Workspace members">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell
-                      className="py-6 text-center text-base-content/60"
-                      colSpan={4}
-                    >
-                      No members
-                    </TableCell>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
-                ) : (
-                  members.map((m) => (
-                    <TableRow key={m.id}>
-                      <TableCell>
-                        {m.userId ? (
-                          <Link
-                            className="font-semibold hover:underline"
-                            href={`/orbit/users/${m.userId}`}
-                          >
-                            {m.userName ?? m.userEmail ?? m.email}
-                          </Link>
-                        ) : (
-                          (m.userName ?? "—")
-                        )}
+                </TableHeader>
+                <TableBody>
+                  {members.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        className="py-6 text-center text-base-content/60"
+                        colSpan={4}
+                      >
+                        No members
                       </TableCell>
-                      <TableCell className="text-base-content/60">
-                        {m.userEmail ?? m.email ?? "—"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="secondary">{m.role}</Badge>
-                      </TableCell>
-                      <TableCell>{m.status}</TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+                  ) : (
+                    members.map((m) => (
+                      <TableRow key={m.id}>
+                        <TableCell>
+                          {m.userId ? (
+                            <Link
+                              className="font-semibold hover:underline"
+                              href={`/orbit/users/${m.userId}`}
+                            >
+                              {m.userName ?? m.userEmail ?? m.email}
+                            </Link>
+                          ) : (
+                            (m.userName ?? "—")
+                          )}
+                        </TableCell>
+                        <TableCell className="text-base-content/60">
+                          {m.userEmail ?? m.email ?? "—"}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="secondary">{m.role}</Badge>
+                        </TableCell>
+                        <TableCell>{m.status}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </OrbitTableScroll>
           </CardContent>
         </Card>
       </div>

@@ -21,7 +21,7 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-page text-base-content">
       <header className="border-b border-base-300 bg-base-100/85 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:gap-6 sm:px-6">
           <Link className="flex items-center gap-3" href="/dashboard">
             <span className="grid size-9 place-items-center rounded-none bg-primary font-black text-primary-content text-xs">
               KR
@@ -42,8 +42,15 @@ export function AppShell({
           </nav>
 
           <div className="flex items-center gap-3">
+            {/* From md up only: below md the link sits in the nav row under the
+                header, so it is not shown twice and the header fits at 390. */}
             {isAdmin && (
-              <Button asChild size="sm" variant="outline">
+              <Button
+                asChild
+                className="hidden md:inline-flex"
+                size="sm"
+                variant="outline"
+              >
                 <Link href="/orbit">Admin Console</Link>
               </Button>
             )}

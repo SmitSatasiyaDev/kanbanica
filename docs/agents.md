@@ -187,7 +187,7 @@ Deleting the owner's account (`purgeUser` in `lib/user-deletion.ts`):
 - Ends the owner's active sessions (`ended_at`) and clears the working-now claims on the task assignments of every agent the owner has (sessions and named agents), in the same transaction. The tokens are gone, so nothing would ever clear them. The assignments stay.
 - After the transaction commits, calls `refreshWorkspace` once for each workspace where a claim was cleared (`clearOwnedAgentClaims` returns those ids), so other viewers stop seeing "Working now".
 
-Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage. A failed delete there doesn't stop the workspace delete.
+Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage, along with the workspace's task and channel files. A failed delete there stops the workspace delete: the route answers 502 and keeps every row, so a retry finds the keys.
 
 ## Agent assignees and working now
 
