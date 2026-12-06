@@ -26,7 +26,9 @@ export function OrbitLoadError({
   const notFound = error instanceof OrbitFetchError && error.status === 404;
 
   return (
-    <Alert variant="destructive">
+    // overflow-hidden: the Alert's side stripe is square and would poke out of
+    // the rounded corners.
+    <Alert className="overflow-hidden rounded-xl" variant="destructive">
       <AlertDescription>{orbitLoadErrorMessage(error)}</AlertDescription>
       {notFound ? (
         // In the flow under the text, not the corner slot: a link label is

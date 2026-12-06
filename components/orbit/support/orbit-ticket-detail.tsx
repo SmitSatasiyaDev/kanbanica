@@ -1,10 +1,10 @@
 "use client";
 
-import { ArrowLeftIcon } from "@phosphor-icons/react";
-import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
+import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
+import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
@@ -117,7 +117,7 @@ export function OrbitTicketDetail({ id }: { id: string }) {
     // A header keeps the page's h1 and its place when the ticket is gone.
     return (
       <div>
-        <OrbitPageHeader eyebrow="Admin" title="Ticket" />
+        <OrbitPageHeader eyebrow="Support" title="Ticket" />
         <OrbitLoadError
           backHref="/orbit/tickets"
           backLabel="Back to tickets"
@@ -158,12 +158,7 @@ export function OrbitTicketDetail({ id }: { id: string }) {
       )}
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <Button asChild size="sm" variant="ghost">
-          <Link href="/orbit/tickets">
-            <ArrowLeftIcon data-icon="inline-start" />
-            Back to tickets
-          </Link>
-        </Button>
+        <OrbitBackLink href="/orbit/tickets">Back to tickets</OrbitBackLink>
         <div className="flex items-center gap-2">
           <Label htmlFor="ticket-status">Status</Label>
           <Select
@@ -207,7 +202,7 @@ export function OrbitTicketDetail({ id }: { id: string }) {
                 )}
               </div>
               <span className="text-base-content/60 text-xs">
-                {new Date(msg.createdAt).toLocaleString()}
+                <OrbitDateTime value={msg.createdAt} />
               </span>
             </div>
             <p className="whitespace-pre-wrap text-sm">{msg.body}</p>

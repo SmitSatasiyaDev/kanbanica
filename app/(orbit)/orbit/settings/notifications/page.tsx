@@ -1,5 +1,4 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
-import Link from "next/link";
+import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { NotificationEmailSettingsForm } from "@/components/orbit/settings/notification-email-settings-form";
 import { requireAdmin } from "@/lib/authz";
@@ -18,16 +17,12 @@ export default async function OrbitNotificationSettingsPage() {
 
   return (
     <div>
-      <Link
-        className="-ml-3 mb-4 inline-flex items-center gap-3 rounded-md px-3 py-2 text-sm text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
-        href="/orbit/settings"
-      >
-        <ArrowLeftIcon className="size-4 shrink-0" />
-        Back to Settings
-      </Link>
+      <div className="-ml-3 mb-2">
+        <OrbitBackLink href="/orbit/settings">Back to settings</OrbitBackLink>
+      </div>
       <OrbitPageHeader
         description="Platform-wide notification controls. Changes apply immediately to every workspace."
-        eyebrow="Settings"
+        eyebrow="System"
         title="Notifications"
       />
       <div className="max-w-5xl">

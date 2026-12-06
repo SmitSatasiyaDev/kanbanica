@@ -3,12 +3,15 @@
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
+import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { OrbitPagination } from "@/components/orbit/orbit-pagination";
 import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -17,7 +20,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { SearchInput } from "@/components/ui/search-input";
-import { Spinner } from "@/components/ui/spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -27,7 +30,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useDebouncedSearch } from "@/hooks/use-debounced-search";
-import { formatDateTime } from "@/lib/utils";
+
+const COLUMN_COUNT = 4;
+const SKELETON_ROWS = ["a", "b", "c", "d", "e", "f"];
 
 interface AdminWorkspace {
   createdAt: string;
@@ -76,7 +81,7 @@ export function OrbitWorkspacesList() {
     <div>
       <OrbitPageHeader
         description="Every workspace on this instance."
-        eyebrow="Admin"
+        eyebrow="People"
         title="Workspaces"
       />
 
@@ -115,21 +120,36 @@ export function OrbitWorkspacesList() {
                   </TableHeader>
                   <TableBody>
                     {isLoading ? (
-                      <TableRow>
-                        <TableCell
-                          className="py-6 text-center text-base-content/60"
-                          colSpan={4}
-                        >
-                          <Spinner />
-                        </TableCell>
-                      </TableRow>
+                      SKELETON_ROWS.map((key) => (
+                        <TableRow key={key}>
+                          <TableCell colSpan={COLUMN_COUNT}>
+                            <Skeleton className="h-4 w-full rounded-md" />
+                          </TableCell>
+                        </TableRow>
+                      ))
                     ) : workspaces.length === 0 ? (
                       <TableRow>
                         <TableCell
-                          className="py-6 text-center text-base-content/60"
-                          colSpan={4}
+                          className="py-10 text-center"
+                          colSpan={COLUMN_COUNT}
                         >
-                          No workspaces found
+                          <p className="font-semibold">No workspaces found</p>
+                          <p className="mt-1 text-base-content/60 text-sm">
+                            {debouncedQuery
+                              ? "No workspace name matches this search."
+                              : "No workspaces exist on this instance yet."}
+                          </p>
+                          {debouncedQuery ? (
+                            <Button
+                              className="mt-4"
+                              onClick={() => setQuery("")}
+                              size="sm"
+                              type="button"
+                              variant="outline"
+                            >
+                              Clear search
+                            </Button>
+                          ) : null}
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -137,7 +157,7 @@ export function OrbitWorkspacesList() {
                         <TableRow key={w.id}>
                           <TableCell>
                             <Link
-                              className="font-semibold hover:underline"
+                              className={`font-semibold hover:underline ${ORBIT_LINK_FOCUS}`}
                               href={`/orbit/workspaces/${w.id}`}
                             >
                               {w.name}
@@ -149,7 +169,7 @@ export function OrbitWorkspacesList() {
                           <TableCell className="text-base-content/60">
                             {w.ownerEmail ? (
                               <Link
-                                className="hover:text-base-content hover:underline"
+                                className={`hover:text-base-content hover:underline ${ORBIT_LINK_FOCUS}`}
                                 href={`/orbit/users/${w.createdBy}`}
                               >
                                 {w.ownerEmail}
@@ -175,7 +195,7 @@ export function OrbitWorkspacesList() {
                             </Badge>
                           </TableCell>
                           <TableCell className="text-base-content/60">
-                            {formatDateTime(w.createdAt)}
+                            <OrbitDateTime value={w.createdAt} />
                           </TableCell>
                         </TableRow>
                       ))

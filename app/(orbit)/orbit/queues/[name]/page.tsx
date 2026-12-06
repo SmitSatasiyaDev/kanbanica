@@ -1,7 +1,7 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
 import { formatDistanceToNow } from "date-fns";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -166,17 +166,13 @@ export default async function OrbitQueueDetailPage({
 
   return (
     <div className="space-y-6">
-      <Link
-        className="inline-flex items-center gap-1.5 text-sm text-base-content/60 transition-colors hover:text-base-content"
-        href="/orbit/queues"
-      >
-        <ArrowLeftIcon className="size-3.5" />
-        All queues
-      </Link>
+      <div className="-ml-3">
+        <OrbitBackLink href="/orbit/queues">Back to queues</OrbitBackLink>
+      </div>
 
       <OrbitPageHeader
         description={describeJob(name) ?? undefined}
-        eyebrow="Queue"
+        eyebrow="System"
         title={name}
       />
 

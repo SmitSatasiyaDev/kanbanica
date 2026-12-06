@@ -4,8 +4,10 @@ import { TrashIcon } from "@phosphor-icons/react";
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
+import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -210,73 +212,78 @@ export function OrbitHelpCenter() {
               </h2>
               <Card className="py-0">
                 <CardContent className="p-0">
-                  <Table className="min-w-240 table-fixed">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="w-[28%]">Title</TableHead>
-                        <TableHead className="w-[22%]">Slug</TableHead>
-                        <TableHead className="w-[11%]">Status</TableHead>
-                        <TableHead className="w-[12%]">Updated</TableHead>
-                        <TableHead className="w-[27%]">
-                          <span className="sr-only">Actions</span>
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {items.map((a) => (
-                        <TableRow key={a.id}>
-                          <TableCell className="min-w-48 whitespace-normal font-medium">
-                            {a.title}
-                          </TableCell>
-                          <TableCell
-                            className="truncate font-mono text-base-content/60 text-xs"
-                            title={a.slug}
-                          >
-                            {a.slug}
-                          </TableCell>
-                          <TableCell>
-                            <Badge
-                              className={
-                                a.isPublished ? "text-success" : undefined
-                              }
-                              variant={a.isPublished ? "default" : "outline"}
-                            >
-                              {a.isPublished ? "Published" : "Draft"}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-base-content/60">
-                            {new Date(a.updatedAt).toLocaleDateString()}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center justify-end gap-2">
-                              <Button
-                                onClick={() => openEdit(a)}
-                                size="sm"
-                                variant="ghost"
-                              >
-                                Edit
-                              </Button>
-                              <Button
-                                onClick={() => handleTogglePublish(a)}
-                                size="sm"
-                                variant="ghost"
-                              >
-                                {a.isPublished ? "Unpublish" : "Publish"}
-                              </Button>
-                              <Button
-                                className="text-error"
-                                onClick={() => setDeleteTarget(a)}
-                                size="sm"
-                                variant="ghost"
-                              >
-                                Delete
-                              </Button>
-                            </div>
-                          </TableCell>
+                  <OrbitTableScroll label={`${cat} help articles`}>
+                    <Table className="min-w-240 table-fixed">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-[28%]">Title</TableHead>
+                          <TableHead className="w-[22%]">Slug</TableHead>
+                          <TableHead className="w-[11%]">Status</TableHead>
+                          <TableHead className="w-[12%]">Updated</TableHead>
+                          <TableHead className="w-[27%]">
+                            <span className="sr-only">Actions</span>
+                          </TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {items.map((a) => (
+                          <TableRow key={a.id}>
+                            <TableCell className="min-w-48 whitespace-normal font-medium">
+                              {a.title}
+                            </TableCell>
+                            <TableCell
+                              className="truncate font-mono text-base-content/60 text-xs"
+                              title={a.slug}
+                            >
+                              {a.slug}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                className={
+                                  a.isPublished ? "text-success" : undefined
+                                }
+                                variant={a.isPublished ? "default" : "outline"}
+                              >
+                                {a.isPublished ? "Published" : "Draft"}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-base-content/60">
+                              <OrbitDateTime
+                                value={a.updatedAt}
+                                variant="date"
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center justify-end gap-2">
+                                <Button
+                                  onClick={() => openEdit(a)}
+                                  size="sm"
+                                  variant="ghost"
+                                >
+                                  Edit
+                                </Button>
+                                <Button
+                                  onClick={() => handleTogglePublish(a)}
+                                  size="sm"
+                                  variant="ghost"
+                                >
+                                  {a.isPublished ? "Unpublish" : "Publish"}
+                                </Button>
+                                <Button
+                                  className="text-error"
+                                  onClick={() => setDeleteTarget(a)}
+                                  size="sm"
+                                  variant="ghost"
+                                >
+                                  Delete
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </OrbitTableScroll>
                 </CardContent>
               </Card>
             </section>

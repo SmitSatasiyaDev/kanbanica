@@ -262,8 +262,8 @@ export function ChannelComposer({
           {attachments.map((att) => (
             <div
               className={cn(
-                "relative flex items-center gap-2 rounded-lg border bg-base-100 px-3 py-2 text-sm",
-                att.error && "border-error/50 bg-error/5"
+                "relative flex max-w-full items-center gap-2 rounded-lg border border-base-300 bg-elevated px-3 py-2 text-base-content text-sm",
+                att.error && "border-error/50"
               )}
               key={att.id}
             >
@@ -278,8 +278,19 @@ export function ChannelComposer({
                 <FileIcon className="size-5 shrink-0 text-base-content/60" />
               )}
               <div className="min-w-0 max-w-32">
-                <p className="truncate text-xs font-medium">{att.file.name}</p>
-                <p className="text-2xs text-base-content/60">
+                <p
+                  className="truncate text-xs font-medium"
+                  title={att.file.name}
+                >
+                  {att.file.name}
+                </p>
+                <p
+                  className={cn(
+                    "truncate text-2xs",
+                    att.error ? "text-error" : "text-base-content/70"
+                  )}
+                  title={att.error}
+                >
                   {att.uploading
                     ? "Uploading…"
                     : att.error
@@ -294,7 +305,8 @@ export function ChannelComposer({
                 />
               )}
               <button
-                className="ml-1 flex size-5 items-center justify-center rounded-full hover:bg-base-200"
+                aria-label={`Remove ${att.file.name}`}
+                className="ml-1 flex size-5 shrink-0 items-center justify-center rounded-full outline-none hover:bg-base-200 focus-visible:ring-2 focus-visible:ring-base-content"
                 onClick={() => removeAttachment(att.id)}
                 type="button"
               >
