@@ -1,0 +1,9 @@
+---
+name: 'Orbit seed columns, queue pages and fake file uploads'
+description: 'Which tables and columns to seed for Orbit support/workspace pages, how to get queue pages to render, and how to fake a file pick in the channel composer'
+metadata:
+  type: reference
+  modified: 2026-12-06
+---
+
+integration_settings row id must be the string default (any other id is ignored and sign-up stays closed). Orbit pages need: workspace (id, name, slug, created_by), workspace_member (id, workspace_id, role, status), support_ticket (id, user_id, ticket_number, subject; category TECHNICAL/BILLING/GENERAL, status OPEN/IN_PROGRESS/CLOSED), support_ticket_message (id, ticket_id, author_id, body), help_article (id, title, slug, category, body json, author_id), audit_logs (id, action, entity_type, description). Channel page needs a space, space_member, list and list_status too, or the app redirects to onboarding; route is /<workspaceId>/channel/<channelId>. The queue detail page returns Page not found until pg-boss has created its tables: run docker exec -d <app container> sh -c "cd /w && pnpm worker:start" once and wait about 20 s, then /orbit/queues/trash.auto-purge renders. To see channel composer attachment chips without a file dialog, in evaluateInPage build a DataTransfer with new File objects, assign it to the hidden input[type=file].files and dispatch a change event; a 100-byte .bin gives the File type not allowed error chip. Contrast of chips across all data-theme values is identical, only the dark class changes it. BrowserOS tab opens at 1728 wide: always set Emulation.setDeviceMetricsOverride first. page.snapshot().refs is not keyed by name: find a ref with a regex on snapshot().text such as /Search tickets[^\n]*\[ref=(e\d+)\]/. Run tests inside the stack app container with docker exec (pnpm vitest run, pnpm typecheck) to reuse its node_modules volume. Why: each cost a detour during the 0.15.0 UI fix-wave check.

@@ -33,7 +33,7 @@ export default async function OrbitAnalyticsPage() {
     <div>
       <OrbitPageHeader
         description="Platform usage over the last 30 days."
-        eyebrow="Admin"
+        eyebrow="Insights"
         title="Analytics"
       />
 

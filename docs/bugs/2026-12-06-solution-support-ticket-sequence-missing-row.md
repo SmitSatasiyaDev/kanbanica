@@ -16,6 +16,7 @@ The first ticket inserts the row at 1. Every later ticket bumps it. No migration
 
 - `lib/support/tickets.ts`
 - `lib/support/tickets.test.ts`: renders the executed SQL and checks for `INSERT INTO support_ticket_sequence`, `ON CONFLICT (id) DO UPDATE` and `RETURNING`; two more tests pin the `TKT-0001` and `TKT-0123` formatting
+- `lib/support/tickets.pg.test.ts`: an opt-in test against a real database (set `SUPPORT_TICKET_PG_TEST=1` and `DATABASE_URL`; a CI step runs it). Five concurrent first tickets on an empty table get `TKT-0001` to `TKT-0005`.
 
 ## Why it works
 

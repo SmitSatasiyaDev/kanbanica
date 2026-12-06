@@ -58,7 +58,7 @@ export default async function OrbitEmailPage() {
     <div>
       <OrbitPageHeader
         description="Transactional email queue and inbound delivery events."
-        eyebrow="Admin"
+        eyebrow="System"
         title="Email"
       />
 
