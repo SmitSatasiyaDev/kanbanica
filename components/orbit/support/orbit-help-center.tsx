@@ -108,12 +108,30 @@ export function OrbitHelpCenter() {
           "Couldn't save this article."
         );
       } else {
-        await sendJson(
+        const created = await sendJson<{ article: { id: string } }>(
           HELP_URL,
           "POST",
           payload,
           "Couldn't save this article."
         );
+        // The create route ignores `isPublished`, so publish in a second call.
+        if (isPublished) {
+          try {
+            await sendJson(
+              `${HELP_URL}/${created.article.id}`,
+              "PATCH",
+              { isPublished: true },
+              "Couldn't publish this article."
+            );
+          } catch (err) {
+            toast.error(
+              `Article created as a draft. ${errorMessage(err, "Couldn't publish it.")}`
+            );
+            setFormOpen(false);
+            await mutate();
+            return;
+          }
+        }
       }
       toast.success(editing ? "Article saved." : "Article created.");
       setFormOpen(false);
@@ -213,14 +231,14 @@ export function OrbitHelpCenter() {
               </h2>
               <Card className="py-0">
                 <CardContent className="p-0">
-                  <Table>
+                  <Table className="min-w-240 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Title</TableHead>
-                        <TableHead>Slug</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Updated</TableHead>
-                        <TableHead>
+                        <TableHead className="w-[28%]">Title</TableHead>
+                        <TableHead className="w-[22%]">Slug</TableHead>
+                        <TableHead className="w-[11%]">Status</TableHead>
+                        <TableHead className="w-[12%]">Updated</TableHead>
+                        <TableHead className="w-[27%]">
                           <span className="sr-only">Actions</span>
                         </TableHead>
                       </TableRow>
@@ -231,7 +249,10 @@ export function OrbitHelpCenter() {
                           <TableCell className="min-w-48 whitespace-normal font-medium">
                             {a.title}
                           </TableCell>
-                          <TableCell className="font-mono text-base-content/60 text-xs">
+                          <TableCell
+                            className="truncate font-mono text-base-content/60 text-xs"
+                            title={a.slug}
+                          >
                             {a.slug}
                           </TableCell>
                           <TableCell>
