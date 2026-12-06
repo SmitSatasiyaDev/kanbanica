@@ -46,7 +46,7 @@ All settings live in one row of the `integration_settings` table (`db/schema/int
 | Where | Path | What |
 |---|---|---|
 | Orbit > Integrations | `/orbit/integrations` (`app/(orbit)/orbit/integrations/page.tsx`) | Google OAuth (group "Authentication"), SMTP ("Communication"), storage ("Storage"), Web Push ("Notifications"). One card open at a time. |
-| Orbit > Settings > Authentication | `/orbit/settings/authentication` | The password sign-up switch |
+| Orbit > Settings > Authentication | `/orbit/settings/authentication` | The password sign-up switch, labeled "Open sign-up" |
 | Orbit > Settings > Notifications | `/orbit/settings/notifications` | The notification email master switch |
 | Orbit > Settings > API access (MCP) | `/orbit/settings/mcp` | The MCP switch |
 | Orbit > Settings > GitHub webhooks | `/orbit/settings/github` | The GitHub webhooks switch |
@@ -81,7 +81,7 @@ Validation and behaviour:
 - `auth.passwordSignupEnabled`, `mcp.enabled`, `notifications.emailsEnabled` and `github.enabled` must be booleans. A bad `github.enabled` reads "Invalid GitHub webhooks setting." They are plain switches, not clearable: the action has no way to set `passwordSignupEnabled` or `github.enabled` back to `null` (see below).
 - A body with no recognized section returns "No settings provided."
 - The write is one `INSERT ... ON CONFLICT (id) DO UPDATE`, so the first save creates the row. `updatedAt` is set.
-- The action writes an `audit_logs` entry `integration_settings.updated` listing the sections touched. The four switch sections also record their on/off value, for example `auth (password sign-up off)` or `github (webhooks on)`. Field values and secrets are never recorded. It then calls `revalidatePath("/orbit/integrations")`.
+- The action writes an `audit_logs` entry `integration_settings.updated` listing the sections touched. The four switch sections also record their on/off value, for example `auth (open sign-up off)` or `github (webhooks on)`. Field values and secrets are never recorded. It then calls `revalidatePath("/orbit/integrations")`.
 
 ### Other actions in the same file
 
@@ -111,7 +111,7 @@ Used for magic links, sign-in emails, invitations, password reset, email verific
 
 - Configured means host, username, password and from-address are all present after resolution. Otherwise `getSmtpSettings()` returns `null`.
 - Resolved on every send and on every sign-up and sign-in request. A saved change applies at once. **No restart.**
-- Whether SMTP is configured also switches **email verification** on or off. `/forgot-password` exists only when SMTP is configured and the password sign-up switch is on. See [`authentication.md`](./authentication.md#4-email-verification).
+- Whether SMTP is configured also switches **email verification** on or off. `/forgot-password` and `/reset-password` exist only when SMTP is configured, and the "Forgot password?" link on `/login` follows the same rule. The password sign-up switch plays no part. See [`authentication.md`](./authentication.md#4-email-verification).
 - Mail is queued in the outbox and sent by the worker (`lib/worker/handlers/email-send.ts`), through nodemailer (`lib/smtp/client.ts`). The worker reads the same database settings.
 - With no SMTP configured, `sendEmailViaSmtp` does not send anything. It logs the message to the server console (`[email:dev]`) and reports status `logged`. This happens in production too. The logged `text` contains working magic-link, password-reset, verification and invite URLs, so treat worker logs as sensitive while SMTP is unconfigured.
 
@@ -174,7 +174,7 @@ Browser and desktop push notifications. Uses the `web-push` package (v4).
 
 - `null` means never set from the app, so `.env` decides. `true` or `false` overrides `.env`. Saved with `saveIntegrationSettingsAction({ auth: { passwordSignupEnabled } })`. Saving always writes a boolean, so the UI cannot return the column to `null`.
 - Despite the name, this switch controls **registration for every method**, not just password. Off means invite-only. See [`authentication.md`](./authentication.md#2-sign-up-policy-invite-only-gate).
-- Resolved per request by `isPasswordSignupEnabled()`. **No restart.** Sign-in is never affected.
+- Resolved per request by `isPasswordSignupEnabled()`. **No restart.** Sign-in is never affected, and neither is the login form: the password field is always shown.
 
 ### Notification email master switch
 

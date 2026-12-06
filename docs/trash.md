@@ -88,8 +88,11 @@ Archiving doesn't free a ref. An archived task keeps it.
 Still a hard cascade — it also removes any trashed tasks inside (their rows
 cascade away, so they cannot be restored). `deleteList` and `deleteSpace` now
 delete attachment files first via `deleteStorageForTasks`. The admin
-force-delete of a whole workspace (`app/api/admin/workspaces/[id]`) and the
-`DELETING` workspace status still do **not** clean up storage (pre-existing).
+force-delete of a whole workspace (`app/api/admin/workspaces/[id]`) deletes
+the files of every task (trashed ones too), the channel message files and the
+agent avatars first, and answers 502 and keeps the workspace if any of them
+can't be deleted. It also needs the exact workspace name in the request. The
+`DELETING` workspace status still does **not** clean up storage (pre-existing).
 
 ## Not built
 No undo toast on delete (restore is Owner/Admin-only, a task deleter with
