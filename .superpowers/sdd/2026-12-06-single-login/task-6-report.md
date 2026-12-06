@@ -55,9 +55,19 @@ Deleted: `app/api/admin/dashboard/route.ts`, `app/api/admin/analytics/feature-us
 - Overview "Tasks" and Analytics "Tasks" have the note "Not counting the trash"; signup blocks have a UTC note ("Since 00:00 UTC", "Since the 1st, UTC"). These say which period each number covers.
 - Analytics table is newest first (see above).
 - `useDebouncedSearch` ignores queries shorter than 2 characters (existing hook behavior), so a single character shows the unfiltered list.
-- The audit API treats `%` and `_` in the search text as ilike wildcards (unchanged route, noted only).
+- The audit API treated `%` and `_` in the search text as ilike wildcards; fixed in "Fix round 1" below.
 
 ## For the docs task
 - `/api/admin/dashboard` and `/api/admin/analytics/feature-usage` are deleted; `/api/admin/audit-log` stays.
 - Overview and Analytics read `lib/orbit/overview.ts` and `lib/orbit/analytics.ts` on the server.
 - Signup windows ("today", "this month") are UTC.
+
+## Fix round 1: literal `%` and `_` in the audit log search
+
+- Problem: `/api/admin/audit-log` built its pattern as `%${search}%`, so `%` and `_` in the search text acted as wildcards (a search for `_` matched every action).
+- The repo has no shared LIKE-escaping helper: `epic-service.ts`, `tag-service.ts`, `project-service.ts`, `task-dependency.ts` and `space-activity.ts` each keep a private copy of the same one-line regex (`/[\\%_]/g`, backslash escape, the PostgreSQL default). I added one exported copy, `lib/like.ts` (`escapeLike`, `likeContains`), with that same rule, and left the five private copies alone.
+- `app/api/admin/audit-log/route.ts` now uses `likeContains(search)`.
+- `app/api/admin/audit-log/route.test.ts` (new, 6 tests): the mocked db cannot evaluate WHERE, so the test renders the condition the route built with `PgDialect` and matches its pattern against sample actions with a small PostgreSQL-LIKE matcher (`%` any run, `_` one character, `\` escapes). Cases: a non-admin gets 403; `%` matches only the two actions with a percent sign; `_` matches only the three with an underscore; `user_c` does not match `user.created`; a backslash matches only itself; plain `orbit.` still matches as a substring.
+- Test first: with the old line restored, 4 of the 6 tests fail; with the fix, all pass.
+- Checks in Docker: `pnpm vitest run app/api/admin/audit-log app/api/admin` (3 files, 18 tests pass), then `pnpm vitest run app/api/admin/audit-log` (6 pass) after a last lint tweak, and `pnpm typecheck` clean. `biome check` leaves two findings in the test file (import after `vi.mock`, same pattern as the sibling tests) and one in `route.ts` that was already there (`useImportType` on the inline `type NextRequest`); I did not change them.
+- Files: `lib/like.ts`, `app/api/admin/audit-log/route.ts`, `app/api/admin/audit-log/route.test.ts`.
