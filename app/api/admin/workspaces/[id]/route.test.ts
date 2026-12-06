@@ -62,16 +62,19 @@ beforeEach(() => {
 });
 
 // Selects, in order: the workspace, its creator, the files of its tasks
-// (attachments and inline images), then the agents' images.
+// (attachments and inline images), the files of its channel messages, then the
+// agents' images.
 function queueWorkspace(
   images: { image: string | null }[],
   files: { fileUrl: string }[] = [],
-  name = "Acme"
+  name = "Acme",
+  channelFiles: { fileUrl: string }[] = []
 ) {
   h.selectQueue.push(
     [{ id: "ws-1", name, createdBy: "u1" }],
     [{ email: "owner@example.com" }],
     files,
+    channelFiles,
     images
   );
 }
@@ -133,6 +136,43 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
       "storage:avatars/agents/ag1/a.webp",
       "delete-workspace",
     ]);
+  });
+
+  it("deletes the channel message attachment files before the workspace rows", async () => {
+    queueWorkspace(
+      [{ image: "avatars/agents/ag1/a.webp" }],
+      [{ fileUrl: "attachments/ws-1/t1/u1/report.pdf" }],
+      "Acme",
+      [
+        { fileUrl: "channels/ws-1/c1/m1/notes.txt" },
+        { fileUrl: "channels/ws-1/c2/m2/photo.png" },
+      ]
+    );
+
+    const res = await DELETE(request(), ctx);
+
+    expect(res.status).toBe(200);
+    expect(h.order).toEqual([
+      "storage:attachments/ws-1/t1/u1/report.pdf",
+      "storage:channels/ws-1/c1/m1/notes.txt",
+      "storage:channels/ws-1/c2/m2/photo.png",
+      "storage:avatars/agents/ag1/a.webp",
+      "delete-workspace",
+    ]);
+  });
+
+  it("still deletes the workspace when a channel file cannot be deleted", async () => {
+    queueWorkspace([], [], "Acme", [
+      { fileUrl: "channels/a/1" },
+      { fileUrl: "channels/a/2" },
+    ]);
+    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
+
+    const res = await DELETE(request(), ctx);
+
+    expect(res.status).toBe(200);
+    expect(h.storageDelete).toHaveBeenCalledTimes(2);
+    expect(h.order).toContain("delete-workspace");
   });
 
   it("still deletes the workspace when a task file cannot be deleted", async () => {

@@ -6,8 +6,9 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-// SWAP(task-2): import from "@/components/orbit/orbit-page-header" once Task 2 moves it.
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,8 +24,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { canForceDelete } from "./force-delete";
-// SWAP(task-2): replace with the shared Orbit imports.
-import { OrbitLoadError, orbitFetcher } from "./task-2-standins";
 
 interface WorkspaceMemberRow {
   email: string;

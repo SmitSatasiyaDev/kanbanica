@@ -60,3 +60,14 @@ Seeded 63 workspaces, one with an owner row for a missing user, one with HTML in
 
 - Bug pair `workspace-force-delete-leaves-files-and-unescaped-name`: symptom (files stay in storage after a workspace force delete; name injected into the notice email HTML), root cause (the cascade removes `task_attachment` rows, the only holders of storage keys; unescaped template string), fix (files first, then rows; `escapeHtml` on name and reason), files above.
 - Copy on the pages: Projects (not Spaces), "Force delete", "Delete this workspace?", "Delete workspace".
+
+## Fix round 1
+
+Merged `origin/feat/single-login` (6c25612) into `wt-15-task5`.
+
+- Stand-ins removed: `task-2-standins.tsx` is deleted. The list and detail components now import `orbitFetcher` (`@/components/orbit/orbit-fetcher`), `OrbitLoadError`, `OrbitPagination` (`onPageChange` form) and `OrbitPageHeader` (`@/components/orbit/orbit-page-header`). No `SWAP(task-2)` marker is left (the "SWAP stand-ins" and "channel attachments" notes above are superseded by this round).
+- Channel files (owner's "nothing deferred" rule): the DELETE handler now also selects `channel_message_attachment.file_url` (joined through `channel_message` and `channel` on `channel.workspace_id`) and deletes those files from storage before the workspace row, log-and-continue like the task files. Task and channel file deletes share one local helper, `deleteFilesBestEffort` (a missing file counts as deleted; failures are logged by count, never keys). Select order is now: workspace, creator, task files, channel files, agent images; `queueWorkspace` in the test has a fourth `channelFiles` parameter in that position.
+- New tests (written first, red for 5 tests on the new select order, then green): "deletes the channel message attachment files before the workspace rows" (asserts task files, channel files, agent avatars, then the workspace row, in that order) and "still deletes the workspace when a channel file cannot be deleted".
+- Checks in Docker: `pnpm vitest run components/orbit app/api/admin/workspaces "app/(orbit)" app/legacy-admin-removed.test.ts app/admin-console-links.test.ts` gave 7 files, 30 tests passed; after the last format edit, `app/api/admin/workspaces` gave 9 tests passed. `pnpm typecheck` and `pnpm lint:tokens` clean; `biome format` clean on touched files.
+- Not re-rendered in the browser: the pages only swapped to the real shared pieces (the real pagination adds `mt-4` and `justify-between`). The lead's integration check should glance at the list pager.
+- Docs task: the bug pair should also say that channel message attachment files were left in storage.

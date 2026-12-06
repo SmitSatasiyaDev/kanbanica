@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
-// SWAP(task-2): import from "@/components/orbit/orbit-page-header" once Task 2 moves it.
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+import { OrbitPagination } from "@/components/orbit/orbit-pagination";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -25,12 +27,6 @@ import {
 } from "@/components/ui/table";
 import { useDebouncedSearch } from "@/hooks/use-debounced-search";
 import { formatDateTime } from "@/lib/utils";
-// SWAP(task-2): replace with the shared Orbit imports.
-import {
-  OrbitLoadError,
-  OrbitPagination,
-  orbitFetcher,
-} from "./task-2-standins";
 
 interface AdminWorkspace {
   createdAt: string;

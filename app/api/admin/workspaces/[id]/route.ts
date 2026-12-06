@@ -2,6 +2,9 @@ import { count, eq, inArray, sql } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import {
   agent,
+  channel,
+  channelMessage,
+  channelMessageAttachment,
   comment,
   space,
   task,
@@ -24,6 +27,24 @@ const HTML_ESCAPES: Record<string, string> = {
   '"': "&quot;",
   "'": "&#39;",
 };
+
+// Deletes stored files, never throws. A file that is already missing counts as
+// deleted; other failures are logged by count only (no keys) and do not stop the
+// workspace delete.
+async function deleteFilesBestEffort(keys: string[], label: string) {
+  const results = await Promise.allSettled(
+    // An async callback turns a synchronous throw into a rejection.
+    keys.map(async (key) => storage.delete(key))
+  );
+  const failed = results.filter(
+    (r) => r.status === "rejected" && !isMissingFileError(r.reason)
+  ).length;
+  if (failed > 0) {
+    console.error(
+      `[admin] ${failed} ${label} could not be deleted from storage`
+    );
+  }
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, (ch) => HTML_ESCAPES[ch]);
@@ -153,18 +174,26 @@ export async function DELETE(
     .from(taskAttachment)
     .innerJoin(task, eq(taskAttachment.taskId, task.id))
     .where(eq(task.workspaceId, id));
-  const taskFileResults = await Promise.allSettled(
-    // An async callback turns a synchronous throw into a rejection.
-    taskFiles.map(async ({ fileUrl }) => storage.delete(fileUrl))
+  await deleteFilesBestEffort(
+    taskFiles.map((f) => f.fileUrl),
+    `task file(s) of workspace ${id}`
   );
-  const failedTaskFiles = taskFileResults.filter(
-    (r) => r.status === "rejected" && !isMissingFileError(r.reason)
-  ).length;
-  if (failedTaskFiles > 0) {
-    console.error(
-      `[admin] ${failedTaskFiles} task file(s) of workspace ${id} could not be deleted from storage`
-    );
-  }
+
+  // Channel message attachments cascade the same way (workspace, channel,
+  // message, attachment row), so their files go first too.
+  const channelFiles = await db
+    .select({ fileUrl: channelMessageAttachment.fileUrl })
+    .from(channelMessageAttachment)
+    .innerJoin(
+      channelMessage,
+      eq(channelMessageAttachment.messageId, channelMessage.id)
+    )
+    .innerJoin(channel, eq(channelMessage.channelId, channel.id))
+    .where(eq(channel.workspaceId, id));
+  await deleteFilesBestEffort(
+    channelFiles.map((f) => f.fileUrl),
+    `channel file(s) of workspace ${id}`
+  );
 
   // The same cascade reaches the workspace's agents and their avatar files.
   const agentImages = await db
