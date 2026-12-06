@@ -100,5 +100,42 @@ Items 1 to 3 of the concerns above are now fixed. Deviation 1 and the first two 
 - `pnpm typecheck` clean; `pnpm lint:tokens` clean; `biome format` clean on the touched folders.
 - Render-check note: the dev server entered a full-reload loop on a stale `.next` directory; deleting `.next` and restarting fixed it. The login page redirects as soon as the sign-in call sets the session, so sign in from `/api/auth/ok` rather than `/login`.
 
+## Fix round 2
+
+Merged `origin/feat/single-login` first (already contained my earlier work). Tests were written before the code except where noted.
+
+### Review items
+- **Important 1:** bug pair left to Task 8, as told. The UI-designer memory note `reference-orbit-browser-check-quirks.md` is re-saved without the hand-insert step.
+- **Important 2 (subject visible):** `orbit-ticket-detail.tsx` now shows a "Full subject" block under the header when the subject is longer than `SUBJECT_HEADER_FIT` (50 characters, `ticket-status.ts`, tested). `OrbitPageHeader` is untouched this round. A short subject shows only in the header, so it is not repeated.
+- **Important 3 and 4 (one validator):** `lib/support/help-article-input.ts` (`validateHelpArticleInput(input, "create" | "update")`, `HELP_ARTICLE_LIMITS`) is used by POST and PATCH.
+  - `title`, `category` and `slug` must be non-blank strings; `body` must be a non-blank string or a JSON object or array; `isPublished` must be a boolean. Create requires title, category and body; a blank slug means "make one". Update takes any subset, refuses an empty change set (400 "Nothing to update") and drops unknown keys.
+  - Caps: title 200, slug 100, category 100, body 100,000 characters (JSON bodies count as their serialized length). Every failure is 400 `{ error }`.
+  - The PATCH route no longer copies keys blindly, so `isPublished: "true"`, `title: ""` and `body: null` are refused.
+- **Minor 5:** new `lib/support/read-json-object.ts` (400 "Invalid JSON", or 400 "Body must be a JSON object" for null, string, number, array). Used by the help POST and PATCH, and the admin messages, status and assign routes. Messages: `body` must be a non-blank string of at most 10,000 characters, `isInternalNote` must be a boolean when present. Status: `status` must be a string and one of the three.
+- **Minor 6:** assign requires a string `adminId` and looks the user up; a missing, non-admin or banned target is 400 "adminId must be an existing admin".
+- **Minor 7:** a title with no ASCII letters or digits gets the slug `article-<id>`; a unique-index violation (SQLSTATE 23505, also when the driver wraps it in `cause`) on create or update returns 409 "Slug already in use".
+- **Minor 8:** `components/orbit/support/article-body.ts`: `parseArticleBody` sends text that is a valid JSON object or array as that value, everything else as the string; `articleBodyToText` is its inverse for the edit dialog. Editing an object-bodied article keeps it an object.
+- **Minor 9:** `createTicket` takes the sequence number before it counts open tickets, so the sequence row lock serializes creates. At the limit it throws inside the transaction (caught outside as the same 422 result), so a refused create rolls back and burns no number.
+- **Minor 10:** `send-json.test.ts` (body and headers, no body, server `error` text, missing or non-text `error`, non-JSON reply, network failure, `errorMessage`). `lib/support/tickets.pg.test.ts` is opt-in (`SUPPORT_TICKET_PG_TEST=1` plus an explicit `DATABASE_URL`, refuses a database that holds other tickets), with a CI step next to the other pg steps using the same skip guard.
+- **Minor 11:** the ticket detail builds every URL with `ticketApiUrl(id, tail)`, which applies `encodeURIComponent` (tested).
+- **Minor 12:** the user ticket GET selects explicit columns, so `assignedTo` and message `authorId` are gone (`isAdmin` stays). The user ticket POST and the user message POST check that fields are strings (a numeric `subject` used to pass the length checks) and answer 400 for a body that is not a JSON object.
+
+### Tests
+- New: `lib/support/help-article-input.test.ts`, `app/api/admin/support/help/[id]/route.test.ts`, `app/api/admin/tickets/[id]/{messages,status,assign}/route.test.ts`, `app/api/support/tickets/route.test.ts`, `.../[id]/route.test.ts`, `.../[id]/messages/route.test.ts`, `components/orbit/support/send-json.test.ts`, `article-body.test.ts`, `lib/support/tickets.pg.test.ts`.
+- Extended: `help/route.test.ts`, `lib/support/help-articles.test.ts`, `lib/support/tickets.test.ts`, `ticket-status.test.ts`.
+- Red run before the route and service changes: 31 failed, 81 passed (route, service, `ticketApiUrl` and `article-body` tests failed as expected). Exception: the validator, `tickets.ts` ordering change and `read-json-object` were written before I ran that red pass, so their tests were green on first run; the route tests that use them were the red ones.
+- `pnpm vitest run lib/support app/api/admin app/api/support components/orbit "app/(orbit)" app/admin-console-links.test.ts` -> 24 files pass, 139 tests pass, 2 skipped (the opt-in pg test). `pnpm typecheck` and `pnpm lint:tokens` clean.
+- Opt-in pg test on a real Postgres (throwaway stack, fresh database): 2 of 2 pass. Five concurrent first tickets got `TKT-0001` to `TKT-0005`; ten simultaneous creates by one user let exactly five through, and the five stored numbers have no gap.
+- Real-server curl checks on the same stack: user GET shows no `assignedTo` or `authorId`; user POST with `subject: 12345` is 400; admin messages with `isInternalNote: "false"` is 400, with `{bad` is 400 "Invalid JSON"; assign to `"nope"` is 400; a Japanese-title article got slug `article-<id>`, and a second one got slug `2` (its title slugifies to `2`, so the fallback is for titles with no ASCII letters or digits at all).
+
+### Render check
+Ticket detail at 390, light, with a 199-character subject (the API cap is 200): the header clamps to 2 lines, the "Full subject" block shows all 199 characters, no horizontal overflow (`scrollWidth` 390).
+
+### Concern for the lead (not mine)
+`app/legacy-admin-removed.test.ts` ("no source links to a legacy /admin page") fails on the merged branch: it flags `lib/return-path.ts`, whose blocked-prefix and admin-only lists contain `"/admin/login"` and `"/admin"` strings (Task 1) against the scan rule (Task 2). I did not touch either file; one of them needs an allow-list entry or the strings need to be exempted.
+
+### Cleanup
+Container `kanbanica-15t7-test`, volume `kanbanica-15t7-nm`, the compose stack and my browser tab are removed; `next.config.mjs` restored; `.next` deleted.
+
 ## Cleanup
 Container `kanbanica-15t7-test` and volume `kanbanica-15t7-nm` removed at the end; compose stack torn down with `down -v`; `next.config.mjs` restored (the `allowedDevOrigins` line was temporary and is not committed); my browser tab closed; no background jobs remain.

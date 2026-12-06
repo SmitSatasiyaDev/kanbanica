@@ -29,6 +29,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { articleBodyToText, parseArticleBody } from "./article-body";
 import { errorMessage, sendJson } from "./send-json";
 
 interface Article {
@@ -79,11 +80,7 @@ export function OrbitHelpCenter() {
     setTitle(article.title);
     setSlug(article.slug);
     setCategory(article.category);
-    setBodyText(
-      typeof article.body === "string"
-        ? article.body
-        : JSON.stringify(article.body, null, 2)
-    );
+    setBodyText(articleBodyToText(article.body));
     setIsPublished(article.isPublished);
     setEditing(article);
     setFormOpen(true);
@@ -97,7 +94,7 @@ export function OrbitHelpCenter() {
         title,
         slug: slug || undefined,
         category,
-        body: bodyText,
+        body: parseArticleBody(bodyText),
         isPublished,
       };
       if (editing) {

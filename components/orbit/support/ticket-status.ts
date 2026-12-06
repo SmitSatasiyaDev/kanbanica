@@ -13,6 +13,20 @@ export function ticketStatusLabel(status: string): string {
   return (STATUS_LABELS as Record<string, string>)[status] ?? status;
 }
 
+// The admin ticket API URL for an id taken from the route. The id is encoded so
+// a crafted `%2F` id cannot reach another /api/admin path.
+export function ticketApiUrl(id: string, tail = ""): string {
+  return `/api/admin/tickets/${encodeURIComponent(id)}${tail}`;
+}
+
+// The page header clamps its title to two lines, which at 390 px is about 56
+// characters. Up to this length the header shows the subject whole.
+export const SUBJECT_HEADER_FIT = 50;
+
+export function subjectNeedsFullText(subject: string): boolean {
+  return subject.length > SUBJECT_HEADER_FIT;
+}
+
 export type TicketMessageTone = "note" | "admin" | "user";
 
 // An internal note wins over the admin tone: a note is always written by an
