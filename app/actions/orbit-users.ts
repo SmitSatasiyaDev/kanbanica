@@ -36,7 +36,8 @@ export async function setUserRoleAction(formData: FormData): Promise<void> {
     metadata: { role },
   });
 
-  revalidatePath("/orbit/users");
+  // "layout" also refreshes /orbit/users/[id], not only the list.
+  revalidatePath("/orbit/users", "layout");
 }
 
 export async function toggleUserBanAction(formData: FormData): Promise<void> {
@@ -75,7 +76,8 @@ export async function toggleUserBanAction(formData: FormData): Promise<void> {
     entityType: "user",
   });
 
-  revalidatePath("/orbit/users");
+  // "layout" also refreshes /orbit/users/[id], not only the list.
+  revalidatePath("/orbit/users", "layout");
 }
 
 export async function deleteUserAction(
@@ -116,6 +118,7 @@ export async function deleteUserAction(
     entityType: "user",
   });
 
-  revalidatePath("/orbit/users");
+  // "layout" also refreshes /orbit/users/[id], not only the list.
+  revalidatePath("/orbit/users", "layout");
   return {};
 }

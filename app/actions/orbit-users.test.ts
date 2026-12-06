@@ -1,21 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { session as sessionTable, user as userTable } from "@/db/schema";
 
-const { requireAdminMock, transactionMock, auditMock, updateMock, deleteMock } =
-  vi.hoisted(() => ({
-    requireAdminMock: vi.fn(),
-    transactionMock: vi.fn(),
-    auditMock: vi.fn(),
-    updateMock: vi.fn(),
-    deleteMock: vi.fn(),
-  }));
+const {
+  requireAdminMock,
+  transactionMock,
+  auditMock,
+  updateMock,
+  deleteMock,
+  revalidatePathMock,
+  soleOwnedWorkspacesMock,
+} = vi.hoisted(() => ({
+  requireAdminMock: vi.fn(),
+  transactionMock: vi.fn(),
+  auditMock: vi.fn(),
+  updateMock: vi.fn(),
+  deleteMock: vi.fn(),
+  revalidatePathMock: vi.fn(),
+  soleOwnedWorkspacesMock: vi.fn(),
+}));
 
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
 vi.mock("@/lib/authz", () => ({ requireAdmin: requireAdminMock }));
 vi.mock("@/lib/audit", () => ({ audit: auditMock }));
 vi.mock("@/lib/user-deletion", () => ({
   purgeUser: vi.fn(),
-  soleOwnedWorkspaces: vi.fn(),
+  soleOwnedWorkspaces: soleOwnedWorkspacesMock,
 }));
 
 // Both `db` and the transaction handle expose the same update/delete spies, so
@@ -41,11 +50,27 @@ function makeWriter() {
 vi.mock("@/lib/db", () => ({
   db: {
     ...makeWriter(),
+    select: () => {
+      const chain: Record<string, unknown> = {};
+      for (const m of ["from", "where", "limit"]) {
+        chain[m] = () => chain;
+      }
+      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+      chain.then = (resolve: (v: unknown) => unknown) =>
+        Promise.resolve([
+          { email: "target@example.com", id: "target1", image: null },
+        ]).then(resolve);
+      return chain;
+    },
     transaction: transactionMock,
   },
 }));
 
-import { toggleUserBanAction } from "@/app/actions/orbit-users";
+import {
+  deleteUserAction,
+  setUserRoleAction,
+  toggleUserBanAction,
+} from "@/app/actions/orbit-users";
 
 function form(userId: string, banned: boolean) {
   const data = new FormData();
@@ -106,5 +131,27 @@ describe("toggleUserBanAction", () => {
     expect(deleteMock).not.toHaveBeenCalled();
     expect(transactionMock).not.toHaveBeenCalled();
     expect(auditMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Orbit user actions revalidate the whole users tree", () => {
+  it("ban refreshes the list and the detail page", async () => {
+    await toggleUserBanAction(form("target1", true));
+    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+  });
+
+  it("role change refreshes the list and the detail page", async () => {
+    const data = new FormData();
+    data.set("userId", "target1");
+    data.set("role", "admin");
+    await setUserRoleAction(data);
+    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+  });
+
+  it("delete refreshes the list and the detail page", async () => {
+    soleOwnedWorkspacesMock.mockResolvedValue([]);
+    const result = await deleteUserAction("target1");
+    expect(result).toEqual({});
+    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
   });
 });

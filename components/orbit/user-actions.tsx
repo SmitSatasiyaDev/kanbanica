@@ -56,10 +56,14 @@ export function UserBanForm({
 }
 
 export function UserDeleteButton({
+  afterDeleteHref,
   currentUserId,
   email,
   userId,
 }: {
+  // Where to go after a successful delete. Set it on a page about this user,
+  // which no longer exists afterwards. Without it the page just refreshes.
+  afterDeleteHref?: string;
   currentUserId: string;
   email: string;
   userId: string;
@@ -84,7 +88,11 @@ export function UserDeleteButton({
 
     setOpen(false);
     toast.success(`Deleted ${email}`);
-    router.refresh();
+    if (afterDeleteHref) {
+      router.push(afterDeleteHref);
+    } else {
+      router.refresh();
+    }
   }
 
   return (
@@ -105,11 +113,13 @@ export function UserDeleteButton({
             </div>
             <div className="w-full min-w-0">
               <DialogTitle className="text-base font-bold">
-                Delete User
+                Delete user
               </DialogTitle>
               <p className="mt-1 w-full whitespace-normal break-words text-sm text-base-content/60">
-                This will permanently delete {email} and all of their personal
-                data. This action cannot be undone.
+                This permanently deletes {email} and their personal data:
+                memberships, assignments, notifications and sessions. Their
+                comments and activity stay, shown as &ldquo;Deleted User&rdquo;.
+                This can&rsquo;t be undone.
               </p>
             </div>
           </div>
