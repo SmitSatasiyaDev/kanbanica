@@ -132,7 +132,9 @@ Merged `origin/feat/single-login` first (already contained my earlier work). Tes
 Ticket detail at 390, light, with a 199-character subject (the API cap is 200): the header clamps to 2 lines, the "Full subject" block shows all 199 characters, no horizontal overflow (`scrollWidth` 390).
 
 ### Concern for the lead (not mine)
-`app/legacy-admin-removed.test.ts` ("no source links to a legacy /admin page") fails on the merged branch: it flags `lib/return-path.ts`, whose blocked-prefix and admin-only lists contain `"/admin/login"` and `"/admin"` strings (Task 1) against the scan rule (Task 2). I did not touch either file; one of them needs an allow-list entry or the strings need to be exempted.
+`app/legacy-admin-removed.test.ts` ("no source links to a legacy /admin page") fails on the merged branch. Before the last merge it flagged `lib/return-path.ts`; after merging the Orbit shell fix wave (`018ca2b`) it flags `lib/auth-disabled-paths.ts` instead. Both files hold `/admin` path strings (Task 1) that the scan rule (Task 2) does not allow. I did not touch either file; the test needs an allow-list entry for them or the strings need to be exempted.
+
+After the final merge (`cd195c9`) the combined run is 32 files, 178 tests pass, 2 skipped, with that one failure. The merge was clean: the shell fix wave's `OrbitLoadError` back link and header in `orbit-ticket-detail.tsx` sit together with my `ticketApiUrl` calls and the "Full subject" block.
 
 ### Cleanup
 Container `kanbanica-15t7-test`, volume `kanbanica-15t7-nm`, the compose stack and my browser tab are removed; `next.config.mjs` restored; `.next` deleted.
