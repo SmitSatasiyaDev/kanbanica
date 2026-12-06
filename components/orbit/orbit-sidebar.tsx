@@ -2,10 +2,12 @@
 
 import {
   ArrowLeftIcon,
+  BookOpenIcon,
   BuildingsIcon,
   ChartBarIcon,
   EnvelopeIcon,
   GearSixIcon,
+  LifebuoyIcon,
   ListIcon,
   PlugsIcon,
   ScrollIcon,
@@ -16,46 +18,45 @@ import {
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { type ComponentType, useState } from "react";
 import { PRODUCT_NAME } from "@/config/platform";
 import { authClient } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
+import { isOrbitNavActive, ORBIT_NAV, type OrbitNavIcon } from "./orbit-nav";
 
-const ADMIN_NAV_ITEMS = [
-  { href: "/admin", label: "Dashboard", icon: SquaresFourIcon },
-  { href: "/admin/users", label: "Users", icon: UsersIcon },
-  { href: "/admin/workspaces", label: "Workspaces", icon: BuildingsIcon },
-  { href: "/admin/analytics", label: "Analytics", icon: ChartBarIcon },
-  { href: "/admin/audit-log", label: "Audit Log", icon: ScrollIcon },
-];
+const ICONS: Record<OrbitNavIcon, ComponentType<{ className?: string }>> = {
+  overview: SquaresFourIcon,
+  users: UsersIcon,
+  workspaces: BuildingsIcon,
+  tickets: LifebuoyIcon,
+  help: BookOpenIcon,
+  analytics: ChartBarIcon,
+  audit: ScrollIcon,
+  email: EnvelopeIcon,
+  queues: StackIcon,
+  integrations: PlugsIcon,
+  settings: GearSixIcon,
+};
 
-const ORBIT_NAV_ITEMS = [
-  { href: "/orbit", label: "Overview", icon: SquaresFourIcon },
-  { href: "/orbit/users", label: "Users", icon: UsersIcon },
-  { href: "/orbit/email", label: "Email", icon: EnvelopeIcon },
-  { href: "/orbit/queues", label: "Queues", icon: StackIcon },
-  { href: "/orbit/integrations", label: "Integrations", icon: PlugsIcon },
-  { href: "/orbit/settings", label: "Settings", icon: GearSixIcon },
-];
+// The rail is dark in both themes, so the focus ring uses a fixed light color
+// rather than a theme token.
+const FOCUS_RING =
+  "outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-inset";
 
-interface AdminSidebarProps {
+interface OrbitSidebarProps {
   email?: string;
 }
 
-export function AdminSidebar({ email }: AdminSidebarProps) {
+export function OrbitSidebar({ email }: OrbitSidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const isOrbit = pathname.startsWith("/orbit");
-  const navItems = isOrbit ? ORBIT_NAV_ITEMS : ADMIN_NAV_ITEMS;
   // No persistent sidebar below `lg` — this drawer mirrors the pattern in
   // components/workspace/workspace-shell.tsx (hamburger + slide-in + backdrop).
   const [mobileOpen, setMobileOpen] = useState(false);
 
   async function handleSignOut() {
     await authClient.signOut();
-    // /orbit uses a Better Auth session; /admin uses the legacy password
-    // login — sending an orbit admin to /admin/login would be a dead end.
-    router.push(isOrbit ? "/login" : "/admin/login");
+    router.push("/login");
   }
 
   return (
@@ -67,7 +68,10 @@ export function AdminSidebar({ email }: AdminSidebarProps) {
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-950 px-3 text-slate-100 lg:hidden">
         <button
           aria-label="Open menu"
-          className="flex size-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-white"
+          className={cn(
+            "flex size-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-white",
+            FOCUS_RING
+          )}
           onClick={() => setMobileOpen(true)}
           type="button"
         >
@@ -94,6 +98,7 @@ export function AdminSidebar({ email }: AdminSidebarProps) {
         <div className="px-4 py-5 border-b border-slate-800 flex items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/30">
             <svg
+              aria-hidden="true"
               className="h-4 w-4 text-white"
               fill="none"
               stroke="currentColor"
@@ -115,57 +120,71 @@ export function AdminSidebar({ email }: AdminSidebarProps) {
           </div>
         </div>
 
-        <nav className="flex-1 px-2 py-4 space-y-0.5">
+        <nav className="flex-1 overflow-y-auto px-2 py-4">
           {/* Return to the normal Kanbanica app without signing out. */}
           <Link
-            className="mb-2 flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400 transition-colors hover:bg-slate-800/60 hover:text-white"
+            className={cn(
+              "mb-2 flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400 transition-colors hover:bg-slate-800/60 hover:text-white",
+              FOCUS_RING
+            )}
             href="/post-auth"
             onClick={() => setMobileOpen(false)}
           >
             <ArrowLeftIcon className="w-4 h-4 shrink-0" />
             Back to app
           </Link>
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive =
-              item.href === "/admin" || item.href === "/orbit"
-                ? pathname === item.href
-                : pathname.startsWith(item.href);
-            return (
-              <Link
-                className={cn(
-                  "relative flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
-                  isActive
-                    ? "bg-emerald-500/10 text-emerald-300 font-medium"
-                    : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
-                )}
-                href={item.href}
-                key={item.href}
-                onClick={() => setMobileOpen(false)}
-              >
-                {isActive && (
-                  <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-emerald-400" />
-                )}
-                <Icon
-                  className={cn(
-                    "w-4 h-4 shrink-0",
-                    isActive && "text-emerald-400"
-                  )}
-                />
-                {item.label}
-              </Link>
-            );
-          })}
+          {ORBIT_NAV.map((group, index) => (
+            <div className="space-y-0.5" key={group.label ?? `group-${index}`}>
+              {group.label ? (
+                <p className="text-2xs font-semibold uppercase tracking-wider text-slate-500 px-3 pt-4 pb-1">
+                  {group.label}
+                </p>
+              ) : null}
+              {group.items.map((item) => {
+                const Icon = ICONS[item.icon];
+                const isActive = isOrbitNavActive(pathname, item.href);
+                return (
+                  <Link
+                    aria-current={isActive ? "page" : undefined}
+                    className={cn(
+                      "relative flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
+                      FOCUS_RING,
+                      isActive
+                        ? "bg-emerald-500/10 text-emerald-300 font-medium"
+                        : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
+                    )}
+                    href={item.href}
+                    key={item.href}
+                    onClick={() => setMobileOpen(false)}
+                  >
+                    {isActive ? (
+                      <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-emerald-400" />
+                    ) : null}
+                    <Icon
+                      className={cn(
+                        "w-4 h-4 shrink-0",
+                        isActive && "text-emerald-400"
+                      )}
+                    />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="px-2 py-4 border-t border-slate-800 space-y-2">
-          {email && (
+          {email ? (
             <div className="px-3 text-xs text-slate-500 truncate" title={email}>
               {email}
             </div>
-          )}
+          ) : null}
           <button
-            className="flex w-full items-center gap-3 px-3 py-2 rounded-md text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-colors"
+            className={cn(
+              "flex w-full items-center gap-3 px-3 py-2 rounded-md text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-colors",
+              FOCUS_RING
+            )}
             onClick={handleSignOut}
             type="button"
           >
