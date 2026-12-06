@@ -99,7 +99,16 @@ is already missing counts as deleted.
   sets the status to `DELETING`, runs the helper, and then deletes the
   workspace row, so it is a permanent delete. If a file can't be deleted it
   returns an error and keeps every row, and the workspace stays `DELETING`.
-  The owner can try again, or an admin can finish it.
+  The owner can press the button again while the dialog is open. Once the page
+  reloads the workspace reads as not found for everyone (the workspace layout,
+  channel access and channel file reads all need an `ACTIVE` workspace), so only an admin can
+  finish it, with the force delete in Orbit → Workspaces, where the status
+  column shows `DELETING`. No job finishes a `DELETING` workspace.
+  The delete runs inside one server action, and the files go 50 at a time. A
+  very large workspace can reach the request time limit before every file is
+  gone. The workspace then stays `DELETING` and the same steps apply: files
+  already deleted count as done on the next run, so a retry continues where it
+  stopped.
 - The admin force-delete (`app/api/admin/workspaces/[id]`) needs the exact
   workspace name in the request (400 otherwise), runs the helper, and answers
   502 and keeps the workspace if any file can't be deleted.

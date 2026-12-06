@@ -51,6 +51,15 @@ After any method succeeds the browser lands on `/post-auth` (section 6), with th
 | Hint inside the error alert, only for `INVALID_EMAIL_OR_PASSWORD` | `magicLink` | `Haven't set a password? Use "Email me a magic link instead".` |
 | Note under the buttons | Neither `magicLink` nor `passwordReset` (production without SMTP) | "Forgot your password? Ask your admin to reset it." |
 
+In practice there are four situations. Google, when configured, adds its button and the divider to each of them.
+
+| Situation | "Forgot password?" | Magic link button | Subtitle | Wrong-password hint | Admin-reset note |
+|---|---|---|---|---|---|
+| Production, SMTP configured | Yes | Yes | "Sign in with your password, or get a magic link by email." | Yes | No |
+| Production, no SMTP | No | No | "Sign in with your email and password." | No | Yes |
+| Development, no SMTP | No | Yes (the link is logged to the console) | "Sign in with your password, or get a magic link by email." | Yes | No |
+| Development, SMTP configured | Yes | Yes | "Sign in with your password, or get a magic link by email." | Yes | No |
+
 There is no sign-up link on `/login`, whether the switch is on or off. Submitting with an empty password shows "Enter your password". After a failed sign-in the "Sign in" button stays enabled and focus returns to the password field.
 
 ### Return path (`next`)
@@ -273,14 +282,13 @@ How the invite cookies relate to the sign-up gate: cases 4 and 5 in section 2 re
 
 ## 7. Account deletion
 
-Self-service deletion is `deleteAccountAction` (`app/actions/profile.ts`). Checks run in this order:
+Self-service deletion is `deleteAccountAction` (`app/actions/profile.ts`). Five checks run in this order:
 
 1. **Impersonation.** Refused while the session is an impersonation session: "You can't delete an account while impersonating it."
 2. **Confirmation.** The user types their email address.
 3. **Sole owner.** Refused if the user is the only active OWNER of any workspace (`soleOwnedWorkspaces`, `lib/user-deletion.ts`). They must transfer ownership first.
-4. **Recent sign-in.** The current session must have been created within the last 10 minutes (`isRecentSignIn`, `REAUTH_MAX_AGE_MS`, `lib/reauth.ts`; measured from `session.createdAt`, so it is the same for password, magic link and Google). Otherwise the action returns `reauthRequired: true` and asks the user to sign in again. This is checked last so the user only sees it once the other checks would pass.
-
-The only live platform admin is also refused: "You are the only active admin. Make another user an admin before deleting your account." The check (`assertNotLastAdminAccount`, `lib/orbit/admin-change-guard.ts`) runs before anything is deleted and again under a row lock inside the `purgeUser` transaction.
+4. **Recent sign-in.** The current session must have been created within the last 10 minutes (`isRecentSignIn`, `REAUTH_MAX_AGE_MS`, `lib/reauth.ts`; measured from `session.createdAt`, so it is the same for password, magic link and Google). Otherwise the action returns `reauthRequired: true` and asks the user to sign in again. This is checked after the cheaper checks so the user only sees it once they would pass.
+5. **Last admin.** Refused if the user is the only live platform admin: "You are the only active admin. Make another user an admin before deleting your account." The check (`assertNotLastAdminAccount`, `lib/orbit/admin-change-guard.ts`) runs before the avatar file is deleted and again under a row lock inside the `purgeUser` transaction (its `beforeDelete` hook).
 
 Then the action calls `purgeUser`, writes an audit entry (`profile.account_deleted`, after the purge, so a refused deletion leaves none) and redirects to `/login`. `purgeUser` deletes the avatar file first (failures are ignored), then runs one transaction over the user's personal data, ending with `session`, `account` and `user`. Comments and activity logs are kept and shown as "Deleted User". The table-by-table order is in `lib/user-deletion.ts`.
 
@@ -310,7 +318,7 @@ Access is checked in three places, and each one re-reads `role` and `banned` fro
 
 The lock matters when two admins act on each other at the same moment. Without it both pass their `requireAdmin()` check, both writes run, and no admin is left, which only `pnpm create:admin` can repair. With it the second one waits, sees the new state and is refused. A refusal writes and audits nothing. An admin also cannot demote, ban or delete their own account from Orbit. For a deletion the check runs once before the avatar file is removed and again inside the `purgeUser` transaction.
 
-`/orbit` pages: Overview, Users and a user's detail, Workspaces and a workspace's detail, Tickets and a ticket, Help center, Analytics, Audit log, Email, Queues, Integrations and Settings. The sidebar (`components/orbit/orbit-nav.ts`) groups them as People, Support, Insights and System. Overview and Analytics read on the server (`lib/orbit/overview.ts`, `lib/orbit/analytics.ts`); the other lists are client components on the routes below.
+`/orbit` pages: Overview, Users and a user's detail, Workspaces and a workspace's detail, Tickets and a ticket, Help center, Analytics, Audit log, Email, Queues, Integrations and Settings. The sidebar (`components/orbit/orbit-nav.ts`) groups them as People, Support, Insights and System. Overview, Analytics and the Users pages read on the server (`lib/orbit/overview.ts`, `lib/orbit/analytics.ts`, `lib/orbit/users.ts`); the Workspaces, Tickets, Help center and Audit log pages are client components over the routes below.
 
 **Legacy URLs.** The old `/admin` panel is gone. `next.config.mjs` `redirects()` sends each old URL to its Orbit page with a 307 (`permanent: false`, because browsers cache a 308 forever and the map may change). Next passes the query string through. The first match wins, in this order:
 
