@@ -29,7 +29,7 @@ export function ImpersonationBanner({
   }
 
   return (
-    <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-error px-4 py-2 text-error-content text-sm shadow-lg">
+    <div className="fixed inset-x-4 bottom-4 z-50 mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-xl bg-error px-4 py-2 text-center text-error-content text-sm shadow-lg">
       <span>
         You are viewing as <strong>{name}</strong> (impersonation mode)
       </span>
