@@ -664,9 +664,15 @@ What changes for people on the instance:
 
 A local development database that applied an earlier draft of 0047 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran.
 
-### Upgrading to 0.15.0 (no migration)
+### Upgrading to 0.15.0 (migration 0048, channel uploads)
 
-Back up the database first, as always (§ 7). Release 0.15.0 has no schema change, so `pnpm db:migrate:prod` finds nothing to apply. What changes for you and your users:
+Back up the database first, as always (§ 7). Migration `0048_channel_attachment_pending` deletes no real data. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running. What to expect while it runs:
+
+- It limits its own lock wait: the first statement is `SET LOCAL lock_timeout = '5s'`. If the lock on `channel_message_attachment` can't be taken within 5 seconds, the migration rolls back and nothing is half applied. Run it again at a quieter time. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0048 get the same 5-second limit.
+- It deletes any `channel_message_attachment` row whose `message_id` is `'pending'`. No such row can exist, because the foreign key refused them. Then it runs `ALTER COLUMN "message_id" DROP NOT NULL`, which is a metadata change with no table rewrite.
+- Why: attaching a file in a channel never worked, because the upload inserted a placeholder message id that the foreign key rejected. A channel upload now waits with a null `message_id` until the message is sent. The daily `trash.auto-purge` job also deletes uploads that were never sent after 24 hours, files first. Nothing to configure; its log line `[trash-auto-purge] unsent channel uploads` shows counts only.
+
+What changes for you and your users:
 
 - **`/admin` is gone and its URLs redirect.** Every `/admin/*` URL answers a 307 redirect to its Orbit page (`/admin/users` goes to `/orbit/users`, and anything unmapped goes to `/orbit`). `/admin/login` goes to `/login`, and it brings an old bookmark to Orbit after sign-in. `/api/admin/**` is not redirected. A reverse-proxy rule that special-cased `/admin` can be removed. Admins use Orbit at `/orbit`, which you reach from "Admin Console" in the app's sidebar.
 - **The password field is always on `/login`.** Everyone, admins included, sees email and password first. "Email me a magic link instead" shows when SMTP is configured or the app is not running in production. Who may create an account is unchanged: it is still the sign-up switch, now labeled "Open sign-up" in Orbit → Settings → Authentication, and the login form never creates an account.

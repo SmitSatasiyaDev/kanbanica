@@ -223,8 +223,9 @@ Every revocation path deletes `session` rows:
 | Sign out all other devices | `signOutOtherSessionsAction` (`app/actions/profile.ts`) | Deletes every session except the current one |
 | Password change | `authClient.changePassword({ revokeOtherSessions: true })` in `components/profile/password-card.tsx` | Keeps this session, deletes the rest |
 | Password reset | `revokeSessionsOnPasswordReset: true` in `lib/auth.ts` | Deletes all sessions of the user |
-| Ban | `toggleUserBanAction` (`app/actions/orbit-users.ts`), the only ban path | Sets `banned` and deletes the user's sessions in one transaction |
-| Account deletion | `purgeUser` (`lib/user-deletion.ts`) | Deletes sessions, then `account`, then `user` |
+| Ban | `toggleUserBanAction` (`app/actions/orbit-users.ts`), the only ban path | Sets `banned` and deletes the user's sessions in one transaction, including sessions they opened as someone else (`session.impersonated_by`) |
+| Demotion from admin | `setUserRoleAction` (`app/actions/orbit-users.ts`) | Deletes the sessions the demoted admin opened as someone else, in the same transaction as the role change |
+| Account deletion | `purgeUser` (`lib/user-deletion.ts`) | Deletes sessions (and those opened as someone else), then `account`, then `user` |
 | CLI password reset | `upsertAdmin` (`scripts/admin-cli.ts`) | Deletes the user's sessions when it updates an existing account |
 | Impersonation expiry | `handleImpersonationCleanup` (job `impersonation.cleanup`, every 5 minutes) | Deletes impersonation sessions older than 1 hour |
 
@@ -281,7 +282,7 @@ Self-service deletion is `deleteAccountAction` (`app/actions/profile.ts`). Check
 
 Then the action writes an audit entry (`profile.account_deleted`), calls `purgeUser` and redirects to `/login`. `purgeUser` deletes the avatar file first (failures are ignored), then runs one transaction over the user's personal data, ending with `session`, `account` and `user`. Comments and activity logs are kept and shown as "Deleted User". The table-by-table order is in `lib/user-deletion.ts`.
 
-An admin removing a user from Orbit uses the same `purgeUser` and the same sole-owner block (`deleteUserAction`, `app/actions/orbit-users.ts`), but has no 10-minute rule and cannot delete their own account there.
+An admin removing a user from Orbit uses the same `purgeUser` and the same sole-owner block (`deleteUserAction`, `app/actions/orbit-users.ts`), but has no 10-minute rule and cannot delete their own account there. It also refuses to delete the last live admin (section 8).
 
 ---
 
@@ -298,6 +299,14 @@ Access is checked in three places, and each one re-reads `role` and `banned` fro
 | Every page under `app/(orbit)/orbit/**` | `requireAdmin()` (`lib/authz.ts`), called by the page itself. The layout calls it too, but the layout and the page render in parallel, so the layout alone does not protect a page. A test enforces it. A signed-in non-admin is redirected to `/post-auth`; with no session it goes to `/login`. |
 | Every handler under `app/api/admin/**` | `getAdminSession()` (`lib/admin-auth.ts`) before anything else, answering 403 `{ error: "Forbidden" }`. A test enforces it. The impersonate route runs its origin check first, which is synchronous. |
 | `proxy.ts` | Only the optimistic cookie check described in section 1. It never grants access. |
+
+**Keeping an admin.** Demoting, banning or deleting an account runs `assertAdminChangeAllowed` (`lib/orbit/admin-change-guard.ts`) as the first statement of its transaction. It locks every live admin row (`role = "admin"`, not banned) with `FOR UPDATE`, in id order, and then refuses in three cases, each with a message the page shows:
+
+- The target does not exist: "User not found."
+- The acting admin is no longer a live admin: "Your admin access ended. Reload the page to sign in again."
+- The change would remove the last live admin: "This is the last active admin. Make another user an admin before ..."
+
+The lock matters when two admins act on each other at the same moment. Without it both pass their `requireAdmin()` check, both writes run, and no admin is left, which only `pnpm create:admin` can repair. With it the second one waits, sees the new state and is refused. A refusal writes and audits nothing. An admin also cannot demote, ban or delete their own account from Orbit. For a deletion the check runs once before the avatar file is removed and again inside the `purgeUser` transaction.
 
 `/orbit` pages: Overview, Users and a user's detail, Workspaces and a workspace's detail, Tickets and a ticket, Help center, Analytics, Audit log, Email, Queues, Integrations and Settings. The sidebar (`components/orbit/orbit-nav.ts`) groups them as People, Support, Insights and System. Overview and Analytics read on the server (`lib/orbit/overview.ts`, `lib/orbit/analytics.ts`); the other lists are client components on the routes below.
 
@@ -336,7 +345,7 @@ Overview, Analytics and the user pages read through `lib/orbit/*` on the server,
 Starts from Orbit, on a user's page (Users, then the user). The "Impersonate" button posts to `app/api/admin/users/[id]/impersonate/route.ts`. The button is hidden for admin targets and for your own account.
 
 - The route calls `auth.api.impersonateUser` server-side and forwards Better Auth's `Set-Cookie` headers. The response body is only `{ url: "/" }`; the session token is never returned.
-- Because that server-side call skips Better Auth's own origin check, the route does its own: if the request has an `Origin` header that differs from the `APP_URL` origin, it returns **403** `{ error: "Forbidden" }`. Requests with no `Origin` header are unchanged. Open Orbit at the `APP_URL` address or impersonation will be refused. The route also refuses an admin target and the caller's own id with 403, so the rule does not rest on the Better Auth setting alone.
+- Because that server-side call skips Better Auth's own origin check, the route does its own: if the request has an `Origin` header that differs from the `APP_URL` origin, it returns **403** `{ error: "Forbidden" }`. Requests with no `Origin` header are unchanged. Open Orbit at the `APP_URL` address or impersonation will be refused. The route also refuses the caller's own id and an admin target with 403, and an unknown id with 404, so the rule does not rest on the Better Auth setting alone.
 - Sessions last 3600 s (`impersonationSessionDuration` in `lib/auth.ts`), and admins cannot be impersonated (`allowImpersonatingAdmins: false`). The `impersonation.cleanup` job removes leftover impersonation sessions older than an hour. Starting one writes the audit entry `impersonation_started`.
 - While `session.impersonatedBy` is set, the workspace layout (`app/(app)/[workspaceId]/layout.tsx`) renders `ImpersonationBanner` with an **Exit impersonation** button, which calls `authClient.admin.stopImpersonating()` and returns to `/orbit/users/<id>`, the page the admin started from. The component is `components/orbit/impersonation-banner.tsx`.
 - **Known limitation:** the banner is rendered only inside `[workspaceId]` pages. On `/orbit`, `/onboarding` and the auth pages an impersonated session shows no banner. Account deletion is refused during impersonation (section 7).
