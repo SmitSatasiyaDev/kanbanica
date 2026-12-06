@@ -1,0 +1,4628 @@
+diff --git a/app/(app)/[workspaceId]/layout.tsx b/app/(app)/[workspaceId]/layout.tsx
+index 8a6b90b..6fdcc0c 100644
+--- a/app/(app)/[workspaceId]/layout.tsx
++++ b/app/(app)/[workspaceId]/layout.tsx
+@@ -1,15 +1,15 @@
+ import { and, asc, count, eq, inArray, isNull } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { notFound, redirect } from "next/navigation";
+-import { ImpersonationBanner } from "@/components/admin/impersonation-banner";
+ import { TimezoneProvider } from "@/components/common/timezone-provider";
++import { ImpersonationBanner } from "@/components/orbit/impersonation-banner";
+ import { RealtimeProvider } from "@/components/realtime/realtime-provider";
+ import { ThemeProvider } from "@/components/theme/theme-provider";
+ import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+ import { ADMIN_ROLE } from "@/config/platform";
+ import {
+   list,
+   space,
+   spaceMember,
+   sprint,
+   task,
+@@ -335,21 +335,24 @@ export default async function WorkspaceLayout({
+ 
+   return (
+     <ThemeProvider
+       initialAppearanceMode={
+         (currentUserRow?.appearanceMode ?? "auto") as "light" | "dark" | "auto"
+       }
+       initialTheme={ws.theme}
+       workspaceId={workspaceId}
+     >
+       {session.session.impersonatedBy ? (
+-        <ImpersonationBanner name={session.user.name || session.user.email} />
++        <ImpersonationBanner
++          name={session.user.name || session.user.email}
++          userId={session.user.id}
++        />
+       ) : null}
+       <TimezoneProvider
+         autoDetect={(currentUserRow?.timezone ?? "UTC") === "UTC"}
+         timezone={currentUserRow?.timezone ?? "UTC"}
+       >
+         <ServerNowProvider nowMs={Date.now()}>
+           <RealtimeProvider workspaceId={workspaceId}>
+             <WorkspaceShell
+               archivedSpaces={archivedSpaces.map((s) => ({
+                 ...s,
+diff --git a/app/(orbit)/layout.tsx b/app/(orbit)/layout.tsx
+index 3e513b6..d7b6e3e 100644
+--- a/app/(orbit)/layout.tsx
++++ b/app/(orbit)/layout.tsx
+@@ -1,18 +1,18 @@
+ import type { ReactNode } from "react";
+-import { AdminSidebar } from "@/components/admin/admin-sidebar";
++import { OrbitSidebar } from "@/components/orbit/orbit-sidebar";
+ import { requireAdmin } from "@/lib/authz";
+ 
+ export default async function AdminLayout({
+   children,
+ }: {
+   children: ReactNode;
+ }) {
+   const session = await requireAdmin();
+ 
+   return (
+     <div className="flex h-screen flex-col overflow-hidden bg-page lg:flex-row">
+-      <AdminSidebar email={session.user.email} />
++      <OrbitSidebar email={session.user.email} />
+       <main className="flex-1 overflow-y-auto p-4 sm:p-8">{children}</main>
+     </div>
+   );
+ }
+diff --git a/app/(orbit)/orbit/analytics/page.tsx b/app/(orbit)/orbit/analytics/page.tsx
+new file mode 100644
+index 0000000..eb805f1
+--- /dev/null
++++ b/app/(orbit)/orbit/analytics/page.tsx
+@@ -0,0 +1,101 @@
++import { StatBlock } from "@/components/orbit/insights/stat-block";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import {
++  Card,
++  CardContent,
++  CardDescription,
++  CardHeader,
++  CardTitle,
++} from "@/components/ui/card";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { requireAdmin } from "@/lib/authz";
++import { getFeatureUsage } from "@/lib/orbit/analytics";
++import { formatCount, formatDay } from "@/lib/orbit/format";
++
++export const metadata = {
++  title: "Analytics",
++};
++
++export default async function OrbitAnalyticsPage() {
++  await requireAdmin();
++  const usage = await getFeatureUsage();
++  // The query returns oldest first; the newest day is the one people look for.
++  const tasksPerDay = [...usage.tasksPerDay].reverse();
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description="Platform usage over the last 30 days."
++        eyebrow="Admin"
++        title="Analytics"
++      />
++
++      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
++        <StatBlock
++          label="Tasks"
++          note="Not counting the trash"
++          value={formatCount(usage.totals.tasks)}
++        />
++        <StatBlock
++          label="Comments"
++          note="All time"
++          value={formatCount(usage.totals.comments)}
++        />
++        <StatBlock
++          label="Projects"
++          note="All time"
++          value={formatCount(usage.totals.spaces)}
++        />
++      </div>
++
++      <Card className="mt-6">
++        <CardHeader>
++          <CardTitle>Tasks created, last 30 days</CardTitle>
++          <CardDescription>
++            Days with no new tasks are left out. Newest day first.
++          </CardDescription>
++        </CardHeader>
++        <CardContent className="p-0">
++          <Table>
++            <TableHeader>
++              <TableRow>
++                <TableHead>Date</TableHead>
++                <TableHead className="text-right">Tasks created</TableHead>
++              </TableRow>
++            </TableHeader>
++            <TableBody>
++              {tasksPerDay.length === 0 ? (
++                <TableRow>
++                  <TableCell
++                    className="py-8 text-center text-base-content/60"
++                    colSpan={2}
++                  >
++                    No tasks were created in the last 30 days.
++                  </TableCell>
++                </TableRow>
++              ) : (
++                tasksPerDay.map((row) => (
++                  <TableRow key={String(row.date)}>
++                    <TableCell className="text-base-content/60">
++                      {formatDay(row.date)}
++                    </TableCell>
++                    <TableCell className="text-right font-medium tabular-nums">
++                      {formatCount(row.count)}
++                    </TableCell>
++                  </TableRow>
++                ))
++              )}
++            </TableBody>
++          </Table>
++        </CardContent>
++      </Card>
++    </div>
++  );
++}
+diff --git a/app/(orbit)/orbit/audit-log/page.tsx b/app/(orbit)/orbit/audit-log/page.tsx
+new file mode 100644
+index 0000000..d42ebe2
+--- /dev/null
++++ b/app/(orbit)/orbit/audit-log/page.tsx
+@@ -0,0 +1,24 @@
++import { OrbitAuditLog } from "@/components/orbit/audit-log/orbit-audit-log";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { requireAdmin } from "@/lib/authz";
++import { getUserTimezone } from "@/lib/user-timezone";
++
++export const metadata = {
++  title: "Audit log",
++};
++
++export default async function OrbitAuditLogPage() {
++  const admin = await requireAdmin();
++  const timeZone = await getUserTimezone(admin.user.id);
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description="Admin and security events, newest first."
++        eyebrow="Admin"
++        title="Audit log"
++      />
++      <OrbitAuditLog timeZone={timeZone} />
++    </div>
++  );
++}
+diff --git a/app/(orbit)/orbit/email/page.tsx b/app/(orbit)/orbit/email/page.tsx
+index edcd0b4..0324ed7 100644
+--- a/app/(orbit)/orbit/email/page.tsx
++++ b/app/(orbit)/orbit/email/page.tsx
+@@ -1,12 +1,12 @@
+ import { count, desc } from "drizzle-orm";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { Badge } from "@/components/ui/badge";
+ import {
+   Card,
+   CardContent,
+   CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/card";
+ import {
+   Table,
+diff --git a/app/(orbit)/orbit/help-center/page.tsx b/app/(orbit)/orbit/help-center/page.tsx
+new file mode 100644
+index 0000000..aca51eb
+--- /dev/null
++++ b/app/(orbit)/orbit/help-center/page.tsx
+@@ -0,0 +1,22 @@
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { OrbitHelpCenter } from "@/components/orbit/support/orbit-help-center";
++import { requireAdmin } from "@/lib/authz";
++
++export const metadata = {
++  title: "Help center",
++};
++
++export default async function OrbitHelpCenterPage() {
++  await requireAdmin();
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description="Articles shown in the in-app help center."
++        eyebrow="Support"
++        title="Help center"
++      />
++      <OrbitHelpCenter />
++    </div>
++  );
++}
+diff --git a/app/(orbit)/orbit/integrations/page.tsx b/app/(orbit)/orbit/integrations/page.tsx
+index 92cecf6..da8ac9a 100644
+--- a/app/(orbit)/orbit/integrations/page.tsx
++++ b/app/(orbit)/orbit/integrations/page.tsx
+@@ -1,11 +1,11 @@
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { IntegrationsConsole } from "@/components/orbit/integrations/integrations-console";
+ import { isGoogleOAuthLive } from "@/lib/auth";
+ import { requireAdmin } from "@/lib/authz";
+ import {
+   getIntegrationSettingsSummary,
+   isGoogleOAuthConfigured,
+   isSmtpConfigured,
+   isStorageConfiguredViaS3,
+   isWebPushConfigured,
+ } from "@/lib/integration-settings";
+diff --git a/app/(orbit)/orbit/page.tsx b/app/(orbit)/orbit/page.tsx
+index 9d12415..6ab2b7c 100644
+--- a/app/(orbit)/orbit/page.tsx
++++ b/app/(orbit)/orbit/page.tsx
+@@ -1,98 +1,190 @@
+-import { count, desc } from "drizzle-orm";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { desc } from "drizzle-orm";
++import Link from "next/link";
++import { AuditEntity } from "@/components/orbit/audit-log/audit-entity";
++import { StatBlock } from "@/components/orbit/insights/stat-block";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { Badge } from "@/components/ui/badge";
++import { Button } from "@/components/ui/button";
+ import {
+   Card,
++  CardAction,
+   CardContent,
+   CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/card";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
+ import { ADMIN_ROLE } from "@/config/platform";
+-import { emailOutbox, user } from "@/db/schema";
++import { user } from "@/db/schema";
+ import { requireAdmin } from "@/lib/authz";
+ import { db } from "@/lib/db";
++import { formatCount, formatInstant } from "@/lib/orbit/format";
++import { getOrbitOverview } from "@/lib/orbit/overview";
++import { getUserTimezone } from "@/lib/user-timezone";
+ import { getQueueSummary } from "@/lib/worker/queue-inspection";
+ 
+ export const metadata = {
+   title: "Orbit",
+ };
+ 
+ export default async function OrbitPage() {
+-  await requireAdmin();
+-  const [[userCount], [emailCount], queues, recentUsers] = await Promise.all([
+-    db.select({ count: count() }).from(user),
+-    db.select({ count: count() }).from(emailOutbox),
++  const admin = await requireAdmin();
++  const [overview, queues, recentUsers, timeZone] = await Promise.all([
++    getOrbitOverview(),
+     getQueueSummary(),
+     db.select().from(user).orderBy(desc(user.createdAt)).limit(5),
++    getUserTimezone(admin.user.id),
+   ]);
+ 
+   return (
+     <div>
+       <OrbitPageHeader
+         description="Operator surface for users, queues, email, and audit-ready admin actions."
+         eyebrow="Admin"
+         title="Overview"
+       />
+ 
+-      <div className="grid gap-4 md:grid-cols-3">
+-        <StatBlock label="Total Users" value={userCount.count} />
+-        <StatBlock label="Outbox Emails" value={emailCount.count} />
+-        <StatBlock label="Queue States" value={queues.length} />
++      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
++        <StatBlock label="Users" value={formatCount(overview.totalUsers)} />
++        <StatBlock
++          label="Workspaces"
++          value={formatCount(overview.totalWorkspaces)}
++        />
++        <StatBlock
++          label="Tasks"
++          note="Not counting the trash"
++          value={formatCount(overview.totalTasks)}
++        />
++        <StatBlock
++          href="/orbit/tickets"
++          label="Open tickets"
++          value={formatCount(overview.openTickets)}
++        />
++        <StatBlock
++          label="Signups today"
++          note="Since 00:00 UTC"
++          value={formatCount(overview.newSignupsToday)}
++        />
++        <StatBlock
++          label="Signups this month"
++          note="Since the 1st, UTC"
++          value={formatCount(overview.newSignupsThisMonth)}
++        />
++        <StatBlock
++          label="Outbox emails"
++          value={formatCount(overview.outboxEmails)}
++        />
++        <StatBlock label="Queue states" value={formatCount(queues.length)} />
+       </div>
+ 
+       <Card className="mt-6">
+         <CardHeader>
+-          <CardTitle>Recent Users</CardTitle>
++          <CardTitle>Recent users</CardTitle>
+           <CardDescription>
+             The five most recently registered accounts.
+           </CardDescription>
+         </CardHeader>
+         <CardContent className="p-0">
+-          <div className="divide-y divide-border">
++          <div className="divide-y divide-base-300">
+             {recentUsers.map((item) => (
+-              <div
+-                className="flex items-center gap-3 px-(--card-spacing) py-3"
++              <Link
++                className="flex items-center gap-3 px-(--card-spacing) py-3 transition-colors hover:bg-base-200/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content"
++                href={`/orbit/users/${item.id}`}
+                 key={item.id}
+               >
+-                <span className="grid size-8 shrink-0 place-items-center bg-base-200 font-black text-xs text-base-content/60">
++                <span className="grid size-8 shrink-0 place-items-center rounded-md bg-base-200 font-black text-base-content/60 text-xs">
+                   {(item.name ?? item.email).slice(0, 2).toUpperCase()}
+                 </span>
+                 <div className="min-w-0 flex-1">
+-                  <p className="truncate text-sm font-semibold">{item.email}</p>
+-                  {item.name && (
++                  <p className="truncate font-semibold text-sm">{item.email}</p>
++                  {item.name ? (
+                     <p className="truncate text-base-content/60 text-xs">
+                       {item.name}
+                     </p>
+-                  )}
++                  ) : null}
+                 </div>
+                 <Badge
+                   className={
+                     item.role === ADMIN_ROLE ? "text-success" : undefined
+                   }
+                   variant={item.role === ADMIN_ROLE ? "default" : "secondary"}
+                 >
+                   {item.role}
+                 </Badge>
+                 <span className="hidden font-mono text-base-content/60 text-xs sm:block">
+                   {item.id.slice(0, 8)}
+                 </span>
+-              </div>
++              </Link>
+             ))}
+           </div>
+         </CardContent>
+       </Card>
+-    </div>
+-  );
+-}
+ 
+-function StatBlock({ label, value }: { label: string; value: number }) {
+-  return (
+-    <div className="border border-base-300 bg-elevated p-6">
+-      <p className="text-2xs font-semibold uppercase tracking-ui text-base-content/60">
+-        {label}
+-      </p>
+-      <p className="mt-2 font-black text-4xl tracking-normal">{value}</p>
++      <Card className="mt-6">
++        <CardHeader>
++          <CardTitle>Recent activity</CardTitle>
++          <CardDescription>
++            The 20 newest admin and security events.
++          </CardDescription>
++          <CardAction>
++            <Button asChild size="sm" variant="outline">
++              <Link href="/orbit/audit-log">View audit log</Link>
++            </Button>
++          </CardAction>
++        </CardHeader>
++        <CardContent className="p-0">
++          <Table>
++            <TableHeader>
++              <TableRow>
++                <TableHead>Time</TableHead>
++                <TableHead>Action</TableHead>
++                <TableHead>Actor</TableHead>
++                <TableHead>Entity</TableHead>
++              </TableRow>
++            </TableHeader>
++            <TableBody>
++              {overview.recentActivity.map((entry) => (
++                <TableRow key={entry.id}>
++                  <TableCell className="text-base-content/60 text-xs">
++                    {formatInstant(entry.createdAt, timeZone)}
++                  </TableCell>
++                  <TableCell className="font-mono text-xs">
++                    {entry.action}
++                  </TableCell>
++                  <TableCell className="text-base-content/60 text-xs">
++                    {entry.actorEmail ?? entry.actorId ?? (
++                      <span title="No actor recorded">—</span>
++                    )}
++                  </TableCell>
++                  <TableCell className="text-xs">
++                    <AuditEntity
++                      entityId={entry.entityId}
++                      entityType={entry.entityType}
++                    />
++                  </TableCell>
++                </TableRow>
++              ))}
++              {overview.recentActivity.length === 0 ? (
++                <TableRow>
++                  <TableCell
++                    className="py-8 text-center text-base-content/60"
++                    colSpan={4}
++                  >
++                    No activity yet
++                  </TableCell>
++                </TableRow>
++              ) : null}
++            </TableBody>
++          </Table>
++        </CardContent>
++      </Card>
+     </div>
+   );
+ }
+diff --git a/app/(orbit)/orbit/queues/[name]/page.tsx b/app/(orbit)/orbit/queues/[name]/page.tsx
+index a5562a9..4a48359 100644
+--- a/app/(orbit)/orbit/queues/[name]/page.tsx
++++ b/app/(orbit)/orbit/queues/[name]/page.tsx
+@@ -1,15 +1,15 @@
+ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
+ import { formatDistanceToNow } from "date-fns";
+ import Link from "next/link";
+ import { notFound } from "next/navigation";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { Badge } from "@/components/ui/badge";
+ import {
+   Card,
+   CardContent,
+   CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/card";
+ import {
+   Table,
+diff --git a/app/(orbit)/orbit/queues/page.tsx b/app/(orbit)/orbit/queues/page.tsx
+index 0a21416..c8ec13b 100644
+--- a/app/(orbit)/orbit/queues/page.tsx
++++ b/app/(orbit)/orbit/queues/page.tsx
+@@ -1,13 +1,13 @@
+ import { CaretRightIcon } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { Badge } from "@/components/ui/badge";
+ import {
+   Card,
+   CardContent,
+   CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/card";
+ import {
+   Table,
+diff --git a/app/(orbit)/orbit/settings/authentication/page.tsx b/app/(orbit)/orbit/settings/authentication/page.tsx
+index 6a04d4e..3b8d7b9 100644
+--- a/app/(orbit)/orbit/settings/authentication/page.tsx
++++ b/app/(orbit)/orbit/settings/authentication/page.tsx
+@@ -1,13 +1,13 @@
+ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { PasswordSignupSettingsForm } from "@/components/orbit/settings/password-signup-settings-form";
+ import { requireAdmin } from "@/lib/authz";
+ import { getIntegrationSettingsSummary } from "@/lib/integration-settings";
+ 
+ export const metadata = {
+   title: "Authentication settings",
+ };
+ 
+ // Settings queried here must be per-request, not build-time.
+ export const dynamic = "force-dynamic";
+@@ -19,20 +19,20 @@ export default async function OrbitAuthenticationSettingsPage() {
+   return (
+     <div>
+       <Link
+         className="-ml-3 mb-4 inline-flex items-center gap-3 rounded-md px-3 py-2 text-sm text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
+         href="/orbit/settings"
+       >
+         <ArrowLeftIcon className="size-4 shrink-0" />
+         Back to Settings
+       </Link>
+       <OrbitPageHeader
+-        description="Control how people can create an account and sign in. Changes apply immediately, with no restart."
++        description="Control who can create an account on this instance."
+         eyebrow="Settings"
+         title="Authentication"
+       />
+       <div className="max-w-5xl">
+         <PasswordSignupSettingsForm initial={settings.auth} />
+       </div>
+     </div>
+   );
+ }
+diff --git a/app/(orbit)/orbit/settings/github/page.tsx b/app/(orbit)/orbit/settings/github/page.tsx
+index 34c7fda..9819385 100644
+--- a/app/(orbit)/orbit/settings/github/page.tsx
++++ b/app/(orbit)/orbit/settings/github/page.tsx
+@@ -1,13 +1,13 @@
+ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { GithubWebhooksSettingsForm } from "@/components/orbit/settings/github-webhooks-settings-form";
+ import { requireAdmin } from "@/lib/authz";
+ import { getIntegrationSettingsSummary } from "@/lib/integration-settings";
+ 
+ export const metadata = {
+   title: "GitHub webhooks",
+ };
+ 
+ // Settings queried here must be per-request, not build-time.
+ export const dynamic = "force-dynamic";
+diff --git a/app/(orbit)/orbit/settings/mcp/page.tsx b/app/(orbit)/orbit/settings/mcp/page.tsx
+index 021945a..f9c6a88 100644
+--- a/app/(orbit)/orbit/settings/mcp/page.tsx
++++ b/app/(orbit)/orbit/settings/mcp/page.tsx
+@@ -1,13 +1,13 @@
+ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { McpSettingsForm } from "@/components/orbit/settings/mcp-settings-form";
+ import { requireAdmin } from "@/lib/authz";
+ import { getIntegrationSettingsSummary } from "@/lib/integration-settings";
+ 
+ export const metadata = {
+   title: "API access (MCP)",
+ };
+ 
+ // Settings queried here must be per-request, not build-time.
+ export const dynamic = "force-dynamic";
+diff --git a/app/(orbit)/orbit/settings/notifications/page.tsx b/app/(orbit)/orbit/settings/notifications/page.tsx
+index d46752a..7787b03 100644
+--- a/app/(orbit)/orbit/settings/notifications/page.tsx
++++ b/app/(orbit)/orbit/settings/notifications/page.tsx
+@@ -1,13 +1,13 @@
+ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { NotificationEmailSettingsForm } from "@/components/orbit/settings/notification-email-settings-form";
+ import { requireAdmin } from "@/lib/authz";
+ import { getIntegrationSettingsSummary } from "@/lib/integration-settings";
+ 
+ export const metadata = {
+   title: "Notification settings",
+ };
+ 
+ // Settings queried here must be per-request, not build-time.
+ export const dynamic = "force-dynamic";
+diff --git a/app/(orbit)/orbit/settings/page.tsx b/app/(orbit)/orbit/settings/page.tsx
+index 66d3e25..4c2eb9c 100644
+--- a/app/(orbit)/orbit/settings/page.tsx
++++ b/app/(orbit)/orbit/settings/page.tsx
+@@ -1,35 +1,35 @@
+ import {
+   BellIcon,
+   GithubLogoIcon,
+   PlugsConnectedIcon,
+   UserPlusIcon,
+ } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import {
+   Card,
+   CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/card";
+ import { requireAdmin } from "@/lib/authz";
+ 
+ export const metadata = {
+   title: "Settings",
+ };
+ 
+ const SETTINGS_SECTIONS = [
+   {
+     href: "/orbit/settings/authentication",
+     title: "Authentication",
+-    description: "Email + password access for this instance.",
++    description: "Who can create an account on this instance.",
+     icon: UserPlusIcon,
+   },
+   {
+     href: "/orbit/settings/notifications",
+     title: "Notifications",
+     description:
+       "Platform-wide notification controls, such as notification emails.",
+     icon: BellIcon,
+   },
+   {
+diff --git a/app/(orbit)/orbit/tickets/[id]/page.tsx b/app/(orbit)/orbit/tickets/[id]/page.tsx
+new file mode 100644
+index 0000000..41cb402
+--- /dev/null
++++ b/app/(orbit)/orbit/tickets/[id]/page.tsx
+@@ -0,0 +1,17 @@
++import { OrbitTicketDetail } from "@/components/orbit/support/orbit-ticket-detail";
++import { requireAdmin } from "@/lib/authz";
++
++export const metadata = {
++  title: "Ticket",
++};
++
++export default async function OrbitTicketPage({
++  params,
++}: {
++  params: Promise<{ id: string }>;
++}) {
++  await requireAdmin();
++  const { id } = await params;
++
++  return <OrbitTicketDetail id={id} />;
++}
+diff --git a/app/(orbit)/orbit/tickets/page.tsx b/app/(orbit)/orbit/tickets/page.tsx
+new file mode 100644
+index 0000000..51dc455
+--- /dev/null
++++ b/app/(orbit)/orbit/tickets/page.tsx
+@@ -0,0 +1,22 @@
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { OrbitTicketsList } from "@/components/orbit/support/orbit-tickets-list";
++import { requireAdmin } from "@/lib/authz";
++
++export const metadata = {
++  title: "Support tickets",
++};
++
++export default async function OrbitTicketsPage() {
++  await requireAdmin();
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description="Requests from users."
++        eyebrow="Support"
++        title="Support tickets"
++      />
++      <OrbitTicketsList />
++    </div>
++  );
++}
+diff --git a/app/(orbit)/orbit/users/[id]/page.tsx b/app/(orbit)/orbit/users/[id]/page.tsx
+new file mode 100644
+index 0000000..64d734d
+--- /dev/null
++++ b/app/(orbit)/orbit/users/[id]/page.tsx
+@@ -0,0 +1,241 @@
++import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
++import Link from "next/link";
++import { notFound } from "next/navigation";
++import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import {
++  UserBanForm,
++  UserDeleteButton,
++  UserRoleForm,
++} from "@/components/orbit/user-actions";
++import { UserImpersonateButton } from "@/components/orbit/user-impersonate-button";
++import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
++import { Badge } from "@/components/ui/badge";
++import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { ADMIN_ROLE } from "@/config/platform";
++import { requireAdmin } from "@/lib/authz";
++import { getOrbitUserDetail } from "@/lib/orbit/users";
++
++export const metadata = {
++  title: "User",
++};
++
++const LINK_FOCUS =
++  "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
++
++// Workspace roles and statuses are stored in capitals ("OWNER", "ACTIVE").
++function sentenceCase(value: string): string {
++  const lower = value.toLowerCase();
++  return lower.charAt(0).toUpperCase() + lower.slice(1);
++}
++
++export default async function OrbitUserDetailPage({
++  params,
++}: {
++  params: Promise<{ id: string }>;
++}) {
++  const admin = await requireAdmin();
++  const { id } = await params;
++  const detail = await getOrbitUserDetail(id);
++  if (!detail) {
++    notFound();
++  }
++
++  const { user: target, sessions, workspaces } = detail;
++  const isSelf = target.id === admin.user.id;
++  const isAdminTarget = target.role === ADMIN_ROLE;
++
++  return (
++    <div className="space-y-6">
++      <div>
++        <Link
++          className={`mb-4 inline-flex items-center gap-1.5 text-base-content/60 text-sm hover:text-base-content ${LINK_FOCUS}`}
++          href="/orbit/users"
++        >
++          <ArrowLeftIcon className="size-3.5" />
++          Back to users
++        </Link>
++        <OrbitPageHeader
++          description={target.email}
++          eyebrow="User"
++          title={target.name || target.email}
++        />
++      </div>
++
++      {isSelf ? (
++        <p className="text-base-content/60 text-sm">
++          This is your own account. Role, ban, impersonation and delete are not
++          available here.
++        </p>
++      ) : (
++        <div className="flex flex-wrap gap-2">
++          <UserRoleForm role={target.role} userId={target.id} />
++          <UserBanForm banned={target.banned} userId={target.id} />
++          {/* Better Auth refuses to impersonate an admin, so the button is not
++              offered for one. */}
++          {!isAdminTarget && <UserImpersonateButton userId={target.id} />}
++          <UserDeleteButton
++            afterDeleteHref="/orbit/users"
++            currentUserId={admin.user.id}
++            email={target.email}
++            userId={target.id}
++          />
++        </div>
++      )}
++
++      <Card>
++        <CardContent>
++          <dl className="grid grid-cols-2 gap-x-6 gap-y-5 md:grid-cols-4">
++            <div>
++              <dt className="text-base-content/60 text-xs">Status</dt>
++              <dd className="mt-1 font-medium">
++                <Badge
++                  className={target.banned ? undefined : "text-success"}
++                  variant={target.banned ? "destructive" : "default"}
++                >
++                  {target.banned ? "Banned" : "Active"}
++                </Badge>
++              </dd>
++            </div>
++            <div>
++              <dt className="text-base-content/60 text-xs">Role</dt>
++              <dd className="mt-1 font-medium">
++                {isAdminTarget ? "Admin" : "User"}
++              </dd>
++            </div>
++            <div>
++              <dt className="text-base-content/60 text-xs">Email verified</dt>
++              <dd className="mt-1 font-medium">
++                {target.emailVerified ? "Yes" : "No"}
++              </dd>
++            </div>
++            <div>
++              <dt className="text-base-content/60 text-xs">Joined</dt>
++              <dd className="mt-1 font-medium">
++                <OrbitDateTime value={target.createdAt} variant="date" />
++              </dd>
++            </div>
++          </dl>
++        </CardContent>
++      </Card>
++
++      {target.banReason && (
++        <Alert className="rounded-xl" variant="destructive">
++          <AlertTitle>Ban reason</AlertTitle>
++          <AlertDescription>{target.banReason}</AlertDescription>
++        </Alert>
++      )}
++
++      <Card>
++        <CardHeader>
++          <CardTitle>Workspaces ({workspaces.length})</CardTitle>
++        </CardHeader>
++        <CardContent className="p-0">
++          <Table className="min-w-[36rem]">
++            <TableHeader>
++              <TableRow>
++                <TableHead>Workspace</TableHead>
++                <TableHead>Role</TableHead>
++                <TableHead>Status</TableHead>
++                <TableHead>Joined</TableHead>
++              </TableRow>
++            </TableHeader>
++            <TableBody>
++              {workspaces.length === 0 ? (
++                <TableRow>
++                  <TableCell
++                    className="py-8 text-center text-base-content/60"
++                    colSpan={4}
++                  >
++                    No workspaces
++                  </TableCell>
++                </TableRow>
++              ) : (
++                workspaces.map((w) => (
++                  <TableRow key={w.workspaceId}>
++                    <TableCell className="min-w-40 max-w-64 whitespace-normal wrap-anywhere">
++                      <Link
++                        className={`font-semibold hover:underline ${LINK_FOCUS}`}
++                        href={`/orbit/workspaces/${w.workspaceId}`}
++                      >
++                        {w.workspaceName}
++                      </Link>
++                    </TableCell>
++                    <TableCell>{sentenceCase(w.role)}</TableCell>
++                    <TableCell>{sentenceCase(w.status)}</TableCell>
++                    <TableCell className="whitespace-nowrap text-base-content/60">
++                      <OrbitDateTime
++                        fallback="Not joined yet"
++                        value={w.joinedAt}
++                        variant="date"
++                      />
++                    </TableCell>
++                  </TableRow>
++                ))
++              )}
++            </TableBody>
++          </Table>
++        </CardContent>
++      </Card>
++
++      <Card>
++        <CardHeader>
++          <CardTitle>Sessions ({sessions.length})</CardTitle>
++        </CardHeader>
++        <CardContent className="p-0">
++          <Table className="min-w-[36rem]">
++            <TableHeader>
++              <TableRow>
++                <TableHead>Created</TableHead>
++                <TableHead>Expires</TableHead>
++                <TableHead>IP address</TableHead>
++                <TableHead>Impersonated by</TableHead>
++              </TableRow>
++            </TableHeader>
++            <TableBody>
++              {sessions.length === 0 ? (
++                <TableRow>
++                  <TableCell
++                    className="py-8 text-center text-base-content/60"
++                    colSpan={4}
++                  >
++                    No active sessions
++                  </TableCell>
++                </TableRow>
++              ) : (
++                sessions.map((s) => (
++                  <TableRow key={s.id}>
++                    <TableCell className="whitespace-nowrap">
++                      <OrbitDateTime value={s.createdAt} />
++                    </TableCell>
++                    <TableCell className="whitespace-nowrap">
++                      <OrbitDateTime value={s.expiresAt} />
++                    </TableCell>
++                    <TableCell>
++                      {s.ipAddress ?? (
++                        <span className="text-base-content/60">Unknown</span>
++                      )}
++                    </TableCell>
++                    <TableCell className="break-all">
++                      {s.impersonatedBy ?? (
++                        <span className="text-base-content/60">None</span>
++                      )}
++                    </TableCell>
++                  </TableRow>
++                ))
++              )}
++            </TableBody>
++          </Table>
++        </CardContent>
++      </Card>
++    </div>
++  );
++}
+diff --git a/app/(orbit)/orbit/users/page.tsx b/app/(orbit)/orbit/users/page.tsx
+index b5b0b7a..b71289d 100644
+--- a/app/(orbit)/orbit/users/page.tsx
++++ b/app/(orbit)/orbit/users/page.tsx
+@@ -1,113 +1,231 @@
+-import { desc } from "drizzle-orm";
+-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
++import Link from "next/link";
++import { redirect } from "next/navigation";
++import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { OrbitPagination } from "@/components/orbit/orbit-pagination";
+ import {
+   UserBanForm,
+   UserDeleteButton,
+   UserRoleForm,
+ } from "@/components/orbit/user-actions";
+ import { Badge } from "@/components/ui/badge";
+-import {
+-  Card,
+-  CardContent,
+-  CardDescription,
+-  CardHeader,
+-  CardTitle,
+-} from "@/components/ui/card";
++import { Button } from "@/components/ui/button";
++import { Card, CardContent } from "@/components/ui/card";
++import { Input } from "@/components/ui/input";
+ import {
+   Table,
+   TableBody,
+   TableCell,
+   TableHead,
+   TableHeader,
+   TableRow,
+ } from "@/components/ui/table";
+ import { ADMIN_ROLE } from "@/config/platform";
+-import { user } from "@/db/schema";
+ import { requireAdmin } from "@/lib/authz";
+-import { db } from "@/lib/db";
+-import { formatDateTime } from "@/lib/utils";
++import {
++  ORBIT_USERS_PAGE_SIZE,
++  type OrbitUserStatus,
++  orbitUsersHref,
++  parseOrbitUserListParams,
++} from "@/lib/orbit/user-list-params";
++import { listOrbitUsers } from "@/lib/orbit/users";
+ 
+ export const metadata = {
+   title: "Users",
+ };
+ 
+-export default async function OrbitUsersPage() {
++const STATUS_TABS: readonly { label: string; value: OrbitUserStatus }[] = [
++  { label: "All", value: "all" },
++  { label: "Active", value: "active" },
++  { label: "Banned", value: "banned" },
++];
++
++const LINK_FOCUS =
++  "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
++
++export default async function OrbitUsersPage({
++  searchParams,
++}: {
++  searchParams: Promise<Record<string, string | string[] | undefined>>;
++}) {
+   const admin = await requireAdmin();
+-  const users = await db.select().from(user).orderBy(desc(user.createdAt));
++  const params = parseOrbitUserListParams(await searchParams);
++  const { users, total } = await listOrbitUsers(params);
++
++  const totalPages = Math.max(1, Math.ceil(total / ORBIT_USERS_PAGE_SIZE));
++  if (params.page > totalPages) {
++    redirect(orbitUsersHref({ ...params, page: totalPages }));
++  }
++
++  const filtered = params.q !== "" || params.status !== "all";
+ 
+   return (
+-    <div>
++    <div className="space-y-6">
+       <OrbitPageHeader
+-        description="Promote admins, disable accounts, and inspect basic account state."
++        description={`Search accounts, change roles, ban and delete. Open a user for sessions, workspaces and impersonation. ${total} ${total === 1 ? "user" : "users"}.`}
+         eyebrow="Admin"
+-        title="User Management"
++        title="Users"
+       />
+ 
+       <Card>
+-        <CardHeader>
+-          <CardTitle>Users</CardTitle>
+-          <CardDescription>
+-            All registered accounts ordered by sign-up date.
+-          </CardDescription>
+-        </CardHeader>
+-        <CardContent className="overflow-x-auto p-0">
++        <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
++          <form
++            action="/orbit/users"
++            className="flex min-w-0 flex-1 gap-2 sm:max-w-md"
++            method="get"
++            role="search"
++          >
++            <Input
++              aria-label="Search users by name or email"
++              defaultValue={params.q}
++              maxLength={100}
++              name="q"
++              placeholder="Name or email"
++              type="search"
++            />
++            <input name="status" type="hidden" value={params.status} />
++            <Button size="sm" type="submit">
++              Search
++            </Button>
++          </form>
++
++          <nav
++            aria-label="Filter by status"
++            className="inline-flex w-fit gap-1 rounded-md border border-base-300 p-0.5"
++          >
++            {STATUS_TABS.map((tab) => {
++              const active = params.status === tab.value;
++              return (
++                <Button
++                  asChild
++                  key={tab.value}
++                  size="sm"
++                  variant={active ? "default" : "ghost"}
++                >
++                  <Link
++                    aria-current={active ? "page" : undefined}
++                    href={orbitUsersHref({
++                      page: 1,
++                      q: params.q,
++                      status: tab.value,
++                    })}
++                  >
++                    {tab.label}
++                  </Link>
++                </Button>
++              );
++            })}
++          </nav>
++        </CardContent>
++
++        <CardContent className="p-0">
+           <Table>
+             <TableHeader>
+               <TableRow>
+                 <TableHead>User</TableHead>
+                 <TableHead>Role</TableHead>
+                 <TableHead>Status</TableHead>
+                 <TableHead>Created</TableHead>
+                 <TableHead>Actions</TableHead>
+               </TableRow>
+             </TableHeader>
+             <TableBody>
+-              {users.map((item) => (
+-                <TableRow key={item.id}>
+-                  <TableCell>
+-                    <div className="font-semibold">{item.email}</div>
+-                    <div className="text-base-content/60 text-xs">
+-                      {item.name}
+-                    </div>
+-                  </TableCell>
+-                  <TableCell>
+-                    <Badge
+-                      className={
+-                        item.role === ADMIN_ROLE ? "text-success" : undefined
+-                      }
+-                      variant={
+-                        item.role === ADMIN_ROLE ? "default" : "secondary"
+-                      }
+-                    >
+-                      {item.role}
+-                    </Badge>
+-                  </TableCell>
+-                  <TableCell>
+-                    <Badge
+-                      className={item.banned ? undefined : "text-success"}
+-                      variant={item.banned ? "destructive" : "default"}
+-                    >
+-                      {item.banned ? "banned" : "active"}
+-                    </Badge>
+-                  </TableCell>
+-                  <TableCell>{formatDateTime(item.createdAt)}</TableCell>
+-                  <TableCell>
+-                    <div className="flex flex-wrap gap-2">
+-                      <UserRoleForm role={item.role} userId={item.id} />
+-                      <UserBanForm banned={item.banned} userId={item.id} />
+-                      <UserDeleteButton
+-                        currentUserId={admin.user.id}
+-                        email={item.email}
+-                        userId={item.id}
+-                      />
+-                    </div>
++              {users.length === 0 ? (
++                <TableRow>
++                  <TableCell className="py-10 text-center" colSpan={5}>
++                    <p className="font-semibold">No users found</p>
++                    <p className="mt-1 text-base-content/60 text-sm">
++                      {filtered
++                        ? "No accounts match this search and status."
++                        : "No accounts exist on this instance yet."}
++                    </p>
++                    {filtered && (
++                      <Button
++                        asChild
++                        className="mt-4"
++                        size="sm"
++                        variant="outline"
++                      >
++                        <Link href="/orbit/users">Clear filters</Link>
++                      </Button>
++                    )}
+                   </TableCell>
+                 </TableRow>
+-              ))}
++              ) : (
++                users.map((item) => {
++                  const isSelf = item.id === admin.user.id;
++                  return (
++                    <TableRow key={item.id}>
++                      <TableCell className="max-w-72">
++                        <Link
++                          className={`break-all font-semibold hover:underline ${LINK_FOCUS}`}
++                          href={`/orbit/users/${item.id}`}
++                        >
++                          {item.email}
++                        </Link>
++                        <div className="break-words text-base-content/60 text-xs">
++                          {item.name}
++                        </div>
++                      </TableCell>
++                      <TableCell>
++                        <Badge
++                          className={
++                            item.role === ADMIN_ROLE
++                              ? "text-success"
++                              : undefined
++                          }
++                          variant={
++                            item.role === ADMIN_ROLE ? "default" : "secondary"
++                          }
++                        >
++                          {item.role === ADMIN_ROLE ? "Admin" : "User"}
++                        </Badge>
++                      </TableCell>
++                      <TableCell>
++                        <Badge
++                          className={item.banned ? undefined : "text-success"}
++                          variant={item.banned ? "destructive" : "default"}
++                        >
++                          {item.banned ? "Banned" : "Active"}
++                        </Badge>
++                      </TableCell>
++                      <TableCell className="whitespace-nowrap">
++                        <OrbitDateTime value={item.createdAt} />
++                      </TableCell>
++                      <TableCell>
++                        {isSelf ? (
++                          <span className="text-base-content/60 text-xs">
++                            This is you
++                          </span>
++                        ) : (
++                          <div className="flex flex-nowrap gap-2">
++                            <UserRoleForm role={item.role} userId={item.id} />
++                            <UserBanForm
++                              banned={item.banned}
++                              userId={item.id}
++                            />
++                            <UserDeleteButton
++                              currentUserId={admin.user.id}
++                              email={item.email}
++                              userId={item.id}
++                            />
++                          </div>
++                        )}
++                      </TableCell>
++                    </TableRow>
++                  );
++                })
++              )}
+             </TableBody>
+           </Table>
+         </CardContent>
+       </Card>
++
++      <OrbitPagination
++        hrefFor={(page) => orbitUsersHref({ ...params, page })}
++        page={params.page}
++        totalPages={totalPages}
++      />
+     </div>
+   );
+ }
+diff --git a/app/(orbit)/orbit/workspaces/[id]/page.tsx b/app/(orbit)/orbit/workspaces/[id]/page.tsx
+new file mode 100644
+index 0000000..d3314be
+--- /dev/null
++++ b/app/(orbit)/orbit/workspaces/[id]/page.tsx
+@@ -0,0 +1,17 @@
++import { OrbitWorkspaceDetail } from "@/components/orbit/workspaces/orbit-workspace-detail";
++import { requireAdmin } from "@/lib/authz";
++
++export const metadata = {
++  title: "Workspace",
++};
++
++export default async function OrbitWorkspaceDetailPage({
++  params,
++}: {
++  params: Promise<{ id: string }>;
++}) {
++  await requireAdmin();
++  const { id } = await params;
++
++  return <OrbitWorkspaceDetail id={id} />;
++}
+diff --git a/app/(orbit)/orbit/workspaces/page.tsx b/app/(orbit)/orbit/workspaces/page.tsx
+new file mode 100644
+index 0000000..a41be4b
+--- /dev/null
++++ b/app/(orbit)/orbit/workspaces/page.tsx
+@@ -0,0 +1,12 @@
++import { OrbitWorkspacesList } from "@/components/orbit/workspaces/orbit-workspaces-list";
++import { requireAdmin } from "@/lib/authz";
++
++export const metadata = {
++  title: "Workspaces",
++};
++
++export default async function OrbitWorkspacesPage() {
++  await requireAdmin();
++
++  return <OrbitWorkspacesList />;
++}
+diff --git a/app/globals.css b/app/globals.css
+index f20f871..be78266 100644
+--- a/app/globals.css
++++ b/app/globals.css
+@@ -753,20 +753,25 @@ body:has(.workspace-shell) {
+      force-light's own brand-tinted variant, unchanged from before this
+      migration. */
+   --secondary: #f4f5f7;
+   --secondary-foreground: #5e6573;
+ 
+   /* Brand green — matches landing page */
+   --primary: #174d38;
+   --primary-foreground: #ffffff;
+   --ring: #174d38;
+ 
++  /* Error red for white surfaces. Without this a `.dark` <html> leaks the dark
++     theme's light red (#f87171, 2.5:1 on white) into error text on the auth
++     pages. #dc2626 is 4.8:1 on white. */
++  --destructive: #dc2626;
++
+   /* Belt-and-suspenders: also pin the daisyUI-facing names directly, same as
+      this block already did for primary/ring before this migration. Only
+      names still generated by @theme inline are listed — background/card/
+      popover/muted/primary-foreground were retired there in Phase 6, so
+      overriding them here would be dead weight. */
+   --color-base-100: #ffffff;
+   --color-base-200: #f4f5f7;
+   --color-base-300: #e4e7ec;
+   --color-base-content: #0f1117;
+   --color-primary: #174d38;
+diff --git a/components/admin/admin-sidebar.tsx b/components/admin/admin-sidebar.tsx
+deleted file mode 100644
+index 8315334..0000000
+--- a/components/admin/admin-sidebar.tsx
++++ /dev/null
+@@ -1,179 +0,0 @@
+-"use client";
+-
+-import {
+-  ArrowLeftIcon,
+-  BuildingsIcon,
+-  ChartBarIcon,
+-  EnvelopeIcon,
+-  GearSixIcon,
+-  ListIcon,
+-  PlugsIcon,
+-  ScrollIcon,
+-  SignOutIcon,
+-  SquaresFourIcon,
+-  StackIcon,
+-  UsersIcon,
+-} from "@phosphor-icons/react";
+-import Link from "next/link";
+-import { usePathname, useRouter } from "next/navigation";
+-import { useState } from "react";
+-import { PRODUCT_NAME } from "@/config/platform";
+-import { authClient } from "@/lib/auth-client";
+-import { cn } from "@/lib/utils";
+-
+-const ADMIN_NAV_ITEMS = [
+-  { href: "/admin", label: "Dashboard", icon: SquaresFourIcon },
+-  { href: "/admin/users", label: "Users", icon: UsersIcon },
+-  { href: "/admin/workspaces", label: "Workspaces", icon: BuildingsIcon },
+-  { href: "/admin/analytics", label: "Analytics", icon: ChartBarIcon },
+-  { href: "/admin/audit-log", label: "Audit Log", icon: ScrollIcon },
+-];
+-
+-const ORBIT_NAV_ITEMS = [
+-  { href: "/orbit", label: "Overview", icon: SquaresFourIcon },
+-  { href: "/orbit/users", label: "Users", icon: UsersIcon },
+-  { href: "/orbit/email", label: "Email", icon: EnvelopeIcon },
+-  { href: "/orbit/queues", label: "Queues", icon: StackIcon },
+-  { href: "/orbit/integrations", label: "Integrations", icon: PlugsIcon },
+-  { href: "/orbit/settings", label: "Settings", icon: GearSixIcon },
+-];
+-
+-interface AdminSidebarProps {
+-  email?: string;
+-}
+-
+-export function AdminSidebar({ email }: AdminSidebarProps) {
+-  const pathname = usePathname();
+-  const router = useRouter();
+-  const isOrbit = pathname.startsWith("/orbit");
+-  const navItems = isOrbit ? ORBIT_NAV_ITEMS : ADMIN_NAV_ITEMS;
+-  // No persistent sidebar below `lg` — this drawer mirrors the pattern in
+-  // components/workspace/workspace-shell.tsx (hamburger + slide-in + backdrop).
+-  const [mobileOpen, setMobileOpen] = useState(false);
+-
+-  async function handleSignOut() {
+-    await authClient.signOut();
+-    // /orbit uses a Better Auth session; /admin uses the legacy password
+-    // login — sending an orbit admin to /admin/login would be a dead end.
+-    router.push(isOrbit ? "/login" : "/admin/login");
+-  }
+-
+-  return (
+-    <>
+-      {/* Mobile top bar — normal-flow sibling of <aside>, so the parent
+-          layout's `flex-col lg:flex-row` stacks it above <main> on small
+-          screens and it disappears entirely at `lg` (where the sidebar is
+-          static again). */}
+-      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-950 px-3 text-slate-100 lg:hidden">
+-        <button
+-          aria-label="Open menu"
+-          className="flex size-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-white"
+-          onClick={() => setMobileOpen(true)}
+-          type="button"
+-        >
+-          <ListIcon className="size-5" />
+-        </button>
+-        <span className="text-sm font-bold">Admin Console</span>
+-      </div>
+-
+-      {mobileOpen && (
+-        <button
+-          aria-label="Close menu"
+-          className="fixed inset-0 z-20 border-0 bg-black/50 p-0 lg:hidden"
+-          onClick={() => setMobileOpen(false)}
+-          type="button"
+-        />
+-      )}
+-
+-      <aside
+-        className={cn(
+-          "fixed inset-y-0 left-0 z-30 flex w-60 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 transition-transform duration-200 lg:static lg:h-full",
+-          mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+-        )}
+-      >
+-        <div className="px-4 py-5 border-b border-slate-800 flex items-center gap-2.5">
+-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/30">
+-            <svg
+-              className="h-4 w-4 text-white"
+-              fill="none"
+-              stroke="currentColor"
+-              viewBox="0 0 24 24"
+-            >
+-              <path
+-                d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
+-                strokeLinecap="round"
+-                strokeLinejoin="round"
+-                strokeWidth={2}
+-              />
+-            </svg>
+-          </div>
+-          <div>
+-            <div className="text-2xs font-semibold text-slate-500 uppercase tracking-wider">
+-              {PRODUCT_NAME}
+-            </div>
+-            <div className="text-sm font-bold leading-tight">Admin Console</div>
+-          </div>
+-        </div>
+-
+-        <nav className="flex-1 px-2 py-4 space-y-0.5">
+-          {/* Return to the normal Kanbanica app without signing out. */}
+-          <Link
+-            className="mb-2 flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400 transition-colors hover:bg-slate-800/60 hover:text-white"
+-            href="/post-auth"
+-            onClick={() => setMobileOpen(false)}
+-          >
+-            <ArrowLeftIcon className="w-4 h-4 shrink-0" />
+-            Back to app
+-          </Link>
+-          {navItems.map((item) => {
+-            const Icon = item.icon;
+-            const isActive =
+-              item.href === "/admin" || item.href === "/orbit"
+-                ? pathname === item.href
+-                : pathname.startsWith(item.href);
+-            return (
+-              <Link
+-                className={cn(
+-                  "relative flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
+-                  isActive
+-                    ? "bg-emerald-500/10 text-emerald-300 font-medium"
+-                    : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
+-                )}
+-                href={item.href}
+-                key={item.href}
+-                onClick={() => setMobileOpen(false)}
+-              >
+-                {isActive && (
+-                  <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-emerald-400" />
+-                )}
+-                <Icon
+-                  className={cn(
+-                    "w-4 h-4 shrink-0",
+-                    isActive && "text-emerald-400"
+-                  )}
+-                />
+-                {item.label}
+-              </Link>
+-            );
+-          })}
+-        </nav>
+-
+-        <div className="px-2 py-4 border-t border-slate-800 space-y-2">
+-          {email && (
+-            <div className="px-3 text-xs text-slate-500 truncate" title={email}>
+-              {email}
+-            </div>
+-          )}
+-          <button
+-            className="flex w-full items-center gap-3 px-3 py-2 rounded-md text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-colors"
+-            onClick={handleSignOut}
+-            type="button"
+-          >
+-            <SignOutIcon className="w-4 h-4 shrink-0" />
+-            Sign out
+-          </button>
+-        </div>
+-      </aside>
+-    </>
+-  );
+-}
+diff --git a/components/common/password-input.tsx b/components/common/password-input.tsx
+index 13bb370..b555921 100644
+--- a/components/common/password-input.tsx
++++ b/components/common/password-input.tsx
+@@ -17,23 +17,22 @@ export function PasswordInput({
+ 
+   return (
+     <div className="relative">
+       <Input
+         className={cn("pr-10", className)}
+         type={visible ? "text" : "password"}
+         {...props}
+       />
+       <button
+         aria-label={visible ? "Hide password" : "Show password"}
+-        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-base-content/60 transition-colors hover:text-base-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
++        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-base-content/60 transition-colors hover:text-base-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content"
+         onClick={() => setVisible((v) => !v)}
+-        tabIndex={-1}
+         type="button"
+       >
+         {visible ? (
+           <EyeSlashIcon className="size-4" />
+         ) : (
+           <EyeIcon className="size-4" />
+         )}
+       </button>
+     </div>
+   );
+diff --git a/components/orbit/audit-log/audit-entity.tsx b/components/orbit/audit-log/audit-entity.tsx
+new file mode 100644
+index 0000000..8997713
+--- /dev/null
++++ b/components/orbit/audit-log/audit-entity.tsx
+@@ -0,0 +1,28 @@
++import { shortId } from "@/lib/orbit/format";
++
++/**
++ * The entity an audit row is about: its type, then its id cut in the middle.
++ * The full id is in the hover title and in text for screen readers.
++ */
++export function AuditEntity({
++  entityId,
++  entityType,
++}: {
++  entityId: string | null;
++  entityType: string;
++}) {
++  return (
++    <>
++      <span className="text-base-content/60">{entityType}</span>
++      {entityId ? (
++        <span className="font-mono text-base-content/60">
++          {" / "}
++          <span aria-hidden="true" title={entityId}>
++            {shortId(entityId)}
++          </span>
++          <span className="sr-only">{entityId}</span>
++        </span>
++      ) : null}
++    </>
++  );
++}
+diff --git a/components/orbit/audit-log/orbit-audit-log.tsx b/components/orbit/audit-log/orbit-audit-log.tsx
+new file mode 100644
+index 0000000..7a8908b
+--- /dev/null
++++ b/components/orbit/audit-log/orbit-audit-log.tsx
+@@ -0,0 +1,207 @@
++"use client";
++
++import { useCallback, useState } from "react";
++import useSWR from "swr";
++import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
++import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
++import { OrbitPagination } from "@/components/orbit/orbit-pagination";
++import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
++import { Button } from "@/components/ui/button";
++import { Card, CardContent } from "@/components/ui/card";
++import { SearchInput } from "@/components/ui/search-input";
++import { Skeleton } from "@/components/ui/skeleton";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { useDebouncedSearch } from "@/hooks/use-debounced-search";
++import { formatCount, formatInstant } from "@/lib/orbit/format";
++import { cn } from "@/lib/utils";
++import { AuditEntity } from "./audit-entity";
++
++// A JSON-serialized `audit_logs` row from GET /api/admin/audit-log
++// (db/schema/audit-logs.ts): `createdAt` is an ISO string here, not a Date.
++interface AuditLogEntry {
++  action: string;
++  actorEmail: string | null;
++  actorId: string | null;
++  createdAt: string;
++  description: string;
++  entityId: string | null;
++  entityType: string;
++  id: string;
++}
++
++interface AuditLogResponse {
++  logs: AuditLogEntry[];
++  page: number;
++  pageSize: number;
++  total: number;
++}
++
++const COLUMN_COUNT = 5;
++const SKELETON_ROWS = ["a", "b", "c", "d", "e", "f"];
++
++export function OrbitAuditLog({ timeZone }: { timeZone: string }) {
++  const { query, setQuery, debouncedQuery } = useDebouncedSearch();
++  // The page belongs to the search it was chosen for, so a new search starts
++  // on page 1 without an effect.
++  const [pageChoice, setPageChoice] = useState({ search: "", page: 1 });
++  const page = pageChoice.search === debouncedQuery ? pageChoice.page : 1;
++
++  const params = new URLSearchParams({ page: String(page) });
++  if (debouncedQuery) {
++    params.set("search", debouncedQuery);
++  }
++
++  const { data, error, isLoading, isValidating } = useSWR<AuditLogResponse>(
++    `/api/admin/audit-log?${params}`,
++    orbitFetcher,
++    { keepPreviousData: true }
++  );
++
++  const changeQuery = useCallback(
++    (event: React.ChangeEvent<HTMLInputElement>) =>
++      setQuery(event.target.value),
++    [setQuery]
++  );
++  const clearQuery = useCallback(() => setQuery(""), [setQuery]);
++  const changePage = useCallback(
++    (next: number) => setPageChoice({ search: debouncedQuery, page: next }),
++    [debouncedQuery]
++  );
++
++  const total = data?.total ?? 0;
++  const totalPages = data ? Math.ceil(data.total / data.pageSize) : 0;
++  const searching = debouncedQuery !== "";
++
++  return (
++    <div className="space-y-6">
++      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
++        <div className="w-full sm:max-w-sm">
++          <SearchInput
++            aria-label="Search audit log by action"
++            onChange={changeQuery}
++            placeholder="Search by action…"
++            value={query}
++          />
++        </div>
++        {data ? (
++          <p className="text-base-content/60 text-sm">
++            {formatCount(total)} {searching ? "matching " : ""}
++            {total === 1 ? "entry" : "entries"}
++          </p>
++        ) : null}
++      </div>
++
++      {error ? (
++        <OrbitLoadError error={error} />
++      ) : (
++        <>
++          <Card className="py-0">
++            <CardContent
++              aria-busy={isValidating}
++              className={cn(
++                "p-0 transition-opacity",
++                isValidating && !isLoading ? "opacity-60" : null
++              )}
++            >
++              <OrbitTableScroll label="Audit log entries">
++                <Table>
++                  <TableHeader>
++                    <TableRow>
++                      <TableHead>Time</TableHead>
++                      <TableHead>Action</TableHead>
++                      <TableHead>Actor</TableHead>
++                      <TableHead>Entity</TableHead>
++                      <TableHead>Description</TableHead>
++                    </TableRow>
++                  </TableHeader>
++                  <TableBody>
++                    {isLoading ? (
++                      SKELETON_ROWS.map((key) => (
++                        <TableRow key={key}>
++                          <TableCell colSpan={COLUMN_COUNT}>
++                            <Skeleton className="h-4 w-full rounded-md" />
++                          </TableCell>
++                        </TableRow>
++                      ))
++                    ) : (
++                      <AuditRows
++                        logs={data?.logs ?? []}
++                        onClearSearch={searching ? clearQuery : null}
++                        timeZone={timeZone}
++                      />
++                    )}
++                  </TableBody>
++                </Table>
++              </OrbitTableScroll>
++            </CardContent>
++          </Card>
++          <OrbitPagination
++            onPageChange={changePage}
++            page={page}
++            totalPages={totalPages}
++          />
++        </>
++      )}
++    </div>
++  );
++}
++
++function AuditRows({
++  logs,
++  onClearSearch,
++  timeZone,
++}: {
++  logs: AuditLogEntry[];
++  /** Set while a search is active, so the empty state can offer to clear it. */
++  onClearSearch: (() => void) | null;
++  timeZone: string;
++}) {
++  if (logs.length === 0) {
++    return (
++      <TableRow>
++        <TableCell className="py-10 text-center" colSpan={COLUMN_COUNT}>
++          <p className="font-medium">No entries found</p>
++          {onClearSearch ? (
++            <div className="mt-3">
++              <Button
++                onClick={onClearSearch}
++                size="sm"
++                type="button"
++                variant="outline"
++              >
++                Clear search
++              </Button>
++            </div>
++          ) : null}
++        </TableCell>
++      </TableRow>
++    );
++  }
++
++  return logs.map((log) => (
++    <TableRow key={log.id}>
++      <TableCell className="text-base-content/60 text-xs">
++        {formatInstant(log.createdAt, timeZone)}
++      </TableCell>
++      <TableCell className="font-mono text-xs">{log.action}</TableCell>
++      <TableCell className="text-base-content/60 text-xs">
++        {log.actorEmail ?? log.actorId ?? (
++          <span title="No actor recorded">—</span>
++        )}
++      </TableCell>
++      <TableCell className="text-xs">
++        <AuditEntity entityId={log.entityId} entityType={log.entityType} />
++      </TableCell>
++      <TableCell className="min-w-64 whitespace-normal text-base-content/60 text-xs">
++        {log.description}
++      </TableCell>
++    </TableRow>
++  ));
++}
+diff --git a/components/admin/impersonation-banner.tsx b/components/orbit/impersonation-banner.tsx
+similarity index 70%
+rename from components/admin/impersonation-banner.tsx
+rename to components/orbit/impersonation-banner.tsx
+index 6654545..d684c97 100644
+--- a/components/admin/impersonation-banner.tsx
++++ b/components/orbit/impersonation-banner.tsx
+@@ -1,36 +1,42 @@
+ "use client";
+ 
+ import { useState } from "react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { authClient } from "@/lib/auth-client";
+ 
+-export function ImpersonationBanner({ name }: { name: string }) {
++export function ImpersonationBanner({
++  name,
++  userId,
++}: {
++  name: string;
++  userId: string;
++}) {
+   const [pending, setPending] = useState(false);
+ 
+   async function handleStop() {
+     setPending(true);
+     try {
+       const { error } = await authClient.admin.stopImpersonating();
+       if (error) {
+         throw new Error(error.message);
+       }
+-      window.location.assign("/admin/users");
++      window.location.assign(`/orbit/users/${userId}`);
+     } catch {
+       toast.error("Couldn't exit impersonation. Sign out to end it.");
+       setPending(false);
+     }
+   }
+ 
+   return (
+-    <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-error px-4 py-2 text-error-content text-sm shadow-lg">
++    <div className="fixed inset-x-4 bottom-4 z-50 mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-xl bg-error px-4 py-2 text-center text-error-content text-sm shadow-lg">
+       <span>
+         You are viewing as <strong>{name}</strong> (impersonation mode)
+       </span>
+       <Button
+         className="rounded-md"
+         disabled={pending}
+         onClick={handleStop}
+         size="sm"
+         type="button"
+         variant="outline"
+diff --git a/components/orbit/insights/stat-block.tsx b/components/orbit/insights/stat-block.tsx
+new file mode 100644
+index 0000000..b451dfb
+--- /dev/null
++++ b/components/orbit/insights/stat-block.tsx
+@@ -0,0 +1,45 @@
++import Link from "next/link";
++import { cn } from "@/lib/utils";
++
++interface StatBlockProps {
++  /** Opens this page when set. Use it for a number that has a list behind it. */
++  href?: string;
++  label: string;
++  /** The period or scope of the number, shown under the value. */
++  note?: string;
++  /** Already formatted, so a zero stays `0`. */
++  value: string;
++}
++
++export function StatBlock({ href, label, note, value }: StatBlockProps) {
++  const body = (
++    <>
++      <p className="text-base-content/60 text-sm">{label}</p>
++      <p className="mt-2 font-black text-3xl tabular-nums tracking-normal">
++        {value}
++      </p>
++      {note ? (
++        <p className="mt-1 text-base-content/60 text-xs">{note}</p>
++      ) : null}
++    </>
++  );
++
++  const surface =
++    "block rounded-xl border border-base-300 bg-elevated p-4 sm:p-6";
++
++  if (href) {
++    return (
++      <Link
++        className={cn(
++          surface,
++          "transition-colors hover:bg-base-200/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100"
++        )}
++        href={href}
++      >
++        {body}
++      </Link>
++    );
++  }
++
++  return <div className={surface}>{body}</div>;
++}
+diff --git a/components/orbit/orbit-date-time.tsx b/components/orbit/orbit-date-time.tsx
+new file mode 100644
+index 0000000..300118b
+--- /dev/null
++++ b/components/orbit/orbit-date-time.tsx
+@@ -0,0 +1,49 @@
++"use client";
++
++import { useSyncExternalStore } from "react";
++
++type Props = {
++  value: Date | string | null | undefined;
++  // "datetime" shows date and time, "date" the date only.
++  variant?: "datetime" | "date";
++  // Shown when `value` is empty.
++  fallback?: string;
++};
++
++function format(date: Date, variant: "datetime" | "date", timeZone?: string) {
++  return new Intl.DateTimeFormat("en-US", {
++    dateStyle: "medium",
++    ...(variant === "datetime" ? { timeStyle: "short" } : {}),
++    ...(timeZone ? { timeZone } : {}),
++  }).format(date);
++}
++
++const subscribe = () => () => {};
++
++// Storage is UTC. The server has no idea of the viewer's zone, so the first
++// (server and hydration) render is UTC; once mounted in the browser it
++// switches to the viewer's own zone. The tooltip always holds the UTC instant.
++export function OrbitDateTime({
++  value,
++  variant = "datetime",
++  fallback,
++}: Props) {
++  const date = value ? new Date(value) : null;
++  const valid = date !== null && !Number.isNaN(date.getTime());
++
++  const text = useSyncExternalStore(
++    subscribe,
++    () => (valid ? format(date, variant) : ""),
++    () => (valid ? format(date, variant, "UTC") : "")
++  );
++
++  if (!valid) {
++    return <span className="text-base-content/60">{fallback ?? "Never"}</span>;
++  }
++
++  return (
++    <time dateTime={date.toISOString()} title={date.toISOString()}>
++      {text}
++    </time>
++  );
++}
+diff --git a/components/orbit/orbit-drawer.ts b/components/orbit/orbit-drawer.ts
+new file mode 100644
+index 0000000..c551995
+--- /dev/null
++++ b/components/orbit/orbit-drawer.ts
+@@ -0,0 +1,15 @@
++/**
++ * Whether the Orbit rail is out of reach: closed, and on a screen where it is
++ * a slide-in drawer. A hidden rail must leave the tab order and the
++ * accessibility tree (`inert` + `aria-hidden`), or a keyboard user tabs
++ * through links they cannot see. On desktop the rail is always on screen.
++ */
++export function drawerIsHidden({
++  isDesktop,
++  open,
++}: {
++  isDesktop: boolean;
++  open: boolean;
++}): boolean {
++  return !(isDesktop || open);
++}
+diff --git a/components/orbit/orbit-fetcher.ts b/components/orbit/orbit-fetcher.ts
+new file mode 100644
+index 0000000..de7696d
+--- /dev/null
++++ b/components/orbit/orbit-fetcher.ts
+@@ -0,0 +1,67 @@
++/** The longest server error text shown to the admin as is. */
++const SERVER_MESSAGE_MAX_LENGTH = 200;
++
++/** Thrown by `orbitFetcher` for any non-2xx response. */
++export class OrbitFetchError extends Error {
++  status: number;
++  /** The `{ error }` text the route returned, or null when it sent none. */
++  serverMessage: string | null;
++
++  constructor(status: number, serverMessage: string | null = null) {
++    super(`Request failed with status ${status}`);
++    this.name = "OrbitFetchError";
++    this.status = status;
++    this.serverMessage = serverMessage;
++  }
++}
++
++async function readServerMessage(res: Response): Promise<string | null> {
++  try {
++    const body = (await res.json()) as { error?: unknown } | null;
++    return typeof body?.error === "string" ? body.error : null;
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * Fetcher for the `/api/admin/**` routes used by client Orbit pages. SWR
++ * calls it with the key only; other callers can pass a request `init` (a
++ * body, an abort `signal`).
++ */
++export async function orbitFetcher<T>(
++  url: string,
++  init?: RequestInit
++): Promise<T> {
++  const res = await (init ? fetch(url, init) : fetch(url));
++  if (!res.ok) {
++    throw new OrbitFetchError(res.status, await readServerMessage(res));
++  }
++  return (await res.json()) as T;
++}
++
++/**
++ * User-facing text for a failed Orbit load. The admin's session can end while
++ * a page is open (signed out elsewhere, banned, demoted), which shows as 401
++ * or 403 on the next request. Other 4xx answers (a bad page number, a rate
++ * limit) show the text the route sent; a 5xx never does.
++ */
++export function orbitLoadErrorMessage(error: unknown): string {
++  if (error instanceof OrbitFetchError) {
++    if (error.status === 401 || error.status === 403) {
++      return "Your admin access ended. Reload the page to sign in again.";
++    }
++    if (error.status === 404) {
++      return "Not found.";
++    }
++    const text = error.serverMessage?.trim();
++    if (
++      error.status < 500 &&
++      text &&
++      text.length <= SERVER_MESSAGE_MAX_LENGTH
++    ) {
++      return text;
++    }
++  }
++  return "Couldn't load this page. Try again.";
++}
+diff --git a/components/orbit/orbit-load-error.tsx b/components/orbit/orbit-load-error.tsx
+new file mode 100644
+index 0000000..9bc946e
+--- /dev/null
++++ b/components/orbit/orbit-load-error.tsx
+@@ -0,0 +1,55 @@
++"use client";
++
++import Link from "next/link";
++import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
++import { Button } from "@/components/ui/button";
++import { OrbitFetchError, orbitLoadErrorMessage } from "./orbit-fetcher";
++
++interface OrbitLoadErrorProps {
++  /** Where a 404 sends the admin. Pass it with `backLabel`, for example `/orbit/tickets`. */
++  backHref?: string;
++  /** Link text for `backHref`, for example "Back to tickets". */
++  backLabel?: string;
++  error: unknown;
++}
++
++/**
++ * A failed Orbit load. The action fits the failure: a 404 cannot be fixed by
++ * reloading, so it links back to the list (or the overview when the page gave
++ * no list); an ended session (401, 403) and everything else offers Reload.
++ */
++export function OrbitLoadError({
++  backHref,
++  backLabel,
++  error,
++}: OrbitLoadErrorProps) {
++  const notFound = error instanceof OrbitFetchError && error.status === 404;
++
++  return (
++    <Alert variant="destructive">
++      <AlertDescription>{orbitLoadErrorMessage(error)}</AlertDescription>
++      {notFound ? (
++        // In the flow under the text, not the corner slot: a link label is
++        // longer than "Reload" and would run into the message at 390.
++        <div className="mt-2">
++          <Button asChild size="xs" variant="outline">
++            <Link href={backHref ?? "/orbit"}>
++              {backHref ? (backLabel ?? "Go back") : "Back to overview"}
++            </Link>
++          </Button>
++        </div>
++      ) : (
++        <AlertAction>
++          <Button
++            onClick={() => window.location.reload()}
++            size="xs"
++            type="button"
++            variant="outline"
++          >
++            Reload
++          </Button>
++        </AlertAction>
++      )}
++    </Alert>
++  );
++}
+diff --git a/components/orbit/orbit-nav.ts b/components/orbit/orbit-nav.ts
+new file mode 100644
+index 0000000..941bab9
+--- /dev/null
++++ b/components/orbit/orbit-nav.ts
+@@ -0,0 +1,76 @@
++export type OrbitNavIcon =
++  | "overview"
++  | "users"
++  | "workspaces"
++  | "tickets"
++  | "help"
++  | "analytics"
++  | "audit"
++  | "email"
++  | "queues"
++  | "integrations"
++  | "settings";
++
++export type OrbitNavItem = {
++  href: string;
++  label: string;
++  icon: OrbitNavIcon;
++};
++
++export type OrbitNavGroup = {
++  label: string | null;
++  items: readonly OrbitNavItem[];
++};
++
++export const ORBIT_NAV: readonly OrbitNavGroup[] = [
++  {
++    label: null,
++    items: [{ href: "/orbit", label: "Overview", icon: "overview" }],
++  },
++  {
++    label: "People",
++    items: [
++      { href: "/orbit/users", label: "Users", icon: "users" },
++      { href: "/orbit/workspaces", label: "Workspaces", icon: "workspaces" },
++    ],
++  },
++  {
++    label: "Support",
++    items: [
++      { href: "/orbit/tickets", label: "Tickets", icon: "tickets" },
++      { href: "/orbit/help-center", label: "Help center", icon: "help" },
++    ],
++  },
++  {
++    label: "Insights",
++    items: [
++      { href: "/orbit/analytics", label: "Analytics", icon: "analytics" },
++      { href: "/orbit/audit-log", label: "Audit log", icon: "audit" },
++    ],
++  },
++  {
++    label: "System",
++    items: [
++      { href: "/orbit/email", label: "Email", icon: "email" },
++      { href: "/orbit/queues", label: "Queues", icon: "queues" },
++      {
++        href: "/orbit/integrations",
++        label: "Integrations",
++        icon: "integrations",
++      },
++      { href: "/orbit/settings", label: "Settings", icon: "settings" },
++    ],
++  },
++];
++
++/**
++ * `/orbit` is active only on the exact path (every Orbit page lives under it).
++ * Any other item is active on its own path and on anything below it, matched
++ * on a segment boundary so `/orbit/users` does not light up `/orbit/usersx`.
++ */
++export function isOrbitNavActive(pathname: string, href: string): boolean {
++  if (href === "/orbit") {
++    return pathname === href;
++  }
++  return pathname === href || pathname.startsWith(`${href}/`);
++}
+diff --git a/components/admin/orbit-page-header.tsx b/components/orbit/orbit-page-header.tsx
+similarity index 61%
+rename from components/admin/orbit-page-header.tsx
+rename to components/orbit/orbit-page-header.tsx
+index 00b7380..1130e7f 100644
+--- a/components/admin/orbit-page-header.tsx
++++ b/components/orbit/orbit-page-header.tsx
+@@ -7,17 +7,24 @@ export function OrbitPageHeader({
+   title: string;
+   description?: string;
+ }) {
+   return (
+     <div className="mb-8 border-b border-base-300 pb-5">
+       {eyebrow && (
+         <p className="mb-2 font-bold text-success-strong text-xs uppercase tracking-eyebrow">
+           {eyebrow}
+         </p>
+       )}
+-      <h1 className="font-black text-2xl tracking-normal">{title}</h1>
++      {/* Titles can be user text (a ticket subject, a workspace name): two
++          lines at most, the full text stays in the DOM and in the tooltip. */}
++      <h1
++        className="line-clamp-2 break-words font-black text-2xl tracking-normal"
++        title={title}
++      >
++        {title}
++      </h1>
+       {description && (
+         <p className="mt-1.5 text-base-content/60 text-sm">{description}</p>
+       )}
+     </div>
+   );
+ }
+diff --git a/components/orbit/orbit-pagination.tsx b/components/orbit/orbit-pagination.tsx
+new file mode 100644
+index 0000000..87d6938
+--- /dev/null
++++ b/components/orbit/orbit-pagination.tsx
+@@ -0,0 +1,86 @@
++import Link from "next/link";
++import { Button } from "@/components/ui/button";
++
++// `onPageChange` carries a function, so only a client module can pass it. A
++// server page passes `hrefFor` (a function of the page number, called while
++// rendering) and keeps the page in the URL.
++type OrbitPaginationProps = {
++  page: number;
++  totalPages: number;
++} & (
++  | { onPageChange: (page: number) => void }
++  | { hrefFor: (page: number) => string }
++);
++
++/**
++ * Keeps a requested page inside 1..totalPages. A stale `?page=9` on a list
++ * that now has 3 pages shows the last page instead of a Previous link that
++ * points past the end.
++ */
++export function clampPage(page: number, totalPages: number): number {
++  if (!Number.isFinite(page)) {
++    return 1;
++  }
++  return Math.min(Math.max(Math.trunc(page), 1), Math.max(totalPages, 1));
++}
++
++/**
++ * Previous / "Page N of M" / Next. Pass `onPageChange` for client state, or
++ * `hrefFor` to render links (server pages that keep the page in the URL).
++ * Renders nothing when there is only one page.
++ */
++export function OrbitPagination(props: OrbitPaginationProps) {
++  const { totalPages } = props;
++  if (totalPages <= 1) {
++    return null;
++  }
++
++  const page = clampPage(props.page, totalPages);
++  const hasPrevious = page > 1;
++  const hasNext = page < totalPages;
++
++  function control(label: string, target: number, enabled: boolean) {
++    if ("hrefFor" in props) {
++      if (!enabled) {
++        return (
++          <Button disabled size="sm" type="button" variant="outline">
++            {label}
++          </Button>
++        );
++      }
++      return (
++        <Button asChild size="sm" variant="outline">
++          <Link href={props.hrefFor(target)}>{label}</Link>
++        </Button>
++      );
++    }
++    return (
++      <Button
++        disabled={!enabled}
++        onClick={() => props.onPageChange(target)}
++        size="sm"
++        type="button"
++        variant="outline"
++      >
++        {label}
++      </Button>
++    );
++  }
++
++  return (
++    <nav
++      aria-label="Pagination"
++      className="mt-4 flex items-center justify-between gap-3"
++    >
++      {control("Previous", page - 1, hasPrevious)}
++      <span
++        aria-atomic="true"
++        aria-live="polite"
++        className="text-base-content/60 text-sm"
++      >
++        Page {page} of {totalPages}
++      </span>
++      {control("Next", page + 1, hasNext)}
++    </nav>
++  );
++}
+diff --git a/components/orbit/orbit-sidebar.tsx b/components/orbit/orbit-sidebar.tsx
+new file mode 100644
+index 0000000..aec90fd
+--- /dev/null
++++ b/components/orbit/orbit-sidebar.tsx
+@@ -0,0 +1,259 @@
++"use client";
++
++import {
++  ArrowLeftIcon,
++  BookOpenIcon,
++  BuildingsIcon,
++  ChartBarIcon,
++  EnvelopeIcon,
++  GearSixIcon,
++  LifebuoyIcon,
++  ListIcon,
++  PlugsIcon,
++  ScrollIcon,
++  SignOutIcon,
++  SquaresFourIcon,
++  StackIcon,
++  UsersIcon,
++} from "@phosphor-icons/react";
++import Link from "next/link";
++import { usePathname, useRouter } from "next/navigation";
++import {
++  type ComponentType,
++  useCallback,
++  useEffect,
++  useRef,
++  useState,
++} from "react";
++import { PRODUCT_NAME } from "@/config/platform";
++import { authClient } from "@/lib/auth-client";
++import { cn } from "@/lib/utils";
++import { drawerIsHidden } from "./orbit-drawer";
++import { isOrbitNavActive, ORBIT_NAV, type OrbitNavIcon } from "./orbit-nav";
++
++const ICONS: Record<OrbitNavIcon, ComponentType<{ className?: string }>> = {
++  overview: SquaresFourIcon,
++  users: UsersIcon,
++  workspaces: BuildingsIcon,
++  tickets: LifebuoyIcon,
++  help: BookOpenIcon,
++  analytics: ChartBarIcon,
++  audit: ScrollIcon,
++  email: EnvelopeIcon,
++  queues: StackIcon,
++  integrations: PlugsIcon,
++  settings: GearSixIcon,
++};
++
++// The rail is dark in both themes, so the focus ring uses a fixed light color
++// rather than a theme token.
++const FOCUS_RING =
++  "outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-inset";
++
++const DRAWER_ID = "orbit-sidebar";
++// Tailwind's `lg` breakpoint, where the rail stops being a drawer.
++const DESKTOP_QUERY = "(min-width: 1024px)";
++
++interface OrbitSidebarProps {
++  email?: string;
++}
++
++export function OrbitSidebar({ email }: OrbitSidebarProps) {
++  const pathname = usePathname();
++  const router = useRouter();
++  // No persistent sidebar below `lg` — this drawer mirrors the pattern in
++  // components/workspace/workspace-shell.tsx (hamburger + slide-in + backdrop).
++  const [mobileOpen, setMobileOpen] = useState(false);
++  // Assume desktop until the browser says otherwise: the server render then
++  // leaves the rail's links usable before hydration. Small screens also hide
++  // the closed drawer with CSS (`max-lg:invisible`), so nothing is reachable
++  // in the gap.
++  const [isDesktop, setIsDesktop] = useState(true);
++  const menuButtonRef = useRef<HTMLButtonElement>(null);
++  const firstLinkRef = useRef<HTMLAnchorElement>(null);
++  const hidden = drawerIsHidden({ isDesktop, open: mobileOpen });
++
++  useEffect(() => {
++    const query = window.matchMedia(DESKTOP_QUERY);
++    const sync = () => setIsDesktop(query.matches);
++    sync();
++    query.addEventListener("change", sync);
++    return () => query.removeEventListener("change", sync);
++  }, []);
++
++  // Close, and put focus back on the hamburger so a keyboard user is not left
++  // on an element that just became inert.
++  const closeAndReturnFocus = useCallback(() => {
++    setMobileOpen(false);
++    menuButtonRef.current?.focus();
++  }, []);
++
++  useEffect(() => {
++    if (!mobileOpen) {
++      return;
++    }
++    firstLinkRef.current?.focus();
++    function onKeyDown(event: KeyboardEvent) {
++      if (event.key === "Escape") {
++        closeAndReturnFocus();
++      }
++    }
++    document.addEventListener("keydown", onKeyDown);
++    return () => document.removeEventListener("keydown", onKeyDown);
++  }, [mobileOpen, closeAndReturnFocus]);
++
++  async function handleSignOut() {
++    await authClient.signOut();
++    router.push("/login");
++  }
++
++  return (
++    <>
++      {/* Mobile top bar — normal-flow sibling of <aside>, so the parent
++          layout's `flex-col lg:flex-row` stacks it above <main> on small
++          screens and it disappears entirely at `lg` (where the sidebar is
++          static again). */}
++      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-950 px-3 text-slate-100 lg:hidden">
++        <button
++          aria-controls={DRAWER_ID}
++          aria-expanded={mobileOpen}
++          aria-label="Open menu"
++          className={cn(
++            "flex size-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-white",
++            FOCUS_RING
++          )}
++          onClick={() => setMobileOpen(true)}
++          ref={menuButtonRef}
++          type="button"
++        >
++          <ListIcon className="size-5" />
++        </button>
++        <span className="text-sm font-bold">Admin Console</span>
++      </div>
++
++      {mobileOpen && (
++        <button
++          aria-label="Close menu"
++          className="fixed inset-0 z-20 border-0 bg-black/50 p-0 lg:hidden"
++          onClick={closeAndReturnFocus}
++          type="button"
++        />
++      )}
++
++      <aside
++        aria-hidden={hidden || undefined}
++        className={cn(
++          // No slide at all for reduced motion.
++          "fixed inset-y-0 left-0 z-30 flex w-60 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 duration-200 motion-reduce:transition-none lg:static lg:h-full",
++          // Opening: visibility flips at once, so focus can move in on the
++          // same commit. Closing: visibility waits for the slide to finish,
++          // so the drawer stays on screen until it is off screen.
++          mobileOpen
++            ? "translate-x-0 transition-transform"
++            : "-translate-x-full transition-[transform,visibility] max-lg:invisible lg:translate-x-0"
++        )}
++        id={DRAWER_ID}
++        inert={hidden}
++      >
++        <div className="px-4 py-5 border-b border-slate-800 flex items-center gap-2.5">
++          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/30">
++            <svg
++              aria-hidden="true"
++              className="h-4 w-4 text-white"
++              fill="none"
++              stroke="currentColor"
++              viewBox="0 0 24 24"
++            >
++              <path
++                d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
++                strokeLinecap="round"
++                strokeLinejoin="round"
++                strokeWidth={2}
++              />
++            </svg>
++          </div>
++          <div>
++            <div className="text-2xs font-semibold text-slate-400 uppercase tracking-wider">
++              {PRODUCT_NAME}
++            </div>
++            <div className="text-sm font-bold leading-tight">Admin Console</div>
++          </div>
++        </div>
++
++        <nav className="flex-1 overflow-y-auto px-2 py-4">
++          {/* Return to the normal Kanbanica app without signing out. */}
++          <Link
++            className={cn(
++              "mb-2 flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400 transition-colors hover:bg-slate-800/60 hover:text-white",
++              FOCUS_RING
++            )}
++            href="/post-auth"
++            onClick={() => setMobileOpen(false)}
++            ref={firstLinkRef}
++          >
++            <ArrowLeftIcon className="w-4 h-4 shrink-0" />
++            Back to app
++          </Link>
++          {ORBIT_NAV.map((group, index) => (
++            <div className="space-y-0.5" key={group.label ?? `group-${index}`}>
++              {group.label ? (
++                <p className="text-2xs font-semibold uppercase tracking-wider text-slate-400 px-3 pt-4 pb-1">
++                  {group.label}
++                </p>
++              ) : null}
++              {group.items.map((item) => {
++                const Icon = ICONS[item.icon];
++                const isActive = isOrbitNavActive(pathname, item.href);
++                return (
++                  <Link
++                    aria-current={isActive ? "page" : undefined}
++                    className={cn(
++                      "relative flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
++                      FOCUS_RING,
++                      isActive
++                        ? "bg-emerald-500/10 text-emerald-300 font-medium"
++                        : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
++                    )}
++                    href={item.href}
++                    key={item.href}
++                    onClick={() => setMobileOpen(false)}
++                  >
++                    {isActive ? (
++                      <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-emerald-400" />
++                    ) : null}
++                    <Icon
++                      className={cn(
++                        "w-4 h-4 shrink-0",
++                        isActive && "text-emerald-400"
++                      )}
++                    />
++                    {item.label}
++                  </Link>
++                );
++              })}
++            </div>
++          ))}
++        </nav>
++
++        <div className="px-2 py-4 border-t border-slate-800 space-y-2">
++          {email ? (
++            <div className="px-3 text-xs text-slate-400 truncate" title={email}>
++              {email}
++            </div>
++          ) : null}
++          <button
++            className={cn(
++              "flex w-full items-center gap-3 px-3 py-2 rounded-md text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-colors",
++              FOCUS_RING
++            )}
++            onClick={handleSignOut}
++            type="button"
++          >
++            <SignOutIcon className="w-4 h-4 shrink-0" />
++            Sign out
++          </button>
++        </div>
++      </aside>
++    </>
++  );
++}
+diff --git a/components/orbit/orbit-table-scroll.tsx b/components/orbit/orbit-table-scroll.tsx
+new file mode 100644
+index 0000000..3be85bc
+--- /dev/null
++++ b/components/orbit/orbit-table-scroll.tsx
+@@ -0,0 +1,126 @@
++"use client";
++
++import { type ReactNode, useEffect, useRef, useState } from "react";
++
++interface ScrollMeasure {
++  clientWidth: number;
++  scrollLeft: number;
++  scrollWidth: number;
++}
++
++export interface ScrollState {
++  /** Scrolled to the right edge, so nothing more is hidden. */
++  atEnd: boolean;
++  /** The content is wider than the box. */
++  overflows: boolean;
++}
++
++/** One pixel of slack for sub-pixel layout, in both directions. */
++const SLACK = 1;
++
++export function measureScroll({
++  clientWidth,
++  scrollLeft,
++  scrollWidth,
++}: ScrollMeasure): ScrollState {
++  return {
++    overflows: scrollWidth - clientWidth > SLACK,
++    atEnd: scrollWidth - (scrollLeft + clientWidth) <= SLACK,
++  };
++}
++
++// The Table primitive owns the scrolling box; this wrapper finds it by slot.
++const BOX = '[data-slot="table-container"]';
++
++/**
++ * Wraps a `Table` that can be wider than its card. While columns are hidden
++ * it shows a note and a fade on the right edge, and makes the scroll box a
++ * keyboard stop with a visible ring, so the hidden columns can be found and
++ * reached on a phone or a narrow window.
++ */
++export function OrbitTableScroll({
++  children,
++  label,
++}: {
++  children: ReactNode;
++  /** Names the scrollable region for screen readers, for example "Audit log entries". */
++  label: string;
++}) {
++  const wrapperRef = useRef<HTMLDivElement>(null);
++  const [state, setState] = useState<ScrollState>({
++    atEnd: true,
++    overflows: false,
++  });
++
++  useEffect(() => {
++    const box = wrapperRef.current?.querySelector<HTMLElement>(BOX);
++    if (!box) {
++      return;
++    }
++    const target = box;
++
++    function measure() {
++      const next = measureScroll(target);
++      setState((prev) =>
++        prev.atEnd === next.atEnd && prev.overflows === next.overflows
++          ? prev
++          : next
++      );
++    }
++
++    measure();
++    target.addEventListener("scroll", measure, { passive: true });
++    // Rows load after mount, and the window can be resized: watch the box and
++    // the table inside it.
++    const observer = new ResizeObserver(measure);
++    observer.observe(target);
++    if (target.firstElementChild) {
++      observer.observe(target.firstElementChild);
++    }
++    return () => {
++      target.removeEventListener("scroll", measure);
++      observer.disconnect();
++    };
++  }, []);
++
++  useEffect(() => {
++    const box = wrapperRef.current?.querySelector<HTMLElement>(BOX);
++    if (!box) {
++      return;
++    }
++    // A scrollable box must be reachable by keyboard (arrow keys scroll it).
++    if (state.overflows) {
++      box.tabIndex = 0;
++      box.setAttribute("role", "region");
++      box.setAttribute("aria-label", label);
++    } else {
++      box.removeAttribute("tabindex");
++      box.removeAttribute("role");
++      box.removeAttribute("aria-label");
++    }
++  }, [state.overflows, label]);
++
++  return (
++    <div>
++      {/* Above the table: a long table pushes a note below it out of sight. */}
++      {state.overflows ? (
++        <p className="border-base-300 border-b px-4 py-2 text-base-content/60 text-xs">
++          This table is wider than the screen. Scroll sideways to see every
++          column.
++        </p>
++      ) : null}
++      <div
++        className="relative [&_[data-slot=table-container]:focus-visible]:outline-none [&_[data-slot=table-container]:focus-visible]:ring-2 [&_[data-slot=table-container]:focus-visible]:ring-base-content [&_[data-slot=table-container]:focus-visible]:ring-inset"
++        ref={wrapperRef}
++      >
++        {children}
++        {state.overflows && !state.atEnd ? (
++          <div
++            aria-hidden="true"
++            className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-l from-elevated to-transparent"
++          />
++        ) : null}
++      </div>
++    </div>
++  );
++}
+diff --git a/components/orbit/settings/password-signup-settings-form.tsx b/components/orbit/settings/password-signup-settings-form.tsx
+index 3cc34b9..bcc383f 100644
+--- a/components/orbit/settings/password-signup-settings-form.tsx
++++ b/components/orbit/settings/password-signup-settings-form.tsx
+@@ -7,23 +7,23 @@ import { saveIntegrationSettingsAction } from "@/app/actions/integrations";
+ import { OnOffBadge } from "@/components/orbit/settings/on-off-badge";
+ import { Switch } from "@/components/ui/switch";
+ import type { IntegrationSettingsSummary } from "@/lib/integration-settings";
+ 
+ type Auth = IntegrationSettingsSummary["auth"];
+ 
+ interface Props {
+   initial: Auth;
+ }
+ 
+-/** Platform-wide switch for email + password registration. Saves
+- * immediately on toggle (no Save button) and applies with no restart — sign-in
+- * (and magic link / Google) is never affected. */
++/** Platform-wide switch for open sign-up. Saves immediately on toggle (no
++ * Save button) and applies with no restart. Sign-in is never affected: anyone
++ * with an account can always sign in, with any method. */
+ export function PasswordSignupSettingsForm({ initial }: Props) {
+   const [enabled, setEnabled] = useState(initial.passwordSignupEnabled);
+   const [saving, setSaving] = useState(false);
+ 
+   async function handleChange(next: boolean) {
+     // Never `disabled` while saving: a disabled switch drops keyboard focus.
+     // A change during the save is ignored, and the switch says it is busy.
+     if (saving) {
+       return;
+     }
+@@ -33,54 +33,53 @@ export function PasswordSignupSettingsForm({ initial }: Props) {
+     try {
+       const result = await saveIntegrationSettingsAction({
+         auth: { passwordSignupEnabled: next },
+       });
+       if ("error" in result) {
+         setEnabled(previous);
+         toast.error(result.error);
+         return;
+       }
+       toast.success(
+-        next ? "Email + password turned on." : "Email + password turned off."
++        next ? "Open sign-up turned on." : "Open sign-up turned off."
+       );
+     } catch {
+       setEnabled(previous);
+       toast.error("Network error. Please try again.");
+     } finally {
+       setSaving(false);
+     }
+   }
+ 
+   return (
+     <div className="overflow-hidden rounded-xl border border-base-300 bg-elevated">
+       <div className="flex items-center gap-3.5 px-5 py-4 sm:px-6">
+         <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-base-200 text-base-content">
+           <UserPlusIcon className="size-4.5" />
+         </div>
+         <div className="min-w-0 flex-1">
+           <div className="flex flex-wrap items-center gap-2">
+             <h3 className="text-sm font-semibold text-base-content">
+-              Email + password
++              Open sign-up
+             </h3>
+             <OnOffBadge on={enabled} />
+           </div>
+           <p className="mt-0.5 text-xs font-normal text-base-content/60">
+-            Lets people register with an email and password. While on, anyone
+-            can also register with a magic link or Google. While off, every
+-            method is invite-only: a new account, by password, magic link or
+-            Google, needs a workspace invitation or an invite link. Existing
+-            users can always sign in with any method.
++            While on, anyone can create an account with a password, a magic link
++            or Google. While off, a new account needs a workspace invitation or
++            an invite link. Everyone who has an account can always sign in,
++            including with a password they set on their Profile.
+           </p>
+         </div>
+         <Switch
+           aria-busy={saving}
+-          aria-label="Email and password"
++          aria-label="Open sign-up"
+           checked={enabled}
+           onCheckedChange={handleChange}
+         />
+       </div>
+       {!enabled && (
+         <p className="border-t border-base-300 bg-warning/10 px-5 py-3 text-xs text-base-content/80 sm:px-6">
+           Registration is <strong>closed</strong>: the instance is invite-only.
+           New people need an invitation or an invite link.
+         </p>
+       )}
+diff --git a/components/orbit/support/article-body.ts b/components/orbit/support/article-body.ts
+new file mode 100644
+index 0000000..401c652
+--- /dev/null
++++ b/components/orbit/support/article-body.ts
+@@ -0,0 +1,23 @@
++// The help article editor is one textarea labelled "plain text or JSON". An
++// article body is stored as a string or as a JSON value, so the text has to
++// go back in the shape the editor showed: JSON that is an object or an array is
++// sent as that value, anything else as the string. Without this, saving an edit
++// of an object-bodied article would silently turn it into a JSON-string one.
++export function parseArticleBody(text: string): unknown {
++  const trimmed = text.trim();
++  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
++    try {
++      const parsed: unknown = JSON.parse(trimmed);
++      if (typeof parsed === "object" && parsed !== null) {
++        return parsed;
++      }
++    } catch {
++      // Not JSON: it is plain text that starts with a bracket.
++    }
++  }
++  return text;
++}
++
++export function articleBodyToText(body: unknown): string {
++  return typeof body === "string" ? body : JSON.stringify(body, null, 2);
++}
+diff --git a/components/orbit/support/orbit-help-center.tsx b/components/orbit/support/orbit-help-center.tsx
+new file mode 100644
+index 0000000..2f95929
+--- /dev/null
++++ b/components/orbit/support/orbit-help-center.tsx
+@@ -0,0 +1,408 @@
++"use client";
++
++import { TrashIcon } from "@phosphor-icons/react";
++import { type FormEvent, useState } from "react";
++import { toast } from "sonner";
++import useSWR from "swr";
++import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
++import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
++import { Badge } from "@/components/ui/badge";
++import { Button } from "@/components/ui/button";
++import { Card, CardContent } from "@/components/ui/card";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { Skeleton } from "@/components/ui/skeleton";
++import { Switch } from "@/components/ui/switch";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { Textarea } from "@/components/ui/textarea";
++import { articleBodyToText, parseArticleBody } from "./article-body";
++import { errorMessage, sendJson } from "./send-json";
++
++interface Article {
++  authorId: string;
++  body: unknown;
++  category: string;
++  createdAt: string;
++  id: string;
++  isPublished: boolean;
++  orderIndex: number;
++  publishedAt: string | null;
++  slug: string;
++  title: string;
++  updatedAt: string;
++}
++
++const HELP_URL = "/api/admin/support/help";
++
++export function OrbitHelpCenter() {
++  const { data, error, isLoading, mutate } = useSWR<{ articles: Article[] }>(
++    HELP_URL,
++    orbitFetcher
++  );
++  const articles = data?.articles ?? [];
++
++  const [formOpen, setFormOpen] = useState(false);
++  const [editing, setEditing] = useState<Article | null>(null);
++  const [title, setTitle] = useState("");
++  const [slug, setSlug] = useState("");
++  const [category, setCategory] = useState("");
++  const [bodyText, setBodyText] = useState("");
++  const [isPublished, setIsPublished] = useState(false);
++  const [saving, setSaving] = useState(false);
++  const [deleteTarget, setDeleteTarget] = useState<Article | null>(null);
++  const [deleting, setDeleting] = useState(false);
++
++  function openNew() {
++    setTitle("");
++    setSlug("");
++    setCategory("");
++    setBodyText("");
++    setIsPublished(false);
++    setEditing(null);
++    setFormOpen(true);
++  }
++
++  function openEdit(article: Article) {
++    setTitle(article.title);
++    setSlug(article.slug);
++    setCategory(article.category);
++    setBodyText(articleBodyToText(article.body));
++    setIsPublished(article.isPublished);
++    setEditing(article);
++    setFormOpen(true);
++  }
++
++  async function handleSave(e: FormEvent) {
++    e.preventDefault();
++    setSaving(true);
++    try {
++      const payload = {
++        title,
++        slug: slug || undefined,
++        category,
++        body: parseArticleBody(bodyText),
++        isPublished,
++      };
++      if (editing) {
++        await sendJson(
++          `${HELP_URL}/${editing.id}`,
++          "PATCH",
++          payload,
++          "Couldn't save this article."
++        );
++      } else {
++        await sendJson(
++          HELP_URL,
++          "POST",
++          payload,
++          "Couldn't save this article."
++        );
++      }
++      toast.success(editing ? "Article saved." : "Article created.");
++      setFormOpen(false);
++      await mutate();
++    } catch (err) {
++      toast.error(errorMessage(err, "Couldn't save this article."));
++    } finally {
++      setSaving(false);
++    }
++  }
++
++  async function confirmDelete() {
++    if (!deleteTarget) {
++      return;
++    }
++    setDeleting(true);
++    try {
++      await sendJson(
++        `${HELP_URL}/${deleteTarget.id}`,
++        "DELETE",
++        undefined,
++        "Couldn't delete this article."
++      );
++      toast.success("Article deleted.");
++      setDeleteTarget(null);
++      await mutate();
++    } catch (err) {
++      toast.error(errorMessage(err, "Couldn't delete this article."));
++    } finally {
++      setDeleting(false);
++    }
++  }
++
++  async function handleTogglePublish(article: Article) {
++    const publish = !article.isPublished;
++    try {
++      await sendJson(
++        `${HELP_URL}/${article.id}`,
++        "PATCH",
++        { isPublished: publish },
++        publish
++          ? "Couldn't publish this article."
++          : "Couldn't unpublish this article."
++      );
++      toast.success(publish ? "Article published." : "Article unpublished.");
++      await mutate();
++    } catch (err) {
++      toast.error(
++        errorMessage(
++          err,
++          publish
++            ? "Couldn't publish this article."
++            : "Couldn't unpublish this article."
++        )
++      );
++    }
++  }
++
++  const grouped = new Map<string, Article[]>();
++  for (const a of articles) {
++    const items = grouped.get(a.category);
++    if (items) {
++      items.push(a);
++    } else {
++      grouped.set(a.category, [a]);
++    }
++  }
++
++  return (
++    <div className="space-y-6">
++      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
++        <p className="text-base-content/60 text-sm">
++          {articles.length} {articles.length === 1 ? "article" : "articles"}
++        </p>
++        <Button className="self-start sm:self-auto" onClick={openNew}>
++          New article
++        </Button>
++      </div>
++
++      {error ? (
++        <OrbitLoadError error={error} />
++      ) : isLoading ? (
++        <div aria-busy="true" className="space-y-3">
++          <Skeleton className="h-24 w-full rounded-xl" />
++          <Skeleton className="h-24 w-full rounded-xl" />
++        </div>
++      ) : articles.length === 0 ? (
++        <div className="py-12 text-center text-base-content/60">
++          No articles yet. Create the first one.
++        </div>
++      ) : (
++        <div className="space-y-8">
++          {[...grouped.entries()].map(([cat, items]) => (
++            <section className="space-y-3" key={cat}>
++              <h2 className="font-semibold text-base-content/60 text-sm">
++                {cat}
++              </h2>
++              <Card className="py-0">
++                <CardContent className="p-0">
++                  <Table className="min-w-240 table-fixed">
++                    <TableHeader>
++                      <TableRow>
++                        <TableHead className="w-[28%]">Title</TableHead>
++                        <TableHead className="w-[22%]">Slug</TableHead>
++                        <TableHead className="w-[11%]">Status</TableHead>
++                        <TableHead className="w-[12%]">Updated</TableHead>
++                        <TableHead className="w-[27%]">
++                          <span className="sr-only">Actions</span>
++                        </TableHead>
++                      </TableRow>
++                    </TableHeader>
++                    <TableBody>
++                      {items.map((a) => (
++                        <TableRow key={a.id}>
++                          <TableCell className="min-w-48 whitespace-normal font-medium">
++                            {a.title}
++                          </TableCell>
++                          <TableCell
++                            className="truncate font-mono text-base-content/60 text-xs"
++                            title={a.slug}
++                          >
++                            {a.slug}
++                          </TableCell>
++                          <TableCell>
++                            <Badge
++                              className={
++                                a.isPublished ? "text-success" : undefined
++                              }
++                              variant={a.isPublished ? "default" : "outline"}
++                            >
++                              {a.isPublished ? "Published" : "Draft"}
++                            </Badge>
++                          </TableCell>
++                          <TableCell className="text-base-content/60">
++                            {new Date(a.updatedAt).toLocaleDateString()}
++                          </TableCell>
++                          <TableCell>
++                            <div className="flex items-center justify-end gap-2">
++                              <Button
++                                onClick={() => openEdit(a)}
++                                size="sm"
++                                variant="ghost"
++                              >
++                                Edit
++                              </Button>
++                              <Button
++                                onClick={() => handleTogglePublish(a)}
++                                size="sm"
++                                variant="ghost"
++                              >
++                                {a.isPublished ? "Unpublish" : "Publish"}
++                              </Button>
++                              <Button
++                                className="text-error"
++                                onClick={() => setDeleteTarget(a)}
++                                size="sm"
++                                variant="ghost"
++                              >
++                                Delete
++                              </Button>
++                            </div>
++                          </TableCell>
++                        </TableRow>
++                      ))}
++                    </TableBody>
++                  </Table>
++                </CardContent>
++              </Card>
++            </section>
++          ))}
++        </div>
++      )}
++
++      <Dialog
++        onOpenChange={(open) => !(open || deleting) && setDeleteTarget(null)}
++        open={!!deleteTarget}
++      >
++        <DialogContent className="text-center sm:max-w-xs">
++          <div className="flex flex-col items-center gap-3 pt-2">
++            <div className="flex size-12 items-center justify-center rounded-full bg-error/10">
++              <TrashIcon className="size-6 text-error" weight="fill" />
++            </div>
++            <div>
++              <DialogTitle className="font-bold text-base">
++                Delete this article?
++              </DialogTitle>
++              <DialogDescription>
++                It disappears from the help center at once.
++              </DialogDescription>
++              {deleteTarget && (
++                <p className="mt-2 break-words font-medium text-sm">
++                  {deleteTarget.title}
++                </p>
++              )}
++            </div>
++          </div>
++          <div className="flex gap-2">
++            <Button
++              className="flex-1"
++              disabled={deleting}
++              onClick={() => setDeleteTarget(null)}
++              variant="outline"
++            >
++              Cancel
++            </Button>
++            <Button
++              className="flex-1"
++              disabled={deleting}
++              onClick={confirmDelete}
++              variant="destructive"
++            >
++              {deleting ? "Deleting…" : "Delete article"}
++            </Button>
++          </div>
++        </DialogContent>
++      </Dialog>
++
++      <Dialog onOpenChange={setFormOpen} open={formOpen}>
++        <DialogContent className="sm:max-w-2xl">
++          <DialogHeader>
++            <DialogTitle>
++              {editing ? "Edit article" : "New article"}
++            </DialogTitle>
++          </DialogHeader>
++          <form className="space-y-4" onSubmit={handleSave}>
++            <div className="space-y-1.5">
++              <Label htmlFor="help-title">Title</Label>
++              <Input
++                id="help-title"
++                onChange={(e) => setTitle(e.target.value)}
++                required
++                value={title}
++              />
++            </div>
++            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
++              <div className="space-y-1.5">
++                <Label htmlFor="help-slug">Slug (optional)</Label>
++                <Input
++                  id="help-slug"
++                  onChange={(e) => setSlug(e.target.value)}
++                  placeholder="Made from the title if empty"
++                  value={slug}
++                />
++              </div>
++              <div className="space-y-1.5">
++                <Label htmlFor="help-category">Category</Label>
++                <Input
++                  id="help-category"
++                  onChange={(e) => setCategory(e.target.value)}
++                  placeholder="e.g. Getting started"
++                  required
++                  value={category}
++                />
++              </div>
++            </div>
++            <div className="space-y-1.5">
++              <Label htmlFor="help-body">Content (plain text or JSON)</Label>
++              <Textarea
++                className="min-h-56"
++                id="help-body"
++                onChange={(e) => setBodyText(e.target.value)}
++                placeholder="Article content…"
++                required
++                rows={10}
++                value={bodyText}
++              />
++            </div>
++            <div className="flex items-center gap-3">
++              <Switch
++                checked={isPublished}
++                id="help-published"
++                onCheckedChange={setIsPublished}
++              />
++              <Label htmlFor="help-published">
++                Published (visible to all users)
++              </Label>
++            </div>
++            <div className="flex justify-end gap-2">
++              <Button
++                onClick={() => setFormOpen(false)}
++                type="button"
++                variant="outline"
++              >
++                Cancel
++              </Button>
++              <Button disabled={saving} type="submit">
++                {saving ? "Saving…" : "Save article"}
++              </Button>
++            </div>
++          </form>
++        </DialogContent>
++      </Dialog>
++    </div>
++  );
++}
+diff --git a/components/orbit/support/orbit-ticket-detail.tsx b/components/orbit/support/orbit-ticket-detail.tsx
+new file mode 100644
+index 0000000..ce99a46
+--- /dev/null
++++ b/components/orbit/support/orbit-ticket-detail.tsx
+@@ -0,0 +1,250 @@
++"use client";
++
++import { ArrowLeftIcon } from "@phosphor-icons/react";
++import Link from "next/link";
++import { useState } from "react";
++import { toast } from "sonner";
++import useSWR from "swr";
++import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
++import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { Badge } from "@/components/ui/badge";
++import { Button } from "@/components/ui/button";
++import { Checkbox } from "@/components/ui/checkbox";
++import { Label } from "@/components/ui/label";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/select";
++import { Skeleton } from "@/components/ui/skeleton";
++import { Textarea } from "@/components/ui/textarea";
++import { cn } from "@/lib/utils";
++import { errorMessage, sendJson } from "./send-json";
++import {
++  subjectNeedsFullText,
++  TICKET_STATUSES,
++  ticketApiUrl,
++  type TicketMessageTone,
++  ticketMessageTone,
++  ticketStatusLabel,
++} from "./ticket-status";
++
++interface Ticket {
++  category: string;
++  id: string;
++  status: string;
++  subject: string;
++  ticketNumber: string;
++  userEmail: string | null;
++  userId: string;
++}
++
++interface TicketMessage {
++  authorId: string;
++  authorName: string | null;
++  body: string;
++  createdAt: string;
++  id: string;
++  isAdmin: boolean;
++  isInternalNote: boolean;
++}
++
++interface TicketResponse {
++  messages: TicketMessage[];
++  ticket: Ticket;
++}
++
++const TONE_CLASSES: Record<TicketMessageTone, string> = {
++  note: "bg-warning/10 border-warning/30",
++  admin: "bg-info/10 border-info/30 ml-3 sm:ml-8",
++  user: "bg-base-200/30 border-base-300 mr-3 sm:mr-8",
++};
++
++export function OrbitTicketDetail({ id }: { id: string }) {
++  const { data, error, mutate } = useSWR<TicketResponse>(
++    ticketApiUrl(id),
++    orbitFetcher
++  );
++  const [reply, setReply] = useState("");
++  const [isInternalNote, setIsInternalNote] = useState(false);
++  const [sending, setSending] = useState(false);
++  const [changingStatus, setChangingStatus] = useState(false);
++
++  async function handleReply() {
++    if (!reply.trim() || sending) {
++      return;
++    }
++    setSending(true);
++    try {
++      await sendJson(
++        ticketApiUrl(id, "/messages"),
++        "POST",
++        { body: reply, isInternalNote },
++        "Couldn't send this message."
++      );
++      toast.success(isInternalNote ? "Note added." : "Reply sent.");
++      setReply("");
++      await mutate();
++    } catch (err) {
++      toast.error(errorMessage(err, "Couldn't send this message."));
++    } finally {
++      setSending(false);
++    }
++  }
++
++  async function handleStatusChange(status: string) {
++    setChangingStatus(true);
++    try {
++      await sendJson(
++        ticketApiUrl(id, "/status"),
++        "PATCH",
++        { status },
++        "Couldn't change the status."
++      );
++      toast.success(`Status changed to ${ticketStatusLabel(status)}.`);
++      await mutate();
++    } catch (err) {
++      toast.error(errorMessage(err, "Couldn't change the status."));
++    } finally {
++      setChangingStatus(false);
++    }
++  }
++
++  if (error) {
++    // A header keeps the page's h1 and its place when the ticket is gone.
++    return (
++      <div>
++        <OrbitPageHeader eyebrow="Admin" title="Ticket" />
++        <OrbitLoadError
++          backHref="/orbit/tickets"
++          backLabel="Back to tickets"
++          error={error}
++        />
++      </div>
++    );
++  }
++
++  if (!data) {
++    return (
++      <div aria-busy="true" className="space-y-4">
++        <Skeleton className="h-20 w-full rounded-xl" />
++        <Skeleton className="h-32 w-full rounded-xl" />
++      </div>
++    );
++  }
++
++  const { ticket, messages } = data;
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description={`${ticket.category} · Submitted by ${ticket.userEmail ?? ticket.userId}`}
++        eyebrow={ticket.ticketNumber}
++        title={ticket.subject}
++      />
++
++      {/* The header clamps a long title to two lines. Show the whole subject
++          here, as text, so touch and keyboard users can read it too. */}
++      {subjectNeedsFullText(ticket.subject) && (
++        <div className="-mt-4 mb-6 rounded-xl border border-base-300 bg-base-200/30 p-4">
++          <p className="mb-1 text-base-content/60 text-xs">Full subject</p>
++          <p className="whitespace-pre-wrap break-words text-sm">
++            {ticket.subject}
++          </p>
++        </div>
++      )}
++
++      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
++        <Button asChild size="sm" variant="ghost">
++          <Link href="/orbit/tickets">
++            <ArrowLeftIcon data-icon="inline-start" />
++            Back to tickets
++          </Link>
++        </Button>
++        <div className="flex items-center gap-2">
++          <Label htmlFor="ticket-status">Status</Label>
++          <Select
++            disabled={changingStatus}
++            onValueChange={handleStatusChange}
++            value={ticket.status}
++          >
++            <SelectTrigger className="w-44" id="ticket-status">
++              <SelectValue />
++            </SelectTrigger>
++            <SelectContent>
++              {TICKET_STATUSES.map((s) => (
++                <SelectItem key={s} value={s}>
++                  {ticketStatusLabel(s)}
++                </SelectItem>
++              ))}
++            </SelectContent>
++          </Select>
++        </div>
++      </div>
++
++      <div className="space-y-3">
++        {messages.map((msg) => (
++          <div
++            className={cn(
++              "rounded-xl border p-4",
++              TONE_CLASSES[ticketMessageTone(msg)]
++            )}
++            key={msg.id}
++          >
++            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
++              <div className="flex flex-wrap items-center gap-2">
++                <span className="font-medium text-sm">
++                  {msg.authorName ?? msg.authorId}
++                </span>
++                {msg.isAdmin && <Badge variant="secondary">Admin</Badge>}
++                {msg.isInternalNote && (
++                  <Badge className="border-warning" variant="outline">
++                    Internal note
++                  </Badge>
++                )}
++              </div>
++              <span className="text-base-content/60 text-xs">
++                {new Date(msg.createdAt).toLocaleString()}
++              </span>
++            </div>
++            <p className="whitespace-pre-wrap text-sm">{msg.body}</p>
++          </div>
++        ))}
++        {messages.length === 0 && (
++          <p className="py-6 text-center text-base-content/60">
++            No messages yet
++          </p>
++        )}
++      </div>
++
++      <div className="mt-6 space-y-3 rounded-xl border border-base-300 bg-elevated p-4">
++        <Textarea
++          aria-label="Reply"
++          className="min-h-28"
++          onChange={(e) => setReply(e.target.value)}
++          placeholder="Write a reply…"
++          rows={4}
++          value={reply}
++        />
++        <div className="flex flex-wrap items-center justify-between gap-3">
++          <div className="flex items-center gap-2">
++            <Checkbox
++              checked={isInternalNote}
++              id="ticket-internal-note"
++              onCheckedChange={(checked) => setIsInternalNote(checked === true)}
++            />
++            <Label htmlFor="ticket-internal-note">
++              Internal note (not visible to the user)
++            </Label>
++          </div>
++          <Button disabled={!reply.trim() || sending} onClick={handleReply}>
++            {sending ? "Sending…" : isInternalNote ? "Add note" : "Reply"}
++          </Button>
++        </div>
++      </div>
++    </div>
++  );
++}
+diff --git a/components/orbit/support/orbit-tickets-list.tsx b/components/orbit/support/orbit-tickets-list.tsx
+new file mode 100644
+index 0000000..4cbb2f3
+--- /dev/null
++++ b/components/orbit/support/orbit-tickets-list.tsx
+@@ -0,0 +1,231 @@
++"use client";
++
++import Link from "next/link";
++import { useState } from "react";
++import useSWR from "swr";
++import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
++import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
++import { OrbitPagination } from "@/components/orbit/orbit-pagination";
++import { Badge } from "@/components/ui/badge";
++import { Card, CardContent } from "@/components/ui/card";
++import { SearchInput } from "@/components/ui/search-input";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
++import { useDebouncedSearch } from "@/hooks/use-debounced-search";
++import {
++  TICKET_STATUSES,
++  type TicketStatus,
++  ticketStatusLabel,
++} from "./ticket-status";
++
++const PAGE_SIZE = 50;
++
++type StatusFilter = "ALL" | TicketStatus;
++
++const STATUS_TABS: { key: StatusFilter; label: string }[] = [
++  { key: "ALL", label: "All" },
++  ...TICKET_STATUSES.map((s) => ({ key: s, label: ticketStatusLabel(s) })),
++];
++
++// The Badge primitive has no fill, so the status reads through text color:
++// open is the one that needs action, closed fades back.
++const STATUS_BADGE_CLASS: Record<TicketStatus, string> = {
++  OPEN: "text-success",
++  IN_PROGRESS: "text-base-content",
++  CLOSED: "text-base-content/60",
++};
++
++interface AdminTicket {
++  assignedTo: string | null;
++  category: string;
++  createdAt: string;
++  id: string;
++  status: string;
++  subject: string;
++  ticketNumber: string;
++  userEmail: string | null;
++  userId: string;
++  userName: string | null;
++}
++
++interface TicketsResponse {
++  page: number;
++  pageSize: number;
++  tickets: AdminTicket[];
++  total: number;
++}
++
++function isTicketStatus(value: string): value is TicketStatus {
++  return (TICKET_STATUSES as readonly string[]).includes(value);
++}
++
++export function OrbitTicketsList() {
++  const { query, setQuery, debouncedQuery } = useDebouncedSearch();
++  const [status, setStatus] = useState<StatusFilter>("ALL");
++  const [page, setPage] = useState(1);
++
++  const params = new URLSearchParams({ page: String(page) });
++  if (debouncedQuery) {
++    params.set("search", debouncedQuery);
++  }
++  if (status !== "ALL") {
++    params.set("status", status);
++  }
++
++  const { data, error, isLoading } = useSWR<TicketsResponse>(
++    `/api/admin/tickets?${params}`,
++    orbitFetcher,
++    { keepPreviousData: true }
++  );
++
++  const tickets = data?.tickets ?? [];
++  const total = data?.total ?? 0;
++  const totalPages = Math.ceil(total / PAGE_SIZE);
++
++  return (
++    <div className="space-y-4">
++      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
++        <div className="sm:w-72">
++          <SearchInput
++            aria-label="Search tickets by subject"
++            onChange={(e) => {
++              setQuery(e.target.value);
++              setPage(1);
++            }}
++            onClear={() => {
++              setQuery("");
++              setPage(1);
++            }}
++            placeholder="Search by subject…"
++            value={query}
++          />
++        </div>
++        <div className="max-w-full overflow-x-auto">
++          <Tabs
++            onValueChange={(value) => {
++              setStatus(
++                value === "ALL" || !isTicketStatus(value) ? "ALL" : value
++              );
++              setPage(1);
++            }}
++            value={status}
++          >
++            <TabsList>
++              {STATUS_TABS.map((tab) => (
++                <TabsTrigger key={tab.key} value={tab.key}>
++                  {tab.label}
++                </TabsTrigger>
++              ))}
++            </TabsList>
++          </Tabs>
++        </div>
++      </div>
++
++      {error ? (
++        <OrbitLoadError error={error} />
++      ) : (
++        <>
++          <p className="text-base-content/60 text-sm">
++            {total.toLocaleString()} {total === 1 ? "ticket" : "tickets"}
++          </p>
++
++          <Card className="py-0">
++            <CardContent className="p-0">
++              <Table>
++                <TableHeader>
++                  <TableRow>
++                    <TableHead>Number</TableHead>
++                    <TableHead>Subject</TableHead>
++                    <TableHead>Category</TableHead>
++                    <TableHead>Status</TableHead>
++                    <TableHead>Submitted by</TableHead>
++                    <TableHead>Created</TableHead>
++                  </TableRow>
++                </TableHeader>
++                <TableBody>
++                  {isLoading ? (
++                    <TableRow>
++                      <TableCell
++                        className="py-6 text-center text-base-content/60"
++                        colSpan={6}
++                      >
++                        Loading…
++                      </TableCell>
++                    </TableRow>
++                  ) : tickets.length === 0 ? (
++                    <TableRow>
++                      <TableCell
++                        className="py-6 text-center text-base-content/60"
++                        colSpan={6}
++                      >
++                        No tickets found
++                      </TableCell>
++                    </TableRow>
++                  ) : (
++                    tickets.map((t) => (
++                      <TableRow key={t.id}>
++                        <TableCell className="font-mono text-base-content/60 text-xs">
++                          {t.ticketNumber}
++                        </TableCell>
++                        <TableCell className="min-w-56 whitespace-normal">
++                          <Link
++                            className="font-medium underline-offset-4 hover:underline focus-visible:underline"
++                            href={`/orbit/tickets/${t.id}`}
++                          >
++                            {t.subject}
++                          </Link>
++                        </TableCell>
++                        <TableCell className="text-base-content/60">
++                          {t.category}
++                        </TableCell>
++                        <TableCell>
++                          <Badge
++                            className={
++                              isTicketStatus(t.status)
++                                ? STATUS_BADGE_CLASS[t.status]
++                                : "text-base-content/60"
++                            }
++                          >
++                            {ticketStatusLabel(t.status)}
++                          </Badge>
++                        </TableCell>
++                        <TableCell className="text-base-content/60">
++                          {t.userEmail ? (
++                            <Link
++                              className="underline-offset-4 hover:text-base-content hover:underline focus-visible:underline"
++                              href={`/orbit/users/${t.userId}`}
++                            >
++                              {t.userEmail}
++                            </Link>
++                          ) : (
++                            t.userId
++                          )}
++                        </TableCell>
++                        <TableCell className="text-base-content/60">
++                          {new Date(t.createdAt).toLocaleDateString()}
++                        </TableCell>
++                      </TableRow>
++                    ))
++                  )}
++                </TableBody>
++              </Table>
++            </CardContent>
++          </Card>
++
++          <OrbitPagination
++            onPageChange={setPage}
++            page={page}
++            totalPages={totalPages}
++          />
++        </>
++      )}
++    </div>
++  );
++}
+diff --git a/components/orbit/support/send-json.ts b/components/orbit/support/send-json.ts
+new file mode 100644
+index 0000000..2e26015
+--- /dev/null
++++ b/components/orbit/support/send-json.ts
+@@ -0,0 +1,37 @@
++// A mutating call to /api/admin/**. It throws an Error whose message is the
++// server's `error` text, so callers can pass it straight to a toast. A network
++// failure or a non-JSON reply falls back to `fallback`.
++export async function sendJson<T = unknown>(
++  url: string,
++  method: "POST" | "PATCH" | "DELETE",
++  body: unknown,
++  fallback: string
++): Promise<T> {
++  let res: Response;
++  try {
++    res = await fetch(url, {
++      method,
++      headers:
++        body === undefined ? undefined : { "Content-Type": "application/json" },
++      body: body === undefined ? undefined : JSON.stringify(body),
++    });
++  } catch {
++    throw new Error(fallback);
++  }
++
++  const json = (await res.json().catch(() => null)) as
++    | (T & { error?: unknown })
++    | null;
++  if (!res.ok) {
++    const message =
++      json && typeof json.error === "string" && json.error
++        ? json.error
++        : fallback;
++    throw new Error(message);
++  }
++  return json as T;
++}
++
++export function errorMessage(error: unknown, fallback: string): string {
++  return error instanceof Error && error.message ? error.message : fallback;
++}
+diff --git a/components/orbit/support/ticket-status.ts b/components/orbit/support/ticket-status.ts
+new file mode 100644
+index 0000000..867553e
+--- /dev/null
++++ b/components/orbit/support/ticket-status.ts
+@@ -0,0 +1,42 @@
++export const TICKET_STATUSES = ["OPEN", "IN_PROGRESS", "CLOSED"] as const;
++
++export type TicketStatus = (typeof TICKET_STATUSES)[number];
++
++const STATUS_LABELS: Record<TicketStatus, string> = {
++  OPEN: "Open",
++  IN_PROGRESS: "In progress",
++  CLOSED: "Closed",
++};
++
++// An unknown value comes back as given, so a status added later still renders.
++export function ticketStatusLabel(status: string): string {
++  return (STATUS_LABELS as Record<string, string>)[status] ?? status;
++}
++
++// The admin ticket API URL for an id taken from the route. The id is encoded so
++// a crafted `%2F` id cannot reach another /api/admin path.
++export function ticketApiUrl(id: string, tail = ""): string {
++  return `/api/admin/tickets/${encodeURIComponent(id)}${tail}`;
++}
++
++// The page header clamps its title to two lines, which at 390 px is about 56
++// characters. Up to this length the header shows the subject whole.
++export const SUBJECT_HEADER_FIT = 50;
++
++export function subjectNeedsFullText(subject: string): boolean {
++  return subject.length > SUBJECT_HEADER_FIT;
++}
++
++export type TicketMessageTone = "note" | "admin" | "user";
++
++// An internal note wins over the admin tone: a note is always written by an
++// admin, and it must never look like a reply the user can see.
++export function ticketMessageTone(message: {
++  isAdmin: boolean;
++  isInternalNote: boolean;
++}): TicketMessageTone {
++  if (message.isInternalNote) {
++    return "note";
++  }
++  return message.isAdmin ? "admin" : "user";
++}
+diff --git a/components/orbit/user-actions.tsx b/components/orbit/user-actions.tsx
+index e2dd89e..88cde16 100644
+--- a/components/orbit/user-actions.tsx
++++ b/components/orbit/user-actions.tsx
+@@ -15,58 +15,76 @@ import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
+ 
+ export function UserRoleForm({
+   role,
+   userId,
+ }: {
+   role: string | null;
+   userId: string;
+ }) {
+   const nextRole = role === ADMIN_ROLE ? USER_ROLE : ADMIN_ROLE;
+ 
++  async function submit(formData: FormData) {
++    const result = await setUserRoleAction(formData);
++    if (result.error) {
++      toast.error(result.error);
++    }
++  }
++
+   return (
+-    <form action={setUserRoleAction}>
++    <form action={submit}>
+       <input name="userId" type="hidden" value={userId} />
+       <input name="role" type="hidden" value={nextRole} />
+       <Button size="sm" type="submit" variant="secondary">
+         Make {nextRole}
+       </Button>
+     </form>
+   );
+ }
+ 
+ export function UserBanForm({
+   banned,
+   userId,
+ }: {
+   banned: boolean;
+   userId: string;
+ }) {
++  async function submit(formData: FormData) {
++    const result = await toggleUserBanAction(formData);
++    if (result.error) {
++      toast.error(result.error);
++    }
++  }
++
+   return (
+-    <form action={toggleUserBanAction}>
++    <form action={submit}>
+       <input name="userId" type="hidden" value={userId} />
+       <input name="banned" type="hidden" value={String(!banned)} />
+       <Button
+         size="sm"
+         type="submit"
+         variant={banned ? "secondary" : "destructive"}
+       >
+         {banned ? "Unban" : "Ban"}
+       </Button>
+     </form>
+   );
+ }
+ 
+ export function UserDeleteButton({
++  afterDeleteHref,
+   currentUserId,
+   email,
+   userId,
+ }: {
++  // Where to go after a successful delete. Set it on a page about this user,
++  // which no longer exists afterwards. Without it the page just refreshes.
++  afterDeleteHref?: string;
+   currentUserId: string;
+   email: string;
+   userId: string;
+ }) {
+   const router = useRouter();
+   const [open, setOpen] = React.useState(false);
+   const [deleting, setDeleting] = React.useState(false);
+ 
+   if (userId === currentUserId) {
+     return null;
+@@ -77,46 +95,52 @@ export function UserDeleteButton({
+     const result = await deleteUserAction(userId);
+     setDeleting(false);
+ 
+     if (result.error) {
+       toast.error(result.error);
+       return;
+     }
+ 
+     setOpen(false);
+     toast.success(`Deleted ${email}`);
+-    router.refresh();
++    if (afterDeleteHref) {
++      router.push(afterDeleteHref);
++    } else {
++      router.refresh();
++    }
+   }
+ 
+   return (
+     <>
+       <Button
+         onClick={() => setOpen(true)}
+         size="sm"
+         type="button"
+         variant="destructive"
+       >
+         Delete
+       </Button>
+       <Dialog onOpenChange={setOpen} open={open}>
+         <DialogContent className="min-w-0 sm:max-w-sm text-center">
+           <div className="flex min-w-0 flex-col items-center gap-3 pt-2">
+             <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-error/10">
+               <TrashIcon className="size-6 text-error" weight="fill" />
+             </div>
+             <div className="w-full min-w-0">
+               <DialogTitle className="text-base font-bold">
+-                Delete User
++                Delete user
+               </DialogTitle>
+               <p className="mt-1 w-full whitespace-normal break-words text-sm text-base-content/60">
+-                This will permanently delete {email} and all of their personal
+-                data. This action cannot be undone.
++                This permanently deletes {email} and their personal data:
++                memberships, assignments, notifications and sessions. Their
++                comments and activity stay, shown as &ldquo;Deleted User&rdquo;.
++                This can&rsquo;t be undone.
+               </p>
+             </div>
+           </div>
+           <div className="mt-2 flex min-w-0 gap-2">
+             <Button
+               className="flex-1"
+               disabled={deleting}
+               onClick={() => setOpen(false)}
+               variant="outline"
+             >
+diff --git a/components/orbit/user-impersonate-button.tsx b/components/orbit/user-impersonate-button.tsx
+new file mode 100644
+index 0000000..d8ce2f1
+--- /dev/null
++++ b/components/orbit/user-impersonate-button.tsx
+@@ -0,0 +1,49 @@
++"use client";
++
++import * as React from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { impersonationLandingUrl } from "@/lib/orbit/impersonation-url";
++
++export function UserImpersonateButton({ userId }: { userId: string }) {
++  const [pending, setPending] = React.useState(false);
++
++  async function impersonate() {
++    setPending(true);
++    try {
++      const res = await fetch(
++        `/api/admin/users/${encodeURIComponent(userId)}/impersonate`,
++        { method: "POST" }
++      );
++      const body: unknown = await res.json().catch(() => null);
++      if (res.ok) {
++        // A full page load, so the new session cookie is used from the first
++        // request. "/" sends the admin through /post-auth to the app.
++        window.location.assign(impersonationLandingUrl(body));
++        return;
++      }
++      const message =
++        typeof body === "object" &&
++        body !== null &&
++        typeof (body as { error?: unknown }).error === "string"
++          ? (body as { error: string }).error
++          : "Couldn't impersonate this user.";
++      toast.error(message);
++    } catch {
++      toast.error("Couldn't impersonate this user.");
++    }
++    setPending(false);
++  }
++
++  return (
++    <Button
++      disabled={pending}
++      onClick={impersonate}
++      size="sm"
++      type="button"
++      variant="outline"
++    >
++      {pending ? "Starting…" : "Impersonate"}
++    </Button>
++  );
++}
+diff --git a/components/orbit/workspaces/force-delete.ts b/components/orbit/workspaces/force-delete.ts
+new file mode 100644
+index 0000000..d62b95b
+--- /dev/null
++++ b/components/orbit/workspaces/force-delete.ts
+@@ -0,0 +1,4 @@
++/** True only when the typed text is exactly the workspace name (no trimming, no case folding). */
++export function canForceDelete(typed: string, name: string): boolean {
++  return name.length > 0 && typed === name;
++}
+diff --git a/components/orbit/workspaces/orbit-workspace-detail.tsx b/components/orbit/workspaces/orbit-workspace-detail.tsx
+new file mode 100644
+index 0000000..28b5193
+--- /dev/null
++++ b/components/orbit/workspaces/orbit-workspace-detail.tsx
+@@ -0,0 +1,261 @@
++"use client";
++
++import { ArrowLeftIcon, TrashIcon } from "@phosphor-icons/react";
++import Link from "next/link";
++import { useRouter } from "next/navigation";
++import { useState } from "react";
++import { toast } from "sonner";
++import useSWR from "swr";
++import { StatBlock } from "@/components/orbit/insights/stat-block";
++import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
++import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
++import { Badge } from "@/components/ui/badge";
++import { Button } from "@/components/ui/button";
++import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
++import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Spinner } from "@/components/ui/spinner";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { formatCount } from "@/lib/orbit/format";
++import { canForceDelete } from "./force-delete";
++
++interface WorkspaceMemberRow {
++  email: string;
++  id: string;
++  role: string;
++  status: string;
++  userEmail: string | null;
++  userId: string | null;
++  userName: string | null;
++}
++
++interface WorkspaceDetailResponse {
++  members: WorkspaceMemberRow[];
++  stats: { comments: number; spaces: number; tasks: number };
++  workspace: { id: string; name: string; slug: string };
++}
++
++const DELETE_ERROR = "Couldn't delete this workspace.";
++
++export function OrbitWorkspaceDetail({ id }: { id: string }) {
++  const router = useRouter();
++  const { data, error, isLoading } = useSWR<WorkspaceDetailResponse>(
++    `/api/admin/workspaces/${id}`,
++    orbitFetcher
++  );
++  const [open, setOpen] = useState(false);
++  const [confirmName, setConfirmName] = useState("");
++  const [deleting, setDeleting] = useState(false);
++
++  if (error) {
++    // A header keeps the page's h1 and its place when the workspace is gone.
++    return (
++      <div>
++        <OrbitPageHeader eyebrow="Admin" title="Workspace" />
++        <OrbitLoadError
++          backHref="/orbit/workspaces"
++          backLabel="Back to workspaces"
++          error={error}
++        />
++      </div>
++    );
++  }
++  if (isLoading || !data) {
++    return (
++      <div className="flex justify-center py-12 text-base-content/60">
++        <Spinner />
++      </div>
++    );
++  }
++
++  const { workspace: ws, members, stats } = data;
++
++  function closeDialog(next: boolean) {
++    if (deleting) {
++      return;
++    }
++    setOpen(next);
++    if (!next) {
++      setConfirmName("");
++    }
++  }
++
++  async function confirmDelete() {
++    if (!canForceDelete(confirmName, ws.name)) {
++      return;
++    }
++    setDeleting(true);
++    try {
++      const res = await fetch(`/api/admin/workspaces/${id}`, {
++        method: "DELETE",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ reason: "Force deleted by admin" }),
++      });
++      if (!res.ok) {
++        const body = (await res.json().catch(() => null)) as {
++          error?: string;
++        } | null;
++        toast.error(body?.error ?? DELETE_ERROR);
++        setDeleting(false);
++        return;
++      }
++    } catch {
++      toast.error(DELETE_ERROR);
++      setDeleting(false);
++      return;
++    }
++    router.push("/orbit/workspaces");
++  }
++
++  const statCards = [
++    { label: "Projects", value: stats.spaces },
++    { label: "Tasks", value: stats.tasks },
++    { label: "Comments", value: stats.comments },
++  ];
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description={`/${ws.slug}`}
++        eyebrow="Workspace"
++        title={ws.name}
++      />
++
++      <div className="space-y-6">
++        <div className="flex flex-wrap items-center justify-between gap-3">
++          <Button asChild size="sm" variant="ghost">
++            <Link href="/orbit/workspaces">
++              <ArrowLeftIcon data-icon="inline-start" />
++              Back to workspaces
++            </Link>
++          </Button>
++          <Button
++            onClick={() => setOpen(true)}
++            size="sm"
++            type="button"
++            variant="destructive"
++          >
++            Force delete
++          </Button>
++        </div>
++
++        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
++          {statCards.map(({ label, value }) => (
++            <StatBlock key={label} label={label} value={formatCount(value)} />
++          ))}
++        </div>
++
++        <Card>
++          <CardHeader>
++            <CardTitle>Members ({members.length})</CardTitle>
++          </CardHeader>
++          <CardContent className="p-0">
++            <OrbitTableScroll label="Workspace members">
++              <Table>
++                <TableHeader>
++                  <TableRow>
++                    <TableHead>Name</TableHead>
++                    <TableHead>Email</TableHead>
++                    <TableHead>Role</TableHead>
++                    <TableHead>Status</TableHead>
++                  </TableRow>
++                </TableHeader>
++                <TableBody>
++                  {members.length === 0 ? (
++                    <TableRow>
++                      <TableCell
++                        className="py-6 text-center text-base-content/60"
++                        colSpan={4}
++                      >
++                        No members
++                      </TableCell>
++                    </TableRow>
++                  ) : (
++                    members.map((m) => (
++                      <TableRow key={m.id}>
++                        <TableCell>
++                          {m.userId ? (
++                            <Link
++                              className="font-semibold hover:underline"
++                              href={`/orbit/users/${m.userId}`}
++                            >
++                              {m.userName ?? m.userEmail ?? m.email}
++                            </Link>
++                          ) : (
++                            (m.userName ?? "—")
++                          )}
++                        </TableCell>
++                        <TableCell className="text-base-content/60">
++                          {m.userEmail ?? m.email ?? "—"}
++                        </TableCell>
++                        <TableCell>
++                          <Badge variant="secondary">{m.role}</Badge>
++                        </TableCell>
++                        <TableCell>{m.status}</TableCell>
++                      </TableRow>
++                    ))
++                  )}
++                </TableBody>
++              </Table>
++            </OrbitTableScroll>
++          </CardContent>
++        </Card>
++      </div>
++
++      <Dialog onOpenChange={closeDialog} open={open}>
++        <DialogContent className="min-w-0 text-center sm:max-w-sm">
++          <div className="flex min-w-0 flex-col items-center gap-3 pt-2">
++            <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-error/10">
++              <TrashIcon className="size-6 text-error" weight="fill" />
++            </div>
++            <div className="w-full min-w-0">
++              <DialogTitle className="font-bold text-base">
++                Delete this workspace?
++              </DialogTitle>
++              <p className="mt-1 w-full whitespace-normal break-words text-base-content/60 text-sm">
++                This permanently deletes <strong>{ws.name}</strong> and all its
++                data. Type the workspace name to confirm.
++              </p>
++            </div>
++          </div>
++          <Input
++            aria-label="Workspace name"
++            autoComplete="off"
++            onChange={(e) => setConfirmName(e.target.value)}
++            placeholder={ws.name}
++            value={confirmName}
++          />
++          <div className="mt-2 flex min-w-0 gap-2">
++            <Button
++              className="flex-1"
++              disabled={deleting}
++              onClick={() => closeDialog(false)}
++              type="button"
++              variant="outline"
++            >
++              Cancel
++            </Button>
++            <Button
++              className="flex-1"
++              disabled={!canForceDelete(confirmName, ws.name) || deleting}
++              onClick={confirmDelete}
++              type="button"
++              variant="destructive"
++            >
++              {deleting ? "Deleting…" : "Delete workspace"}
++            </Button>
++          </div>
++        </DialogContent>
++      </Dialog>
++    </div>
++  );
++}
+diff --git a/components/orbit/workspaces/orbit-workspaces-list.tsx b/components/orbit/workspaces/orbit-workspaces-list.tsx
+new file mode 100644
+index 0000000..49490e0
+--- /dev/null
++++ b/components/orbit/workspaces/orbit-workspaces-list.tsx
+@@ -0,0 +1,198 @@
++"use client";
++
++import Link from "next/link";
++import { useState } from "react";
++import useSWR from "swr";
++import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
++import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import { OrbitPagination } from "@/components/orbit/orbit-pagination";
++import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
++import { Badge } from "@/components/ui/badge";
++import {
++  Card,
++  CardContent,
++  CardDescription,
++  CardHeader,
++  CardTitle,
++} from "@/components/ui/card";
++import { SearchInput } from "@/components/ui/search-input";
++import { Spinner } from "@/components/ui/spinner";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/table";
++import { useDebouncedSearch } from "@/hooks/use-debounced-search";
++import { formatDateTime } from "@/lib/utils";
++
++interface AdminWorkspace {
++  createdAt: string;
++  createdBy: string;
++  id: string;
++  name: string;
++  ownerEmail: string | null;
++  ownerName: string | null;
++  slug: string;
++  status: string;
++}
++
++interface WorkspacesResponse {
++  page: number;
++  pageSize: number;
++  total: number;
++  workspaces: AdminWorkspace[];
++}
++
++export function OrbitWorkspacesList() {
++  const { query, setQuery, debouncedQuery } = useDebouncedSearch();
++  const [page, setPage] = useState(1);
++  // A new search starts at page 1. Adjusting state while rendering skips the
++  // wasted fetch of the old page number that a reset effect would cause.
++  const [pageSearch, setPageSearch] = useState(debouncedQuery);
++  if (pageSearch !== debouncedQuery) {
++    setPageSearch(debouncedQuery);
++    setPage(1);
++  }
++
++  const params = new URLSearchParams({ page: String(page) });
++  if (debouncedQuery) {
++    params.set("search", debouncedQuery);
++  }
++
++  const { data, error, isLoading } = useSWR<WorkspacesResponse>(
++    `/api/admin/workspaces?${params}`,
++    orbitFetcher,
++    { keepPreviousData: true }
++  );
++  const workspaces = data?.workspaces ?? [];
++  const total = data?.total ?? 0;
++  const totalPages = Math.ceil(total / (data?.pageSize ?? 50));
++
++  return (
++    <div>
++      <OrbitPageHeader
++        description="Every workspace on this instance."
++        eyebrow="Admin"
++        title="Workspaces"
++      />
++
++      <div className="space-y-6">
++        <div className="sm:max-w-sm">
++          <SearchInput
++            aria-label="Search workspaces by name"
++            onChange={(e) => setQuery(e.target.value)}
++            onClear={() => setQuery("")}
++            placeholder="Search by name…"
++            value={query}
++          />
++        </div>
++
++        {error ? (
++          <OrbitLoadError error={error} />
++        ) : (
++          <Card>
++            <CardHeader>
++              <CardTitle>Workspaces</CardTitle>
++              <CardDescription>
++                {total.toLocaleString()}{" "}
++                {total === 1 ? "workspace" : "workspaces"}
++              </CardDescription>
++            </CardHeader>
++            <CardContent className="p-0">
++              <OrbitTableScroll label="Workspaces">
++                <Table>
++                  <TableHeader>
++                    <TableRow>
++                      <TableHead>Name</TableHead>
++                      <TableHead>Owner</TableHead>
++                      <TableHead>Status</TableHead>
++                      <TableHead>Created</TableHead>
++                    </TableRow>
++                  </TableHeader>
++                  <TableBody>
++                    {isLoading ? (
++                      <TableRow>
++                        <TableCell
++                          className="py-6 text-center text-base-content/60"
++                          colSpan={4}
++                        >
++                          <Spinner />
++                        </TableCell>
++                      </TableRow>
++                    ) : workspaces.length === 0 ? (
++                      <TableRow>
++                        <TableCell
++                          className="py-6 text-center text-base-content/60"
++                          colSpan={4}
++                        >
++                          No workspaces found
++                        </TableCell>
++                      </TableRow>
++                    ) : (
++                      workspaces.map((w) => (
++                        <TableRow key={w.id}>
++                          <TableCell>
++                            <Link
++                              className="font-semibold hover:underline"
++                              href={`/orbit/workspaces/${w.id}`}
++                            >
++                              {w.name}
++                            </Link>
++                            <div className="text-base-content/60 text-xs">
++                              {w.slug}
++                            </div>
++                          </TableCell>
++                          <TableCell className="text-base-content/60">
++                            {w.ownerEmail ? (
++                              <Link
++                                className="hover:text-base-content hover:underline"
++                                href={`/orbit/users/${w.createdBy}`}
++                              >
++                                {w.ownerEmail}
++                              </Link>
++                            ) : (
++                              w.createdBy
++                            )}
++                          </TableCell>
++                          <TableCell>
++                            <Badge
++                              className={
++                                w.status === "ACTIVE"
++                                  ? "text-success"
++                                  : undefined
++                              }
++                              variant={
++                                w.status === "ACTIVE"
++                                  ? "default"
++                                  : "destructive"
++                              }
++                            >
++                              {w.status}
++                            </Badge>
++                          </TableCell>
++                          <TableCell className="text-base-content/60">
++                            {formatDateTime(w.createdAt)}
++                          </TableCell>
++                        </TableRow>
++                      ))
++                    )}
++                  </TableBody>
++                </Table>
++              </OrbitTableScroll>
++            </CardContent>
++          </Card>
++        )}
++
++        <OrbitPagination
++          onPageChange={setPage}
++          page={page}
++          totalPages={totalPages}
++        />
++      </div>
++    </div>
++  );
++}
+diff --git a/components/scaffold/app-shell.tsx b/components/scaffold/app-shell.tsx
+index b932834..97d291b 100644
+--- a/components/scaffold/app-shell.tsx
++++ b/components/scaffold/app-shell.tsx
+@@ -14,44 +14,51 @@ export function AppShell({
+   email,
+   isAdmin = false,
+ }: {
+   children: ReactNode;
+   email: string;
+   isAdmin?: boolean;
+ }) {
+   return (
+     <div className="min-h-screen bg-page text-base-content">
+       <header className="border-b border-base-300 bg-base-100/85 backdrop-blur">
+-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 py-3 sm:px-6">
++        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:gap-6 sm:px-6">
+           <Link className="flex items-center gap-3" href="/dashboard">
+             <span className="grid size-9 place-items-center rounded-none bg-primary font-black text-primary-content text-xs">
+               KR
+             </span>
+             <span className="font-black tracking-normal">{PRODUCT_NAME}</span>
+           </Link>
+ 
+           <nav className="hidden items-center gap-1 md:flex">
+             {navLinks.map((link) => (
+               <Link
+                 className="rounded-none px-3 py-2 text-xs font-semibold uppercase tracking-ui text-base-content/60 hover:bg-base-200 hover:text-base-content"
+                 href={link.href}
+                 key={link.href}
+               >
+                 {link.label}
+               </Link>
+             ))}
+           </nav>
+ 
+           <div className="flex items-center gap-3">
++            {/* From md up only: below md the link sits in the nav row under the
++                header, so it is not shown twice and the header fits at 390. */}
+             {isAdmin && (
+-              <Button asChild size="sm" variant="outline">
+-                <Link href="/orbit">Admin Panel</Link>
++              <Button
++                asChild
++                className="hidden md:inline-flex"
++                size="sm"
++                variant="outline"
++              >
++                <Link href="/orbit">Admin Console</Link>
+               </Button>
+             )}
+             <span className="hidden max-w-56 truncate text-base-content/60 text-sm sm:block">
+               {email}
+             </span>
+             <form action={logoutAction}>
+               <Button size="sm" type="submit" variant="secondary">
+                 Sign out
+               </Button>
+             </form>
+@@ -66,19 +73,19 @@ export function AppShell({
+               key={link.href}
+             >
+               {link.label}
+             </Link>
+           ))}
+           {isAdmin && (
+             <Link
+               className="rounded-none px-3 py-2 text-xs font-semibold uppercase tracking-ui text-base-content/60 hover:bg-base-200 hover:text-base-content"
+               href="/orbit"
+             >
+-              Admin Panel
++              Admin Console
+             </Link>
+           )}
+         </nav>
+       </header>
+       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">{children}</main>
+     </div>
+   );
+ }
+diff --git a/components/ui/alert.tsx b/components/ui/alert.tsx
+index f10a096..061c045 100644
+--- a/components/ui/alert.tsx
++++ b/components/ui/alert.tsx
+@@ -5,21 +5,21 @@ import { cn } from "@/lib/utils"
+ 
+ const alertVariants = cva(
+   "alert group/alert relative w-full gap-1 rounded-none border bg-base-100 px-4 py-3 text-left text-sm after:absolute after:-inset-y-px after:-left-px after:w-0.5 has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-18 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2.5 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+   {
+     variants: {
+       variant: {
+         default: "bg-elevated text-base-content after:bg-base-content",
+         warning:
+           "alert-warning bg-elevated text-warning after:bg-warning *:data-[slot=alert-description]:text-base-content/70 *:[svg]:text-current",
+         destructive:
+-          "alert-error bg-elevated text-error after:bg-error *:data-[slot=alert-description]:text-error/90 *:[svg]:text-current",
++          "alert-error bg-elevated text-error after:bg-error *:data-[slot=alert-description]:text-error *:[svg]:text-current",
+       },
+     },
+     defaultVariants: {
+       variant: "default",
+     },
+   }
+ )
+ 
+ function Alert({
+   className,

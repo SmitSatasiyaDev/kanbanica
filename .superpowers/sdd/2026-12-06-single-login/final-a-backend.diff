@@ -1,0 +1,4215 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 2dc74cf..c01e8a9 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -203,20 +203,34 @@ jobs:
+             const r = require(process.argv[1]);
+             console.log(`git-effects pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+             if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+               console.error("::error::The git-effects pg test did not run to a pass (skipped or failed).");
+               process.exit(1);
+             }
+           ' "$RUNNER_TEMP/git-effects-pg.json"
+         env:
+           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+ 
++      - name: Run the support-ticket numbering test against the migrated database
++        run: |
++          SUPPORT_TICKET_PG_TEST=1 pnpm vitest run lib/support/tickets.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/support-ticket-pg.json"
++          node -e '
++            const r = require(process.argv[1]);
++            console.log(`support-ticket pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
++            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
++              console.error("::error::The support-ticket pg test did not run to a pass (skipped or failed).");
++              process.exit(1);
++            }
++          ' "$RUNNER_TEMP/support-ticket-pg.json"
++        env:
++          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
++
+       - name: Fail if the schema has uncommitted migrations
+         run: |
+           pnpm db:generate
+           if ! git diff --quiet --exit-code db/migrations; then
+             echo "::error::db/schema changed without a generated migration."
+             echo "Run 'pnpm db:generate' and commit the result in db/migrations/."
+             git diff --stat db/migrations
+             exit 1
+           fi
+         env:
+diff --git a/app/(auth)/_components/auth-form.tsx b/app/(auth)/_components/auth-form.tsx
+index 69834e6..84a17bc 100644
+--- a/app/(auth)/_components/auth-form.tsx
++++ b/app/(auth)/_components/auth-form.tsx
+@@ -1,242 +1,250 @@
+ "use client";
+ 
+ import { zodResolver } from "@hookform/resolvers/zod";
+-import {
+-  EnvelopeIcon,
+-  PaperPlaneTiltIcon,
+-  SignInIcon,
+-} from "@phosphor-icons/react";
++import { PaperPlaneTiltIcon, SignInIcon } from "@phosphor-icons/react";
+ import Link from "next/link";
+-import { useRouter } from "next/navigation";
+-import { useState } from "react";
++import { useEffect, useState } from "react";
+ import { useForm } from "react-hook-form";
+ import { toast } from "sonner";
+ import { z } from "zod";
+ import { GoogleIcon } from "@/components/common/google-icon";
+ import { PasswordInput } from "@/components/common/password-input";
+ import { Alert, AlertDescription } from "@/components/ui/alert";
+ import { Button } from "@/components/ui/button";
+-import { Card, CardContent } from "@/components/ui/card";
+ import {
+   Form,
+   FormControl,
+   FormField,
+   FormItem,
+   FormLabel,
+   FormMessage,
+ } from "@/components/ui/form";
+ import { Input } from "@/components/ui/input";
+ import { Separator } from "@/components/ui/separator";
+ import { Spinner } from "@/components/ui/spinner";
+ import { authClient } from "@/lib/auth-client";
+ import type { AuthMethods } from "@/lib/auth-config";
+ import { authClientErrorMessage, authErrorMessage } from "@/lib/auth-errors";
++import { loginFormLayout } from "@/lib/login-form-layout";
++import { postAuthUrl } from "@/lib/return-path";
+ import { SentPanel } from "./sent-panel";
+ 
+ const schema = z.object({
+   email: z.string().email("Enter a valid email address"),
+   password: z.string().optional(),
+ });
+ type FormData = z.infer<typeof schema>;
+ 
+-// When password auth is off this component renders exactly as it always has:
+-// Google (if configured) + magic link. Nothing about that path changed.
+-const DEFAULT_METHODS: AuthMethods = {
+-  google: true,
+-  magicLink: true,
+-  passwordSignup: false,
+-  passwordReset: false,
+-  requiresEmailVerification: false,
+-};
+-
+-function useLoginForm(methods: AuthMethods) {
+-  const router = useRouter();
++/**
++ * `next` is the already-sanitized return path from `/login` (never a raw query
++ * value). Every sign-in route hands it to `/post-auth`, which decides where
++ * the person lands.
++ */
++function useLoginForm(next: string | null) {
+   const [sent, setSent] = useState(false);
+   const [googleLoading, setGoogleLoading] = useState(false);
+   const [magicLoading, setMagicLoading] = useState(false);
++  // Kept outside react-hook-form on purpose: a form-level error marks the form
++  // invalid, which disabled "Sign in" and dropped keyboard focus after a
++  // failed attempt.
++  const [failure, setFailure] = useState<{
++    message: string;
++    wrongPassword: boolean;
++  } | null>(null);
+ 
+   const form = useForm<FormData>({
+     resolver: zodResolver(schema),
+     defaultValues: { email: "", password: "" },
+     mode: "onChange",
+   });
+ 
++  // Editing either field clears a stale failure.
++  useEffect(() => {
++    const subscription = form.watch(() => setFailure(null));
++    return () => subscription.unsubscribe();
++  }, [form]);
++
+   const { isSubmitting, isValid } = form.formState;
+   const busy = isSubmitting || googleLoading || magicLoading;
+ 
+   async function handleGoogleSignIn() {
+-    form.clearErrors("root");
++    setFailure(null);
+     setGoogleLoading(true);
+     try {
+       await authClient.signIn.social({
+         provider: "google",
+-        callbackURL: "/post-auth",
++        callbackURL: postAuthUrl(next),
+       });
+     } catch {
+-      form.setError("root", {
++      setFailure({
+         message: "Failed to sign in with Google. Please try again.",
++        wrongPassword: false,
+       });
+       setGoogleLoading(false);
+     }
+   }
+ 
+   async function sendMagicLink() {
+-    form.clearErrors("root");
++    setFailure(null);
+     const email = form.getValues("email");
+     const parsedEmail = z.string().email().safeParse(email);
+     if (!parsedEmail.success) {
+       form.setError("email", { message: "Enter a valid email address" });
+       return;
+     }
+ 
+     setMagicLoading(true);
+     const { error } = await authClient.signIn.magicLink({
+       email,
+-      callbackURL: "/post-auth",
++      callbackURL: postAuthUrl(next),
+       errorCallbackURL: "/login",
+     });
+     setMagicLoading(false);
+ 
+     if (error) {
+-      form.setError("root", {
++      setFailure({
+         message: authClientErrorMessage(error),
++        wrongPassword: false,
+       });
++      form.setFocus("email");
+       return;
+     }
+     setSent(true);
+     toast.success("Magic link sent!", {
+       description: "Check your inbox to sign in.",
+     });
+   }
+ 
+   async function resendEmail(): Promise<string | null> {
+     const { error } = await authClient.signIn.magicLink({
+       email: form.getValues("email"),
+-      callbackURL: "/post-auth",
++      callbackURL: postAuthUrl(next),
+       errorCallbackURL: "/login",
+     });
+     if (error) {
+       return authClientErrorMessage(error);
+     }
+     toast.success("Email sent", { description: "Check your inbox." });
+     return null;
+   }
+ 
+   function resetToNewEmail() {
+     form.reset({ email: "", password: "" });
+     setSent(false);
+   }
+ 
+   async function onSubmit({ email, password }: FormData) {
+-    form.clearErrors("root");
+-
+-    // Password auth disabled → the form's only job is to request a magic link.
+-    if (!methods.passwordSignup) {
+-      await sendMagicLink();
+-      return;
+-    }
++    setFailure(null);
+ 
+     if (!password) {
+       form.setError("password", { message: "Enter your password" });
+       return;
+     }
+ 
+-    const { error } = await authClient.signIn.email({ email, password });
++    // On success Better Auth follows `callbackURL` itself (a full page load),
++    // so nothing navigates from here.
++    const { error } = await authClient.signIn.email({
++      email,
++      password,
++      callbackURL: postAuthUrl(next),
++    });
+     if (error) {
+-      form.setError("root", {
++      setFailure({
+         message: authErrorMessage(error.code, error.message),
++        wrongPassword: error.code === "INVALID_EMAIL_OR_PASSWORD",
+       });
+-      return;
++      // The button is disabled while the request runs, which drops focus when
++      // it was clicked. Put it back where the person retries.
++      form.setFocus("password");
+     }
+-    router.push("/post-auth");
+-    router.refresh();
+   }
+ 
+   return {
++    failure,
+     sent,
+     setSent,
+     googleLoading,
+     magicLoading,
+     busy,
+     form,
+     isSubmitting,
+     isValid,
+     handleGoogleSignIn,
+     sendMagicLink,
+     resendEmail,
+     resetToNewEmail,
+     onSubmit,
+   };
+ }
+ 
++// 24px tall hit area (WCAG 2.5.8) and the repo's keyboard focus ring.
++const LINK_CLASS =
++  "inline-block rounded-sm py-1 underline underline-offset-4 transition-colors hover:text-base-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
++
+ function TermsNotice({ className = "" }: { className?: string }) {
+   return (
+     <p className={`text-center text-base-content/60 text-xs ${className}`}>
+       By signing in you agree to our{" "}
+-      <a
+-        className="underline underline-offset-4 hover:text-base-content transition-colors"
+-        href="/terms"
+-      >
++      <a className={LINK_CLASS} href="/terms">
+         Terms of Service
+       </a>{" "}
+       and{" "}
+-      <a
+-        className="underline underline-offset-4 hover:text-base-content transition-colors"
+-        href="/privacy"
+-      >
++      <a className={LINK_CLASS} href="/privacy">
+         Privacy Policy
+       </a>
+       .
+     </p>
+   );
+ }
+ 
+ // ── Flat (inline) form — used inside the modal page layout ─────────────────────
+ 
+ export function LoginFormFlat({
+-  methods = DEFAULT_METHODS,
++  methods,
++  next,
+ }: {
+-  methods?: AuthMethods;
++  methods: AuthMethods;
++  next: string | null;
+ }) {
++  const layout = loginFormLayout(methods);
+   const {
++    failure,
+     sent,
+     setSent,
+     googleLoading,
+     magicLoading,
+     busy,
+     form,
+     isSubmitting,
+     isValid,
+     handleGoogleSignIn,
+     sendMagicLink,
+     resendEmail,
+     resetToNewEmail,
+     onSubmit,
+-  } = useLoginForm(methods);
+-
+-  const passwordEnabled = methods.passwordSignup;
++  } = useLoginForm(next);
+ 
+   if (sent) {
+     return (
+       <SentPanel
+         email={form.getValues("email")}
+         onDifferentEmail={resetToNewEmail}
+         onResend={resendEmail}
+         onTryAgain={() => setSent(false)}
+       />
+     );
+   }
+ 
+   return (
+     <div className="flex flex-col gap-4">
+-      {methods.google && (
++      {layout.google && (
+         <>
+           <Button
+             className="w-full gap-2 rounded-lg h-11 text-base-content border-base-300 disabled:opacity-60"
+             disabled={busy}
+             onClick={handleGoogleSignIn}
+             type="button"
+             variant="outline"
+           >
+             {googleLoading ? (
+               <Spinner className="size-4" />
+@@ -276,269 +284,103 @@ export function LoginFormFlat({
+                     placeholder="you@example.com"
+                     type="email"
+                     {...field}
+                   />
+                 </FormControl>
+                 <FormMessage />
+               </FormItem>
+             )}
+           />
+ 
+-          {passwordEnabled && (
+-            <FormField
+-              control={form.control}
+-              name="password"
+-              render={({ field }) => (
+-                <FormItem>
+-                  <div className="flex items-center justify-between">
+-                    <FormLabel className="text-sm font-semibold text-base-content">
+-                      Password
+-                    </FormLabel>
+-                    {methods.passwordReset && (
+-                      <Link
+-                        className="text-xs text-base-content/60 underline underline-offset-4 hover:text-base-content transition-colors"
+-                        href="/forgot-password"
+-                      >
+-                        Forgot password?
+-                      </Link>
+-                    )}
+-                  </div>
+-                  <FormControl>
+-                    <PasswordInput
+-                      autoComplete="current-password"
+-                      className="h-11 rounded-lg text-base-content font-medium"
+-                      placeholder="Enter your password"
+-                      {...field}
+-                      value={field.value ?? ""}
+-                    />
+-                  </FormControl>
+-                  <FormMessage />
+-                </FormItem>
+-              )}
+-            />
+-          )}
++          <FormField
++            control={form.control}
++            name="password"
++            render={({ field }) => (
++              <FormItem>
++                <div className="flex items-center justify-between">
++                  <FormLabel className="text-sm font-semibold text-base-content">
++                    Password
++                  </FormLabel>
++                  {layout.forgotPassword && (
++                    <Link
++                      className={`${LINK_CLASS} text-xs text-base-content/60`}
++                      href="/forgot-password"
++                    >
++                      Forgot password?
++                    </Link>
++                  )}
++                </div>
++                <FormControl>
++                  <PasswordInput
++                    autoComplete="current-password"
++                    className="h-11 rounded-lg text-base-content font-medium"
++                    placeholder="Enter your password"
++                    {...field}
++                    value={field.value ?? ""}
++                  />
++                </FormControl>
++                <FormMessage />
++              </FormItem>
++            )}
++          />
+ 
+-          {form.formState.errors.root && (
++          {failure && (
+             <Alert variant="destructive">
+               <AlertDescription>
+-                {form.formState.errors.root.message}
++                {failure.message}
++                {failure.wrongPassword && layout.wrongPasswordHint && (
++                  <span className="mt-1 block text-xs text-base-content/70">
++                    {layout.wrongPasswordHint}
++                  </span>
++                )}
+               </AlertDescription>
+             </Alert>
+           )}
+ 
+           <Button
+             className="w-full gap-2 h-11 rounded-lg text-sm font-semibold shadow-sm disabled:opacity-100 disabled:bg-base-200 disabled:text-base-content/60 disabled:shadow-none"
+             disabled={!isValid || busy}
+             type="submit"
+           >
+             {isSubmitting ? (
+               <>
+                 <Spinner className="size-4" />
+-                {passwordEnabled ? "Signing in…" : "Sending…"}
++                Signing in…
+               </>
+-            ) : passwordEnabled ? (
++            ) : (
+               <>
+                 <SignInIcon className="size-4" />
+                 Sign in
+               </>
+-            ) : (
+-              <>
+-                <PaperPlaneTiltIcon className="size-4" />
+-                Send magic link
+-              </>
+             )}
+           </Button>
+ 
+-          {/* Magic link stays available as a secondary path when passwords are on. */}
+-          {passwordEnabled && methods.magicLink && (
++          {/* Magic link is the secondary path wherever it can be delivered. */}
++          {layout.magicLinkButton && (
+             <Button
+               className="w-full gap-2 h-10 rounded-lg text-sm font-medium"
+               disabled={busy}
+               onClick={sendMagicLink}
+               type="button"
+               variant="ghost"
+             >
+               {magicLoading ? (
+                 <Spinner className="size-4" />
+               ) : (
+                 <PaperPlaneTiltIcon className="size-4" />
+               )}
+               {magicLoading ? "Sending…" : "Email me a magic link instead"}
+             </Button>
+           )}
++
++          {layout.adminResetNote && (
++            <p className="text-center text-xs text-base-content/70">
++              {layout.adminResetNote}
++            </p>
++          )}
+         </form>
+       </Form>
+ 
+-      {/* Sign-up link hidden for now (sign-up is not offered from the login
+-          page). To bring it back, uncomment:
+-      {passwordEnabled && (
+-        <p className="text-center text-sm text-base-content/70">
+-          {"Don't have an account? "}
+-          <Link
+-            className="font-semibold text-base-content underline underline-offset-4 hover:opacity-80 transition-opacity"
+-            href="/signup"
+-          >
+-            Sign up
+-          </Link>
+-        </p>
+-      )}
+-      */}
+-
+       <TermsNotice className="pt-1" />
+     </div>
+   );
+ }
+-
+-// ── Card-wrapped form — used standalone if needed ──────────────────────────────
+-
+-export function LoginForm({
+-  methods = DEFAULT_METHODS,
+-}: {
+-  methods?: AuthMethods;
+-}) {
+-  const {
+-    sent,
+-    setSent,
+-    googleLoading,
+-    busy,
+-    form,
+-    isSubmitting,
+-    isValid,
+-    handleGoogleSignIn,
+-    resendEmail,
+-    resetToNewEmail,
+-    onSubmit,
+-  } = useLoginForm(methods);
+-  const passwordEnabled = methods.passwordSignup;
+-
+-  if (sent) {
+-    return (
+-      <Card className="rounded-xl">
+-        <CardContent className="pb-6 pt-6">
+-          <SentPanel
+-            email={form.getValues("email")}
+-            onDifferentEmail={resetToNewEmail}
+-            onResend={resendEmail}
+-            onTryAgain={() => setSent(false)}
+-          />
+-        </CardContent>
+-      </Card>
+-    );
+-  }
+-
+-  return (
+-    <Card className="rounded-xl">
+-      <CardContent className="pt-6 space-y-4">
+-        <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
+-          <EnvelopeIcon className="size-5 text-primary" weight="duotone" />
+-        </div>
+-        <div>
+-          <h2 className="text-xl font-bold">Sign in</h2>
+-          <p className="text-base-content/60 text-sm mt-0.5">
+-            {passwordEnabled
+-              ? "Enter your email and password to continue."
+-              : "Enter your email and we'll send you a magic link."}
+-          </p>
+-        </div>
+-        {methods.google && (
+-          <>
+-            <Button
+-              className="w-full gap-2"
+-              disabled={busy}
+-              onClick={handleGoogleSignIn}
+-              type="button"
+-              variant="outline"
+-            >
+-              {googleLoading ? (
+-                <Spinner className="size-4" />
+-              ) : (
+-                <GoogleIcon className="size-4" />
+-              )}
+-              Continue with Google
+-            </Button>
+-            <div className="flex items-center gap-3">
+-              <Separator className="flex-1" />
+-              <span className="text-base-content/60 text-xs">
+-                or continue with email
+-              </span>
+-              <Separator className="flex-1" />
+-            </div>
+-          </>
+-        )}
+-        <Form {...form}>
+-          <form className="space-y-4" onSubmit={form.handleSubmit(onSubmit)}>
+-            <FormField
+-              control={form.control}
+-              name="email"
+-              render={({ field }) => (
+-                <FormItem>
+-                  <FormLabel>Email address</FormLabel>
+-                  <FormControl>
+-                    <Input
+-                      autoComplete="email"
+-                      placeholder="you@example.com"
+-                      type="email"
+-                      {...field}
+-                    />
+-                  </FormControl>
+-                  <FormMessage />
+-                </FormItem>
+-              )}
+-            />
+-            {passwordEnabled && (
+-              <FormField
+-                control={form.control}
+-                name="password"
+-                render={({ field }) => (
+-                  <FormItem>
+-                    <FormLabel>Password</FormLabel>
+-                    <FormControl>
+-                      <PasswordInput
+-                        autoComplete="current-password"
+-                        placeholder="Enter your password"
+-                        {...field}
+-                        value={field.value ?? ""}
+-                      />
+-                    </FormControl>
+-                    <FormMessage />
+-                  </FormItem>
+-                )}
+-              />
+-            )}
+-            {form.formState.errors.root && (
+-              <Alert variant="destructive">
+-                <AlertDescription>
+-                  {form.formState.errors.root.message}
+-                </AlertDescription>
+-              </Alert>
+-            )}
+-            <Button
+-              className="w-full gap-2"
+-              disabled={!isValid || busy}
+-              type="submit"
+-            >
+-              {isSubmitting ? (
+-                <>
+-                  <Spinner className="size-4" />
+-                  {passwordEnabled ? "Signing in…" : "Sending…"}
+-                </>
+-              ) : passwordEnabled ? (
+-                <>
+-                  <SignInIcon className="size-4" />
+-                  Sign in
+-                </>
+-              ) : (
+-                <>
+-                  <PaperPlaneTiltIcon className="size-4" />
+-                  Send magic link
+-                </>
+-              )}
+-            </Button>
+-          </form>
+-        </Form>
+-        <TermsNotice className="pb-2" />
+-      </CardContent>
+-    </Card>
+-  );
+-}
+-
+-export { LoginForm as AuthForm };
+diff --git a/app/(auth)/forgot-password/page.tsx b/app/(auth)/forgot-password/page.tsx
+index b36abf8..b7b62a1 100644
+--- a/app/(auth)/forgot-password/page.tsx
++++ b/app/(auth)/forgot-password/page.tsx
+@@ -6,25 +6,25 @@ import { AuthShell } from "../_components/auth-shell";
+ import { ForgotPasswordForm } from "../_components/forgot-password-form";
+ 
+ export const metadata = { title: `Reset your password — ${PRODUCT_NAME}` };
+ 
+ export default async function ForgotPasswordPage() {
+   const session = await getCurrentSession();
+   if (session) {
+     redirect("/post-auth");
+   }
+ 
+-  // Needs both: password auth must be on (otherwise nobody has a password to
+-  // reset), and SMTP must exist — without it `sendEmailViaSmtp` only
+-  // console-logs, so the flow would silently do nothing.
++  // Follows SMTP only. Without it `sendEmailViaSmtp` just console-logs, so the
++  // flow would silently do nothing. The sign-up switch plays no part: anyone
++  // with an account can sign in with a password.
+   const methods = await getAuthMethods();
+-  if (!methods.passwordSignup || !methods.passwordReset) {
++  if (!methods.passwordReset) {
+     notFound();
+   }
+ 
+   return (
+     <AuthShell
+       description="Enter the email you use to sign in and we'll send you a link to choose a new password."
+       title="Reset your password"
+     >
+       <ForgotPasswordForm />
+     </AuthShell>
+diff --git a/app/(auth)/login/page.tsx b/app/(auth)/login/page.tsx
+index bec0e3e..515d373 100644
+--- a/app/(auth)/login/page.tsx
++++ b/app/(auth)/login/page.tsx
+@@ -1,37 +1,44 @@
+ import Image from "next/image";
+ import { redirect } from "next/navigation";
+ import { Alert, AlertDescription } from "@/components/ui/alert";
+ import { LOGO_PATH, PRODUCT_NAME } from "@/config/platform";
+ import { getAuthMethods } from "@/lib/auth-config";
+ import { authErrorMessage } from "@/lib/auth-errors";
+ import { getCurrentSession } from "@/lib/authz";
++import { loginFormLayout } from "@/lib/login-form-layout";
++import { postAuthUrl, safeReturnPath, singleParam } from "@/lib/return-path";
+ import { redirectToSetupIfNeeded } from "@/lib/setup";
+ import { LoginFormFlat } from "../_components/auth-form";
+ import { WatermarkBackground } from "../_components/watermark-background";
+ 
+ export const metadata = { title: `Sign in — ${PRODUCT_NAME}` };
+ 
+ export default async function LoginPage({
+   searchParams,
+ }: {
+-  searchParams: Promise<{ error?: string }>;
++  searchParams: Promise<{ error?: string; next?: string | string[] }>;
+ }) {
+   await redirectToSetupIfNeeded();
++  // Better Auth redirects OAuth callback failures here (see `onAPIError`).
++  const sp = await searchParams;
++  const { error } = sp;
++  // Only a sanitized same-origin path is ever followed or carried onward.
++  const next = safeReturnPath(singleParam(sp.next));
++
+   const session = await getCurrentSession();
+   if (session) {
+-    redirect("/post-auth");
++    redirect(postAuthUrl(next));
+   }
+ 
+   const methods = await getAuthMethods();
+-  // Better Auth redirects OAuth callback failures here (see `onAPIError`).
+-  const { error } = await searchParams;
++  const layout = loginFormLayout(methods);
+ 
+   return (
+     <div className="force-light relative flex min-h-screen items-center justify-center bg-[#eef2ee] p-4 sm:p-6">
+       <WatermarkBackground />
+ 
+       {/* Modal card */}
+       <div className="relative z-10 flex w-full max-w-4xl overflow-hidden rounded-2xl shadow-2xl bg-white">
+         {/* Left — form */}
+         <div className="flex w-full flex-col justify-center px-8 py-10 sm:px-10 lg:w-[46%]">
+           {/* Logo */}
+@@ -45,33 +52,31 @@ export default async function LoginPage({
+               width={200}
+             />
+           </div>
+ 
+           {/* Heading */}
+           <div className="mb-7">
+             <h1 className="text-[28px] font-bold text-base-content tracking-tight leading-tight">
+               Sign in
+             </h1>
+             <p className="mt-1 text-sm leading-relaxed text-base-content/70">
+-              {methods.passwordSignup
+-                ? "Welcome back. Sign in to pick up where you left off."
+-                : "Enter your work email and we'll send a secure sign-in link — no password to remember."}
++              {layout.subtitle}
+             </p>
+           </div>
+ 
+           {error && (
+             <Alert className="mb-5" variant="destructive">
+               <AlertDescription>{authErrorMessage(error)}</AlertDescription>
+             </Alert>
+           )}
+ 
+-          <LoginFormFlat methods={methods} />
++          <LoginFormFlat methods={methods} next={next} />
+         </div>
+ 
+         {/* Right — illustration */}
+         <div className="hidden lg:flex lg:w-[54%] flex-col items-center justify-center gap-4 bg-gradient-to-br from-[#e6f4ec] via-[#ddf0e6] to-[#cce8d8] px-10 py-10 relative overflow-hidden">
+           {/* Decorative circles */}
+           <div className="absolute -top-16 -right-16 size-56 rounded-full bg-white/20" />
+           <div className="absolute -bottom-12 -left-12 size-40 rounded-full bg-white/15" />
+ 
+           <div className="relative z-10 flex flex-col items-center text-center gap-3">
+             <p className="text-xs font-semibold text-[#3d6b52] tracking-eyebrow uppercase">
+diff --git a/app/(auth)/reset-password/page.tsx b/app/(auth)/reset-password/page.tsx
+index 1246a71..096f1a5 100644
+--- a/app/(auth)/reset-password/page.tsx
++++ b/app/(auth)/reset-password/page.tsx
+@@ -9,22 +9,23 @@ import { ResetPasswordForm } from "../_components/reset-password-form";
+ 
+ export const metadata = { title: `Choose a new password — ${PRODUCT_NAME}` };
+ 
+ export default async function ResetPasswordPage({
+   searchParams,
+ }: {
+   searchParams: Promise<{ token?: string; error?: string }>;
+ }) {
+   // No session redirect here: `revokeSessionsOnPasswordReset` means a valid
+   // reset link should still work if the user happens to be signed in elsewhere.
++  // Follows SMTP only, like /forgot-password; the sign-up switch plays no part.
+   const methods = await getAuthMethods();
+-  if (!methods.passwordSignup || !methods.passwordReset) {
++  if (!methods.passwordReset) {
+     notFound();
+   }
+ 
+   const { token, error } = await searchParams;
+ 
+   // Better Auth appends `?error=INVALID_TOKEN` when the link is bad or expired.
+   if (error || !token) {
+     return (
+       <AuthShell
+         description="Password reset links expire after 1 hour and can only be used once."
+diff --git a/app/actions/integrations.ts b/app/actions/integrations.ts
+index e68fc51..c0329af 100644
+--- a/app/actions/integrations.ts
++++ b/app/actions/integrations.ts
+@@ -165,21 +165,21 @@ export async function saveIntegrationSettingsAction(
+     );
+     auditSections.push("webPush");
+   }
+ 
+   if (body.auth) {
+     if (typeof body.auth.passwordSignupEnabled !== "boolean") {
+       return { error: "Invalid sign-up setting." };
+     }
+     updates.passwordSignupEnabled = body.auth.passwordSignupEnabled;
+     auditSections.push(
+-      `auth (password sign-up ${body.auth.passwordSignupEnabled ? "on" : "off"})`
++      `auth (open sign-up ${body.auth.passwordSignupEnabled ? "on" : "off"})`
+     );
+   }
+ 
+   if (body.github) {
+     if (typeof body.github.enabled !== "boolean") {
+       return { error: "Invalid GitHub webhooks setting." };
+     }
+     updates.githubWebhooksEnabled = body.github.enabled;
+     auditSections.push(
+       `github (webhooks ${body.github.enabled ? "on" : "off"})`
+diff --git a/app/actions/orbit-users.ts b/app/actions/orbit-users.ts
+index 0c5f48e..a8e439a 100644
+--- a/app/actions/orbit-users.ts
++++ b/app/actions/orbit-users.ts
+@@ -1,121 +1,199 @@
+ "use server";
+ 
+-import { eq } from "drizzle-orm";
++import { eq, or } from "drizzle-orm";
+ import { revalidatePath } from "next/cache";
+ import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
+ import { session, user } from "@/db/schema";
+ import { audit } from "@/lib/audit";
+ import { requireAdmin } from "@/lib/authz";
+ import { db } from "@/lib/db";
++import {
++  AdminChangeError,
++  assertAdminChangeAllowed,
++} from "@/lib/orbit/admin-change-guard";
+ import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
+ 
+-export async function setUserRoleAction(formData: FormData): Promise<void> {
++export type OrbitUserActionResult = { error?: string };
++
++// "layout" also refreshes /orbit/users/[id], not only the list.
++function refreshUsers() {
++  revalidatePath("/orbit/users", "layout");
++}
++
++// Every change to an admin account runs `assertAdminChangeAllowed` first in its
++// transaction (live admin rows locked), so a refusal is reported and nothing
++// is written or audited.
++function refusal(error: unknown): OrbitUserActionResult {
++  if (error instanceof AdminChangeError) {
++    return { error: error.message };
++  }
++  throw error;
++}
++
++export async function setUserRoleAction(
++  formData: FormData
++): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+   const userId = String(formData.get("userId") ?? "");
+   const role = String(formData.get("role") ?? USER_ROLE);
+ 
+   if (![ADMIN_ROLE, USER_ROLE].includes(role)) {
+-    return;
++    return { error: "Choose a valid role." };
+   }
+   if (userId === admin.user.id && role !== ADMIN_ROLE) {
+-    return;
++    return { error: "You can't remove your own admin role." };
+   }
+ 
+-  await db
+-    .update(user)
+-    .set({ role, updatedAt: new Date() })
+-    .where(eq(user.id, userId));
++  try {
++    await db.transaction(async (tx) => {
++      await assertAdminChangeAllowed(tx, {
++        actorId: admin.user.id,
++        change: role === ADMIN_ROLE ? "promote" : "demote",
++        targetId: userId,
++      });
++      await tx
++        .update(user)
++        .set({ role, updatedAt: new Date() })
++        .where(eq(user.id, userId));
++      if (role !== ADMIN_ROLE) {
++        // A demoted admin may have opened sessions as other users. Those
++        // sessions end with the role, not an hour later.
++        await tx.delete(session).where(eq(session.impersonatedBy, userId));
++      }
++    });
++  } catch (error) {
++    return refusal(error);
++  }
+ 
+   await audit({
+     action: "orbit.user_role_updated",
+     actorEmail: admin.user.email,
+     actorId: admin.user.id,
+     description: `Updated user role to ${role}`,
+     entityId: userId,
+     entityType: "user",
+     metadata: { role },
+   });
+ 
+-  revalidatePath("/orbit/users");
++  refreshUsers();
++  return {};
+ }
+ 
+-export async function toggleUserBanAction(formData: FormData): Promise<void> {
++export async function toggleUserBanAction(
++  formData: FormData
++): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+   const userId = String(formData.get("userId") ?? "");
+   const banned = String(formData.get("banned") ?? "false") === "true";
+ 
+   if (userId === admin.user.id && banned) {
+-    return;
++    return { error: "You can't ban your own account." };
+   }
+ 
+   // Better Auth only blocks session *creation* for banned users, so a ban must
+   // also delete the target's existing sessions or they keep working until they
+-  // expire. Same transaction: never a banned user with live sessions.
+-  await db.transaction(async (tx) => {
+-    await tx
+-      .update(user)
+-      .set({
+-        banReason: banned ? "Disabled by Orbit admin" : null,
+-        banned,
+-        updatedAt: new Date(),
+-      })
+-      .where(eq(user.id, userId));
+-
+-    if (banned) {
+-      await tx.delete(session).where(eq(session.userId, userId));
+-    }
+-  });
++  // expire. That includes sessions the target opened as someone else
++  // (`impersonated_by`). Same transaction: never a banned user with live
++  // sessions.
++  try {
++    await db.transaction(async (tx) => {
++      await assertAdminChangeAllowed(tx, {
++        actorId: admin.user.id,
++        change: banned ? "ban" : "unban",
++        targetId: userId,
++      });
++      await tx
++        .update(user)
++        .set({
++          banReason: banned ? "Disabled by Orbit admin" : null,
++          banned,
++          updatedAt: new Date(),
++        })
++        .where(eq(user.id, userId));
++
++      if (banned) {
++        await tx
++          .delete(session)
++          .where(
++            or(eq(session.userId, userId), eq(session.impersonatedBy, userId))
++          );
++      }
++    });
++  } catch (error) {
++    return refusal(error);
++  }
+ 
+   await audit({
+     action: banned ? "orbit.user_banned" : "orbit.user_unbanned",
+     actorEmail: admin.user.email,
+     actorId: admin.user.id,
+     description: banned ? "Banned user" : "Unbanned user",
+     entityId: userId,
+     entityType: "user",
+   });
+ 
+-  revalidatePath("/orbit/users");
++  refreshUsers();
++  return {};
+ }
+ 
+ export async function deleteUserAction(
+   userId: string
+-): Promise<{ error?: string }> {
++): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+ 
+   if (userId === admin.user.id) {
+     return { error: "You can't delete your own account from Orbit." };
+   }
+ 
+   const targetUser = await db
+     .select({ email: user.email, id: user.id, image: user.image })
+     .from(user)
+     .where(eq(user.id, userId))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+   if (!targetUser) {
+     return { error: "User not found." };
+   }
+ 
++  const guardInput = {
++    actorId: admin.user.id,
++    change: "delete" as const,
++    targetId: userId,
++  };
++
++  // An early check, before the avatar file is deleted: a refusal must not cost
++  // a user who stays their picture. The locked re-check below is the real one.
++  try {
++    await assertAdminChangeAllowed(db, guardInput);
++  } catch (error) {
++    return refusal(error);
++  }
++
+   const soleOwned = await soleOwnedWorkspaces(userId);
+   if (soleOwned.length > 0) {
+     return {
+       error:
+         "This user is the sole owner of one or more workspaces. Transfer ownership to another member before deleting them.",
+     };
+   }
+ 
+-  await purgeUser(userId, targetUser.image);
++  try {
++    await purgeUser(userId, targetUser.image, {
++      beforeDelete: (tx) => assertAdminChangeAllowed(tx, guardInput),
++    });
++  } catch (error) {
++    return refusal(error);
++  }
+ 
+   await audit({
+     action: "orbit.user_deleted",
+     actorEmail: admin.user.email,
+     actorId: admin.user.id,
+     description: `Deleted user ${targetUser.email}`,
+     entityId: userId,
+     entityType: "user",
+   });
+ 
+-  revalidatePath("/orbit/users");
++  refreshUsers();
+   return {};
+ }
+diff --git a/app/actions/profile.ts b/app/actions/profile.ts
+index 12952f2..198648c 100644
+--- a/app/actions/profile.ts
++++ b/app/actions/profile.ts
+@@ -1,20 +1,24 @@
+ "use server";
+ 
+ import { and, eq, inArray, ne } from "drizzle-orm";
+ import { revalidatePath } from "next/cache";
+ import { redirect } from "next/navigation";
+ import { session as sessionTable, user } from "@/db/schema";
+ import { audit } from "@/lib/audit";
+ import { requireSession } from "@/lib/authz";
+ import { db } from "@/lib/db";
+ import { isValidTimeZone } from "@/lib/due-date";
++import {
++  AdminChangeError,
++  assertNotLastAdminAccount,
++} from "@/lib/orbit/admin-change-guard";
+ import { isRecentSignIn } from "@/lib/reauth";
+ import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
+ 
+ export interface ActionState {
+   error?: string;
+   success?: string;
+   reauthRequired?: boolean;
+ }
+ 
+ export async function updateNameAction(
+@@ -193,23 +197,37 @@ export async function deleteAccountAction(
+   // sign-in within the last 10 minutes. Checked after the cheaper validation
+   // errors so the user only sees this once the rest would have succeeded.
+   if (!isRecentSignIn(current.session.createdAt)) {
+     return {
+       error:
+         "For your security, sign in again before deleting your account. Your last sign-in was more than 10 minutes ago.",
+       reauthRequired: true,
+     };
+   }
+ 
++  // The only live admin must not delete themselves: the instance would be left
++  // without one. Checked early, before the avatar file is deleted, and again
++  // under the row lock inside purgeUser's transaction.
++  try {
++    await assertNotLastAdminAccount(db, freshUser.id);
++    await purgeUser(freshUser.id, freshUser.image, {
++      beforeDelete: (tx) => assertNotLastAdminAccount(tx, freshUser.id),
++    });
++  } catch (error) {
++    if (error instanceof AdminChangeError) {
++      return { error: error.message };
++    }
++    throw error;
++  }
++
++  // After the purge, so a refused deletion leaves no "Deleted account" row.
+   await audit({
+     action: "profile.account_deleted",
+     actorEmail: freshUser.email,
+     actorId: freshUser.id,
+     description: "Deleted account",
+     entityId: freshUser.id,
+     entityType: "user",
+   });
+ 
+-  await purgeUser(freshUser.id, freshUser.image);
+-
+   redirect("/login");
+ }
+diff --git a/app/api/admin/audit-log/route.ts b/app/api/admin/audit-log/route.ts
+index 11ad224..009a7bc 100644
+--- a/app/api/admin/audit-log/route.ts
++++ b/app/api/admin/audit-log/route.ts
+@@ -1,32 +1,36 @@
+ import { and, count, desc, ilike } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { auditLogs } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { db } from "@/lib/db";
++import { likeContains } from "@/lib/like";
+ 
+ export async function GET(req: NextRequest) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { searchParams } = req.nextUrl;
+   const page = Math.max(
+     1,
+     Number.parseInt(searchParams.get("page") ?? "1", 10)
+   );
+   const search = searchParams.get("search") ?? "";
+   const pageSize = 50;
+   const offset = (page - 1) * pageSize;
+ 
+-  const conditions = search ? [ilike(auditLogs.action, `%${search}%`)] : [];
++  // `%` and `_` in the search text are literal characters, not wildcards.
++  const conditions = search
++    ? [ilike(auditLogs.action, likeContains(search))]
++    : [];
+   const where = conditions.length > 0 ? and(...conditions) : undefined;
+ 
+   const [logs, [totalRow]] = await Promise.all([
+     db
+       .select()
+       .from(auditLogs)
+       .where(where)
+       .orderBy(desc(auditLogs.createdAt))
+       .limit(pageSize)
+       .offset(offset),
+diff --git a/app/api/admin/dashboard/route.ts b/app/api/admin/dashboard/route.ts
+deleted file mode 100644
+index ea62131..0000000
+--- a/app/api/admin/dashboard/route.ts
++++ /dev/null
+@@ -1,71 +0,0 @@
+-import { count, desc, eq, gte } from "drizzle-orm";
+-import { NextResponse } from "next/server";
+-import { auditLogs, supportTicket, task, user, workspace } from "@/db/schema";
+-import { getAdminSession } from "@/lib/admin-auth";
+-import { db } from "@/lib/db";
+-import { notDeleted } from "@/lib/task-visibility";
+-
+-export async function GET() {
+-  const session = await getAdminSession();
+-  if (!session) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
+-
+-  const now = new Date();
+-  const todayUTC = new Date(
+-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+-  );
+-  const monthStartUTC = new Date(
+-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
+-  );
+-
+-  const [
+-    [totalUsersRow],
+-    [totalWorkspacesRow],
+-    [totalTasksRow],
+-    [openTicketsRow],
+-    [newTodayRow],
+-    [newMonthRow],
+-    recentActivity,
+-  ] = await Promise.all([
+-    db.select({ count: count() }).from(user),
+-    db.select({ count: count() }).from(workspace),
+-    db.select({ count: count() }).from(task).where(notDeleted()),
+-    db
+-      .select({ count: count() })
+-      .from(supportTicket)
+-      .where(eq(supportTicket.status, "OPEN")),
+-    db
+-      .select({ count: count() })
+-      .from(user)
+-      .where(gte(user.createdAt, todayUTC)),
+-    db
+-      .select({ count: count() })
+-      .from(user)
+-      .where(gte(user.createdAt, monthStartUTC)),
+-    db
+-      .select({
+-        id: auditLogs.id,
+-        action: auditLogs.action,
+-        actorId: auditLogs.actorId,
+-        actorEmail: auditLogs.actorEmail,
+-        entityType: auditLogs.entityType,
+-        entityId: auditLogs.entityId,
+-        description: auditLogs.description,
+-        createdAt: auditLogs.createdAt,
+-      })
+-      .from(auditLogs)
+-      .orderBy(desc(auditLogs.createdAt))
+-      .limit(20),
+-  ]);
+-
+-  return NextResponse.json({
+-    totalUsers: totalUsersRow.count,
+-    totalWorkspaces: totalWorkspacesRow.count,
+-    totalTasks: totalTasksRow.count,
+-    openTickets: openTicketsRow.count,
+-    newSignupsToday: newTodayRow.count,
+-    newSignupsThisMonth: newMonthRow.count,
+-    recentActivity,
+-  });
+-}
+diff --git a/app/api/admin/support/help/[id]/route.ts b/app/api/admin/support/help/[id]/route.ts
+index 23e68f4..d729c43 100644
+--- a/app/api/admin/support/help/[id]/route.ts
++++ b/app/api/admin/support/help/[id]/route.ts
+@@ -1,47 +1,43 @@
+ import { type NextRequest, NextResponse } from "next/server";
+ import { getAdminSession } from "@/lib/admin-auth";
++import { validateHelpArticleInput } from "@/lib/support/help-article-input";
+ import {
+   deleteHelpArticle,
+   updateHelpArticle,
+ } from "@/lib/support/help-articles";
++import { readJsonObject } from "@/lib/support/read-json-object";
+ 
+ export async function PATCH(
+   req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+ 
+-  let body: unknown;
+-  try {
+-    body = await req.json();
+-  } catch {
+-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
+   }
+ 
+-  const updates = body as Record<string, unknown>;
+-  const allowed = ["title", "slug", "category", "body", "isPublished"];
+-  const filtered: Record<string, unknown> = {};
+-  for (const key of allowed) {
+-    if (key in updates) {
+-      filtered[key] = updates[key];
+-    }
++  const input = validateHelpArticleInput(read.value, "update");
++  if (!input.ok) {
++    return NextResponse.json({ error: input.error }, { status: 400 });
+   }
+ 
+   const result = await updateHelpArticle({
+     id,
+-    updates: filtered as Parameters<typeof updateHelpArticle>[0]["updates"],
++    updates: input.value,
+     authorId: session.user.id,
+     authorEmail: session.user.email,
+   });
+ 
+   if ("error" in result) {
+     return NextResponse.json(
+       { error: result.error },
+       { status: result.status }
+     );
+   }
+diff --git a/app/api/admin/support/help/route.ts b/app/api/admin/support/help/route.ts
+index 0872a11..082bb67 100644
+--- a/app/api/admin/support/help/route.ts
++++ b/app/api/admin/support/help/route.ts
+@@ -1,16 +1,18 @@
+ import { asc, desc } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { helpArticle } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { db } from "@/lib/db";
++import { validateHelpArticleInput } from "@/lib/support/help-article-input";
+ import { createHelpArticle } from "@/lib/support/help-articles";
++import { readJsonObject } from "@/lib/support/read-json-object";
+ 
+ export async function GET(_req: NextRequest) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const articles = await db
+     .select()
+     .from(helpArticle)
+@@ -22,52 +24,37 @@ export async function GET(_req: NextRequest) {
+ 
+   return NextResponse.json({ articles });
+ }
+ 
+ export async function POST(req: NextRequest) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+-  let body: unknown;
+-  try {
+-    body = await req.json();
+-  } catch {
+-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
+   }
+ 
+-  const {
+-    title,
+-    slug,
+-    category,
+-    body: articleBody,
+-  } = body as Record<string, unknown>;
+-
+-  if (!title || typeof title !== "string" || !title.trim()) {
+-    return NextResponse.json({ error: "Title is required" }, { status: 400 });
+-  }
+-  if (!category || typeof category !== "string" || !category.trim()) {
+-    return NextResponse.json(
+-      { error: "Category is required" },
+-      { status: 400 }
+-    );
+-  }
+-  if (!articleBody) {
+-    return NextResponse.json({ error: "Body is required" }, { status: 400 });
++  const input = validateHelpArticleInput(read.value, "create");
++  if (!input.ok) {
++    return NextResponse.json({ error: input.error }, { status: 400 });
+   }
++  const { title, slug, category, body, isPublished } = input.value;
+ 
+   const result = await createHelpArticle({
+-    title: title.trim(),
+-    slug: typeof slug === "string" ? slug : undefined,
+-    category: category.trim(),
+-    body: articleBody,
++    title: title as string,
++    slug,
++    category: category as string,
++    body,
++    isPublished: isPublished === true,
+     authorId: session.user.id,
+     authorEmail: session.user.email,
+   });
+ 
+   if ("error" in result) {
+     return NextResponse.json(
+       { error: result.error },
+       { status: result.status }
+     );
+   }
+diff --git a/app/api/admin/tickets/[id]/assign/route.ts b/app/api/admin/tickets/[id]/assign/route.ts
+index b77a9b1..8c233b9 100644
+--- a/app/api/admin/tickets/[id]/assign/route.ts
++++ b/app/api/admin/tickets/[id]/assign/route.ts
+@@ -1,40 +1,59 @@
+ import { eq } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+-import { supportTicket } from "@/db/schema";
++import { supportTicket, user } from "@/db/schema";
++import { ADMIN_ROLE } from "@/config/platform";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { db } from "@/lib/db";
++import { readJsonObject } from "@/lib/support/read-json-object";
+ 
+ export async function PATCH(
+   req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+-  const body = await req.json();
+-  const { adminId } = body;
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
++  }
++  const { adminId } = read.value;
+ 
+-  if (!adminId) {
++  if (typeof adminId !== "string" || !adminId.trim()) {
+     return NextResponse.json({ error: "adminId is required" }, { status: 400 });
+   }
+ 
+   const ticket = await db
+     .select({ id: supportTicket.id })
+     .from(supportTicket)
+     .where(eq(supportTicket.id, id))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+   if (!ticket) {
+     return NextResponse.json({ error: "Not found" }, { status: 404 });
+   }
+ 
++  // The target must be a live admin, the same test getAdminSession applies.
++  const assignee = await db
++    .select({ id: user.id, role: user.role, banned: user.banned })
++    .from(user)
++    .where(eq(user.id, adminId))
++    .limit(1)
++    .then((r) => r[0] ?? null);
++  if (!assignee || assignee.banned || assignee.role !== ADMIN_ROLE) {
++    return NextResponse.json(
++      { error: "adminId must be an existing admin" },
++      { status: 400 }
++    );
++  }
++
+   await db
+     .update(supportTicket)
+-    .set({ assignedTo: adminId, updatedAt: new Date() })
++    .set({ assignedTo: assignee.id, updatedAt: new Date() })
+     .where(eq(supportTicket.id, id));
+ 
+   return NextResponse.json({ ok: true });
+ }
+diff --git a/app/api/admin/tickets/[id]/messages/route.ts b/app/api/admin/tickets/[id]/messages/route.ts
+index 6d37c6b..37df99d 100644
+--- a/app/api/admin/tickets/[id]/messages/route.ts
++++ b/app/api/admin/tickets/[id]/messages/route.ts
+@@ -1,33 +1,51 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { eq } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { supportTicket, supportTicketMessage } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { db } from "@/lib/db";
++import { readJsonObject } from "@/lib/support/read-json-object";
++
++const MAX_MESSAGE_LENGTH = 10_000;
+ 
+ export async function POST(
+   req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+-  const body = await req.json();
+-  const { body: messageBody, isInternalNote = false } = body;
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
++  }
++  const { body: messageBody, isInternalNote = false } = read.value;
+ 
+-  if (!messageBody?.trim()) {
++  if (typeof messageBody !== "string" || !messageBody.trim()) {
+     return NextResponse.json({ error: "Body is required" }, { status: 400 });
+   }
++  if (messageBody.length > MAX_MESSAGE_LENGTH) {
++    return NextResponse.json(
++      { error: `Body must be at most ${MAX_MESSAGE_LENGTH} characters` },
++      { status: 400 }
++    );
++  }
++  if (typeof isInternalNote !== "boolean") {
++    return NextResponse.json(
++      { error: "isInternalNote must be true or false" },
++      { status: 400 }
++    );
++  }
+ 
+   const ticket = await db
+     .select({ id: supportTicket.id, status: supportTicket.status })
+     .from(supportTicket)
+     .where(eq(supportTicket.id, id))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+   if (!ticket) {
+     return NextResponse.json({ error: "Not found" }, { status: 404 });
+   }
+diff --git a/app/api/admin/tickets/[id]/status/route.ts b/app/api/admin/tickets/[id]/status/route.ts
+index 528f42d..1515d8f 100644
+--- a/app/api/admin/tickets/[id]/status/route.ts
++++ b/app/api/admin/tickets/[id]/status/route.ts
+@@ -1,30 +1,37 @@
+ import { eq } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { supportTicket } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { db } from "@/lib/db";
++import { readJsonObject } from "@/lib/support/read-json-object";
+ 
+ export async function PATCH(
+   req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+-  const body = await req.json();
+-  const { status } = body;
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
++  }
++  const { status } = read.value;
+ 
+-  if (!["OPEN", "IN_PROGRESS", "CLOSED"].includes(status)) {
++  if (
++    typeof status !== "string" ||
++    !["OPEN", "IN_PROGRESS", "CLOSED"].includes(status)
++  ) {
+     return NextResponse.json({ error: "Invalid status" }, { status: 400 });
+   }
+ 
+   const ticket = await db
+     .select({ id: supportTicket.id })
+     .from(supportTicket)
+     .where(eq(supportTicket.id, id))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+   if (!ticket) {
+diff --git a/app/api/admin/users/[id]/ban/route.ts b/app/api/admin/users/[id]/ban/route.ts
+deleted file mode 100644
+index d86c7b2..0000000
+--- a/app/api/admin/users/[id]/ban/route.ts
++++ /dev/null
+@@ -1,48 +0,0 @@
+-import { eq } from "drizzle-orm";
+-import { type NextRequest, NextResponse } from "next/server";
+-import { session, user } from "@/db/schema";
+-import { getAdminSession } from "@/lib/admin-auth";
+-import { audit } from "@/lib/audit";
+-import { db } from "@/lib/db";
+-
+-export async function POST(
+-  req: NextRequest,
+-  { params }: { params: Promise<{ id: string }> }
+-) {
+-  const adminSession = await getAdminSession();
+-  if (!adminSession) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
+-
+-  const { id } = await params;
+-  const body = await req.json().catch(() => ({}));
+-  const reason = body.reason ?? null;
+-
+-  const targetUser = await db
+-    .select({ id: user.id, email: user.email })
+-    .from(user)
+-    .where(eq(user.id, id))
+-    .limit(1)
+-    .then((r) => r[0] ?? null);
+-  if (!targetUser) {
+-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+-  }
+-
+-  await db
+-    .update(user)
+-    .set({ banned: true, banReason: reason, updatedAt: new Date() })
+-    .where(eq(user.id, id));
+-  await db.delete(session).where(eq(session.userId, id));
+-
+-  await audit({
+-    action: "user_banned",
+-    actorId: adminSession.user.id,
+-    actorEmail: adminSession.user.email,
+-    entityType: "user",
+-    entityId: id,
+-    description: `Admin banned user ${targetUser.email}`,
+-    metadata: { reason },
+-  });
+-
+-  return NextResponse.json({ ok: true });
+-}
+diff --git a/app/api/admin/users/[id]/impersonate/route.ts b/app/api/admin/users/[id]/impersonate/route.ts
+index 67b0953..e465583 100644
+--- a/app/api/admin/users/[id]/impersonate/route.ts
++++ b/app/api/admin/users/[id]/impersonate/route.ts
+@@ -1,15 +1,19 @@
++import { eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
++import { ADMIN_ROLE } from "@/config/platform";
++import { user } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { audit } from "@/lib/audit";
+ import { auth } from "@/lib/auth";
++import { db } from "@/lib/db";
+ import { env } from "@/lib/env";
+ 
+ // Calling auth.api.impersonateUser from the server skips Better Auth's own
+ // origin check, so a cross-site POST is refused here. Requests without an
+ // Origin header (scripts, older clients) behave as before.
+ function isForeignOrigin(origin: string | null): boolean {
+   if (origin === null) {
+     return false;
+   }
+   try {
+@@ -27,20 +31,44 @@ export async function POST(
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const adminSession = await getAdminSession();
+   if (!adminSession) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+ 
++  // These two refusals are made here as well as in Better Auth's config
++  // (`allowImpersonatingAdmins: false`), so a later auth edit cannot quietly
++  // allow them.
++  if (id === adminSession.user.id) {
++    return NextResponse.json(
++      { error: "You can't impersonate your own account." },
++      { status: 403 }
++    );
++  }
++  const [target] = await db
++    .select({ id: user.id, role: user.role })
++    .from(user)
++    .where(eq(user.id, id))
++    .limit(1);
++  if (!target) {
++    return NextResponse.json({ error: "User not found." }, { status: 404 });
++  }
++  if (target.role === ADMIN_ROLE) {
++    return NextResponse.json(
++      { error: "Admins can't be impersonated." },
++      { status: 403 }
++    );
++  }
++
+   try {
+     const { headers: authHeaders } = await auth.api.impersonateUser({
+       body: { userId: id },
+       headers: await headers(),
+       returnHeaders: true,
+     });
+ 
+     await audit({
+       action: "impersonation_started",
+       actorId: adminSession.user.id,
+diff --git a/app/api/admin/users/[id]/route.ts b/app/api/admin/users/[id]/route.ts
+deleted file mode 100644
+index 7742a97..0000000
+--- a/app/api/admin/users/[id]/route.ts
++++ /dev/null
+@@ -1,108 +0,0 @@
+-import { eq } from "drizzle-orm";
+-import { type NextRequest, NextResponse } from "next/server";
+-import { session, user, workspace, workspaceMember } from "@/db/schema";
+-import { getAdminSession } from "@/lib/admin-auth";
+-import { audit } from "@/lib/audit";
+-import { db } from "@/lib/db";
+-import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
+-
+-export async function GET(
+-  _req: NextRequest,
+-  { params }: { params: Promise<{ id: string }> }
+-) {
+-  const adminSession = await getAdminSession();
+-  if (!adminSession) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
+-
+-  const { id } = await params;
+-
+-  const [targetUser, sessions, workspaces] = await Promise.all([
+-    db
+-      .select()
+-      .from(user)
+-      .where(eq(user.id, id))
+-      .limit(1)
+-      .then((r) => r[0] ?? null),
+-    db
+-      .select()
+-      .from(session)
+-      .where(eq(session.userId, id))
+-      .orderBy(session.createdAt),
+-    db
+-      .select({
+-        workspaceId: workspaceMember.workspaceId,
+-        role: workspaceMember.role,
+-        status: workspaceMember.status,
+-        joinedAt: workspaceMember.joinedAt,
+-        workspaceName: workspace.name,
+-        workspaceSlug: workspace.slug,
+-      })
+-      .from(workspaceMember)
+-      .innerJoin(workspace, eq(workspaceMember.workspaceId, workspace.id))
+-      .where(eq(workspaceMember.userId, id)),
+-  ]);
+-
+-  if (!targetUser) {
+-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+-  }
+-
+-  return NextResponse.json({ user: targetUser, sessions, workspaces });
+-}
+-
+-export async function DELETE(
+-  _req: NextRequest,
+-  { params }: { params: Promise<{ id: string }> }
+-) {
+-  const adminSession = await getAdminSession();
+-  if (!adminSession) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
+-
+-  const { id } = await params;
+-
+-  // An admin can't delete their own account from the console (avoids locking
+-  // themselves out / removing the last admin by accident).
+-  if (id === adminSession.user.id) {
+-    return NextResponse.json(
+-      { error: "You can't delete your own account from the admin console." },
+-      { status: 400 }
+-    );
+-  }
+-
+-  const targetUser = await db
+-    .select({ id: user.id, email: user.email, image: user.image })
+-    .from(user)
+-    .where(eq(user.id, id))
+-    .limit(1)
+-    .then((r) => r[0] ?? null);
+-  if (!targetUser) {
+-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+-  }
+-
+-  // Deleting a sole workspace owner would orphan that workspace — block it and
+-  // ask for an ownership transfer first (mirrors self-service deletion).
+-  const soleOwned = await soleOwnedWorkspaces(id);
+-  if (soleOwned.length > 0) {
+-    return NextResponse.json(
+-      {
+-        error:
+-          "This user is the sole owner of one or more workspaces. Transfer ownership to another member before deleting them.",
+-      },
+-      { status: 409 }
+-    );
+-  }
+-
+-  await audit({
+-    action: "user_deleted",
+-    actorId: adminSession.user.id,
+-    actorEmail: adminSession.user.email,
+-    entityType: "user",
+-    entityId: id,
+-    description: `Admin deleted user ${targetUser.email}`,
+-  });
+-
+-  await purgeUser(id, targetUser.image);
+-
+-  return NextResponse.json({ ok: true });
+-}
+diff --git a/app/api/admin/users/[id]/unban/route.ts b/app/api/admin/users/[id]/unban/route.ts
+deleted file mode 100644
+index 7e78f9e..0000000
+--- a/app/api/admin/users/[id]/unban/route.ts
++++ /dev/null
+@@ -1,44 +0,0 @@
+-import { eq } from "drizzle-orm";
+-import { type NextRequest, NextResponse } from "next/server";
+-import { user } from "@/db/schema";
+-import { getAdminSession } from "@/lib/admin-auth";
+-import { audit } from "@/lib/audit";
+-import { db } from "@/lib/db";
+-
+-export async function POST(
+-  _req: NextRequest,
+-  { params }: { params: Promise<{ id: string }> }
+-) {
+-  const adminSession = await getAdminSession();
+-  if (!adminSession) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
+-
+-  const { id } = await params;
+-
+-  const targetUser = await db
+-    .select({ id: user.id, email: user.email })
+-    .from(user)
+-    .where(eq(user.id, id))
+-    .limit(1)
+-    .then((r) => r[0] ?? null);
+-  if (!targetUser) {
+-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+-  }
+-
+-  await db
+-    .update(user)
+-    .set({ banned: false, banReason: null, updatedAt: new Date() })
+-    .where(eq(user.id, id));
+-
+-  await audit({
+-    action: "user_unbanned",
+-    actorId: adminSession.user.id,
+-    actorEmail: adminSession.user.email,
+-    entityType: "user",
+-    entityId: id,
+-    description: `Admin unbanned user ${targetUser.email}`,
+-  });
+-
+-  return NextResponse.json({ ok: true });
+-}
+diff --git a/app/api/admin/users/route.ts b/app/api/admin/users/route.ts
+deleted file mode 100644
+index 781dc14..0000000
+--- a/app/api/admin/users/route.ts
++++ /dev/null
+@@ -1,60 +0,0 @@
+-import { and, count, desc, eq, ilike, or } from "drizzle-orm";
+-import { type NextRequest, NextResponse } from "next/server";
+-import { user } from "@/db/schema";
+-import { getAdminSession } from "@/lib/admin-auth";
+-import { db } from "@/lib/db";
+-
+-export async function GET(req: NextRequest) {
+-  const session = await getAdminSession();
+-  if (!session) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
+-
+-  const { searchParams } = req.nextUrl;
+-  const page = Math.max(
+-    1,
+-    Number.parseInt(searchParams.get("page") ?? "1", 10)
+-  );
+-  const search = searchParams.get("search") ?? "";
+-  const status = searchParams.get("status") ?? "all";
+-  const pageSize = 50;
+-  const offset = (page - 1) * pageSize;
+-
+-  const conditions = [];
+-  if (search) {
+-    conditions.push(
+-      or(ilike(user.name, `%${search}%`), ilike(user.email, `%${search}%`))
+-    );
+-  }
+-  if (status === "active") {
+-    conditions.push(eq(user.banned, false));
+-  }
+-  if (status === "banned") {
+-    conditions.push(eq(user.banned, true));
+-  }
+-
+-  const where = conditions.length > 0 ? and(...conditions) : undefined;
+-
+-  const [users, [totalRow]] = await Promise.all([
+-    db
+-      .select({
+-        id: user.id,
+-        name: user.name,
+-        email: user.email,
+-        emailVerified: user.emailVerified,
+-        banned: user.banned,
+-        banReason: user.banReason,
+-        role: user.role,
+-        createdAt: user.createdAt,
+-        image: user.image,
+-      })
+-      .from(user)
+-      .where(where)
+-      .orderBy(desc(user.createdAt))
+-      .limit(pageSize)
+-      .offset(offset),
+-    db.select({ count: count() }).from(user).where(where),
+-  ]);
+-
+-  return NextResponse.json({ users, total: totalRow.count, page, pageSize });
+-}
+diff --git a/app/api/admin/workspaces/[id]/route.ts b/app/api/admin/workspaces/[id]/route.ts
+index 9ea1c83..d4e3143 100644
+--- a/app/api/admin/workspaces/[id]/route.ts
++++ b/app/api/admin/workspaces/[id]/route.ts
+@@ -1,26 +1,61 @@
+ import { count, eq, inArray, sql } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import {
+   agent,
++  channel,
++  channelMessage,
++  channelMessageAttachment,
+   comment,
+   space,
+   task,
++  taskAttachment,
+   user,
+   workspace,
+   workspaceMember,
+ } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { audit } from "@/lib/audit";
+ import { db } from "@/lib/db";
+ import { enqueueEmail } from "@/lib/email";
+ import { storage } from "@/lib/storage";
++import { isMissingFileError } from "@/lib/storage-cleanup";
++
++const HTML_ESCAPES: Record<string, string> = {
++  "&": "&amp;",
++  "<": "&lt;",
++  ">": "&gt;",
++  '"': "&quot;",
++  "'": "&#39;",
++};
++
++// Deletes stored files, never throws. A file that is already missing counts as
++// deleted; other failures are logged by count only (no keys) and do not stop the
++// workspace delete.
++async function deleteFilesBestEffort(keys: string[], label: string) {
++  const results = await Promise.allSettled(
++    // An async callback turns a synchronous throw into a rejection.
++    keys.map(async (key) => storage.delete(key))
++  );
++  const failed = results.filter(
++    (r) => r.status === "rejected" && !isMissingFileError(r.reason)
++  ).length;
++  if (failed > 0) {
++    console.error(
++      `[admin] ${failed} ${label} could not be deleted from storage`
++    );
++  }
++}
++
++function escapeHtml(value: string): string {
++  return value.replace(/[&<>"']/gu, (ch) => HTML_ESCAPES[ch]);
++}
+ 
+ export async function GET(
+   _req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const adminSession = await getAdminSession();
+   if (!adminSession) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+@@ -123,33 +158,62 @@ export async function DELETE(
+   await audit({
+     action: "workspace_force_deleted",
+     actorId: adminSession.user.id,
+     actorEmail: adminSession.user.email,
+     entityType: "workspace",
+     entityId: id,
+     description: `Admin force deleted workspace "${ws.name}"`,
+     metadata: { reason },
+   });
+ 
+-  // The workspace delete cascades to its agents, which leaves their avatar
+-  // files unreachable. Delete them first; a failure does not stop the delete.
++  // The workspace delete cascades to its tasks and their attachment rows, which
++  // leaves the stored files unreachable (rows hold the only keys). Delete the
++  // files of every task, trashed ones included, first. A failure does not stop
++  // the delete, and a file that is already missing is fine.
++  const taskFiles = await db
++    .select({ fileUrl: taskAttachment.fileUrl })
++    .from(taskAttachment)
++    .innerJoin(task, eq(taskAttachment.taskId, task.id))
++    .where(eq(task.workspaceId, id));
++  await deleteFilesBestEffort(
++    taskFiles.map((f) => f.fileUrl),
++    `task file(s) of workspace ${id}`
++  );
++
++  // Channel message attachments cascade the same way (workspace, channel,
++  // message, attachment row), so their files go first too.
++  const channelFiles = await db
++    .select({ fileUrl: channelMessageAttachment.fileUrl })
++    .from(channelMessageAttachment)
++    .innerJoin(
++      channelMessage,
++      eq(channelMessageAttachment.messageId, channelMessage.id)
++    )
++    .innerJoin(channel, eq(channelMessage.channelId, channel.id))
++    .where(eq(channel.workspaceId, id));
++  await deleteFilesBestEffort(
++    channelFiles.map((f) => f.fileUrl),
++    `channel file(s) of workspace ${id}`
++  );
++
++  // The same cascade reaches the workspace's agents and their avatar files.
+   const agentImages = await db
+     .select({ image: agent.image })
+     .from(agent)
+     .where(eq(agent.workspaceId, id));
+   await Promise.allSettled(
+     agentImages.flatMap(({ image }) => (image ? [storage.delete(image)] : []))
+   );
+ 
+   await db.delete(workspace).where(eq(workspace.id, id));
+ 
+   if (ownerUser?.email) {
+     await enqueueEmail({
+       to: ownerUser.email,
+       subject: "Your workspace has been deleted",
+-      html: `<p>Your workspace <strong>${ws.name}</strong> has been deleted by an administrator.${reason ? ` Reason: ${reason}` : ""}</p>`,
++      html: `<p>Your workspace <strong>${escapeHtml(ws.name)}</strong> has been deleted by an administrator.${reason ? ` Reason: ${escapeHtml(String(reason))}` : ""}</p>`,
+       text: `Your workspace "${ws.name}" has been deleted by an administrator.${reason ? ` Reason: ${reason}` : ""}`,
+     });
+   }
+ 
+   return NextResponse.json({ ok: true });
+ }
+diff --git a/app/api/support/tickets/[id]/messages/route.ts b/app/api/support/tickets/[id]/messages/route.ts
+index ac5a848..fa3f499 100644
+--- a/app/api/support/tickets/[id]/messages/route.ts
++++ b/app/api/support/tickets/[id]/messages/route.ts
+@@ -1,36 +1,34 @@
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { auth } from "@/lib/auth";
++import { readJsonObject } from "@/lib/support/read-json-object";
+ import { replyToTicket } from "@/lib/support/tickets";
+ 
+ export async function POST(
+   req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+   }
+ 
+   const { id } = await params;
+ 
+-  let body: unknown;
+-  try {
+-    body = await req.json();
+-  } catch {
+-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
+   }
++  const { body: messageBody } = read.value;
+ 
+-  const { body: messageBody } = body as { body?: string };
+-
+-  if (!messageBody?.trim()) {
++  if (typeof messageBody !== "string" || !messageBody.trim()) {
+     return NextResponse.json(
+       { error: "Message body is required" },
+       { status: 400 }
+     );
+   }
+   if (messageBody.length > 5000) {
+     return NextResponse.json(
+       { error: "Message too long (max 5000 characters)" },
+       { status: 400 }
+     );
+diff --git a/app/api/support/tickets/[id]/route.ts b/app/api/support/tickets/[id]/route.ts
+index cb5cc94..0381ea6 100644
+--- a/app/api/support/tickets/[id]/route.ts
++++ b/app/api/support/tickets/[id]/route.ts
+@@ -11,32 +11,43 @@ export async function GET(
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+   }
+ 
+   const { id } = await params;
+ 
+   const [ticket, messages] = await Promise.all([
++    // Same fields as the list route. Not the assignee, and below not the
++    // author id of a reply: an admin's user id is not for the requester, and
++    // `isAdmin` is all the page needs to label a reply.
+     db
+-      .select()
++      .select({
++        id: supportTicket.id,
++        ticketNumber: supportTicket.ticketNumber,
++        subject: supportTicket.subject,
++        status: supportTicket.status,
++        category: supportTicket.category,
++        createdAt: supportTicket.createdAt,
++        updatedAt: supportTicket.updatedAt,
++        closedAt: supportTicket.closedAt,
++      })
+       .from(supportTicket)
+       .where(
+         and(eq(supportTicket.id, id), eq(supportTicket.userId, session.user.id))
+       )
+       .limit(1)
+       .then((r) => r[0] ?? null),
+     db
+       .select({
+         id: supportTicketMessage.id,
+-        authorId: supportTicketMessage.authorId,
+         isAdmin: supportTicketMessage.isAdmin,
+         body: supportTicketMessage.body,
+         createdAt: supportTicketMessage.createdAt,
+       })
+       .from(supportTicketMessage)
+       .where(
+         and(
+           eq(supportTicketMessage.ticketId, id),
+           eq(supportTicketMessage.isInternalNote, false)
+         )
+diff --git a/app/api/support/tickets/route.ts b/app/api/support/tickets/route.ts
+index 4e9e539..a97bd4d 100644
+--- a/app/api/support/tickets/route.ts
++++ b/app/api/support/tickets/route.ts
+@@ -1,16 +1,17 @@
+ import { and, count, desc, eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { supportTicket } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
++import { readJsonObject } from "@/lib/support/read-json-object";
+ import { createTicket } from "@/lib/support/tickets";
+ 
+ export async function GET(req: NextRequest) {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+   }
+ 
+   const { searchParams } = req.nextUrl;
+   const page = Math.max(
+@@ -51,45 +52,51 @@ export async function GET(req: NextRequest) {
+ 
+   return NextResponse.json({ tickets, total: totalRow.count, page, pageSize });
+ }
+ 
+ export async function POST(req: NextRequest) {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+   }
+ 
+-  let body: unknown;
+-  try {
+-    body = await req.json();
+-  } catch {
+-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
++  const read = await readJsonObject(req);
++  if (!read.ok) {
++    return read.response;
+   }
++  const { subject, body: messageBody, category } = read.value;
+ 
+-  const {
+-    subject,
+-    body: messageBody,
+-    category,
+-  } = body as Record<string, string>;
+-
+-  if (!subject || subject.length < 5 || subject.length > 200) {
++  // Types first: a number or an object has no usable .length, so it would
++  // otherwise slip past the length checks below.
++  if (
++    typeof subject !== "string" ||
++    subject.length < 5 ||
++    subject.length > 200
++  ) {
+     return NextResponse.json(
+       { error: "Subject must be between 5 and 200 characters" },
+       { status: 400 }
+     );
+   }
+-  if (!messageBody || messageBody.length < 20 || messageBody.length > 5000) {
++  if (
++    typeof messageBody !== "string" ||
++    messageBody.length < 20 ||
++    messageBody.length > 5000
++  ) {
+     return NextResponse.json(
+       { error: "Message must be between 20 and 5000 characters" },
+       { status: 400 }
+     );
+   }
++  if (category !== undefined && typeof category !== "string") {
++    return NextResponse.json({ error: "Invalid category" }, { status: 400 });
++  }
+   const validCategories = ["GENERAL", "TASKS", "BILLING", "TECHNICAL", "OTHER"];
+   const cat = (category?.toUpperCase() ?? "GENERAL") as
+     | "GENERAL"
+     | "TASKS"
+     | "BILLING"
+     | "TECHNICAL"
+     | "OTHER";
+   if (!validCategories.includes(cat)) {
+     return NextResponse.json({ error: "Invalid category" }, { status: 400 });
+   }
+diff --git a/app/dashboard/page.tsx b/app/dashboard/page.tsx
+index 822b3b6..f9f7d08 100644
+--- a/app/dashboard/page.tsx
++++ b/app/dashboard/page.tsx
+@@ -13,46 +13,43 @@ import {
+ } from "@/components/ui/card";
+ import {
+   Table,
+   TableBody,
+   TableCell,
+   TableHead,
+   TableHeader,
+   TableRow,
+ } from "@/components/ui/table";
+ import { ADMIN_ROLE } from "@/config/platform";
+-import { auditLogs, emailOutbox, user } from "@/db/schema";
++import { auditLogs, user } from "@/db/schema";
+ import { requireSession } from "@/lib/authz";
+ import { db } from "@/lib/db";
+ import { formatDateTime } from "@/lib/utils";
+ 
+ export const metadata = {
+   title: "Dashboard",
+ };
+ 
+ export default async function DashboardPage() {
+   const session = await requireSession();
+   const [freshUser] = await db
+     .select()
+     .from(user)
+     .where(eq(user.id, session.user.id))
+     .limit(1);
+ 
+-  const [emails, audits] = await Promise.all([
+-    db.select().from(emailOutbox).orderBy(desc(emailOutbox.createdAt)).limit(5),
+-    db
+-      .select()
+-      .from(auditLogs)
+-      .where(eq(auditLogs.actorId, session.user.id))
+-      .orderBy(desc(auditLogs.createdAt))
+-      .limit(8),
+-  ]);
++  const audits = await db
++    .select()
++    .from(auditLogs)
++    .where(eq(auditLogs.actorId, session.user.id))
++    .orderBy(desc(auditLogs.createdAt))
++    .limit(8);
+ 
+   return (
+     <AppShell
+       email={freshUser?.email ?? session.user.email}
+       isAdmin={freshUser?.role === ADMIN_ROLE}
+     >
+       <PageHeader
+         description="A clean authenticated starting point for your product UI."
+         eyebrow="Workspace"
+         title={`Welcome, ${freshUser?.name ?? freshUser?.email ?? session.user.email}`}
+@@ -113,59 +110,21 @@ export default async function DashboardPage() {
+               Replace this dashboard with your application logic while keeping
+               the auth/admin/worker backbone.
+             </p>
+             <Button asChild size="sm" variant="secondary">
+               <Link href="/dashboard/profile">Edit profile</Link>
+             </Button>
+           </CardContent>
+         </Card>
+       </div>
+ 
+-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
+-        <Card>
+-          <CardHeader>
+-            <CardTitle>Recent Email Outbox</CardTitle>
+-            <CardDescription>
+-              Latest transactional emails sent from this workspace.
+-            </CardDescription>
+-          </CardHeader>
+-          <CardContent className="overflow-x-auto p-0">
+-            <Table>
+-              <TableHeader>
+-                <TableRow>
+-                  <TableHead>Subject</TableHead>
+-                  <TableHead>Status</TableHead>
+-                  <TableHead>Created</TableHead>
+-                </TableRow>
+-              </TableHeader>
+-              <TableBody>
+-                {emails.map((email) => (
+-                  <TableRow key={email.id}>
+-                    <TableCell>{email.payload.subject}</TableCell>
+-                    <TableCell>
+-                      <Badge
+-                        className={
+-                          email.status === "sent"
+-                            ? "text-success"
+-                            : "text-warning"
+-                        }
+-                      >
+-                        {email.status}
+-                      </Badge>
+-                    </TableCell>
+-                    <TableCell>{formatDateTime(email.createdAt)}</TableCell>
+-                  </TableRow>
+-                ))}
+-              </TableBody>
+-            </Table>
+-          </CardContent>
+-        </Card>
++      <div className="mt-6 grid gap-4">
+         <Card>
+           <CardHeader>
+             <CardTitle>Recent Audit</CardTitle>
+             <CardDescription>
+               Your recent account actions and security events.
+             </CardDescription>
+           </CardHeader>
+           <CardContent className="overflow-x-auto p-0">
+             <Table>
+               <TableHeader>
+diff --git a/app/post-auth/page.tsx b/app/post-auth/page.tsx
+index b6690e3..88c4f0e 100644
+--- a/app/post-auth/page.tsx
++++ b/app/post-auth/page.tsx
+@@ -1,60 +1,86 @@
+ import { and, asc, eq } from "drizzle-orm";
+ import { cookies, headers } from "next/headers";
+ import { redirect } from "next/navigation";
+ import { activatePendingInvites } from "@/app/actions/workspace";
+ import { workspace, workspaceMember } from "@/db/schema";
++import { liveAdminRow } from "@/lib/admin-auth";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { LAST_WORKSPACE_COOKIE } from "@/lib/last-workspace";
+ import { readPendingInvite, readPendingJoin } from "@/lib/pending-join";
+ import { completeProfileUrl, userHasDisplayName } from "@/lib/profile-name";
++import {
++  isAdminOnlyPath,
++  loginUrl,
++  postAuthUrl,
++  safeReturnPath,
++  singleParam,
++} from "@/lib/return-path";
+ import { redirectToSetupIfNeeded } from "@/lib/setup";
+ import { getWorkspaceLandingState } from "@/lib/workspace-landing";
+ 
+-export default async function PostAuthPage() {
++export default async function PostAuthPage({
++  searchParams,
++}: {
++  searchParams: Promise<{ next?: string | string[] }>;
++}) {
++  // The return path is parsed once, here. Never trust the hop: /login already
++  // sanitized it, but this is the only place that follows it.
++  const next = safeReturnPath(singleParam((await searchParams).next));
++
+   await redirectToSetupIfNeeded();
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+-    redirect("/login");
++    redirect(loginUrl(next));
+   }
+ 
+   // A logged-out visitor's `/invite/<token>` was stashed across login — go back
+   // to it. This runs BEFORE the name step: the invite page shows the invitation
+   // first and asks for the name only as its "Create account & join" step.
+   if (await readPendingInvite()) {
+     redirect("/api/invite/consume");
+   }
+ 
+   // First-time users (no display name) set one before any invite is
+   // activated or a join link is continued; the form returns here afterwards.
+   if (!(await userHasDisplayName(session.user.id))) {
+-    redirect(completeProfileUrl("/post-auth"));
++    redirect(completeProfileUrl(postAuthUrl(next)));
+   }
+ 
+   // Activate pending email invitations for this user, but only when the email
+   // on the user row (read from the DB) is verified: a verified address proves
+   // the invite is theirs. Unverified accounts must accept through the invite
+   // link instead. Must run before the membership lookup below so a
+   // freshly-activated workspace is picked up for the redirect.
+   await activatePendingInvites();
+ 
+   // Continue a shared-invite-link join that started while logged out: the token
+   // was stashed in a cookie at `/join/[token]` and survives the auth round-trip
+   // (incl. Google OAuth). This never joins automatically: the route handler
+   // (cookies can't be mutated during a page render) clears the cookie and
+   // redirects to `/join/<token>`, where the user clicks Join or Cancel
+   // explicitly. With no valid token it redirects back here to fall through.
+   if (await readPendingJoin()) {
+     redirect("/api/join/consume");
+   }
+ 
++  // Follow the return path. A path under /orbit or /admin is followed only for
++  // a live admin (role and ban re-read from the database); anyone else falls
++  // through to the normal landing below.
++  if (
++    next &&
++    (!isAdminOnlyPath(next) || (await liveAdminRow(session.user.id)))
++  ) {
++    redirect(next);
++  }
++
+   // Platform admins are normal users with extra capabilities — they land in the
+   // regular app (their workspaces), and reach the Admin Console via the sidebar.
+ 
+   const memberOf = (workspaceId: string) =>
+     db
+       .select({
+         workspaceId: workspaceMember.workspaceId,
+         role: workspaceMember.role,
+       })
+       .from(workspaceMember)
+diff --git a/lib/admin-auth.ts b/lib/admin-auth.ts
+index e5c7661..7efc217 100644
+--- a/lib/admin-auth.ts
++++ b/lib/admin-auth.ts
+@@ -1,29 +1,40 @@
+ import { eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { ADMIN_ROLE } from "@/config/platform";
+ import { user } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ 
++export type LiveAdmin = { email: string; role: string; banned: boolean };
++
++// The one live admin check. Re-reads role + banned + email from the user row
++// rather than trusting the session object, so a demoted or banned admin loses
++// access on the next request even if a session cache is ever turned back on.
++// Returns null unless the user is an active platform admin. Used by
++// getAdminSession() (API routes), requireAdmin() (pages, actions) and
++// /post-auth (before it follows a return path into Orbit).
++export async function liveAdminRow(userId: string): Promise<LiveAdmin | null> {
++  const [fresh] = await db
++    .select({ email: user.email, role: user.role, banned: user.banned })
++    .from(user)
++    .where(eq(user.id, userId))
++    .limit(1);
++
++  if (!fresh || fresh.banned || fresh.role !== ADMIN_ROLE) {
++    return null;
++  }
++  return fresh;
++}
++
+ // Returns the session if the user is a platform admin, otherwise returns null.
+-// Re-reads role + banned from the user row rather than trusting the session
+-// object, so a demoted or banned admin loses access on the next request even if
+-// a session cache is ever turned back on, matching requireAdmin() in
+-// lib/authz.ts.
+ export async function getAdminSession() {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session?.user) {
+     return null;
+   }
+ 
+-  const [fresh] = await db
+-    .select({ role: user.role, banned: user.banned })
+-    .from(user)
+-    .where(eq(user.id, session.user.id))
+-    .limit(1);
+-
+-  if (!fresh || fresh.banned || fresh.role !== ADMIN_ROLE) {
++  if (!(await liveAdminRow(session.user.id))) {
+     return null;
+   }
+   return session;
+ }
+diff --git a/lib/auth-config.ts b/lib/auth-config.ts
+index 345b01a..a5291d6 100644
+--- a/lib/auth-config.ts
++++ b/lib/auth-config.ts
+@@ -10,23 +10,23 @@ import {
+  * (DB config first, `.env` fallback per field — see lib/integration-settings.ts).
+  * The login UI is server-gated (`lib/auth.ts`), so the client must be told
+  * what to render — otherwise a self-host without Google shows a Google
+  * button that can only ever fail.
+  */
+ export type AuthMethods = {
+   /** Google OAuth is registered (both client id + secret present). */
+   google: boolean;
+   /** Magic links can actually be delivered (or console-logged in dev). */
+   magicLink: boolean;
+-  /** Self-serve email + password registration is enabled. */
++  /** Open sign-up: /signup exists and anyone may register. */
+   passwordSignup: boolean;
+-  /** Password reset needs a working mail path — SMTP. */
++  /** SMTP configured; gates /forgot-password and /reset-password. */
+   passwordReset: boolean;
+   /**
+    * Matches `emailAndPassword.requireEmailVerification`, which the `before`
+    * hook in `lib/auth.ts` sets per request from the same SMTP check. When
+    * true a new sign-up is NOT auto-signed-in; it must confirm its email first.
+    */
+   requiresEmailVerification: boolean;
+ };
+ 
+ export async function getAuthMethods(): Promise<AuthMethods> {
+diff --git a/lib/auth-disabled-paths.ts b/lib/auth-disabled-paths.ts
+index 571ea13..198fab8 100644
+--- a/lib/auth-disabled-paths.ts
++++ b/lib/auth-disabled-paths.ts
+@@ -3,26 +3,55 @@
+  *
+  * The `emailOTP` plugin is mounted only so `/sign-in/email-otp` can verify the
+  * code that `sendMagicLink` mints server-side (the code is never emailed;
+  * /login/code shows it when the link is opened in another browser). The
+  * plugin also exposes a full OTP password-reset, email-verification and
+  * email-change surface. Those routes would let an
+  * unauthenticated caller request a code for any email (the sender is a no-op,
+  * so the victim sees nothing), brute-force it, and reset the password, which
+  * creates a credential account if the user has none.
+  *
+- * `disabledPaths` is enforced by Better Auth's HTTP router, so these return
+- * 404. Server-side calls through `auth.api.*` (e.g. `createVerificationOTP`,
+- * which is server-only anyway) are not affected.
++ * The `admin` plugin is mounted for impersonation only. Its HTTP routes
++ * (`/api/auth/admin/*`) would let any admin session, including a stolen one,
++ * change roles, ban, delete, set passwords and impersonate without going
++ * through Orbit's server actions, which hold the last-admin guard
++ * (lib/orbit/admin-change-guard.ts), delete the sessions an admin opened as
++ * someone else, run purgeUser and write the audit row. So every admin route is
++ * switched off except two:
++ * - `/admin/stop-impersonating`: the "Exit impersonation" banner calls it.
++ * - `/admin/has-permission`: read-only, answers only about the caller.
++ * `/admin/list-user-sessions` is off because it returns live session tokens.
++ * The app starts impersonation from `app/api/admin/users/[id]/impersonate`
++ * (a server-side `auth.api.impersonateUser` call), not over this router.
++ * A test (lib/auth-disabled-paths.test.ts) fails when the plugin registers an
++ * admin route that is neither listed here nor kept on purpose.
++ *
++ * `disabledPaths` is enforced by Better Auth's HTTP router (`onRequest`), so
++ * these return 404. Server-side calls through `auth.api.*` (e.g.
++ * `createVerificationOTP`, `impersonateUser`) do not go through the router and
++ * are not affected; the tests prove both.
+  *
+  * `/sign-in/email-otp` is deliberately NOT listed: it is the one route in use.
+  */
+ export const DISABLED_AUTH_PATHS = [
+   "/email-otp/send-verification-otp",
+   "/email-otp/check-verification-otp",
+   "/email-otp/verify-email",
+   "/email-otp/request-password-reset",
+   "/forget-password/email-otp",
+   "/email-otp/reset-password",
+   "/email-otp/request-email-change",
+   "/email-otp/change-email",
++  "/admin/set-role",
++  "/admin/get-user",
++  "/admin/create-user",
++  "/admin/update-user",
++  "/admin/list-users",
++  "/admin/list-user-sessions",
++  "/admin/unban-user",
++  "/admin/ban-user",
++  "/admin/impersonate-user",
++  "/admin/revoke-user-session",
++  "/admin/revoke-user-sessions",
++  "/admin/remove-user",
++  "/admin/set-user-password",
+ ];
+diff --git a/lib/auth-errors.ts b/lib/auth-errors.ts
+index 8160fca..4901e73 100644
+--- a/lib/auth-errors.ts
++++ b/lib/auth-errors.ts
+@@ -16,20 +16,23 @@ export const SIGNUP_INVITE_ONLY_MESSAGE =
+ const MESSAGES: Record<string, string> = {
+   // Raised when an OAuth provider returns an email that already belongs to a
+   // local account which is not yet verified. Better Auth refuses to link them.
+   account_not_linked:
+     "An account already exists with this email but isn't linked to Google. Sign in with your password or a magic link first, then verify your email to enable Google sign-in.",
+   ACCOUNT_NOT_LINKED:
+     "An account already exists with this email but isn't linked to Google. Sign in with your password or a magic link first, then verify your email to enable Google sign-in.",
+   EMAIL_NOT_VERIFIED:
+     "Please verify your email address before signing in. Check your inbox for the verification link.",
+   INVALID_EMAIL_OR_PASSWORD: "Incorrect email or password.",
++  // Better Auth's admin plugin refuses a banned user at every sign-in method.
++  BANNED_USER:
++    "This account has been suspended. Ask your admin if you think this is a mistake.",
+   // Better Auth reports a bad reset/verification token generically.
+   INVALID_TOKEN: "This link is invalid or has expired. Request a new one.",
+   TOKEN_EXPIRED: "This link has expired. Request a new one.",
+   PASSWORD_TOO_SHORT: "Password must be at least 8 characters.",
+   PASSWORD_TOO_LONG: "Password must be at most 128 characters.",
+   // Sign-in verification code (shown on /login/code, never emailed).
+   INVALID_OTP: "Incorrect verification code. Please try again.",
+   OTP_EXPIRED: "Verification code expired. Please request a new code.",
+   TOO_MANY_ATTEMPTS: "Too many attempts. Please request a new code.",
+   TOO_MANY_REQUESTS: "Too many attempts. Please wait a moment and try again.",
+diff --git a/lib/authz.ts b/lib/authz.ts
+index d1916c1..3a6894d 100644
+--- a/lib/authz.ts
++++ b/lib/authz.ts
+@@ -1,45 +1,33 @@
+-import { eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { redirect } from "next/navigation";
+-import { ADMIN_ROLE } from "@/config/platform";
+-import { user } from "@/db/schema";
++import { liveAdminRow } from "@/lib/admin-auth";
+ import { auth } from "@/lib/auth";
+-import { db } from "@/lib/db";
+ 
+ export async function getCurrentSession() {
+   return auth.api.getSession({ headers: await headers() });
+ }
+ 
+ export async function requireSession() {
+   const session = await getCurrentSession();
+   if (!session) {
+     redirect("/login");
+   }
+   return session;
+ }
+ 
+ export async function requireAdmin() {
+   const session = await requireSession();
+-  const [freshUser] = await db
+-    .select({
+-      banned: user.banned,
+-      email: user.email,
+-      id: user.id,
+-      role: user.role,
+-    })
+-    .from(user)
+-    .where(eq(user.id, session.user.id))
+-    .limit(1);
++  const freshUser = await liveAdminRow(session.user.id);
+ 
+-  if (!freshUser || freshUser.banned || freshUser.role !== ADMIN_ROLE) {
+-    redirect("/dashboard");
++  if (!freshUser) {
++    redirect("/post-auth");
+   }
+ 
+   return {
+     ...session,
+     user: {
+       ...session.user,
+       banned: freshUser.banned,
+       email: freshUser.email,
+       role: freshUser.role,
+     },
+diff --git a/lib/like.ts b/lib/like.ts
+new file mode 100644
+index 0000000..5090d04
+--- /dev/null
++++ b/lib/like.ts
+@@ -0,0 +1,13 @@
++/**
++ * Escapes the characters LIKE and ILIKE treat as wildcards (`%`, `_`) and the
++ * escape character itself (`\`), so user text matches literally. PostgreSQL
++ * uses backslash as the default LIKE escape.
++ */
++export function escapeLike(text: string): string {
++  return text.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
++}
++
++/** A "contains" pattern for LIKE or ILIKE: `%<escaped text>%`. */
++export function likeContains(text: string): string {
++  return `%${escapeLike(text)}%`;
++}
+diff --git a/lib/login-form-layout.ts b/lib/login-form-layout.ts
+new file mode 100644
+index 0000000..49e8cf9
+--- /dev/null
++++ b/lib/login-form-layout.ts
+@@ -0,0 +1,45 @@
++import type { AuthMethods } from "@/lib/auth-config";
++
++/** Subtitle when a magic link can be sent (SMTP on, or not production). */
++export const LOGIN_SUBTITLE_WITH_LINK =
++  "Sign in with your password, or get a magic link by email.";
++/** Subtitle when only the password path can work (production without SMTP). */
++export const LOGIN_SUBTITLE_PASSWORD_ONLY =
++  "Sign in with your email and password.";
++/** Shown under the error alert after a wrong email or password. */
++export const WRONG_PASSWORD_HINT = `Haven't set a password? Use "Email me a magic link instead".`;
++
++/**
++ * Shown when neither a reset link nor a magic link can be delivered (no SMTP in
++ * production), so a forgotten password has no self-service way out.
++ */
++export const ADMIN_RESET_NOTE =
++  "Forgot your password? Ask your admin to reset it.";
++
++export type LoginFormLayout = {
++  google: boolean;
++  magicLinkButton: boolean;
++  forgotPassword: boolean;
++  subtitle: string;
++  wrongPasswordHint: string | null;
++  adminResetNote: string | null;
++};
++
++/**
++ * What `/login` shows. The password field and "Sign in" button are always
++ * there, so they are not part of the layout. The sign-up switch decides only
++ * whether `/signup` exists; it never changes this form.
++ */
++export function loginFormLayout(methods: AuthMethods): LoginFormLayout {
++  return {
++    google: methods.google,
++    magicLinkButton: methods.magicLink,
++    forgotPassword: methods.passwordReset,
++    subtitle: methods.magicLink
++      ? LOGIN_SUBTITLE_WITH_LINK
++      : LOGIN_SUBTITLE_PASSWORD_ONLY,
++    wrongPasswordHint: methods.magicLink ? WRONG_PASSWORD_HINT : null,
++    adminResetNote:
++      methods.magicLink || methods.passwordReset ? null : ADMIN_RESET_NOTE,
++  };
++}
+diff --git a/lib/orbit/admin-change-guard.ts b/lib/orbit/admin-change-guard.ts
+new file mode 100644
+index 0000000..e44214a
+--- /dev/null
++++ b/lib/orbit/admin-change-guard.ts
+@@ -0,0 +1,111 @@
++import { and, eq } from "drizzle-orm";
++import { ADMIN_ROLE } from "@/config/platform";
++import { user } from "@/db/schema";
++import type { db } from "@/lib/db";
++
++// Anything with `select`: the db client or a transaction handle.
++type Executor = Pick<typeof db, "select">;
++
++export type AdminChange =
++  | "demote"
++  | "ban"
++  | "delete"
++  | "promote"
++  | "unban";
++
++// The change would remove an admin from the live set (role admin, not banned).
++const REMOVES_ADMIN: readonly AdminChange[] = ["demote", "ban", "delete"];
++
++/** A refusal with a message that is safe to show to the admin. */
++export class AdminChangeError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = "AdminChangeError";
++  }
++}
++
++// The live admins (role admin, not banned), locked FOR UPDATE in id order.
++// Every caller takes these rows in the same order, so two of them cannot
++// deadlock; one that waits sees the other's committed change when it resumes.
++async function lockLiveAdmins(tx: Executor): Promise<{ id: string }[]> {
++  return tx
++    .select({ id: user.id })
++    .from(user)
++    .where(and(eq(user.role, ADMIN_ROLE), eq(user.banned, false)))
++    .orderBy(user.id)
++    .for("update");
++}
++
++const LAST_ADMIN_MESSAGE: Record<string, string> = {
++  ban: "This is the last active admin. Make another user an admin before banning them.",
++  delete:
++    "This is the last active admin. Make another user an admin before deleting them.",
++  demote:
++    "This is the last active admin. Make another user an admin before removing this role.",
++};
++
++/**
++ * Call as the first statement of the transaction that changes an admin
++ * account's role, ban state or existence.
++ *
++ * It locks every live admin row (`FOR UPDATE`, in id order so two callers
++ * cannot deadlock). A second admin acting at the same moment waits for the
++ * first to commit, then sees the new state: its own admin row no longer
++ * matches, so it is refused. Without the lock, admins A and B demoting each
++ * other at once would both pass their `requireAdmin` check and leave zero
++ * admins.
++ *
++ * Refuses (throws AdminChangeError) when the target does not exist, when the
++ * acting admin is no longer a live admin, and when the change would remove the
++ * last live admin.
++ */
++export async function assertAdminChangeAllowed(
++  tx: Executor,
++  input: { actorId: string; targetId: string; change: AdminChange }
++): Promise<void> {
++  const liveAdmins = await lockLiveAdmins(tx);
++
++  const [target] = await tx
++    .select({ banned: user.banned, id: user.id, role: user.role })
++    .from(user)
++    .where(eq(user.id, input.targetId))
++    .limit(1);
++
++  if (!target) {
++    throw new AdminChangeError("User not found.");
++  }
++
++  if (!liveAdmins.some((admin) => admin.id === input.actorId)) {
++    throw new AdminChangeError(
++      "Your admin access ended. Reload the page to sign in again."
++    );
++  }
++
++  const targetIsLiveAdmin = liveAdmins.some((admin) => admin.id === target.id);
++  if (
++    REMOVES_ADMIN.includes(input.change) &&
++    targetIsLiveAdmin &&
++    liveAdmins.length === 1
++  ) {
++    throw new AdminChangeError(LAST_ADMIN_MESSAGE[input.change]);
++  }
++}
++
++/**
++ * For a user deleting their own account (`deleteAccountAction`): refuses when
++ * they are the only live admin, so the instance is never left without one.
++ * Locks the live admin rows like `assertAdminChangeAllowed`, but does not
++ * require the user to be an admin: any user may delete their own account while
++ * another admin remains.
++ */
++export async function assertNotLastAdminAccount(
++  tx: Executor,
++  userId: string
++): Promise<void> {
++  const liveAdmins = await lockLiveAdmins(tx);
++  if (liveAdmins.length === 1 && liveAdmins[0].id === userId) {
++    throw new AdminChangeError(
++      "You are the only active admin. Make another user an admin before deleting your account."
++    );
++  }
++}
+diff --git a/app/api/admin/analytics/feature-usage/route.ts b/lib/orbit/analytics.ts
+similarity index 71%
+rename from app/api/admin/analytics/feature-usage/route.ts
+rename to lib/orbit/analytics.ts
+index bcecfe8..475634b 100644
+--- a/app/api/admin/analytics/feature-usage/route.ts
++++ b/lib/orbit/analytics.ts
+@@ -1,24 +1,40 @@
+ import { and, count, gte, sql } from "drizzle-orm";
+-import { NextResponse } from "next/server";
+ import { comment, space, task } from "@/db/schema";
+-import { getAdminSession } from "@/lib/admin-auth";
+ import { db } from "@/lib/db";
+ import { notDeleted } from "@/lib/task-visibility";
+ 
+-export async function GET() {
+-  const session = await getAdminSession();
+-  if (!session) {
+-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+-  }
++const WINDOW_DAYS = 30;
++const DAY_MS = 24 * 60 * 60 * 1000;
+ 
+-  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
++export interface DailyCount {
++  count: number;
++  date: string;
++}
++
++export interface FeatureUsage {
++  commentsPerDay: DailyCount[];
++  spacesPerDay: DailyCount[];
++  tasksPerDay: DailyCount[];
++  totals: { tasks: number; comments: number; spaces: number };
++}
++
++/** The first instant of the analytics window: 30 days before `now`. */
++export function analyticsWindowStart(now: Date): Date {
++  return new Date(now.getTime() - WINDOW_DAYS * DAY_MS);
++}
++
++/** Platform usage for the last 30 days. The old feature-usage route's queries. */
++export async function getFeatureUsage(
++  now: Date = new Date()
++): Promise<FeatureUsage> {
++  const thirtyDaysAgo = analyticsWindowStart(now);
+ 
+   const [tasksPerDay, commentsPerDay, spacesPerDay, totals] = await Promise.all(
+     [
+       db
+         .select({
+           date: sql<string>`date_trunc('day', ${task.createdAt})::date`,
+           count: count(),
+         })
+         .from(task)
+         .where(and(gte(task.createdAt, thirtyDaysAgo), notDeleted()))
+@@ -53,21 +69,21 @@ export async function GET() {
+           .from(comment)
+           .then((r) => r[0].count),
+         db
+           .select({ count: count() })
+           .from(space)
+           .then((r) => r[0].count),
+       ]),
+     ]
+   );
+ 
+-  return NextResponse.json({
++  return {
+     tasksPerDay,
+     commentsPerDay,
+     spacesPerDay,
+     totals: {
+       tasks: totals[0],
+       comments: totals[1],
+       spaces: totals[2],
+     },
+-  });
++  };
+ }
+diff --git a/lib/orbit/format.ts b/lib/orbit/format.ts
+new file mode 100644
+index 0000000..b9d091b
+--- /dev/null
++++ b/lib/orbit/format.ts
+@@ -0,0 +1,47 @@
++// Display helpers shared by the Orbit overview, analytics and audit log.
++// Stored times are UTC instants; these only choose how a person reads them.
++
++const countFormat = new Intl.NumberFormat("en");
++
++/** `1,204,331`. Zero stays `0`. */
++export function formatCount(value: number): string {
++  return countFormat.format(value);
++}
++
++/**
++ * A moment as "Dec 6, 2026, 11:30 PM UTC" in the given IANA time zone, with
++ * the zone named so a reader never has to guess it.
++ */
++export function formatInstant(value: Date | string, timeZone: string): string {
++  const date = typeof value === "string" ? new Date(value) : value;
++  return new Intl.DateTimeFormat("en", {
++    year: "numeric",
++    month: "short",
++    day: "numeric",
++    hour: "numeric",
++    minute: "2-digit",
++    timeZone,
++    timeZoneName: "short",
++  }).format(date);
++}
++
++/**
++ * A calendar day as "Dec 6, 2026". The day is already decided by the
++ * database, so it is never shifted into another time zone.
++ */
++export function formatDay(value: string | Date): string {
++  const day = typeof value === "string" ? value.slice(0, 10) : isoDay(value);
++  return new Intl.DateTimeFormat("en", {
++    dateStyle: "medium",
++    timeZone: "UTC",
++  }).format(new Date(`${day}T00:00:00Z`));
++}
++
++function isoDay(date: Date): string {
++  return date.toISOString().slice(0, 10);
++}
++
++/** Cuts a long id in the middle so both ends stay readable. */
++export function shortId(id: string): string {
++  return id.length > 13 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
++}
+diff --git a/lib/orbit/impersonation-url.ts b/lib/orbit/impersonation-url.ts
+new file mode 100644
+index 0000000..d11491d
+--- /dev/null
++++ b/lib/orbit/impersonation-url.ts
+@@ -0,0 +1,26 @@
++// Pure and client-safe. Where the browser goes after the impersonate route
++// answers 200. The route always sends "/", but a value from the network is only
++// followed when it is a same-origin path, so a changed server answer can never
++// become an open redirect.
++
++const FALLBACK = "/";
++
++export function impersonationLandingUrl(body: unknown): string {
++  if (typeof body !== "object" || body === null) {
++    return FALLBACK;
++  }
++  const url = (body as { url?: unknown }).url;
++  if (typeof url !== "string" || url.length === 0 || url.length > 2048) {
++    return FALLBACK;
++  }
++  if (!url.startsWith("/") || url.startsWith("//") || url.startsWith("/\\")) {
++    return FALLBACK;
++  }
++  for (const char of url) {
++    const code = char.charCodeAt(0);
++    if (code < 0x20 || code === 0x7f || char === "\\") {
++      return FALLBACK;
++    }
++  }
++  return url;
++}
+diff --git a/lib/orbit/overview.ts b/lib/orbit/overview.ts
+new file mode 100644
+index 0000000..219ccbc
+--- /dev/null
++++ b/lib/orbit/overview.ts
+@@ -0,0 +1,108 @@
++import { count, desc, eq, gte } from "drizzle-orm";
++import {
++  auditLogs,
++  emailOutbox,
++  supportTicket,
++  task,
++  user,
++  workspace,
++} from "@/db/schema";
++import { db } from "@/lib/db";
++import { notDeleted } from "@/lib/task-visibility";
++
++export interface OrbitAuditRow {
++  action: string;
++  actorEmail: string | null;
++  actorId: string | null;
++  createdAt: Date;
++  description: string;
++  entityId: string | null;
++  entityType: string;
++  id: string;
++}
++
++export interface OrbitOverview {
++  newSignupsThisMonth: number;
++  newSignupsToday: number;
++  openTickets: number;
++  outboxEmails: number;
++  recentActivity: OrbitAuditRow[];
++  totalTasks: number;
++  totalUsers: number;
++  totalWorkspaces: number;
++}
++
++const RECENT_ACTIVITY_LIMIT = 20;
++
++/** The start of today and of this month, both at UTC midnight. */
++export function signupWindows(now: Date): {
++  todayStart: Date;
++  monthStart: Date;
++} {
++  return {
++    todayStart: new Date(
++      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
++    ),
++    monthStart: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
++  };
++}
++
++/** The numbers on the Orbit overview. The old dashboard route's queries. */
++export async function getOrbitOverview(
++  now: Date = new Date()
++): Promise<OrbitOverview> {
++  const { todayStart, monthStart } = signupWindows(now);
++
++  const [
++    [totalUsersRow],
++    [totalWorkspacesRow],
++    [totalTasksRow],
++    [openTicketsRow],
++    [newTodayRow],
++    [newMonthRow],
++    [outboxRow],
++    recentActivity,
++  ] = await Promise.all([
++    db.select({ count: count() }).from(user),
++    db.select({ count: count() }).from(workspace),
++    db.select({ count: count() }).from(task).where(notDeleted()),
++    db
++      .select({ count: count() })
++      .from(supportTicket)
++      .where(eq(supportTicket.status, "OPEN")),
++    db
++      .select({ count: count() })
++      .from(user)
++      .where(gte(user.createdAt, todayStart)),
++    db
++      .select({ count: count() })
++      .from(user)
++      .where(gte(user.createdAt, monthStart)),
++    db.select({ count: count() }).from(emailOutbox),
++    db
++      .select({
++        id: auditLogs.id,
++        action: auditLogs.action,
++        actorId: auditLogs.actorId,
++        actorEmail: auditLogs.actorEmail,
++        entityType: auditLogs.entityType,
++        entityId: auditLogs.entityId,
++        description: auditLogs.description,
++        createdAt: auditLogs.createdAt,
++      })
++      .from(auditLogs)
++      .orderBy(desc(auditLogs.createdAt))
++      .limit(RECENT_ACTIVITY_LIMIT),
++  ]);
++
++  return {
++    totalUsers: totalUsersRow.count,
++    totalWorkspaces: totalWorkspacesRow.count,
++    totalTasks: totalTasksRow.count,
++    openTickets: openTicketsRow.count,
++    newSignupsToday: newTodayRow.count,
++    newSignupsThisMonth: newMonthRow.count,
++    outboxEmails: outboxRow.count,
++    recentActivity,
++  };
++}
+diff --git a/lib/orbit/user-list-params.ts b/lib/orbit/user-list-params.ts
+new file mode 100644
+index 0000000..965b8bd
+--- /dev/null
++++ b/lib/orbit/user-list-params.ts
+@@ -0,0 +1,68 @@
++// Pure and client-safe: no imports. Parses and builds the query string of
++// /orbit/users, so the page, the pagination links and the tests agree.
++
++export type OrbitUserStatus = "all" | "active" | "banned";
++
++export const ORBIT_USERS_PAGE_SIZE = 50;
++
++const MAX_QUERY_LENGTH = 100;
++const MAX_PAGE = 1_000_000;
++const STATUSES: readonly OrbitUserStatus[] = ["all", "active", "banned"];
++
++export type OrbitUserListParams = {
++  q: string;
++  status: OrbitUserStatus;
++  page: number;
++};
++
++type SearchParams = Record<string, string | string[] | undefined>;
++
++// A repeated parameter (`?q=a&q=b`) arrives as an array. It is ambiguous, so
++// it counts as missing.
++function single(value: string | string[] | undefined): string | undefined {
++  return typeof value === "string" ? value : undefined;
++}
++
++// Postgres rejects a NUL (0x00) in a text parameter, which was a 500 for
++// `?q=%00`. Tabs and newlines mean nothing in a name or email search either.
++function withoutControlCharacters(value: string): string {
++  return [...value]
++    .filter((char) => {
++      const code = char.charCodeAt(0);
++      return code >= 0x20 && code !== 0x7f;
++    })
++    .join("");
++}
++
++export function parseOrbitUserListParams(
++  sp: SearchParams
++): OrbitUserListParams {
++  const q = withoutControlCharacters(single(sp.q) ?? "")
++    .trim()
++    .slice(0, MAX_QUERY_LENGTH);
++
++  const rawStatus = single(sp.status);
++  const status = STATUSES.find((s) => s === rawStatus) ?? "all";
++
++  const rawPage = single(sp.page);
++  const parsedPage =
++    rawPage !== undefined && /^\d{1,7}$/u.test(rawPage) ? Number(rawPage) : 1;
++  const page = parsedPage >= 1 && parsedPage <= MAX_PAGE ? parsedPage : 1;
++
++  return { page, q, status };
++}
++
++export function orbitUsersHref(p: OrbitUserListParams): string {
++  const query = new URLSearchParams();
++  if (p.q) {
++    query.set("q", p.q);
++  }
++  if (p.status !== "all") {
++    query.set("status", p.status);
++  }
++  if (p.page > 1) {
++    query.set("page", String(p.page));
++  }
++  const qs = query.toString();
++  return qs ? `/orbit/users?${qs}` : "/orbit/users";
++}
+diff --git a/lib/orbit/users.ts b/lib/orbit/users.ts
+new file mode 100644
+index 0000000..051bf78
+--- /dev/null
++++ b/lib/orbit/users.ts
+@@ -0,0 +1,129 @@
++import { and, count, desc, eq, gt, ilike, or } from "drizzle-orm";
++import { alias } from "drizzle-orm/pg-core";
++import { session, user, workspace, workspaceMember } from "@/db/schema";
++import { db } from "@/lib/db";
++import { likeContains } from "@/lib/like";
++import {
++  ORBIT_USERS_PAGE_SIZE,
++  type OrbitUserListParams,
++} from "@/lib/orbit/user-list-params";
++
++export type OrbitUserRow = {
++  id: string;
++  name: string;
++  email: string;
++  role: string | null;
++  banned: boolean;
++  createdAt: Date;
++};
++
++export type OrbitSessionRow = {
++  id: string;
++  createdAt: Date;
++  expiresAt: Date;
++  ipAddress: string | null;
++  // The admin's email when that account still exists, otherwise the raw id.
++  impersonatedBy: string | null;
++};
++
++export type OrbitUserWorkspaceRow = {
++  workspaceId: string;
++  workspaceName: string;
++  role: string;
++  status: string;
++  joinedAt: Date | null;
++};
++
++export async function listOrbitUsers(
++  p: OrbitUserListParams
++): Promise<{ users: OrbitUserRow[]; total: number }> {
++  const conditions = [];
++  if (p.q) {
++    const pattern = likeContains(p.q);
++    conditions.push(or(ilike(user.name, pattern), ilike(user.email, pattern)));
++  }
++  if (p.status === "active") {
++    conditions.push(eq(user.banned, false));
++  }
++  if (p.status === "banned") {
++    conditions.push(eq(user.banned, true));
++  }
++  const where = conditions.length > 0 ? and(...conditions) : undefined;
++
++  const [users, totalRows] = await Promise.all([
++    db
++      .select({
++        banned: user.banned,
++        createdAt: user.createdAt,
++        email: user.email,
++        id: user.id,
++        name: user.name,
++        role: user.role,
++      })
++      .from(user)
++      .where(where)
++      // `id` breaks ties so paging never repeats or skips a row that shares a
++      // sign-up timestamp.
++      .orderBy(desc(user.createdAt), desc(user.id))
++      .limit(ORBIT_USERS_PAGE_SIZE)
++      .offset((p.page - 1) * ORBIT_USERS_PAGE_SIZE),
++    db.select({ count: count() }).from(user).where(where),
++  ]);
++
++  return { total: totalRows[0]?.count ?? 0, users };
++}
++
++export async function getOrbitUserDetail(id: string): Promise<{
++  user: typeof user.$inferSelect;
++  sessions: OrbitSessionRow[];
++  workspaces: OrbitUserWorkspaceRow[];
++} | null> {
++  const [target] = await db.select().from(user).where(eq(user.id, id)).limit(1);
++  if (!target) {
++    return null;
++  }
++
++  const impersonator = alias(user, "impersonator");
++
++  const [sessionRows, workspaces] = await Promise.all([
++    // Explicit columns: `session.token` is a live credential and must never
++    // reach a page, a log or an error.
++    db
++      .select({
++        createdAt: session.createdAt,
++        expiresAt: session.expiresAt,
++        id: session.id,
++        impersonatedBy: session.impersonatedBy,
++        impersonatorEmail: impersonator.email,
++        ipAddress: session.ipAddress,
++      })
++      .from(session)
++      .leftJoin(impersonator, eq(impersonator.id, session.impersonatedBy))
++      .where(and(eq(session.userId, id), gt(session.expiresAt, new Date())))
++      .orderBy(desc(session.createdAt)),
++    db
++      .select({
++        joinedAt: workspaceMember.joinedAt,
++        role: workspaceMember.role,
++        status: workspaceMember.status,
++        workspaceId: workspaceMember.workspaceId,
++        workspaceName: workspace.name,
++      })
++      .from(workspaceMember)
++      .innerJoin(workspace, eq(workspaceMember.workspaceId, workspace.id))
++      .where(eq(workspaceMember.userId, id))
++      .orderBy(workspace.name),
++  ]);
++
++  return {
++    sessions: sessionRows.map((row) => ({
++      createdAt: row.createdAt,
++      expiresAt: row.expiresAt,
++      id: row.id,
++      impersonatedBy: row.impersonatorEmail ?? row.impersonatedBy,
++      ipAddress: row.ipAddress,
++    })),
++    user: target,
++    workspaces,
++  };
++}
+diff --git a/lib/profile-name.ts b/lib/profile-name.ts
+index f8120fd..397d85f 100644
+--- a/lib/profile-name.ts
++++ b/lib/profile-name.ts
+@@ -1,22 +1,27 @@
+ import { eq } from "drizzle-orm";
+ import { user } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { parseSafePath } from "@/lib/return-path";
+ 
+ /** A user "has a name" only if it's non-blank — signup can leave it as "". */
+ export function hasDisplayName(name: string | null | undefined): boolean {
+   return !!name?.trim();
+ }
+ 
+-/** Same-origin path guard for the post-profile redirect (no open redirects). */
++/**
++ * Same-origin path guard for the post-profile redirect (no open redirects).
++ * Uses parseSafePath, not safeReturnPath: the legitimate target here is
++ * `/post-auth?next=...`, which safeReturnPath refuses.
++ */
+ export function safeNextPath(next: string | null | undefined): string {
+-  return next?.startsWith("/") && !next.startsWith("//") ? next : "/post-auth";
++  return parseSafePath(next) ?? "/post-auth";
+ }
+ 
+ export function completeProfileUrl(next: string): string {
+   return `/complete-profile?next=${encodeURIComponent(next)}`;
+ }
+ 
+ /**
+  * Reads the name from the user row, not the session object, so a name the user
+  * just saved counts at once. The session cookie cache is off today
+  * (lib/auth.ts); this stays correct if a cache that could serve a stale, blank
+diff --git a/lib/return-path.ts b/lib/return-path.ts
+new file mode 100644
+index 0000000..053d69f
+--- /dev/null
++++ b/lib/return-path.ts
+@@ -0,0 +1,119 @@
++// Return path ("next") rules. Pure and client-safe: no imports.
++//
++// `/post-auth` is the only place that follows `next`. Every reader goes through
++// parseSafePath / safeReturnPath, never a raw query value.
++
++export const RETURN_PATH_MAX_LENGTH = 2048;
++
++const PLACEHOLDER_ORIGIN = "http://return.invalid";
++
++// Auth and API targets are never a return path (matched on a segment boundary).
++const BLOCKED_PREFIXES = [
++  "/api",
++  "/_next",
++  "/login",
++  "/signup",
++  "/post-auth",
++  "/forgot-password",
++  "/reset-password",
++  "/complete-profile",
++  "/setup",
++  "/admin/login",
++];
++
++const ADMIN_ONLY_PREFIXES = ["/orbit", "/admin"];
++
++function hasControlCharacter(value: string): boolean {
++  for (const char of value) {
++    const code = char.charCodeAt(0);
++    if (code < 0x20 || code === 0x7f) {
++      return true;
++    }
++  }
++  return false;
++}
++
++function pathnameOf(path: string): string {
++  const end = path.search(/[?#]/u);
++  return end === -1 ? path : path.slice(0, end);
++}
++
++function matchesPrefix(path: string, prefix: string): boolean {
++  const pathname = pathnameOf(path);
++  return pathname === prefix || pathname.startsWith(`${prefix}/`);
++}
++
++/**
++ * Checks shape only: a same-origin, path-only value. Returns the normalized
++ * `pathname + search + hash`, or null for anything that could leave the origin.
++ */
++export function parseSafePath(raw: unknown): string | null {
++  if (typeof raw !== "string") {
++    return null;
++  }
++  if (raw.length < 1 || raw.length > RETURN_PATH_MAX_LENGTH) {
++    return null;
++  }
++  if (raw[0] !== "/" || raw[1] === "/" || raw[1] === "\\") {
++    return null;
++  }
++  if (raw.includes("\\") || hasControlCharacter(raw)) {
++    return null;
++  }
++  let url: URL;
++  try {
++    url = new URL(raw, PLACEHOLDER_ORIGIN);
++  } catch {
++    return null;
++  }
++  if (url.origin !== PLACEHOLDER_ORIGIN) {
++    return null;
++  }
++  const out = url.pathname + url.search + url.hash;
++  // Validate the OUTPUT too. URL parsing collapses dot segments (including
++  // %2e), so "/..//evil.com" comes out as "//evil.com", a scheme-relative URL
++  // that the shape checks on the raw input cannot see. Encoding can also make
++  // the output longer than the input.
++  if (
++    out.length > RETURN_PATH_MAX_LENGTH ||
++    out[0] !== "/" ||
++    out[1] === "/" ||
++    out[1] === "\\"
++  ) {
++    return null;
++  }
++  return out;
++}
++
++/** `parseSafePath`, minus the auth and API targets that must never be a return path. */
++export function safeReturnPath(raw: unknown): string | null {
++  const path = parseSafePath(raw);
++  if (path === null) {
++    return null;
++  }
++  // A bare `?` or `#` directly after the prefix still counts as a boundary.
++  if (BLOCKED_PREFIXES.some((prefix) => matchesPrefix(path, prefix))) {
++    return null;
++  }
++  return path;
++}
++
++/** True for `/orbit` and `/admin` and anything below them. */
++export function isAdminOnlyPath(path: string): boolean {
++  return ADMIN_ONLY_PREFIXES.some((prefix) => matchesPrefix(path, prefix));
++}
++
++export function postAuthUrl(next: string | null): string {
++  return next ? `/post-auth?next=${encodeURIComponent(next)}` : "/post-auth";
++}
++
++export function loginUrl(next: string | null): string {
++  return next ? `/login?next=${encodeURIComponent(next)}` : "/login";
++}
++
++/** A repeated query parameter (`?next=a&next=b`) is treated as absent. */
++export function singleParam(
++  v: string | string[] | undefined
++): string | undefined {
++  return Array.isArray(v) ? undefined : v;
++}
+diff --git a/lib/support/help-article-input.ts b/lib/support/help-article-input.ts
+new file mode 100644
+index 0000000..5f91199
+--- /dev/null
++++ b/lib/support/help-article-input.ts
+@@ -0,0 +1,116 @@
++export const HELP_ARTICLE_LIMITS = {
++  title: 200,
++  slug: 100,
++  category: 100,
++  body: 100_000,
++} as const;
++
++export type HelpArticleFields = {
++  title?: string;
++  slug?: string;
++  category?: string;
++  body?: unknown;
++  isPublished?: boolean;
++};
++
++export type HelpArticleInputResult =
++  | { ok: true; value: HelpArticleFields }
++  | { ok: false; error: string };
++
++type FieldResult<T> = { ok: true; value: T } | { ok: false; error: string };
++
++function text(raw: unknown, label: string, max: number): FieldResult<string> {
++  if (typeof raw !== "string" || !raw.trim()) {
++    return { ok: false, error: `${label} is required` };
++  }
++  const value = raw.trim();
++  if (value.length > max) {
++    return { ok: false, error: `${label} must be at most ${max} characters` };
++  }
++  return { ok: true, value };
++}
++
++function bodyField(raw: unknown): FieldResult<unknown> {
++  const isText = typeof raw === "string";
++  const isJson = typeof raw === "object" && raw !== null;
++  if (!(isText || isJson) || (isText && !raw.trim())) {
++    return { ok: false, error: "Body is required" };
++  }
++  const size = isText ? raw.length : JSON.stringify(raw).length;
++  if (size > HELP_ARTICLE_LIMITS.body) {
++    return {
++      ok: false,
++      error: `Body must be at most ${HELP_ARTICLE_LIMITS.body} characters`,
++    };
++  }
++  return { ok: true, value: raw };
++}
++
++/**
++ * The one rule set for a help article, shared by the create route (POST) and
++ * the edit route (PATCH). `create` requires title, category and body; a blank
++ * or missing slug is "absent" (the service makes one). `update` takes any
++ * subset, and every key that is present must pass the same checks. Unknown
++ * keys are dropped.
++ */
++export function validateHelpArticleInput(
++  input: Record<string, unknown>,
++  mode: "create" | "update"
++): HelpArticleInputResult {
++  const value: HelpArticleFields = {};
++  const has = (key: string) => key in input && input[key] !== undefined;
++
++  if (mode === "create" || has("title")) {
++    const r = text(input.title, "Title", HELP_ARTICLE_LIMITS.title);
++    if (!r.ok) {
++      return r;
++    }
++    value.title = r.value;
++  }
++
++  if (mode === "create" || has("category")) {
++    const r = text(input.category, "Category", HELP_ARTICLE_LIMITS.category);
++    if (!r.ok) {
++      return r;
++    }
++    value.category = r.value;
++  }
++
++  if (has("slug")) {
++    const raw = input.slug;
++    if (typeof raw !== "string") {
++      return { ok: false, error: "Slug must be text" };
++    }
++    if (raw.trim() || mode === "update") {
++      const r = text(raw, "Slug", HELP_ARTICLE_LIMITS.slug);
++      if (!r.ok) {
++        return {
++          ok: false,
++          error: r.error.replace("is required", "can't be empty"),
++        };
++      }
++      value.slug = r.value;
++    }
++  }
++
++  if (mode === "create" || has("body")) {
++    const r = bodyField(input.body);
++    if (!r.ok) {
++      return r;
++    }
++    value.body = r.value;
++  }
++
++  if (has("isPublished")) {
++    if (typeof input.isPublished !== "boolean") {
++      return { ok: false, error: "isPublished must be true or false" };
++    }
++    value.isPublished = input.isPublished;
++  }
++
++  if (mode === "update" && Object.keys(value).length === 0) {
++    return { ok: false, error: "Nothing to update" };
++  }
++
++  return { ok: true, value };
++}
+diff --git a/lib/support/help-articles.ts b/lib/support/help-articles.ts
+index 61e2005..57a4455 100644
+--- a/lib/support/help-articles.ts
++++ b/lib/support/help-articles.ts
+@@ -4,67 +4,93 @@ import { helpArticle } from "@/db/schema";
+ import { audit } from "@/lib/audit";
+ import { db } from "@/lib/db";
+ 
+ function slugify(title: string): string {
+   return title
+     .toLowerCase()
+     .replace(/[^a-z0-9]+/g, "-")
+     .replace(/^-|-$/g, "");
+ }
+ 
++// Postgres unique_violation. The driver may wrap the original error in `cause`.
++function isUniqueViolation(error: unknown): boolean {
++  let current: unknown = error;
++  for (let depth = 0; depth < 4 && current; depth++) {
++    if ((current as { code?: unknown }).code === "23505") {
++      return true;
++    }
++    current = (current as { cause?: unknown }).cause;
++  }
++  return false;
++}
++
+ export async function createHelpArticle({
+   title,
+   slug,
+   category,
+   body,
++  isPublished = false,
+   authorId,
+   authorEmail,
+ }: {
+   title: string;
+   slug?: string;
+   category: string;
+   body: unknown;
++  isPublished?: boolean;
+   authorId: string;
+   authorEmail: string;
+ }) {
+-  const finalSlug = slug?.trim() || slugify(title);
++  const id = createId();
++  // A title with no ASCII letters or digits slugifies to "", which would be
++  // stored as an empty slug and make the next such article clash.
++  const finalSlug = slug?.trim() || slugify(title) || `article-${id}`;
+ 
+   // Check for slug collision
+   const existing = await db
+     .select({ id: helpArticle.id })
+     .from(helpArticle)
+     .where(eq(helpArticle.slug, finalSlug))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+ 
+   if (existing) {
+     return { error: "Slug already in use", status: 409 } as const;
+   }
+ 
+-  const id = createId();
+   const now = new Date();
+ 
+-  const [article] = await db
+-    .insert(helpArticle)
+-    .values({
+-      id,
+-      title,
+-      slug: finalSlug,
+-      category,
+-      body: body as Record<string, unknown>,
+-      isPublished: false,
+-      authorId,
+-      orderIndex: 0,
+-      createdAt: now,
+-      updatedAt: now,
+-    })
+-    .returning();
++  let article: typeof helpArticle.$inferSelect;
++  try {
++    [article] = await db
++      .insert(helpArticle)
++      .values({
++        id,
++        title,
++        slug: finalSlug,
++        category,
++        body: body as Record<string, unknown>,
++        isPublished,
++        publishedAt: isPublished ? now : null,
++        authorId,
++        orderIndex: 0,
++        createdAt: now,
++        updatedAt: now,
++      })
++      .returning();
++  } catch (error) {
++    // Two creates can both pass the check above; the unique index decides.
++    if (isUniqueViolation(error)) {
++      return { error: "Slug already in use", status: 409 } as const;
++    }
++    throw error;
++  }
+ 
+   void audit({
+     action: "article.created",
+     actorId: authorId,
+     actorEmail: authorEmail,
+     entityType: "help_article",
+     entityId: id,
+     description: `Admin created help article "${title}"`,
+   });
+ 
+@@ -118,37 +144,45 @@ export async function updateHelpArticle({
+       .limit(1)
+       .then((r) => r[0] ?? null);
+     if (otherSlug && otherSlug.id !== id) {
+       return { error: "Slug already in use", status: 409 } as const;
+     }
+   }
+ 
+   const now = new Date();
+   const isPublishing = updates.isPublished === true && !existing.isPublished;
+ 
+-  const [article] = await db
+-    .update(helpArticle)
+-    .set({
+-      ...(updates.title !== undefined && { title: updates.title }),
+-      ...(updates.slug !== undefined && { slug: updates.slug }),
+-      ...(updates.category !== undefined && { category: updates.category }),
+-      ...(updates.body !== undefined && {
+-        body: updates.body as Record<string, unknown>,
+-      }),
+-      ...(updates.isPublished !== undefined && {
+-        isPublished: updates.isPublished,
+-        publishedAt: isPublishing ? now : undefined,
+-      }),
+-      updatedAt: now,
+-    })
+-    .where(eq(helpArticle.id, id))
+-    .returning();
++  let article: typeof helpArticle.$inferSelect;
++  try {
++    [article] = await db
++      .update(helpArticle)
++      .set({
++        ...(updates.title !== undefined && { title: updates.title }),
++        ...(updates.slug !== undefined && { slug: updates.slug }),
++        ...(updates.category !== undefined && { category: updates.category }),
++        ...(updates.body !== undefined && {
++          body: updates.body as Record<string, unknown>,
++        }),
++        ...(updates.isPublished !== undefined && {
++          isPublished: updates.isPublished,
++          publishedAt: isPublishing ? now : undefined,
++        }),
++        updatedAt: now,
++      })
++      .where(eq(helpArticle.id, id))
++      .returning();
++  } catch (error) {
++    if (isUniqueViolation(error)) {
++      return { error: "Slug already in use", status: 409 } as const;
++    }
++    throw error;
++  }
+ 
+   if (isPublishing) {
+     void audit({
+       action: "article.published",
+       actorId: authorId,
+       actorEmail: authorEmail,
+       entityType: "help_article",
+       entityId: id,
+       description: `Admin published help article "${article.title}"`,
+     });
+diff --git a/lib/support/read-json-object.ts b/lib/support/read-json-object.ts
+new file mode 100644
+index 0000000..60623b1
+--- /dev/null
++++ b/lib/support/read-json-object.ts
+@@ -0,0 +1,32 @@
++import { NextResponse } from "next/server";
++
++type Read =
++  | { ok: true; value: Record<string, unknown> }
++  | { ok: false; response: NextResponse };
++
++/**
++ * Reads a request body that must be a JSON object. Malformed JSON and a JSON
++ * value that is not an object (null, a string, a number, an array) both answer
++ * 400 `{ error }` instead of throwing into a bare 500.
++ */
++export async function readJsonObject(req: Request): Promise<Read> {
++  let parsed: unknown;
++  try {
++    parsed = await req.json();
++  } catch {
++    return {
++      ok: false,
++      response: NextResponse.json({ error: "Invalid JSON" }, { status: 400 }),
++    };
++  }
++  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
++    return {
++      ok: false,
++      response: NextResponse.json(
++        { error: "Body must be a JSON object" },
++        { status: 400 }
++      ),
++    };
++  }
++  return { ok: true, value: parsed as Record<string, unknown> };
++}
+diff --git a/lib/support/tickets.ts b/lib/support/tickets.ts
+index c9f8187..dc546fc 100644
+--- a/lib/support/tickets.ts
++++ b/lib/support/tickets.ts
+@@ -5,57 +5,93 @@ import { audit } from "@/lib/audit";
+ import { db } from "@/lib/db";
+ import { enqueueEmail } from "@/lib/email";
+ import { supportTicketCreatedTemplate } from "@/lib/email/templates/support-ticket-created";
+ import { supportTicketReplyTemplate } from "@/lib/email/templates/support-ticket-reply";
+ 
+ export const OPEN_TICKET_LIMIT = 5;
+ 
+ type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+ 
+ async function nextTicketNumber(tx: DbTransaction): Promise<string> {
++  // A fresh database has no sequence row (the migration creates only the
++  // table), so this is an upsert: the first ticket inserts the row at 1, every
++  // later one bumps it. One statement keeps it atomic: two concurrent first
++  // tickets cannot both insert, the loser waits on the row lock and then bumps.
+   const rows = (await tx.execute(sql`
+-    UPDATE support_ticket_sequence SET value = value + 1 WHERE id = 1 RETURNING value AS "nextNum"
++    INSERT INTO support_ticket_sequence (id, value) VALUES (1, 1)
++    ON CONFLICT (id) DO UPDATE SET value = support_ticket_sequence.value + 1
++    RETURNING value AS "nextNum"
+   `)) as { nextNum: number }[];
+   const nextNum = rows[0].nextNum;
+   return `TKT-${String(nextNum).padStart(4, "0")}`;
+ }
+ 
+ export async function createTicket({
+   userId,
+   userEmail,
+   subject,
+   body,
+   category,
+ }: {
+   userId: string;
+   userEmail: string;
+   subject: string;
+   body: string;
+   category: "GENERAL" | "TASKS" | "BILLING" | "TECHNICAL" | "OTHER";
++}) {
++  try {
++    return await insertTicket({ userId, userEmail, subject, body, category });
++  } catch (error) {
++    if (error instanceof OpenTicketLimitError) {
++      return {
++        error: `Open ticket limit reached (${OPEN_TICKET_LIMIT}). Please resolve existing tickets first.`,
++        status: 422,
++      } as const;
++    }
++    throw error;
++  }
++}
++
++// Thrown inside the transaction so a refused create rolls back and does not
++// burn a ticket number.
++class OpenTicketLimitError extends Error {}
++
++function insertTicket({
++  userId,
++  userEmail,
++  subject,
++  body,
++  category,
++}: {
++  userId: string;
++  userEmail: string;
++  subject: string;
++  body: string;
++  category: "GENERAL" | "TASKS" | "BILLING" | "TECHNICAL" | "OTHER";
+ }) {
+   return db.transaction(async (tx) => {
+-    // Atomic open-ticket limit check
++    // The sequence upsert takes a row lock that every create queues behind, so
++    // taking it first makes the open-ticket count below atomic: two concurrent
++    // creates by one user can no longer both see 4 open tickets and both pass.
++    const ticketNumber = await nextTicketNumber(tx);
++
+     const [{ openCount }] = await tx
+       .select({ openCount: count() })
+       .from(supportTicket)
+       .where(
+         and(eq(supportTicket.userId, userId), eq(supportTicket.status, "OPEN"))
+       );
+ 
+     if (openCount >= OPEN_TICKET_LIMIT) {
+-      return {
+-        error: `Open ticket limit reached (${OPEN_TICKET_LIMIT}). Please resolve existing tickets first.`,
+-        status: 422,
+-      } as const;
++      throw new OpenTicketLimitError();
+     }
+ 
+-    const ticketNumber = await nextTicketNumber(tx);
+     const ticketId = createId();
+     const now = new Date();
+ 
+     await tx.insert(supportTicket).values({
+       id: ticketId,
+       userId,
+       ticketNumber,
+       subject,
+       status: "OPEN",
+       category,
+diff --git a/lib/user-deletion.ts b/lib/user-deletion.ts
+index 6b544f9..08c7279 100644
+--- a/lib/user-deletion.ts
++++ b/lib/user-deletion.ts
+@@ -1,11 +1,11 @@
+-import { and, count, eq, inArray } from "drizzle-orm";
++import { and, count, eq, inArray, or } from "drizzle-orm";
+ import {
+   account,
+   apiToken,
+   channelMember,
+   checklistTask,
+   commentReaction,
+   mutedEntity,
+   notification,
+   pushSubscription,
+   savedFilter,
+@@ -22,20 +22,25 @@ import {
+   workspaceMember,
+ } from "@/db/schema";
+ import {
+   clearOwnedAgentClaims,
+   endOwnedSessions,
+ } from "@/lib/agent-owner-cleanup";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { storage } from "@/lib/storage";
+ 
++/** The handle `db.transaction` passes to its callback. */
++export type PurgeTransaction = Parameters<
++  Parameters<typeof db.transaction>[0]
++>[0];
++
+ /**
+  * If the user is the ONLY active owner of one or more workspaces, returns those
+  * workspaces (id) — the caller must block deletion and ask for an ownership
+  * transfer first. Returns an empty array when deletion is safe.
+  */
+ export async function soleOwnedWorkspaces(userId: string): Promise<string[]> {
+   const owned = await db
+     .select({ workspaceId: workspaceMember.workspaceId })
+     .from(workspaceMember)
+     .where(
+@@ -71,31 +76,38 @@ export async function soleOwnedWorkspaces(userId: string): Promise<string[]> {
+  * Permanently delete a user and all of their personal data, in the FK-safe
+  * order documented in docs/settings.md § 1.1a. Comments and activity logs are
+  * intentionally NOT deleted — they use plain text author columns with a
+  * "Deleted User" fallback. Avatar storage is cleaned up first (non-fatal).
+  *
+  * Shared by the self-service account deletion (app/actions/profile.ts) and the
+  * admin console "remove user" action so the cleanup can never drift.
+  */
+ export async function purgeUser(
+   userId: string,
+-  imageKey: string | null
++  imageKey: string | null,
++  options: {
++    // Runs first inside the transaction. Throwing rolls everything back, so a
++    // caller can enforce a rule under a row lock (the admin console uses it to
++    // keep the last live admin).
++    beforeDelete?: (tx: PurgeTransaction) => Promise<void>;
++  } = {}
+ ): Promise<void> {
+   if (imageKey) {
+     try {
+       await storage.delete(imageKey);
+     } catch {
+       // Non-fatal — proceed with deletion even if storage cleanup fails.
+     }
+   }
+ 
+   const clearedWorkspaceIds = await db.transaction(async (tx) => {
++    await options.beforeDelete?.(tx);
+     // Notification & preferences
+     await tx.delete(notification).where(eq(notification.recipientId, userId));
+     await tx
+       .delete(userNotificationPreference)
+       .where(eq(userNotificationPreference.userId, userId));
+     await tx
+       .delete(userEmailPreference)
+       .where(eq(userEmailPreference.userId, userId));
+     await tx.delete(mutedEntity).where(eq(mutedEntity.userId, userId));
+     await tx
+@@ -121,22 +133,31 @@ export async function purgeUser(
+     await tx.delete(taskAssignee).where(eq(taskAssignee.userId, userId));
+     await tx.delete(taskWatcher).where(eq(taskWatcher.userId, userId));
+     await tx.delete(timeEntry).where(eq(timeEntry.userId, userId));
+     await tx.delete(commentReaction).where(eq(commentReaction.userId, userId));
+     // Occurrences cascade from their items
+     await tx.delete(checklistTask).where(eq(checklistTask.userId, userId));
+     // Memberships (comments & activity logs intentionally kept — "Deleted User" fallback)
+     await tx.delete(spaceMember).where(eq(spaceMember.userId, userId));
+     await tx.delete(workspaceMember).where(eq(workspaceMember.userId, userId));
+     await tx.delete(channelMember).where(eq(channelMember.userId, userId));
+-    // Auth records last
+-    await tx.delete(sessionTable).where(eq(sessionTable.userId, userId));
++    // Auth records last. A session this user opened while impersonating
++    // someone else (`impersonated_by`) belongs to the user's powers too, so it
++    // goes with them instead of living on for up to an hour.
++    await tx
++      .delete(sessionTable)
++      .where(
++        or(
++          eq(sessionTable.userId, userId),
++          eq(sessionTable.impersonatedBy, userId)
++        )
++      );
+     await tx.delete(account).where(eq(account.userId, userId));
+     await tx.delete(user).where(eq(user.id, userId));
+     return clearedIds;
+   });
+ 
+   // Other viewers of those workspaces still show "Working now" until told.
+   for (const workspaceId of clearedWorkspaceIds) {
+     void refreshWorkspace(workspaceId);
+   }
+ }
+diff --git a/next.config.mjs b/next.config.mjs
+index c0527ac..1832c42 100644
+--- a/next.config.mjs
++++ b/next.config.mjs
+@@ -27,20 +27,79 @@ const nextConfig = {
+     },
+   },
+   // sharp loads its native binary dynamically based on platform/arch, so keep it
+   // as a real require() against node_modules rather than letting Next.js bundle
+   // it — the recommendation in sharp's own docs.
+   serverExternalPackages: ["sharp"],
+   turbopack: {
+     root: resolve(__dirname),
+   },
+   transpilePackages: ["@emoji-mart/react"],
++  // The legacy /admin panel now lives in Orbit. Every old URL redirects to its
++  // Orbit page. 307 (permanent: false) on purpose: browsers cache 308 forever
++  // and this map may change. Next passes the incoming query string through.
++  // Order matters: first match wins. /api/admin is not affected (the sources
++  // all start with /admin).
++  async redirects() {
++    return [
++      {
++        source: "/admin/login",
++        missing: [{ type: "query", key: "next" }],
++        destination: "/login?next=%2Forbit",
++        permanent: false,
++      },
++      { source: "/admin/login", destination: "/login", permanent: false },
++      { source: "/admin", destination: "/orbit", permanent: false },
++      { source: "/admin/users", destination: "/orbit/users", permanent: false },
++      {
++        source: "/admin/users/:id",
++        destination: "/orbit/users/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/workspaces",
++        destination: "/orbit/workspaces",
++        permanent: false,
++      },
++      {
++        source: "/admin/workspaces/:id",
++        destination: "/orbit/workspaces/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/analytics",
++        destination: "/orbit/analytics",
++        permanent: false,
++      },
++      {
++        source: "/admin/audit-log",
++        destination: "/orbit/audit-log",
++        permanent: false,
++      },
++      {
++        source: "/admin/tickets",
++        destination: "/orbit/tickets",
++        permanent: false,
++      },
++      {
++        source: "/admin/tickets/:id",
++        destination: "/orbit/tickets/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/help-center",
++        destination: "/orbit/help-center",
++        permanent: false,
++      },
++      { source: "/admin/:path*", destination: "/orbit", permanent: false },
++    ];
++  },
+   // Always revalidate the service worker so a CDN (e.g. Cloudflare, which caches
+   // .js by default) or the browser never serves a stale /sw.js after a deploy.
+   async headers() {
+     return [
+       {
+         source: "/sw.js",
+         headers: [
+           {
+             key: "Cache-Control",
+             value: "no-cache, no-store, must-revalidate",
+diff --git a/proxy.ts b/proxy.ts
+new file mode 100644
+index 0000000..e620611
+--- /dev/null
++++ b/proxy.ts
+@@ -0,0 +1,30 @@
++import { getSessionCookie } from "better-auth/cookies";
++import type { NextRequest } from "next/server";
++import { NextResponse } from "next/server";
++import { env } from "@/lib/env";
++import { loginUrl } from "@/lib/return-path";
++
++// Next 16's name for middleware. Orbit pages can't read their own path on the
++// server, so this is the one place that keeps the return path: a request with
++// no session cookie goes to /login?next=<path>.
++//
++// Optimistic only: it checks that a cookie is present, never that it is valid
++// (no database access). A present but expired cookie passes, and then
++// requireAdmin() sends the user to /login without `next`. It never grants
++// access; requireAdmin() stays the real check.
++export function proxy(request: NextRequest): NextResponse {
++  if (getSessionCookie(request)) {
++    return NextResponse.next();
++  }
++  const { pathname, search } = request.nextUrl;
++  // Built on APP_URL like the other redirects in the app's route handlers
++  // (app/api/join, app/api/invite), not on request.url: behind a reverse proxy
++  // request.url carries the internal host, not the public one.
++  return NextResponse.redirect(
++    new URL(loginUrl(pathname + search), env.APP_URL)
++  );
++}
++
++export const config = {
++  matcher: ["/orbit", "/orbit/:path*"],
++};

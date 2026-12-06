@@ -1,0 +1,1117 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 5b83f69..5932ad5 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -34,14 +34,13 @@ Product specs live in `docs/` where they exist; this file is the main reference.
+ ```
+ app/                       ← Next.js App Router
+ ├── (auth)/                ← sign-in, onboarding (unauthenticated layout)
+ ├── (app)/                 ← main app (authenticated layout)
+ │   └── [workspaceId]/     ← workspace-scoped routes
+-├── (orbit)/               ← platform admin panel (canonical — session-based)
++├── (orbit)/               ← platform admin panel (the only one; /admin/* redirects here)
+ ├── actions/               ← server actions (primary location — most mutations live here)
+-├── api/                   ← API route handlers
+-└── admin/                 ← platform admin panel (legacy — password-based login)
++└── api/                   ← API route handlers
+ components/
+ ├── ui/                    ← UI primitives (DaisyUI + hand-rolled, see "UI Components" below)
+ └── common/                ← shared app components
+ config/                    ← platform config (branding, dev-database settings)
+ db/
+@@ -51,10 +50,11 @@ docs/                      ← feature specs, credential guides, architecture no
+ hooks/                     ← custom React hooks
+ lib/
+ ├── db.ts                  ← Drizzle client singleton
+ ├── auth.ts                ← Better Auth server instance
+ └── utils.ts               ← shared utilities
++proxy.ts                   ← Next 16 middleware: sends /orbit requests with no session cookie to /login?next=…
+ public/                    ← static assets served at "/"
+ scripts/                   ← CLI scripts (migrations, admin bootstrap, local dev DB)
+ server/                    ← pinned-task / list-pin server actions (see app/actions/ for the primary location)
+ tasks/                     ← ad-hoc agent/dev planning notes — not app code
+ uploads/                   ← local file storage (STORAGE_DRIVER=local only), gitignored
+@@ -113,16 +113,17 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
+ - Route shape: `/[workspaceId]/[spaceId]/list/[listId]` or `/[workspaceId]/[spaceId]/sprint/[sprintId]`
+ - **Page metadata:** `generateMetadata` runs outside page and layout guards, so it must not read project, list, sprint or task names directly. Use the helpers in `lib/page-metadata.ts` (`spacePageTitle`, `listPageTitle`, `sprintPageTitle`, `taskPageTitle`, `spaceSettingsTitle`), which check the session and access and return `null` (the page then uses its generic title).
+ - **Project settings pages** (`[spaceId]/settings/*`) call `requireSpaceSettingsPage()` (`lib/page-guards.ts`) first; the layout check alone doesn't protect a direct page request.
+ 
+ ### Auth
+-- Magic link is always available. Email + Password (sign-in always; sign-up is an opt-in switch in Orbit → Settings → Authentication, `/orbit/settings/authentication`, stored in `integration_settings.password_signup_enabled`, resolved per request with `.env` `ALLOW_PASSWORD_SIGNUP=true` as the fallback when the column is `null` — see `isPasswordSignupEnabled()`; enforced by a `before` hook on `/sign-up/email` in `lib/auth.ts`, so no restart is needed) and Google OAuth (when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set) are additional, independently-configurable methods — all three converge on the same `session`/`user` rows. See `docs/authentication.md`.
++- Magic link is always available. `/login` always shows email + password (primary) for everyone, plus "Email me a magic link instead" when SMTP is configured or `NODE_ENV` isn't production, and Google when configured; the layout comes from `loginFormLayout` (`lib/login-form-layout.ts`). Sign-up is still only the switch in Orbit → Settings → Authentication ("Open sign-up", `/orbit/settings/authentication`, `integration_settings.password_signup_enabled`, `.env` `ALLOW_PASSWORD_SIGNUP` fallback, `isPasswordSignupEnabled()`, enforced by the `before` hook on `/sign-up/email` in `lib/auth.ts`, so no restart is needed). The login form never calls `signUp`. "Forgot password?", `/forgot-password` and `/reset-password` follow SMTP only. All methods converge on the same `session`/`user` rows. See `docs/authentication.md`.
++- **Return path:** `next` is read only through `lib/return-path.ts` (`safeReturnPath`, or `parseSafePath` for `/complete-profile`); `/post-auth` is the only place that follows it, and it follows `/orbit` or `/admin` targets only for a live admin (`liveAdminRow`, `lib/admin-auth.ts`). `proxy.ts` sends `/orbit` requests with no session cookie to `/login?next=…` (built on `APP_URL`, so with `APP_URL` unset in development the redirect goes to `http://localhost:3000`). Never redirect to a raw query value.
+ - **Invite-only gate:** with the password sign-up switch off, no method (password, magic link, sign-in code, Google) can create an account unless the person is invited. `validateUserInfoGate` (`lib/signup-gate.ts`, wired as `user.validateUserInfo` in `lib/auth.ts`) applies the policy `evaluateSignup` (`lib/signup-policy.ts`). Allowed: admin-created users, switch on (open by every method), an empty instance (first user), a verified email with an unexpired `INVITED` row, a valid `pending_invite_token`, or a valid `pending_join_token` invite link. It checks only new users, so existing users always sign in. Email verification (`requireEmailVerification`) is resolved per request from `isSmtpConfigured()`, so SMTP changes need no restart. `activatePendingInvites` auto-accepts only verified emails. Magic links and sign-in codes last 10 minutes.
+ - Better Auth handles sessions. Use `auth.api.getSession()` server-side.
+ - **No session cookie cache** (`session.cookieCache.enabled: false` in `lib/auth.ts`): every session read goes to the `session` table, so revocation (sign out elsewhere, ban, account deletion, password reset) is immediate. The notification SSE stream (`app/api/me/notifications/stream/route.ts`) re-checks its session every 60 s and closes when it is gone. Don't turn the cache back on.
+ - `emailVerification.sendOnSignIn` is on: an unverified password user who signs in with the right password while SMTP is configured gets a fresh verification email. With SMTP unconfigured, verification isn't required and nothing is sent.
+-- **Legacy admin impersonation** (`app/api/admin/users/[id]/impersonate/route.ts`): the route forwards Better Auth's `Set-Cookie` headers and returns `{ url: "/" }`, never the session token. Because it calls `auth.api.impersonateUser` server-side, Better Auth's own origin check doesn't run, so the route returns 403 `{ error: "Forbidden" }` itself when an `Origin` header is present and differs from the `APP_URL` origin (requests without an `Origin` header are unchanged). The workspace layout (`app/(app)/[workspaceId]/layout.tsx`) shows `ImpersonationBanner` (exit button) while `session.impersonatedBy` is set. **Known limitation:** the banner only shows inside `[workspaceId]` pages, not on other routes such as `/orbit`, `/admin`, `/onboarding` or the auth pages.
++- **One admin panel: Orbit** (`/orbit`, `requireAdmin()` on every page; `/api/admin/**` handlers call `getAdminSession()`; both use `liveAdminRow`). `/admin/*` and `/admin/login` redirect (307) via `next.config.mjs`. **Impersonation** starts from Orbit → Users → a user (`app/api/admin/users/[id]/impersonate/route.ts`): the route forwards Better Auth's `Set-Cookie` headers and returns `{ url: "/" }`, never the session token, and returns 403 when an `Origin` header differs from `APP_URL`. The route also returns 403 for an admin target and for the caller's own id, and 404 for an unknown id. Demoting, banning or deleting an admin goes through `assertAdminChangeAllowed` (`lib/orbit/admin-change-guard.ts`), which locks the live admin rows and refuses the last one; ban, demotion and `purgeUser` also end sessions that user opened as someone else (`session.impersonated_by`). While `session.impersonatedBy` is set the workspace layout shows `ImpersonationBanner` (`components/orbit/impersonation-banner.tsx`), whose exit returns to `/orbit/users/<id>`. **Known limitation:** the banner only shows inside `[workspaceId]` pages.
+ - All API routes check session first, return 401 if missing. Exception: the GitHub webhook route authenticates by HMAC (see "Epics, Card Templates, Token Scopes and GitHub").
+ 
+ ### Integrations (Service Configuration)
+ - **What moved out of `.env`:** SMTP, Google OAuth, S3/R2 storage, and Web Push (VAPID) are now optional, DB-backed settings, configurable from Settings → Integrations (`/orbit/integrations`) or the `/setup` wizard's "Configure services" step — not just `.env`. Only `DATABASE_URL`, `APP_SECRET`, and `APP_URL` remain required.
+ - **Structure:** a single-row table (`integration_settings`, `db/schema/integration-settings.ts`), one column per field (`smtpHost`, `googleClientId`, `storageDriver`, `vapidPublicKey`, …, `*Encrypted` alongside each secret) — not a generic provider registry. `lib/integration-settings.ts` is the one file with a getter per concern (`getSmtpSettings()`, `getGoogleOAuthSettings()`, `getStorageSettings()`, `getWebPushSettings()`, `getIntegrationSettingsSummary()`). One form component per concern under `components/orbit/integrations/`, all sharing `IntegrationCard`. One server action, `saveIntegrationSettingsAction()` (`app/actions/integrations.ts`), taking a partial section-keyed body.
+@@ -159,16 +160,17 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
+ - **Production:** swap adapter to S3/R2/GCS by setting `STORAGE_DRIVER` env var and credentials — no app code changes.
+ - The DB stores the **storage key** (e.g. `attachments/{workspaceId}/{taskId}/{uuid}/{filename}`) in the `file_url` column — never a full URL.
+ - Always delete the storage file before deleting the DB record (orphaned files are unrecoverable).
+ - Generate serving URLs on demand by calling `storage.url(key)` — never persist URLs.
+ - File size limit: 10 MB per file.
++- **Channel uploads** (`app/api/channel-attachments/route.ts`) are saved with `channel_message_attachment.message_id` null until the message is sent. `sendChannelMessage` links only the caller's own null rows whose key starts with `channels/<workspaceId>/`. If the row insert fails, the route deletes the stored file first.
+ 
+ ### Account Deletion
+ - **Re-auth**: requires a sign-in within the last 10 minutes (`isRecentSignIn`, `lib/reauth.ts`) and is refused while impersonating.
+ - **Block if sole owner**: before deleting, check `workspaceMember` for any workspace where this user is the only ACTIVE OWNER. If found, return an error telling them to transfer ownership first.
+ - **Storage cleanup**: delete the avatar file from storage (`storage.delete(user.image)`) before the DB transaction. Non-fatal — proceed even if it fails.
+-- **Full transaction order**: `notification` → `userNotificationPreference` / `userEmailPreference` / `mutedEntity` / `pushSubscription` / `apiToken` → `userSearchHistory` / `savedFilter` / `userOnboardingProgress` → `taskAssignee` / `taskWatcher` / `timeEntry` / `commentReaction` / `checklistTask` → `spaceMember` / `workspaceMember` / `channelMember` → `session` / `account` / `user`.
++- **Full transaction order**: `notification` → `userNotificationPreference` / `userEmailPreference` / `mutedEntity` / `pushSubscription` / `apiToken` → `userSearchHistory` / `savedFilter` / `userOnboardingProgress` → `taskAssignee` / `taskWatcher` / `timeEntry` / `commentReaction` / `checklistTask` → `spaceMember` / `workspaceMember` / `channelMember` → `session` / `account` / `user`. The `session` delete matches `user_id` and `impersonated_by`, so sessions the user opened as someone else end too. `purgeUser` takes an optional `beforeDelete(tx)` that runs first in the transaction; Orbit's `deleteUserAction` uses it for the last-admin check.
+ - **Comments & activity logs are NOT deleted** — `comment.authorId` and `activityLog.userId` are plain `text` columns with no FK constraint, so orphaned values are safe. Queries use `.leftJoin(user, ...)` which returns `null` for deleted users. Fallback: `authorName ?? "Deleted User"` and `name ?? "Deleted User"` in the mapping layer. `git_repository_link.created_by` and `task_template.created_by` are plain text with no FK, safe when orphaned. `system:github` is a plain author id, not a user.
+ - **Agents:** agent tokens are `api_token` rows owned by the user, so the existing `apiToken` delete removes them. `agent` rows are workspace data and stay, with the owner shown as "Deleted User" until an admin issues a new token or deletes the agent. Sessions are `agent` rows too and stay the same way, but `purgeUser` ends the user's active sessions (`ended_at`) and clears the "working now" state (`working_since`, `note`) on the assignments of every agent they own, right after the `apiToken` delete in the same transaction (`endOwnedSessions` and `clearOwnedAgentClaims`, `lib/agent-owner-cleanup.ts`). The task assignments stay. See "Agents as Authors".
+ - **Removing a member** (`removeMember`, `app/actions/workspace.ts`) also deletes that user's `space_member` rows for the workspace's projects and `channel_member` rows for its channels, in the same transaction as the `workspace_member` delete. Otherwise the old project access would return if they rejoin. The same transaction clears the "working now" claims of the agents (sessions and named agents) that user owns in this workspace (`clearOwnedAgentClaims`), so they stop showing under "Working now" for someone who can no longer open it. Migration `0043` cleaned up rows left by earlier removals and copied them to `space_member_orphans_backup_0043` / `channel_member_orphans_backup_0043`; those two tables are not in the Drizzle schema, keep user ids, and are not cleared by account deletion. See `DEPLOYMENT.md` § 8, "Upgrading to the hardening release".
+ 
+ ### Task Descriptions
+@@ -206,12 +208,12 @@ uploads/                   ← local file storage (STORAGE_DRIVER=local only), g
+ 
+ ### Trash (Deleted Tasks)
+ - `deleteTask` / `bulkDeleteTasks` are **soft deletes**: they set `task.deletedAt/deletedBy` (+ `deletedWithParentId` on subtasks trashed with a parent) via `softDeleteTasks()` (`lib/trash.ts`). Nothing is removed — comments, history, time entries and attachment files stay until a permanent delete.
+ - **Every read of `task` must AND in `notDeleted()`** (`lib/task-visibility.ts`). Exceptions: the Trash itself, the task-limit count, and hard-delete cascades.
+ - **Trashed tasks still count toward `workspace.maxTasks`** until permanently deleted (restore needs no capacity check).
+-- Trash UI/actions are **Owner/Admin only**: bottom user menu → Trash (`/[workspaceId]/trash`, `app/actions/trash.ts`; not a Workspace Settings tab). Permanent delete = `purgeTasks()` (storage files first, then rows), also run automatically: job `trash.auto-purge` (daily + on worker boot) purges tasks whose `deletedAt` is 30+ days old (`lib/trash-retention.ts`, `lib/worker/handlers/trash-auto-purge.ts`). Manual *Delete forever*, *Empty trash* and the job all go through the shared locked, storage-first `purgeTrashedTask()` (a storage failure leaves the task in Trash and retries next run). The same job also retries the kept files of deleted comments (`sweepDeletedCommentAttachments`, `lib/deleted-comment-attachments.ts`, storage-first through `deleteAttachmentFiles` in `lib/storage-cleanup.ts`; up to 500 rows a run, counts only in the log).
+-- Deleting a list/project/workspace is still a hard cascade (trashed tasks inside are lost); `deleteList`/`deleteSpace` delete files first via `deleteStorageForTasks`.
++- Trash UI/actions are **Owner/Admin only**: bottom user menu → Trash (`/[workspaceId]/trash`, `app/actions/trash.ts`; not a Workspace Settings tab). Permanent delete = `purgeTasks()` (storage files first, then rows), also run automatically: job `trash.auto-purge` (daily + on worker boot) purges tasks whose `deletedAt` is 30+ days old (`lib/trash-retention.ts`, `lib/worker/handlers/trash-auto-purge.ts`). Manual *Delete forever*, *Empty trash* and the job all go through the shared locked, storage-first `purgeTrashedTask()` (a storage failure leaves the task in Trash and retries next run). The same job also retries the kept files of deleted comments (`sweepDeletedCommentAttachments`, `lib/deleted-comment-attachments.ts`, storage-first through `deleteAttachmentFiles` in `lib/storage-cleanup.ts`; up to 500 rows a run, counts only in the log). It also deletes channel uploads that were never sent after 24 h (`sweepUnsentChannelAttachments`, `lib/unsent-channel-attachments.ts`, files first, in its own try and catch).
++- Deleting a list/project/workspace is still a hard cascade (trashed tasks inside are lost); `deleteList`/`deleteSpace` delete files first via `deleteStorageForTasks`. The Orbit workspace force delete (`DELETE /api/admin/workspaces/[id]`) requires the exact workspace name in `confirmName` (400 otherwise), deletes the attachment and inline-image files of every task (trashed ones too), the channel message attachment files and the agent avatars first, in batches of 50, and answers 502 and keeps the workspace if any file can't be deleted. A missing file counts as deleted.
+ - Full spec: `docs/trash.md`.
+ 
+ ### Folder
+ - Folder is **post-MVP**. Do not implement it. `folder_id` on List is nullable and always null in MVP.
+ 
+diff --git a/DEPLOYMENT.md b/DEPLOYMENT.md
+index cfa7183..6e4bb04 100644
+--- a/DEPLOYMENT.md
++++ b/DEPLOYMENT.md
+@@ -220,11 +220,11 @@ Kanbanica ships three login methods. They all create the same session and the sa
+ 
+ | Method | What it needs | Enabled when |
+ |--------|---------------|--------------|
+ | **Magic link** | SMTP (in production) | always on |
+ | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | both are set |
+-| **Email + password** | nothing | sign-**in** is always accepted; sign-**up** needs the sign-up switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). With the switch off, password users sign in at `/admin/login`. |
++| **Email + password** | nothing | sign-**in** is always accepted, and the login form always shows the password field. Sign-**up** needs the "Open sign-up" switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). |
+ 
+ "Who can create an account" follows the same switch. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. On = open registration by every method.
+ 
+ Magic links and sign-in codes expire after 10 minutes.
+ 
+@@ -251,11 +251,11 @@ Two consequences of the SMTP-configured path worth knowing:
+ Invitations are auto-accepted at sign-in only for a verified email. An unverified password
+ account (for example, one created while SMTP is off) joins through the workspace invite link
+ instead.
+ 
+ Password rules: **8–128 characters**, enforced server-side. `/forgot-password` only exists
+-when SMTP is configured and password sign-up is on — without a mail path the reset link could never be delivered, and without password sign-up nobody has a password to reset.
++when SMTP is configured, because without a mail path the reset link could never be delivered. The sign-up switch plays no part. "Forgot password?" shows on the login form whenever SMTP is configured.
+ 
+ Full reference: [`docs/authentication.md`](./docs/authentication.md).
+ 
+ ### Production email (SMTP)
+ 
+@@ -326,17 +326,17 @@ curl -f http://localhost:3000/api/health     # → {"ok":true,"db":"connected"}
+ 
+ ---
+ 
+ ## 5. Create your first admin
+ 
+-**First-run setup (recommended):** open the app in a browser right after deploying. On a brand-new install (empty user table) every entry point redirects to the **`/setup` wizard** — enter a name, email, and password and you get the platform (Orbit) admin account, signed straight in. No environment flag, no terminal step. The page disappears the moment the first user exists, so it can't be used to create a second admin.
++**First-run setup (recommended):** open the app in a browser right after deploying. On a brand-new install (empty user table) every entry point redirects to the **`/setup` wizard** — enter a name, email, and password and you get the platform (Orbit) admin account, signed straight in. After that you sign in at `/login` with the same email and password, like every other user. No environment flag, no terminal step. The page disappears the moment the first user exists, so it can't be used to create a second admin.
+ 
+ ### Advanced / recovery options
+ 
+ Not needed for a normal first launch — use these only if you prefer a different bootstrap or an instance ends up with zero admins.
+ 
+-- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup`, `/post-auth` and `/admin/login` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
++- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup` and `/post-auth` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
+ - **CLI scripts** — the recovery path if the sole admin was removed:
+ 
+ ```bash
+ docker compose exec app pnpm make:admin you@yourcompany.com
+ ```
+@@ -344,11 +344,11 @@ docker compose exec app pnpm make:admin you@yourcompany.com
+ > Any of the three containers can run this — they're the same image, and it ships the real `scripts/` directory plus `pnpm`. Use `exec worker` instead if you'd rather not touch the serving container.
+ 
+ | Script | Use when |
+ |---|---|
+ | `scripts/make-admin.ts <email>` | The user **already signed in** — promotes that existing account. |
+-| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
++| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
+ 
+ Pipe the password in so it never lands in your shell history or the process list:
+ 
+ ```bash
+ IFS= read -rs PW && printf '%s' "$PW" | docker compose exec -T app pnpm create:admin you@yourcompany.com --password-stdin "Your Name"
+@@ -662,10 +662,29 @@ What changes for people on the instance:
+ - GitHub webhooks are off. An instance admin turns them on in Orbit → Settings → GitHub webhooks, or sets `GITHUB_WEBHOOKS_ENABLED=true` while the switch has never been saved. `APP_URL` must be reachable from GitHub, and the proxy must pass POST bodies up to 2 MiB (the nginx example's `client_max_body_size 45m;` is enough). The webhook's per-IP failure limit needs the client IP header of § 6 ("Client IP and rate limiting"); without it that limit is skipped, and the per-repository limit still applies.
+ - Rotating `APP_SECRET` also makes each repository's webhook secret unreadable. The webhook answers 503 until you open Workspace Settings → Integrations and choose "Regenerate secret" for each repository, then paste the new secret into GitHub. See `docs/integrations.md` § 5.
+ 
+ A local development database that applied an earlier draft of 0047 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran.
+ 
++### Upgrading to 0.15.0 (migration 0048, channel uploads)
++
++Back up the database first, as always (§ 7). Migration `0048_channel_attachment_pending` deletes no real data. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running. What to expect while it runs:
++
++- It limits its own lock wait: the first statement is `SET LOCAL lock_timeout = '5s'`. If the lock on `channel_message_attachment` can't be taken within 5 seconds, the migration rolls back and nothing is half applied. Run it again at a quieter time. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0048 get the same 5-second limit.
++- It deletes any `channel_message_attachment` row whose `message_id` is `'pending'`. No such row can exist, because the foreign key refused them. Then it runs `ALTER COLUMN "message_id" DROP NOT NULL`, which is a metadata change with no table rewrite.
++- Why: attaching a file in a channel never worked, because the upload inserted a placeholder message id that the foreign key rejected. A channel upload now waits with a null `message_id` until the message is sent. The daily `trash.auto-purge` job also deletes uploads that were never sent after 24 hours, files first. Nothing to configure; its log line `[trash-auto-purge] unsent channel uploads` shows counts only.
++
++What changes for you and your users:
++
++- **`/admin` is gone and its URLs redirect.** Every `/admin/*` URL answers a 307 redirect to its Orbit page (`/admin/users` goes to `/orbit/users`, and anything unmapped goes to `/orbit`). `/admin/login` goes to `/login`, and it brings an old bookmark to Orbit after sign-in. `/api/admin/**` is not redirected. A reverse-proxy rule that special-cased `/admin` can be removed. Admins use Orbit at `/orbit`, which you reach from "Admin Console" in the app's sidebar.
++- **The password field is always on `/login`.** Everyone, admins included, sees email and password first. "Email me a magic link instead" shows when SMTP is configured or the app is not running in production. Who may create an account is unchanged: it is still the sign-up switch, now labeled "Open sign-up" in Orbit → Settings → Authentication, and the login form never creates an account.
++- **"Forgot password?" now shows whenever SMTP is configured**, whether or not sign-up is open. `/forgot-password` and `/reset-password` return 404 without SMTP.
++- **Signed-out visits to Orbit return to where they were.** A request to `/orbit` with no session cookie goes to `/login?next=<that page>`, and an admin lands back on it after sign-in. The redirect is built on `APP_URL`, so the proxy needs no change, but `APP_URL` must be the address people use. In development with `APP_URL` unset it points at `http://localhost:3000`.
++- **Impersonation starts from Orbit → Users → a user**, and "Exit impersonation" returns to that user's page.
++- **Removed admin API routes.** `GET /api/admin/dashboard`, `GET /api/admin/analytics/feature-usage` and the user routes `GET /api/admin/users`, `GET` and `DELETE /api/admin/users/[id]`, and `POST .../ban` and `.../unban` no longer exist. Only a browser session ever called them. Use Orbit.
++- **Workspace force delete is stricter.** The request must carry the workspace name, and the app deletes the workspace's stored files before its rows. If a file can't be deleted it answers 502 and keeps the workspace, so you can retry.
++- **`/dashboard` no longer lists email subjects.** The instance-wide "Recent Email Outbox" panel is gone from that page. Admins still see the outbox in Orbit → Email.
++
+ ---
+ 
+ ## 9. Operational notes & limits
+ 
+ - **Run exactly one worker.** Do **not** `docker compose up --scale worker=N`. Jobs are durable in Postgres, but multiple workers can double-process.
+diff --git a/docs/agents.md b/docs/agents.md
+index 6b436de..d13a4b3 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -185,11 +185,11 @@ Deleting the owner's account (`purgeUser` in `lib/user-deletion.ts`):
+ - Deletes every `api_token` row for the owner, agent tokens included. Named agents stop working, and a session can no longer be created from those tokens.
+ - Keeps the agent rows, sessions included. They show the owner as "Deleted User" until an admin issues a new token or deletes the agent.
+ - Ends the owner's active sessions (`ended_at`) and clears the working-now claims on the task assignments of every agent the owner has (sessions and named agents), in the same transaction. The tokens are gone, so nothing would ever clear them. The assignments stay.
+ - After the transaction commits, calls `refreshWorkspace` once for each workspace where a claim was cleared (`clearOwnedAgentClaims` returns those ids), so other viewers stop seeing "Working now".
+ 
+-Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage. A failed delete there doesn't stop the workspace delete.
++Deleting the workspace deletes its named agents and the sessions that carry that workspace id, by cascade. Sessions with no workspace id are not removed by it. The platform admin's force delete (`app/api/admin/workspaces/[id]/route.ts`) first deletes the named agents' avatar files from storage, along with the workspace's task and channel files. A failed delete there stops the workspace delete: the route answers 502 and keeps every row, so a retry finds the keys.
+ 
+ ## Agent assignees and working now
+ 
+ Agents appear on tasks through `task_agent_assignee`, separate from the people-only `task_assignee`. One table holds both facts: "assigned to" and "working now". The logic is in `lib/services/agent-assignment-service.ts`.
+ 
+diff --git a/docs/authentication.md b/docs/authentication.md
+index ab3e0d4..9f0f474 100644
+--- a/docs/authentication.md
++++ b/docs/authentication.md
+@@ -26,23 +26,55 @@ Related docs: [`integrations.md`](./integrations.md) (SMTP, Google, secrets), [`
+ 
+ There are three methods. All of them end in the same `user` and `session` rows (`db/schema/auth.ts`): one account per email address, whatever method created or used it. Which buttons the login page shows is decided per request by `getAuthMethods()` (`lib/auth-config.ts`).
+ 
+ | Method | Needs | Shown on `/login` when |
+ |---|---|---|
+-| Magic link, with a 6-digit code fallback | A way to deliver mail (SMTP). Without SMTP the link is only logged to the server console (see below) | Always, while the sign-up switch is off: the form is then just an email field and "Send magic link". While the switch is on, the secondary "Email me a magic link instead" button shows only when SMTP is configured or `NODE_ENV` is not `production` (`methods.magicLink`) |
+-| Email + password | Nothing | The password sign-up switch is on (see section 2) |
++| Email + password | Nothing | Always (primary). Every visitor sees the password field and the "Sign in" button, admins included. |
++| Magic link, with a 6-digit code fallback | A way to deliver mail (SMTP). Without SMTP the link is only logged to the server console (see below) | As the secondary "Email me a magic link instead" button, when SMTP is configured or `NODE_ENV` is not `production` (`methods.magicLink`) |
+ | Google OAuth | Client ID and secret | Both are configured (DB or `.env`) |
+ 
+-Password sign-**in** is always accepted by the server (`/sign-in/email`), even when the sign-up switch is off, so accounts made with `pnpm create:admin` and `/setup` keep working. The login form only shows the password field while the switch is on; the legacy admin login (`/admin/login`) always uses it.
++The password sign-up switch decides only whether `/signup` exists and who may create an account (section 2). It changes nothing on `/login`. The form calls only `authClient.signIn.email` and `authClient.signIn.magicLink`, never `signUp`. Better Auth's `/sign-in/email` never creates a user: an unknown email answers `INVALID_EMAIL_OR_PASSWORD`. So accounts made with `pnpm create:admin` and `/setup` sign in at `/login` like everyone else, and so does anyone who set a password on their Profile.
+ 
+-After any method succeeds the browser lands on `/post-auth` (section 6).
++After any method succeeds the browser lands on `/post-auth` (section 6), with the return path if there is one (below).
++
++### The login form
++
++`loginFormLayout(methods)` (`lib/login-form-layout.ts`) decides what `/login` shows. It reads three flags from `getAuthMethods()` (`lib/auth-config.ts`): `google`, `magicLink` (SMTP configured, or not production) and `passwordReset` (SMTP configured).
++
++| Element | Shown when | Copy |
++|---|---|---|
++| Google button and divider | `google` | "Continue with Google", "or continue with email" |
++| Email and password fields, primary submit | Always | "Email address", "Password", "Sign in" / "Signing in…" |
++| "Forgot password?" next to the Password label | `passwordReset` | Links to `/forgot-password` |
++| Secondary ghost button | `magicLink` | "Email me a magic link instead" / "Sending…" |
++| Subtitle | `magicLink` | "Sign in with your password, or get a magic link by email." |
++| Subtitle | not `magicLink` (production without SMTP) | "Sign in with your email and password." |
++| Hint inside the error alert, only for `INVALID_EMAIL_OR_PASSWORD` | `magicLink` | `Haven't set a password? Use "Email me a magic link instead".` |
++| Note under the buttons | Neither `magicLink` nor `passwordReset` (production without SMTP) | "Forgot your password? Ask your admin to reset it." |
++
++There is no sign-up link on `/login`, whether the switch is on or off. Submitting with an empty password shows "Enter your password". After a failed sign-in the "Sign in" button stays enabled and focus returns to the password field.
++
++### Return path (`next`)
++
++A page that needs a sign-in can send the visitor back to where they were. The path travels as `?next=` and only `lib/return-path.ts` may read it.
++
++- `parseSafePath(raw)` accepts only a same-origin, path-only value (section 9, "Open redirects"). It returns the normalized `pathname + search + hash`, or `null`.
++- `safeReturnPath(raw)` is `parseSafePath` plus a block list: `/api`, `/_next`, `/login`, `/signup`, `/post-auth`, `/forgot-password`, `/reset-password`, `/complete-profile`, `/setup` and `/admin/login`, matched on a segment boundary.
++- `/login` sanitizes `next` with `safeReturnPath` and passes it to every method: Google, magic link, resend and password sign-in use `callbackURL: postAuthUrl(next)` (`/post-auth?next=<encoded>`, or `/post-auth` when there is none). A visitor who is already signed in goes straight to `postAuthUrl(next)`.
++- `/post-auth` sanitizes it again, because the hop is never trusted, and is the only place that follows it (section 6). A target under `/orbit` or `/admin` is followed only for a live admin. Everyone else, including a banned or just-demoted admin, lands in the normal place.
++- A repeated `?next=a&next=b` counts as no value (`singleParam`).
++- `/complete-profile` uses `parseSafePath` for its own `next`, not `safeReturnPath`, because its normal target is `/post-auth?next=…`, which the block list refuses.
++
++Where `next` is lost, on purpose: the cross-browser code page (`/login/code`, `continueInThisBrowser`) and the error callbacks (`errorCallbackURL: "/login"`). Both fall back to the normal landing.
++
++How Orbit keeps the path: server components cannot read their own URL, so `proxy.ts` (Next 16's middleware) does it. It matches `/orbit` and `/orbit/:path*`. A request with no session cookie (`getSessionCookie` from `better-auth/cookies`, no database read) gets a 307 to `/login?next=<path and query>`. The redirect is built on `APP_URL`, not on the request URL, which carries the internal host behind a reverse proxy. With `APP_URL` unset in development it points at `http://localhost:3000`, so open Orbit on that address. The proxy is optimistic: it never grants access, and a present but expired cookie passes it. `requireAdmin()` then sends that visitor to `/login` without `next`.
+ 
+ ### Magic link and sign-in code
+ 
+ Flow:
+ 
+-1. The visitor enters an email on `/login`. The client calls `authClient.signIn.magicLink` with `callbackURL: "/post-auth"` and `errorCallbackURL: "/login"`.
++1. The visitor enters an email on `/login`. The client calls `authClient.signIn.magicLink` with `callbackURL: postAuthUrl(next)` (`/post-auth`, plus the return path when there is one) and `errorCallbackURL: "/login"`.
+ 2. `sendMagicLink` in `lib/auth.ts` runs. It applies a per-email throttle, replaces any earlier sign-in code for that email, mints a 6-digit code, sets the `kb_login_proof` cookie on the requesting browser, and queues the email (`enqueueEmail`, sent by the worker).
+ 3. The visitor opens the link. If the browser holds the matching `kb_login_proof` cookie, Better Auth verifies the token and creates the session. A new email creates a user with `emailVerified: true` and a blank name (the name step in `/post-auth` fills it in).
+ 4. If the cookie is missing (the link was opened on another device or browser), the `before` hook on `/magic-link/verify` does not sign anyone in. It redirects to `/login/code?token=...`.
+ 
+ The cross-browser fallback page (`app/(auth)/login/code/page.tsx`):
+@@ -73,11 +105,12 @@ In development, `sendMagicLink` prints `[magic-link] <email> -> <url>` to the co
+ 
+ ### Email + password
+ 
+ - Password length is 8 to 128 characters (`minPasswordLength`, `maxPasswordLength`), enforced by the server.
+ - **Sign-up** (`/signup`) exists only while the switch is on; otherwise the route returns 404 and the server rejects `/sign-up/email` with `EMAIL_PASSWORD_SIGN_UP_DISABLED`. The sign-up form never confirms whether an email is already registered: with verification required, a duplicate shows the same "Check your inbox" screen.
+-- **Password reset** (`/forgot-password`, `/reset-password`) is shown only when password sign-in is shown and SMTP is configured, because the reset link has to be delivered. Completing a reset deletes all of that user's sessions (`revokeSessionsOnPasswordReset`).
++- **Password reset** (`/forgot-password`, `/reset-password`) follows SMTP only: both pages return 404 unless SMTP is configured, because the reset link has to be delivered. The sign-up switch plays no part, and the "Forgot password?" link on `/login` follows the same rule. Without SMTP there is no reset; in development use the magic link that is logged to the console. Completing a reset deletes all of that user's sessions (`revokeSessionsOnPasswordReset`).
++- **Reset can add a password.** For a user who has no credential account (a magic-link or Google user), Better Auth's reset creates one with the new password. That proves ownership of the mailbox the same way a magic link does. It never creates a user: an unknown email gets the same generic "If this email exists in our system" answer and nothing is sent.
+ - Users who signed up by magic link or Google have no password. They can set one from their profile (`setPasswordAction`, `app/actions/auth.ts`), which refuses to overwrite an existing one. **Change password** passes `revokeOtherSessions: true`, so every other device is signed out and the current session stays.
+ 
+ ### Google OAuth
+ 
+ - Enabled when a client ID and secret resolve (database first, then `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`). See [`integrations.md`](./integrations.md#google-oauth).
+@@ -120,13 +153,15 @@ Notes:
+ - Cases 4 and 5 read cookies from the request that creates the user. The browser that opens the magic link, or completes the Google callback, must therefore be the browser that opened the invitation. The fallback page explains this when it happens (section 1).
+ - For case 5 the gate already requires the link to be `active`, so its expiry and maximum uses are checked here (`lib/signup-policy.ts`). Only seats are checked later, when someone joins a workspace. Creating an account through a link does not consume a link use; the use is consumed when the person joins. See [`permission-model.md`](./permission-model.md).
+ 
+ ### The switch
+ 
++The switch is labeled "Open sign-up" in Orbit. It governs sign-up only; everyone who already has an account can always sign in, including with a password they set on their Profile.
++
+ | Layer | Setting | Notes |
+ |---|---|---|
+-| Orbit | Orbit > Settings > Authentication (`/orbit/settings/authentication`), column `integration_settings.password_signup_enabled` | Nullable. Saved as `true` or `false` by `saveIntegrationSettingsAction`. |
++| Orbit | Orbit > Settings > Authentication > "Open sign-up" (`/orbit/settings/authentication`), column `integration_settings.password_signup_enabled` | Nullable. Saved as `true` or `false` by `saveIntegrationSettingsAction`. |
+ | `.env` | `ALLOW_PASSWORD_SIGNUP=true` | The fallback while the column is `null`. |
+ 
+ `isPasswordSignupEnabled()` (`lib/integration-settings.ts`) resolves it on every call: database value if set, otherwise `ALLOW_PASSWORD_SIGNUP`, otherwise off. No restart is needed. The switch opens registration for all methods, so while it is on anyone who reaches the instance can create an account by password, magic link or Google. Existing users can always sign in.
+ 
+ ---
+@@ -142,14 +177,14 @@ A platform admin is a `user` with `role = "admin"` (`ADMIN_ROLE`, `config/platfo
+ | CLI | `pnpm create:admin`, `pnpm make:admin` (section 8) | For recovery, or to seed an admin before anyone signs up |
+ 
+ Details:
+ 
+ - `lib/first-admin.ts` exports `lockFirstAdminBootstrap(tx)`. It runs `pg_advisory_xact_lock(hashtext('kanbanica:first-admin'))`, held until the transaction ends. `createFirstAdmin` takes it before counting users. `promoteFirstUserIfAlone` takes it before its update, which only matches when `count(*)` of `user` is exactly 1.
+-- `AUTO_PROMOTE_FIRST_ADMIN` has no UI path on an empty instance. While no user exists, `/`, `/login`, `/signup`, `/post-auth` and `/admin/login` all redirect to `/setup` (`redirectToSetupIfNeeded`, `lib/setup.ts`), and `createFirstAdmin` inserts the `user` row directly, so Better Auth's create hook never runs. The flag only applies to a user created directly through the auth API.
++- `AUTO_PROMOTE_FIRST_ADMIN` has no UI path on an empty instance. While no user exists, `/`, `/login`, `/signup` and `/post-auth` all redirect to `/setup` (`redirectToSetupIfNeeded`, `lib/setup.ts`), and `createFirstAdmin` inserts the `user` row directly, so Better Auth's create hook never runs. The flag only applies to a user created directly through the auth API.
+ - `AUTO_PROMOTE_FIRST_ADMIN` therefore promotes only the first user. A later sign-up, or a user added to an instance whose admin was lost, is not promoted. A pre-seeded admin from `create:admin` makes the count 2 or more, so the flag does nothing. It writes an audit entry `user.first_admin_promoted`.
+ - `createFirstAdmin` re-checks the user count inside the locked transaction. A second submit or a concurrent auto-promotion gets "This instance is already set up."
+-- `/setup` redirects away once a user exists. `redirectToSetupIfNeeded()` (`lib/setup.ts`) sends `/login`, `/signup`, `/post-auth` and `/admin/login` to `/setup` while the instance is empty. A signed-in admin stays on the wizard so the "Configure services" step keeps working.
++- `/setup` redirects away once a user exists. `redirectToSetupIfNeeded()` (`lib/setup.ts`) sends `/login`, `/signup` and `/post-auth` to `/setup` while the instance is empty. An old `/admin/login` bookmark redirects to `/login` first, so it ends there too. A signed-in admin stays on the wizard so the "Configure services" step keeps working.
+ - Both web paths work on an invite-only instance, because an empty instance may create its first user (reason `bootstrap` above). Owner of a workspace is separate: the first user becomes workspace Owner through onboarding, so they end up Owner and admin.
+ 
+ See [`DEPLOYMENT.md`](../DEPLOYMENT.md) § 5 for the operator view.
+ 
+ ---
+@@ -186,21 +221,21 @@ Every revocation path deletes `session` rows:
+ | Sign out | `logoutAction` (`app/actions/auth.ts`), `authClient.signOut()` | Ends the current session |
+ | Sign out another device | `revokeSessionAction` (`app/actions/profile.ts`) | Deletes one other session of the same user; the current one is skipped |
+ | Sign out all other devices | `signOutOtherSessionsAction` (`app/actions/profile.ts`) | Deletes every session except the current one |
+ | Password change | `authClient.changePassword({ revokeOtherSessions: true })` in `components/profile/password-card.tsx` | Keeps this session, deletes the rest |
+ | Password reset | `revokeSessionsOnPasswordReset: true` in `lib/auth.ts` | Deletes all sessions of the user |
+-| Ban (Orbit) | `toggleUserBanAction` (`app/actions/orbit-users.ts`) | Sets `banned` and deletes the user's sessions in one transaction |
+-| Ban (legacy admin) | `app/api/admin/users/[id]/ban/route.ts` | Sets `banned` and deletes the user's sessions |
+-| Account deletion | `purgeUser` (`lib/user-deletion.ts`) | Deletes sessions, then `account`, then `user` |
++| Ban | `toggleUserBanAction` (`app/actions/orbit-users.ts`), the only ban path | Sets `banned` and deletes the user's sessions in one transaction, including sessions they opened as someone else (`session.impersonated_by`) |
++| Demotion from admin | `setUserRoleAction` (`app/actions/orbit-users.ts`) | Deletes the sessions the demoted admin opened as someone else, in the same transaction as the role change |
++| Account deletion | `purgeUser` (`lib/user-deletion.ts`) | Deletes sessions (and those opened as someone else), then `account`, then `user` |
+ | CLI password reset | `upsertAdmin` (`scripts/admin-cli.ts`) | Deletes the user's sessions when it updates an existing account |
+ | Impersonation expiry | `handleImpersonationCleanup` (job `impersonation.cleanup`, every 5 minutes) | Deletes impersonation sessions older than 1 hour |
+ 
+ Better Auth only blocks creating sessions for a banned user, which is why a ban must also delete the existing rows.
+ 
+ **Live notification stream.** `app/api/me/notifications/stream/route.ts` (SSE) checks the session when it opens and every 60 s afterwards (`SESSION_RECHECK_MS`, `disableRefresh: true`). It closes when the session is gone, so an open stream outlives a revoked session by up to 60 s. A failed lookup is treated as transient and keeps the stream open.
+ 
+-**Lookups.** `getCurrentSession()` and `requireSession()` (`lib/authz.ts`) wrap `auth.api.getSession`. `requireAdmin()` (`lib/authz.ts`) and `getAdminSession()` (`lib/admin-auth.ts`) additionally re-read `role` and `banned` from the `user` row, so a demoted or banned admin loses access on the next request. Likewise the display-name check (`userHasDisplayName`) and `activatePendingInvites` read the user row, not the session object.
++**Lookups.** `getCurrentSession()` and `requireSession()` (`lib/authz.ts`) wrap `auth.api.getSession`. `requireAdmin()` (`lib/authz.ts`) and `getAdminSession()` (`lib/admin-auth.ts`) additionally re-read `role` and `banned` from the `user` row, through one function, `liveAdminRow(userId)` (`lib/admin-auth.ts`), so a demoted or banned admin loses access on the next request. Likewise the display-name check (`userHasDisplayName`) and `activatePendingInvites` read the user row, not the session object.
+ 
+ ---
+ 
+ ## 6. Invites and join links
+ 
+@@ -213,18 +248,19 @@ There are two ways in for a new person: a per-person invitation (`/invite/[token
+ 
+ Both are HttpOnly, `SameSite=Lax` (so they survive the Google redirect), `Secure` in production, path `/`. Only tokens matching `^[A-Za-z0-9_-]{1,128}$` are stored, and the destination is always rebuilt from the token, so the cookies cannot cause an open redirect.
+ 
+ ### `/post-auth`
+ 
+-Every method ends here (`app/post-auth/page.tsx`). In order:
++Every method ends here (`app/post-auth/page.tsx`). It first reads `?next=` through `safeReturnPath`. In order:
+ 
+-1. No users yet: redirect to `/setup`. No session: redirect to `/login`.
+-2. A `pending_invite_token` cookie: redirect to `/api/invite/consume`. That clears the cookie and sends the user to `/invite/<token>?accepted=1`. This runs before the name step, because the invite page asks for the name itself.
+-3. No display name: redirect to `/complete-profile?next=/post-auth`.
++1. No users yet: redirect to `/setup`. No session: redirect to `/login`, keeping `next` (`loginUrl(next)`).
++2. A `pending_invite_token` cookie: redirect to `/api/invite/consume`. That clears the cookie and sends the user to `/invite/<token>?accepted=1`. This runs before the name step, because the invite page asks for the name itself. An invite wins over `next`, which is dropped.
++3. No display name: redirect to `/complete-profile?next=<postAuthUrl(next)>`, so the name step hands the visitor back here with `next` intact.
+ 4. `activatePendingInvites()` (`app/actions/workspace.ts`): accepts every unexpired email invitation for the user's email, **only if the user row's email is verified**. An unverified account, for example a password account made while SMTP was off, must accept through the invite link instead.
+-5. A `pending_join_token` cookie: redirect to `/api/join/consume`. That clears the cookie and redirects to `/join/<token>`.
+-6. Otherwise: the last workspace the user viewed (if still an active member), else their first active workspace, else `/onboarding`. The landing page inside a workspace follows `getWorkspaceLandingState`.
++5. A `pending_join_token` cookie: redirect to `/api/join/consume`. That clears the cookie and redirects to `/join/<token>`. A pending join wins over `next`.
++6. When `next` is set: redirect to it, unless it is under `/orbit` or `/admin` (`isAdminOnlyPath`) and `liveAdminRow(userId)` returns `null`. The admin check reads `role` and `banned` from the database, so a non-admin, a banned admin and a just-demoted admin skip this step.
++7. Otherwise: the last workspace the user viewed (if still an active member), else their first active workspace, else `/onboarding`. The landing page inside a workspace follows `getWorkspaceLandingState`.
+ 
+ ### Joining is never automatic
+ 
+ - Opening `/join/[token]` signed out only stashes the cookie and goes to `/login`. After sign-in `/api/join/consume` redirects back to `/join/[token]`, a confirmation card with **Join** and **Cancel**. Nothing joins until the user clicks. The card shows an explicit error for a disabled, expired or used-up link and for a full workspace (`link_expired`, `link_exhausted`, `member_limit`, `guest_limit`).
+ - On `/invite/[token]` the page shows the invitation and an **Accept invitation** button. For a signed-out visitor, accepting sends them through sign-in and back with `?accepted=1`, which records that they already confirmed, so they are not asked twice. Opening the link alone never accepts.
+@@ -244,34 +280,77 @@ Self-service deletion is `deleteAccountAction` (`app/actions/profile.ts`). Check
+ 3. **Sole owner.** Refused if the user is the only active OWNER of any workspace (`soleOwnedWorkspaces`, `lib/user-deletion.ts`). They must transfer ownership first.
+ 4. **Recent sign-in.** The current session must have been created within the last 10 minutes (`isRecentSignIn`, `REAUTH_MAX_AGE_MS`, `lib/reauth.ts`; measured from `session.createdAt`, so it is the same for password, magic link and Google). Otherwise the action returns `reauthRequired: true` and asks the user to sign in again. This is checked last so the user only sees it once the other checks would pass.
+ 
+ Then the action writes an audit entry (`profile.account_deleted`), calls `purgeUser` and redirects to `/login`. `purgeUser` deletes the avatar file first (failures are ignored), then runs one transaction over the user's personal data, ending with `session`, `account` and `user`. Comments and activity logs are kept and shown as "Deleted User". The table-by-table order is in `lib/user-deletion.ts`.
+ 
+-An admin removing a user from Orbit uses the same `purgeUser` and the same sole-owner block (`deleteUserAction`, `app/actions/orbit-users.ts`), but has no 10-minute rule and cannot delete their own account there.
++An admin removing a user from Orbit uses the same `purgeUser` and the same sole-owner block (`deleteUserAction`, `app/actions/orbit-users.ts`), but has no 10-minute rule and cannot delete their own account there. It also refuses to delete the last live admin (section 8).
+ 
+ ---
+ 
+ ## 8. Platform admins
+ 
+-### Two panels
++### Orbit
+ 
+-| Panel | Path | Access check |
+-|---|---|---|
+-| **Orbit** (canonical) | `/orbit` (`app/(orbit)`) | A normal signed-in session. The layout calls `requireAdmin()`, which redirects non-admins to `/dashboard`. Includes users, integrations, queues, email and settings. |
+-| Legacy admin | `/admin` (`app/admin`) | Its own login page, `/admin/login`, which signs in with email and password, then checks `role === "admin"` and signs the user out if it is not. Pages use `getAdminSession()`. |
++Orbit (`/orbit`, `app/(orbit)`) is the only admin panel. It signs in at `/login` like every other page: there is no separate admin login. Platform admins are normal users with extra capabilities. They land in the regular app after sign-in and reach Orbit from "Admin Console" in the sidebar, or by following a `next` path (see "Return path" in section 1).
++
++Access is checked in three places, and each one re-reads `role` and `banned` from the database through `liveAdminRow(userId)` (`lib/admin-auth.ts`):
+ 
+-Both re-read `role` and `banned` from the database on every request. Platform admins are normal users with extra capabilities: they land in the regular app after sign-in and reach Orbit from the sidebar.
++| Where | Check |
++|---|---|
++| Every page under `app/(orbit)/orbit/**` | `requireAdmin()` (`lib/authz.ts`), called by the page itself. The layout calls it too, but the layout and the page render in parallel, so the layout alone does not protect a page. A test enforces it. A signed-in non-admin is redirected to `/post-auth`; with no session it goes to `/login`. |
++| Every handler under `app/api/admin/**` | `getAdminSession()` (`lib/admin-auth.ts`) before anything else, answering 403 `{ error: "Forbidden" }`. A test enforces it. The impersonate route runs its origin check first, which is synchronous. |
++| `proxy.ts` | Only the optimistic cookie check described in section 1. It never grants access. |
++
++**Keeping an admin.** Demoting, banning or deleting an account runs `assertAdminChangeAllowed` (`lib/orbit/admin-change-guard.ts`) as the first statement of its transaction. It locks every live admin row (`role = "admin"`, not banned) with `FOR UPDATE`, in id order, and then refuses in three cases, each with a message the page shows:
++
++- The target does not exist: "User not found."
++- The acting admin is no longer a live admin: "Your admin access ended. Reload the page to sign in again."
++- The change would remove the last live admin: "This is the last active admin. Make another user an admin before ..."
++
++The lock matters when two admins act on each other at the same moment. Without it both pass their `requireAdmin()` check, both writes run, and no admin is left, which only `pnpm create:admin` can repair. With it the second one waits, sees the new state and is refused. A refusal writes and audits nothing. An admin also cannot demote, ban or delete their own account from Orbit. For a deletion the check runs once before the avatar file is removed and again inside the `purgeUser` transaction.
++
++`/orbit` pages: Overview, Users and a user's detail, Workspaces and a workspace's detail, Tickets and a ticket, Help center, Analytics, Audit log, Email, Queues, Integrations and Settings. The sidebar (`components/orbit/orbit-nav.ts`) groups them as People, Support, Insights and System. Overview and Analytics read on the server (`lib/orbit/overview.ts`, `lib/orbit/analytics.ts`); the other lists are client components on the routes below.
++
++**Legacy URLs.** The old `/admin` panel is gone. `next.config.mjs` `redirects()` sends each old URL to its Orbit page with a 307 (`permanent: false`, because browsers cache a 308 forever and the map may change). Next passes the query string through. The first match wins, in this order:
++
++| Source | Destination |
++|---|---|
++| `/admin/login`, no `next` in the query | `/login?next=%2Forbit` |
++| `/admin/login`, with `next` | `/login` (its `next` passes through) |
++| `/admin` | `/orbit` |
++| `/admin/users`, `/admin/users/:id` | `/orbit/users`, `/orbit/users/:id` |
++| `/admin/workspaces`, `/admin/workspaces/:id` | `/orbit/workspaces`, `/orbit/workspaces/:id` |
++| `/admin/analytics` | `/orbit/analytics` |
++| `/admin/audit-log` | `/orbit/audit-log` |
++| `/admin/tickets`, `/admin/tickets/:id` | `/orbit/tickets`, `/orbit/tickets/:id` |
++| `/admin/help-center` | `/orbit/help-center` |
++| `/admin/:path*` (anything else) | `/orbit` |
++
++An old bookmark to `/admin/login` therefore lands in Orbit after sign-in for an admin, and a non-admin who follows it lands in the normal place. `/api/admin/**` is not redirected.
++
++**`/api/admin/**` routes.** Only the routes that an Orbit page calls remain:
++
++| Route | Used by |
++|---|---|
++| `audit-log` GET | `/orbit/audit-log` |
++| `workspaces` GET; `workspaces/[id]` GET, DELETE (force delete) | `/orbit/workspaces`, `/orbit/workspaces/[id]` |
++| `tickets` GET; `tickets/[id]` GET; `tickets/[id]/messages` POST; `tickets/[id]/status` PATCH | `/orbit/tickets`, `/orbit/tickets/[id]` |
++| `tickets/[id]/assign` PATCH | Nothing in the UI |
++| `support/help` GET, POST; `support/help/[id]` PATCH, DELETE | `/orbit/help-center` |
++| `users/[id]/impersonate` POST | The user detail page |
++
++Overview, Analytics and the user pages read through `lib/orbit/*` on the server, so the old `dashboard`, `analytics/feature-usage`, `users` and `users/[id]/ban` and `unban` routes no longer exist. Bans, role changes and user deletion are the server actions in `app/actions/orbit-users.ts`. A script that called a removed route gets 404; these routes only ever accepted a browser session.
+ 
+ ### Impersonation
+ 
+-Available from the legacy admin user page. The button posts to `app/api/admin/users/[id]/impersonate/route.ts`.
++Starts from Orbit, on a user's page (Users, then the user). The "Impersonate" button posts to `app/api/admin/users/[id]/impersonate/route.ts`. The button is hidden for admin targets and for your own account.
+ 
+ - The route calls `auth.api.impersonateUser` server-side and forwards Better Auth's `Set-Cookie` headers. The response body is only `{ url: "/" }`; the session token is never returned.
+-- Because that server-side call skips Better Auth's own origin check, the route does its own: if the request has an `Origin` header that differs from the `APP_URL` origin, it returns **403** `{ error: "Forbidden" }`. Requests with no `Origin` header are unchanged. Open the admin panel at the `APP_URL` address or impersonation will be refused.
++- Because that server-side call skips Better Auth's own origin check, the route does its own: if the request has an `Origin` header that differs from the `APP_URL` origin, it returns **403** `{ error: "Forbidden" }`. Requests with no `Origin` header are unchanged. Open Orbit at the `APP_URL` address or impersonation will be refused. The route also refuses the caller's own id and an admin target with 403, and an unknown id with 404, so the rule does not rest on the Better Auth setting alone.
+ - Sessions last 3600 s (`impersonationSessionDuration` in `lib/auth.ts`), and admins cannot be impersonated (`allowImpersonatingAdmins: false`). The `impersonation.cleanup` job removes leftover impersonation sessions older than an hour. Starting one writes the audit entry `impersonation_started`.
+-- While `session.impersonatedBy` is set, the workspace layout (`app/(app)/[workspaceId]/layout.tsx`) renders `ImpersonationBanner` with an **Exit impersonation** button, which calls `authClient.admin.stopImpersonating()` and returns to `/admin/users`.
+-- **Known limitation:** the banner is rendered only inside `[workspaceId]` pages. On `/orbit`, `/admin`, `/onboarding` and the auth pages an impersonated session shows no banner. Account deletion is refused during impersonation (section 7).
++- While `session.impersonatedBy` is set, the workspace layout (`app/(app)/[workspaceId]/layout.tsx`) renders `ImpersonationBanner` with an **Exit impersonation** button, which calls `authClient.admin.stopImpersonating()` and returns to `/orbit/users/<id>`, the page the admin started from. The component is `components/orbit/impersonation-banner.tsx`.
++- **Known limitation:** the banner is rendered only inside `[workspaceId]` pages. On `/orbit`, `/onboarding` and the auth pages an impersonated session shows no banner. Account deletion is refused during impersonation (section 7).
+ 
+ ### CLI
+ 
+ | Command | Use |
+ |---|---|
+@@ -289,10 +368,21 @@ Run it inside any of the app containers, as shown in [`DEPLOYMENT.md`](../DEPLOY
+ 
+ ---
+ 
+ ## 9. Hardening notes
+ 
++**Open redirects.** A `next` value from a query string is never passed to `redirect()` or `router.push()` as it is. `parseSafePath` (`lib/return-path.ts`) accepts a value only when all of these hold:
++
++- It is a string of 1 to 2048 characters.
++- It starts with `/`, and the second character is neither `/` nor `\`. Browsers read `//evil.com` and `/\evil.com` as another host.
++- It has no `\` anywhere and no control character (below U+0020, or U+007F).
++- `new URL(raw, "http://return.invalid")` keeps the origin `http://return.invalid`.
++
++It then returns the normalized `pathname + search + hash` and checks that result against the same rules. The second check matters because URL parsing collapses dot segments, including `%2e`: `/..//evil.com` normalizes to `//evil.com`, which passes the checks on the raw input. Encoding can also make the output longer than the input, so the length limit applies to the output too. A path such as `/%2F%2Fevil.com` stays a same-origin path, since the parser does not decode `%2F`.
++
++`safeReturnPath` adds the block list from section 1. `safeNextPath` on `/complete-profile` (`lib/profile-name.ts`) calls `parseSafePath`. The invite and join cookies hold only a token and the destination is rebuilt from it. `proxy.ts` builds its redirect on `APP_URL`. The impersonation route checks `Origin` (section 8).
++
+ **Unused email-OTP routes answer 404.** The `emailOTP` plugin is mounted only so `/sign-in/email-otp` can verify the code that `sendMagicLink` mints. The plugin's other routes (send, check, verify email, password reset, change email) would let an unauthenticated caller request a code for any email and brute-force it. They are listed in `DISABLED_AUTH_PATHS` (`lib/auth-disabled-paths.ts`) and passed as `disabledPaths`, so the HTTP router returns 404. Server-side `auth.api.*` calls are not affected; `/sign-in/email-otp` is deliberately not listed.
+ 
+ **Hashed magic-link and code storage.** Only SHA-256 of the link token and of the code is stored in `verification`. A database read does not reveal a usable link or code.
+ 
+ **Rate limiting.** Better Auth's limiter is on (`lib/auth.ts`), in-memory, so it suits a single instance. The default is 100 requests per 60 s per client; these paths are stricter:
+@@ -331,10 +421,11 @@ The old `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` variables are gone; if still
+ | `SIGNUP_INVITE_ONLY` | You need an invitation to create an account here. Ask a workspace admin to invite this email address, or open your invite link in this browser and sign in again. |
+ | `validation_failed` | We couldn't create your account right now. Please try again in a moment. (The gate itself failed, so it refused.) |
+ | `EMAIL_PASSWORD_SIGN_UP_DISABLED`, `signup_disabled` | Registration is disabled on this instance. |
+ | `EMAIL_NOT_VERIFIED` | Please verify your email address before signing in. Check your inbox for the verification link. |
+ | `INVALID_EMAIL_OR_PASSWORD` | Incorrect email or password. |
++| `BANNED_USER` | This account has been suspended. Ask your admin if you think this is a mistake. |
+ | `PASSWORD_TOO_SHORT` / `PASSWORD_TOO_LONG` | Password must be at least 8 / at most 128 characters. |
+ | `INVALID_TOKEN` | This link is invalid or has expired. Request a new one. |
+ | `TOKEN_EXPIRED` | This link has expired. Request a new one. |
+ | `INVALID_OTP` | Incorrect verification code. Please try again. |
+ | `OTP_EXPIRED` | Verification code expired. Please request a new code. |
+@@ -351,12 +442,12 @@ The old `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` variables are gone; if still
+ Settings marked "also in Orbit" can be saved in the database and win over `.env`; see [`integrations.md`](./integrations.md).
+ 
+ | Variable | Purpose |
+ |---|---|
+ | `APP_SECRET` | Required. Better Auth's signing secret, the key behind the sign-in code and browser proof HMACs, and the source of the encryption key for saved integration secrets. Rotating it signs everyone out, and saved integration secrets stop decrypting: the Orbit Integrations page and `/login` then fail with an error until you restore the old value or clear the encrypted columns (see [`integrations.md`](./integrations.md#5-secrets-and-app_secret)). Use 32+ characters (`openssl rand -hex 32`); a shorter value logs a warning in production. |
+-| `APP_URL` | Required in production. Public URL; Better Auth `baseURL`, cookie security, magic-link and callback URLs, and the origin the impersonation route compares against. |
++| `APP_URL` | Required in production. Public URL; Better Auth `baseURL`, cookie security, magic-link and callback URLs, the origin the impersonation route compares against, and the address `proxy.ts` sends signed-out `/orbit` requests to (unset in development, it is `http://localhost:3000`). |
+ | `ALLOW_PASSWORD_SIGNUP` | Opens registration for every method while the Orbit switch is unset (section 2). Also in Orbit. |
+ | `AUTO_PROMOTE_FIRST_ADMIN` | `true` or `1`: promote the first user created through the auth create hook to admin. No UI path on an empty instance (section 3). |
+ | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` | Mail delivery; their presence turns email verification on. Also in Orbit. |
+ | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth. Also in Orbit; restart required. |
+ 
+-A deployment with no sign-in provider configured still starts: `lib/env.ts` runs no "at least one provider" check, because providers can live in the database. With the sign-up switch off, the first admin's password works only at `/admin/login` (the login form hides the password field), and Settings > Integrations can configure the rest from the browser.
++A deployment with no sign-in provider configured still starts: `lib/env.ts` runs no "at least one provider" check, because providers can live in the database. With the sign-up switch off, the first admin signs in at `/login` with the password they chose in `/setup` or passed to `pnpm create:admin`, and Settings > Integrations can configure the rest from the browser.
+diff --git a/docs/bugs/2026-12-06-bug-audit-log-search-wildcards.md b/docs/bugs/2026-12-06-bug-audit-log-search-wildcards.md
+new file mode 100644
+index 0000000..045c927
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-audit-log-search-wildcards.md
+@@ -0,0 +1,13 @@
++# Bug: `%` and `_` in the audit log search acted as wildcards
++
++## Symptom
++
++Searching the admin audit log for `_` returned every entry, because the underscore matched any character. A search for `user_c` also matched `user.created`. A search for `%` matched everything.
++
++## Where
++
++`GET /api/admin/audit-log` (`app/api/admin/audit-log/route.ts`), the route behind Orbit → Audit log.
++
++## Root cause
++
++The route built its pattern as `` `%${search}%` `` and passed it to `ilike(auditLogs.action, ...)`. The text went into the pattern as typed, so the characters LIKE treats as wildcards (`%` and `_`) kept that meaning. The value was bound as a parameter, so this was never an injection problem. It was only a wrong match.
+diff --git a/docs/bugs/2026-12-06-bug-ban-and-delete-keep-impersonation-sessions.md b/docs/bugs/2026-12-06-bug-ban-and-delete-keep-impersonation-sessions.md
+new file mode 100644
+index 0000000..a68a82d
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-ban-and-delete-keep-impersonation-sessions.md
+@@ -0,0 +1,14 @@
++# Bug: banning, demoting or deleting an admin left the sessions they had opened as other users
++
++## Symptom
++
++An admin starts an impersonation session as another user. The admin is then banned, demoted or deleted from Orbit. The impersonation session keeps working for up to an hour after that, so a person who has lost their admin powers is still signed in as someone else, with that user's access.
++
++## Where
++
++- `toggleUserBanAction` and `setUserRoleAction` in `app/actions/orbit-users.ts`.
++- `purgeUser` in `lib/user-deletion.ts`.
++
++## Root cause
++
++An impersonation session is a `session` row whose `user_id` is the person being impersonated and whose `impersonated_by` holds the admin's id. Ban and `purgeUser` deleted sessions with `where user_id = <the banned or deleted user>`. That removes the sessions of the admin, but not the rows that name the admin only in `impersonated_by`. Demoting an admin deleted nothing. Those rows lived until they expired (3600 s, `impersonationSessionDuration`) or until the `impersonation.cleanup` job, which runs every 5 minutes, removed them after an hour. The Orbit user page lists them in its "Impersonated by" column, which made the gap visible.
+diff --git a/docs/bugs/2026-12-06-bug-channel-attachment-upload-fails-on-foreign-key.md b/docs/bugs/2026-12-06-bug-channel-attachment-upload-fails-on-foreign-key.md
+new file mode 100644
+index 0000000..c9994e1
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-channel-attachment-upload-fails-on-foreign-key.md
+@@ -0,0 +1,14 @@
++# Bug: attaching a file in a channel failed with a 500 and left the file in storage
++
++## Symptom
++
++Choosing a file in a channel composer showed an upload error. The server answered 500 for `POST /api/channel-attachments`, and the file stayed in storage with no row pointing at it. Nothing could find or delete that file later.
++
++## Where
++
++- `app/api/channel-attachments/route.ts`, which stores the file and then inserts the `channel_message_attachment` row.
++- `db/schema/channel.ts`, where `channel_message_attachment.message_id` was `NOT NULL` with a foreign key to `channel_message(id)` (`ON DELETE CASCADE`, migration `0008`).
++
++## Root cause
++
++The upload happens before the message exists, so the route inserted a placeholder: `messageId: "pending"`, to be replaced when the message is sent. No message has the id `pending`, so the foreign key rejected the insert on any database built from the migrations. The file had already been stored by then, and the route had no cleanup path, so the error escaped as a 500 and the stored file was orphaned. The send step, `sendChannelMessage`, looked for rows whose `message_id` was `'pending'`, and the database could never hold one.
+diff --git a/docs/bugs/2026-12-06-bug-complete-profile-next-allows-backslash-redirect.md b/docs/bugs/2026-12-06-bug-complete-profile-next-allows-backslash-redirect.md
+new file mode 100644
+index 0000000..63108dd
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-complete-profile-next-allows-backslash-redirect.md
+@@ -0,0 +1,14 @@
++# Bug: `/complete-profile?next=/\evil.com` could redirect off-site
++
++## Symptom
++
++A signed-in visitor who opened `/complete-profile?next=/\evil.com` was sent to `evil.com`. The page is meant to send people back to a path on this site once they have a name, and it accepted a value that points at another host.
++
++## Where
++
++- `safeNextPath` in `lib/profile-name.ts`.
++- `app/complete-profile/page.tsx`, which calls `redirect(next)` for a user who already has a name and passes the same value to `CompleteProfileForm`, which calls `router.replace(next)` after the name is saved.
++
++## Root cause
++
++`safeNextPath` was one line: it kept the value when it started with `/` and not with `//`, and used `/post-auth` otherwise. A value that starts with `/\` passes that test. Browsers treat a backslash in a URL like a slash, so `Location: /\evil.com` is read as `//evil.com`, a scheme-relative URL for another host. The check looked for `//` only and never for the backslash.
+diff --git a/docs/bugs/2026-12-06-bug-dashboard-shows-instance-email-subjects.md b/docs/bugs/2026-12-06-bug-dashboard-shows-instance-email-subjects.md
+new file mode 100644
+index 0000000..eac1027
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-dashboard-shows-instance-email-subjects.md
+@@ -0,0 +1,13 @@
++# Bug: `/dashboard` showed every signed-in user the subjects of the instance's newest emails
++
++## Symptom
++
++Any signed-in user who opened `/dashboard` saw a "Recent Email Outbox" card. It listed the subject, status and time of the five newest rows of the instance-wide email outbox, whoever the email was for. Subjects such as "Your ticket TKT-0007 has been received" or "Your workspace has been deleted" showed that other people on the instance had received them.
++
++## Where
++
++`app/dashboard/page.tsx`. The page is a leftover template page. It calls `requireSession()` only, so it is open to every signed-in user, and its query was `db.select().from(emailOutbox).orderBy(desc(emailOutbox.createdAt)).limit(5)` with no filter on the recipient.
++
++## Root cause
++
++The page is a leftover from the starter template, which assumes one signed-in person. It requires a session and nothing more, and the outbox query has no recipient filter. The card beside it, the viewer's own audit entries, filters by `actorId`; the outbox card had no such filter.
+diff --git a/docs/bugs/2026-12-06-bug-help-article-publish-ignored-on-create.md b/docs/bugs/2026-12-06-bug-help-article-publish-ignored-on-create.md
+new file mode 100644
+index 0000000..df72618
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-help-article-publish-ignored-on-create.md
+@@ -0,0 +1,14 @@
++# Bug: the Publish switch did nothing when an admin created a help article
++
++## Symptom
++
++In the admin help center, turning on "Published (visible to all users)" in the New article dialog and saving created an article marked Draft. The admin had to publish it again from the list.
++
++## Where
++
++- `POST /api/admin/support/help` (`app/api/admin/support/help/route.ts`).
++- `createHelpArticle` in `lib/support/help-articles.ts`.
++
++## Root cause
++
++The page sent `isPublished` in the create request, as it did for an edit. The POST handler never read it, and `createHelpArticle` stored `isPublished: false` and no publish time for every new article. The edit route (`PATCH`) did read the field, so the switch worked when editing and was ignored when creating.
+diff --git a/docs/bugs/2026-12-06-bug-last-admin-demotion-race.md b/docs/bugs/2026-12-06-bug-last-admin-demotion-race.md
+new file mode 100644
+index 0000000..33cf463
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-last-admin-demotion-race.md
+@@ -0,0 +1,15 @@
++# Bug: two admins acting on each other at the same moment could leave the instance with no admin
++
++## Symptom
++
++With exactly two live admins, A and B, A demoted (or banned, or deleted) B while B did the same to A. Both requests passed their admin check and both writes ran. The instance was left with no admin. Orbit was then unreachable, and the only way back was `pnpm create:admin` or `pnpm make:admin` on the server.
++
++An action on a user id that does not exist also wrote an audit entry for a change that never happened.
++
++## Where
++
++`setUserRoleAction`, `toggleUserBanAction` and `deleteUserAction` in `app/actions/orbit-users.ts`.
++
++## Root cause
++
++The only protection was that an admin cannot demote, ban or delete themselves. That keeps one admin alive only while nobody else acts at the same time. `requireAdmin()` runs before the write and takes no lock, so two requests each saw a live admin at the start and neither saw the other's change. The actions also never checked that the target exists, and a role change was a bare `UPDATE` outside any transaction.
+diff --git a/docs/bugs/2026-12-06-bug-password-set-on-profile-not-usable-on-login.md b/docs/bugs/2026-12-06-bug-password-set-on-profile-not-usable-on-login.md
+new file mode 100644
+index 0000000..30ffc63
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-password-set-on-profile-not-usable-on-login.md
+@@ -0,0 +1,17 @@
++# Bug: a password set on the Profile page could not be used on the login page
++
++## Symptom
++
++A person who signed up by magic link set a password on their Profile, signed out and went to `/login`. The form showed an email field and a "Send magic link" button. There was no password field, so the password could not be used there.
++
++The same happened to the first admin on a production instance without SMTP. `/setup` and `pnpm create:admin` create an account with a password, and the login form offered only "Send magic link". That link could never be delivered, because no mail was configured. The only place the password worked was the legacy admin login at `/admin/login`.
++
++## Where
++
++- `LoginFormFlat` in `app/(auth)/_components/auth-form.tsx`, which decided what to render from `methods.passwordSignup`.
++- `getAuthMethods()` in `lib/auth-config.ts`, which fills `passwordSignup` from the sign-up switch (`isPasswordSignupEnabled()`).
++- The login page subtitle in `app/(auth)/login/page.tsx`, which followed the same flag.
++
++## Root cause
++
++The form read `const passwordEnabled = methods.passwordSignup`. The password field, the "Sign in" button and the "Forgot password?" link were all tied to the sign-up switch. That switch answers "may anyone create an account?", but the form used it to answer "does this person have a password?". The server was never the problem: `/sign-in/email` accepts a password from any existing account whether the switch is on or off. Only the form hid the field.
+diff --git a/docs/bugs/2026-12-06-bug-return-path-normalization-open-redirect.md b/docs/bugs/2026-12-06-bug-return-path-normalization-open-redirect.md
+new file mode 100644
+index 0000000..29b67f4
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-return-path-normalization-open-redirect.md
+@@ -0,0 +1,15 @@
++# Bug: a return path could normalize into a scheme-relative URL
++
++This was found in review of the 0.15.0 branch, in the new return-path helper, before any release shipped it. It is recorded because every `next` value on the site goes through that helper.
++
++## Symptom
++
++With `next=/..//evil.com`, `/post-auth` would have redirected to `//evil.com`, which a browser reads as the host `evil.com`. The same happened with `/.//evil.com`, `/a/..//evil.com`, `/%2e%2e//evil.com` and `/a/%2E%2E//evil.com`.
++
++## Where
++
++`parseSafePath` in `lib/return-path.ts`, and so `safeReturnPath` (used by `/login` and `/post-auth`) and `safeNextPath` (used by `/complete-profile`).
++
++## Root cause
++
++`parseSafePath` checked the raw input: it must start with `/`, must not start with `//` or `/\`, and must hold no backslash or control character. It then parsed the value with `new URL(raw, "http://return.invalid")` and returned the normalized `pathname + search + hash`. URL parsing collapses dot segments, including percent-encoded ones, so `/..//evil.com` becomes the pathname `//evil.com`. The input passed every check, and the output did not. Percent-encoding can also make the output longer than the input, so the 2048-character limit on the raw value did not bound what was returned.
+diff --git a/docs/bugs/2026-12-06-bug-support-ticket-sequence-missing-row.md b/docs/bugs/2026-12-06-bug-support-ticket-sequence-missing-row.md
+new file mode 100644
+index 0000000..fb90c22
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-support-ticket-sequence-missing-row.md
+@@ -0,0 +1,15 @@
++# Bug: the first support ticket on a new install failed with a 500
++
++## Symptom
++
++On a fresh database, `POST /api/support/tickets` answered 500 for the first ticket and for every ticket after it. The server log showed `TypeError: Cannot read properties of undefined (reading 'nextNum')`. Nobody could file a ticket until someone inserted a row by hand.
++
++## Where
++
++`nextTicketNumber` in `lib/support/tickets.ts`, called by `createTicket`.
++
++## Root cause
++
++Ticket numbers (`TKT-0001`, `TKT-0002`, ...) come from a one-row counter table, `support_ticket_sequence`. `nextTicketNumber` ran `UPDATE support_ticket_sequence SET value = value + 1 WHERE id = 1 RETURNING ...` and read the first returned row. Migration `0005` creates the table and inserts nothing, so on a new database the update matched no row, returned no rows, and `rows[0].nextNum` threw.
++
++A script that inserts the row exists, `scripts/seed-support-sequence.ts`, but nothing runs it: no package script, migration, Dockerfile or compose file refers to it. An install where someone ran it by hand never saw the failure.
+diff --git a/docs/bugs/2026-12-06-bug-workspace-force-delete-leaves-files-and-unescaped-name.md b/docs/bugs/2026-12-06-bug-workspace-force-delete-leaves-files-and-unescaped-name.md
+new file mode 100644
+index 0000000..a4b0a55
+--- /dev/null
++++ b/docs/bugs/2026-12-06-bug-workspace-force-delete-leaves-files-and-unescaped-name.md
+@@ -0,0 +1,17 @@
++# Bug: a workspace force delete left its files in storage, and the notice email trusted the workspace name
++
++## Symptom
++
++- After an admin force deleted a workspace from Orbit, the attachment files of its tasks stayed in storage, trashed tasks included. The same went for inline images and for the files attached to channel messages. Nothing in the app could reach them any more, so they used up space until someone removed them by hand.
++- The email that tells the workspace creator about the deletion put the workspace name straight into HTML. A name such as `<b>x</b>` or one with a `<script>` tag was sent as markup.
++- The route did not check that the admin had confirmed the name. The dialog asked for it, but a script or a stray request could delete a workspace without it.
++
++## Where
++
++`DELETE /api/admin/workspaces/[id]` (`app/api/admin/workspaces/[id]/route.ts`), and its caller in `components/orbit/workspaces/orbit-workspace-detail.tsx`.
++
++## Root cause
++
++Deleting the `workspace` row cascades through the database to tasks and their `task_attachment` rows, and to channels, messages and `channel_message_attachment` rows. Those rows are the only place that holds a file's storage key, so once they are gone nothing can find the file. The route deleted only the agent avatar files before the workspace row. It never selected the task or channel file keys, so they were lost with their rows.
++
++The notice email built its HTML from a template string, `<strong>${ws.name}</strong>`, with no escaping, and the same for the optional reason. The only confirmation of the typed name lived in the client.
+diff --git a/docs/bugs/2026-12-06-solution-audit-log-search-wildcards.md b/docs/bugs/2026-12-06-solution-audit-log-search-wildcards.md
+new file mode 100644
+index 0000000..180d1f3
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-audit-log-search-wildcards.md
+@@ -0,0 +1,17 @@
++# Solution: escape the search text before it becomes a pattern
++
++## What changed
++
++A new helper, `lib/like.ts`, exports `escapeLike` and `likeContains`. `escapeLike` puts a backslash before `\`, `%` and `_`, which is PostgreSQL's default LIKE escape. `likeContains(text)` returns `%<escaped text>%`. The audit log route now calls `ilike(auditLogs.action, likeContains(search))`.
++
++## Files touched
++
++- `lib/like.ts`
++- `app/api/admin/audit-log/route.ts`
++- `app/api/admin/audit-log/route.test.ts`: a non-admin gets 403. The test renders the condition the route builds with `PgDialect` and matches its pattern against sample actions with a small LIKE matcher. `%` matches only actions with a percent sign, `_` only those with an underscore, `user_c` does not match `user.created`, a backslash matches only itself, and plain `orbit.` still matches as a substring.
++
++## Why it works
++
++After the escape, the text can only match itself. Four of the six tests fail against the old line.
++
++Five other files keep a private copy of the same one-line escape (`epic-service.ts`, `tag-service.ts`, `project-service.ts`, `task-dependency.ts` and `space-activity.ts`). They were left alone; new code should use `lib/like.ts`.
+diff --git a/docs/bugs/2026-12-06-solution-ban-and-delete-keep-impersonation-sessions.md b/docs/bugs/2026-12-06-solution-ban-and-delete-keep-impersonation-sessions.md
+new file mode 100644
+index 0000000..83651ee
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-ban-and-delete-keep-impersonation-sessions.md
+@@ -0,0 +1,17 @@
++# Solution: end sessions by `impersonated_by` too
++
++## What changed
++
++- `toggleUserBanAction` deletes `session` rows where `user_id` is the target or `impersonated_by` is the target, in the same transaction as the ban.
++- `setUserRoleAction` deletes the rows where `impersonated_by` is the target when the new role is not admin, in the same transaction as the role change.
++- `purgeUser` deletes the same two kinds of row when it removes a user. It is also the account deletion path of the profile page, so a person who deletes their own account loses the sessions they opened as someone else.
++
++## Files touched
++
++- `app/actions/orbit-users.ts`
++- `lib/user-deletion.ts`
++- `app/actions/orbit-users.test.ts`, `lib/user-deletion.test.ts`: the tests render the delete conditions and check that `impersonated_by` is part of them
++
++## Why it works
++
++Each change that takes admin powers away now also ends what those powers opened, in the one transaction, so there is no window in which the account is changed and its impersonation sessions remain. The `impersonation.cleanup` job stays as the fallback for sessions that simply age out.
+diff --git a/docs/bugs/2026-12-06-solution-channel-attachment-upload-fails-on-foreign-key.md b/docs/bugs/2026-12-06-solution-channel-attachment-upload-fails-on-foreign-key.md
+new file mode 100644
+index 0000000..6ed218c
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-channel-attachment-upload-fails-on-foreign-key.md
+@@ -0,0 +1,20 @@
++# Solution: an unsent upload has a null `message_id`
++
++## What changed
++
++- Migration `0048_channel_attachment_pending` makes `channel_message_attachment.message_id` nullable. The foreign key stays, so a non-null value must still be a real message. The migration also deletes any row whose `message_id` is `'pending'` (none can exist, because the key refused them) and starts with `SET LOCAL lock_timeout = '5s'`. Dropping `NOT NULL` is a metadata change and takes no table rewrite.
++- The upload route stores `messageId: null`. If the insert fails, it deletes the stored file (a failed cleanup is logged and does not change the answer) and returns 500 `{ error: "Couldn't upload this file." }`.
++- `sendChannelMessage` (`app/actions/channel.ts`) links only rows that match all of: the listed ids, `uploaded_by` equal to the caller, `message_id IS NULL`, and a `file_url` that starts with `channels/<workspaceId>/`. The table has no workspace column, but the upload route puts the workspace id in the key, so the key prefix is the workspace check. The channel is not recorded at upload, so it is not checked.
++- `sweepUnsentChannelAttachments` (`lib/unsent-channel-attachments.ts`) deletes uploads that are still unsent after 24 hours. It runs at the end of the daily `trash.auto-purge` job, in its own try and catch, and logs counts only. It reads batches of 500 with `FOR UPDATE SKIP LOCKED`, deletes the files first (`deleteAttachmentFiles`), and then deletes only the rows whose file is gone. A send that links a row at the same moment waits for the lock and then finds the row gone.
++- Workspace force delete also removes unsent channel files, by the key prefix (see the force delete pair).
++
++## Files touched
++
++- `db/migrations/0048_channel_attachment_pending.sql`, `db/migrations/meta/0048_snapshot.json`, `db/migrations/meta/_journal.json`, `db/schema/channel.ts`
++- `app/api/channel-attachments/route.ts`, `app/actions/channel.ts`
++- `lib/unsent-channel-attachments.ts`, `lib/worker/handlers/trash-auto-purge.ts`, `lib/file-access.ts` (comment only)
++- Tests: `db/migrations/channel-attachment-pending-migration.test.ts`, `app/api/channel-attachments/route.test.ts`, `app/actions/channel-scope.test.ts`, `lib/unsent-channel-attachments.test.ts`, `lib/worker/handlers/trash-auto-purge.test.ts`, and the opt-in `lib/channel-attachments.pg.test.ts` (set `CHANNEL_ATTACHMENT_PG_TEST=1` and `DATABASE_URL`; a CI step runs it against the migrated database)
++
++## Why it works
++
++An upload that has not been sent has no message, so a null says exactly that, and the foreign key still protects every row that has one. Every stored file now has a row that holds its key, so the sweep and the workspace force delete can delete the file before the row. Files that failed uploads left in storage before this fix have no row, so nothing can sweep them.
+diff --git a/docs/bugs/2026-12-06-solution-complete-profile-next-allows-backslash-redirect.md b/docs/bugs/2026-12-06-solution-complete-profile-next-allows-backslash-redirect.md
+new file mode 100644
+index 0000000..35b27e5
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-complete-profile-next-allows-backslash-redirect.md
+@@ -0,0 +1,17 @@
++# Solution: `safeNextPath` uses `parseSafePath`
++
++## What changed
++
++`safeNextPath` in `lib/profile-name.ts` is now `parseSafePath(next) ?? "/post-auth"`. `parseSafePath` (`lib/return-path.ts`) is the one place that decides whether a `next` value is a same-origin path. It refuses a value that does not start with `/`, one whose second character is `/` or `\`, any value that holds a backslash or a control character, one longer than 2048 characters, and one that the URL parser resolves to another origin. It also checks its own output (see the next bug pair).
++
++`/complete-profile` uses `parseSafePath` and not `safeReturnPath`. `safeReturnPath` also refuses `/post-auth` and `/complete-profile`, but `/post-auth?next=...` is the normal value here: `/post-auth` sends a visitor without a name to `/complete-profile?next=<postAuthUrl(next)>` so they come back.
++
++## Files touched
++
++- `lib/profile-name.ts`
++- `lib/profile-name.test.ts`: `/\evil.com`, `/..//evil.com`, `/%2e%2e//evil.com`, `//evil.com`, `null` and `undefined` all give `/post-auth`; `/post-auth?next=%2Forbit` and `/join/abc` are kept
++- `lib/return-path.ts`, `lib/return-path.test.ts` (new in 0.15.0)
++
++## Why it works
++
++The backslash is refused before the value reaches `redirect()` or `router.replace()`, in the same function that every other return path goes through. A later change to the rules applies to `/complete-profile` too, because there is no second copy of the check.
+diff --git a/docs/bugs/2026-12-06-solution-dashboard-shows-instance-email-subjects.md b/docs/bugs/2026-12-06-solution-dashboard-shows-instance-email-subjects.md
+new file mode 100644
+index 0000000..1452a61
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-dashboard-shows-instance-email-subjects.md
+@@ -0,0 +1,14 @@
++# Solution: remove the instance-wide outbox card from `/dashboard`
++
++## What changed
++
++The "Recent Email Outbox" card and its `emailOutbox` query are gone from `app/dashboard/page.tsx`. The page now reads only the viewer's own `auditLogs` rows (filtered by `actorId`), and the audit card is a single column. Admins still see the outbox in Orbit → Email (`/orbit/email`), which is behind `requireAdmin()`.
++
++## Files touched
++
++- `app/dashboard/page.tsx`
++- `app/dashboard/page.test.ts`: the page never queries the `emailOutbox` table, and its source mentions neither `emailOutbox` nor "Email Outbox"
++
++## Why it works
++
++The page no longer has any query that returns other people's mail. The only reader of the outbox is the admin-only Orbit page. `/dashboard` itself is still a leftover template page that any signed-in user can open, and removing it is a separate decision.
+diff --git a/docs/bugs/2026-12-06-solution-help-article-publish-ignored-on-create.md b/docs/bugs/2026-12-06-solution-help-article-publish-ignored-on-create.md
+new file mode 100644
+index 0000000..a627c24
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-help-article-publish-ignored-on-create.md
+@@ -0,0 +1,19 @@
++# Solution: the create route reads `isPublished`
++
++## What changed
++
++- `POST /api/admin/support/help` reads `isPublished`. A missing value makes a draft, a boolean is passed on, and anything else (a string, a number, `null`, an object) is refused with 400 `{ error: "isPublished must be true or false" }`.
++- `createHelpArticle` takes `isPublished` (default `false`) and stores `publishedAt` as the creation time when the article is published, `null` otherwise. That matches what `updateHelpArticle` does when it publishes.
++- The Orbit help center (`components/orbit/support/orbit-help-center.tsx`) sends one request for a new article and no follow-up publish call.
++
++## Files touched
++
++- `app/api/admin/support/help/route.ts`
++- `app/api/admin/support/help/route.test.ts`: a non-admin gets 403, `isPublished: true` is passed through, a missing or `false` value gives a draft, non-booleans give 400
++- `lib/support/help-articles.ts`
++- `lib/support/help-articles.test.ts`: a published article gets a publish time, a draft does not
++- `components/orbit/support/orbit-help-center.tsx`
++
++## Why it works
++
++The route and the helper now honor the field the page already sent, so the result matches what the switch shows. The strict type check means a malformed request fails loudly instead of quietly creating a draft.
+diff --git a/docs/bugs/2026-12-06-solution-last-admin-demotion-race.md b/docs/bugs/2026-12-06-solution-last-admin-demotion-race.md
+new file mode 100644
+index 0000000..d909e29
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-last-admin-demotion-race.md
+@@ -0,0 +1,22 @@
++# Solution: lock the live admins and refuse the last one
++
++## What changed
++
++A new function, `assertAdminChangeAllowed` (`lib/orbit/admin-change-guard.ts`), is the first statement of the transaction in each of the three actions. It selects every live admin row (`role` is admin and not banned) with `FOR UPDATE`, ordered by id so two callers cannot deadlock. It then throws `AdminChangeError` when:
++
++- the target does not exist ("User not found."),
++- the acting admin is not in the locked set any more ("Your admin access ended. Reload the page to sign in again."), or
++- a demote, ban or delete would remove the only live admin ("This is the last active admin. Make another user an admin before ...").
++
++The actions catch `AdminChangeError` and return `{ error }`, which the Orbit forms show. Nothing is written or audited on a refusal. The role and ban actions now run inside a transaction. `deleteUserAction` calls the guard once before it removes the avatar file, so a refusal does not cost the user their picture, and again inside `purgeUser`'s transaction through a new `beforeDelete` option. Self demotion, self ban and self delete are still refused up front, now with a message.
++
++## Files touched
++
++- `lib/orbit/admin-change-guard.ts`, `lib/orbit/admin-change-guard.test.ts`
++- `app/actions/orbit-users.ts`, `app/actions/orbit-users.test.ts`
++- `lib/user-deletion.ts` (the `beforeDelete` option), `lib/user-deletion.test.ts`
++- `components/orbit/user-actions.tsx` (shows the returned error)
++
++## Why it works
++
++With the rows locked, a second admin who acts at the same moment waits for the first transaction to commit. It then reads the new state, finds its own admin row no longer matches, and is refused. At least one live admin always remains.
+diff --git a/docs/bugs/2026-12-06-solution-password-set-on-profile-not-usable-on-login.md b/docs/bugs/2026-12-06-solution-password-set-on-profile-not-usable-on-login.md
+new file mode 100644
+index 0000000..2fd12c5
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-password-set-on-profile-not-usable-on-login.md
+@@ -0,0 +1,26 @@
++# Solution: the password field is always on the login form, and sign-up stays gated
++
++## What changed
++
++- The login form always shows the email field, the password field and a "Sign in" button. "Email me a magic link instead" is a secondary button, shown when SMTP is configured or `NODE_ENV` is not `production`. "Forgot password?" shows when SMTP is configured. A pure function, `loginFormLayout` in `lib/login-form-layout.ts`, decides these from three flags of `getAuthMethods()` (`google`, `magicLink`, `passwordReset`). The sign-up switch is not an input to it.
++- In production without SMTP the subtitle reads "Sign in with your email and password.", and a note says "Forgot your password? Ask your admin to reset it.", because neither a magic link nor a reset can be delivered. After a wrong password the alert adds a hint to use the magic link for people who never set one.
++- `/forgot-password` and `/reset-password` return 404 only when SMTP is missing. They used to need the sign-up switch on as well, so on an invite-only instance nobody could reach a reset even though people there have passwords. Better Auth's reset creates a credential account for a user who has none, so a magic-link user can also add a password this way. That proves mailbox ownership the same way a magic link does, and an unknown email still gets the generic answer with nothing sent.
++- The Orbit switch is labeled "Open sign-up", and its description says it governs who can create an account, not who can sign in. The audit entry reads `auth (open sign-up on)` or `auth (open sign-up off)`.
++
++## Why sign-up stays gated
++
++The form only calls `authClient.signIn.email` and `authClient.signIn.magicLink`. Better Auth's `/sign-in/email` never creates a user, so an unknown email with any password answers `INVALID_EMAIL_OR_PASSWORD`. Account creation still goes through `validateUserInfoGate` and the `before` hook on `/sign-up/email`, which this change did not touch. `/signup` still returns 404 while the switch is off, and `/login` has no sign-up link in either state. A static test (`app/(auth)/login-form-static.test.ts`) fails if the form source contains `/signup` or `signUp.`.
++
++## Files touched
++
++- `lib/login-form-layout.ts`, `lib/login-form-layout.test.ts` (all 16 combinations of the four inputs)
++- `app/(auth)/_components/auth-form.tsx`, `app/(auth)/login/page.tsx`
++- `app/(auth)/forgot-password/page.tsx`, `app/(auth)/reset-password/page.tsx`, `app/(auth)/password-reset-pages.test.ts`
++- `lib/auth-config.ts` (comments), `lib/auth-config.test.ts`
++- `components/orbit/settings/password-signup-settings-form.tsx`, `app/(orbit)/orbit/settings/page.tsx`, `app/(orbit)/orbit/settings/authentication/page.tsx`, `app/actions/integrations.ts`
++- `app/(auth)/login-form-static.test.ts`, `app/(auth)/login/login-page.test.ts`
++- `docs/authentication.md`, `docs/integrations.md`, `DEPLOYMENT.md`
++
++## Why it works
++
++The server already accepted a password from any existing account. The form now offers what the server accepts, and the one thing the switch protects, creating accounts, is enforced where it always was.
+diff --git a/docs/bugs/2026-12-06-solution-return-path-normalization-open-redirect.md b/docs/bugs/2026-12-06-solution-return-path-normalization-open-redirect.md
+new file mode 100644
+index 0000000..56412b2
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-return-path-normalization-open-redirect.md
+@@ -0,0 +1,16 @@
++# Solution: validate the normalized output of `parseSafePath`
++
++## What changed
++
++`parseSafePath` in `lib/return-path.ts` still checks the raw input, and now checks the value it is about to return with the same rules. The output must be at most 2048 characters, must start with `/`, and its second character must be neither `/` nor `\`. Otherwise the function returns `null`.
++
++## Files touched
++
++- `lib/return-path.ts`
++- `lib/return-path.test.ts`: the five payloads above give `null` from both `parseSafePath` and `safeReturnPath`, `"a ".repeat(600)` is refused because it grows past the limit when its spaces become `%20`, and `"a ".repeat(300)` is kept
++- `lib/profile-name.test.ts`: the same payloads through `safeNextPath` give `/post-auth`
++- `app/post-auth/post-auth-next.test.ts`: `next=/..//evil.com` and `next=/%2e%2e//evil.com` end on the workspace landing, not on a redirect to `//evil.com`
++
++## Why it works
++
++The dangerous string only exists after parsing, so that is where it is checked. A value that stays a single-slash path after normalization is the only kind that is returned, and a path such as `/%2F%2Fevil.com`, which the parser does not decode, correctly stays a path on this site.
+diff --git a/docs/bugs/2026-12-06-solution-support-ticket-sequence-missing-row.md b/docs/bugs/2026-12-06-solution-support-ticket-sequence-missing-row.md
+new file mode 100644
+index 0000000..844af99
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-support-ticket-sequence-missing-row.md
+@@ -0,0 +1,22 @@
++# Solution: create the counter row on first use
++
++## What changed
++
++`nextTicketNumber` in `lib/support/tickets.ts` now runs one upsert:
++
++```sql
++INSERT INTO support_ticket_sequence (id, value) VALUES (1, 1)
++ON CONFLICT (id) DO UPDATE SET value = support_ticket_sequence.value + 1
++RETURNING value AS "nextNum"
++```
++
++The first ticket inserts the row at 1. Every later ticket bumps it. No migration is needed.
++
++## Files touched
++
++- `lib/support/tickets.ts`
++- `lib/support/tickets.test.ts`: renders the executed SQL and checks for `INSERT INTO support_ticket_sequence`, `ON CONFLICT (id) DO UPDATE` and `RETURNING`; two more tests pin the `TKT-0001` and `TKT-0123` formatting
++
++## Why it works
++
++An upsert is one statement, so it stays atomic. Two tickets created at the same moment on an empty table cannot both insert: the second waits for the row lock and then bumps the counter. An existing install is unaffected, because its row already exists and the statement takes the update branch. The seed script is no longer needed. It was left in place.
+diff --git a/docs/bugs/2026-12-06-solution-workspace-force-delete-leaves-files-and-unescaped-name.md b/docs/bugs/2026-12-06-solution-workspace-force-delete-leaves-files-and-unescaped-name.md
+new file mode 100644
+index 0000000..6165516
+--- /dev/null
++++ b/docs/bugs/2026-12-06-solution-workspace-force-delete-leaves-files-and-unescaped-name.md
+@@ -0,0 +1,28 @@
++# Solution: confirm on the server, delete files first, escape the email
++
++## What changed
++
++`DELETE /api/admin/workspaces/[id]` now works in this order:
++
++1. Admin check (`getAdminSession()`), then the workspace lookup (404 if it does not exist).
++2. The request body must carry `confirmName`, and it must pass `canForceDelete(confirmName, ws.name)`: an exact match, no trimming, never true for an empty name. Otherwise the answer is 400 `{ error: "Type the workspace name to confirm." }` and nothing is written. The dialog sends the name it collected.
++3. Select the storage keys. These are every `task_attachment` file of the workspace (a join on `task.workspace_id`, so trashed tasks and inline images are included), every `channel_message_attachment` file (through its message and channel, plus rows with no message found by the key prefix `channels/<workspaceId>/`), and the agent avatar images.
++4. Delete those files first, in batches of 50, trying every key. A file that is already missing counts as deleted. If any other delete fails, the route logs the number of failures (never the keys) and answers 502 `{ error: "Some files could not be deleted. Try again." }`. No row is touched, so a retry still finds every key.
++5. Only then write the audit entry `workspace_force_deleted`, delete the workspace row and queue the notice email. The audit comes after the storage step, so a retried delete is not logged twice.
++
++The notice email's HTML escapes `& < > " '` in the workspace name and the reason. The plain-text part keeps the raw name.
++
++## Files touched
++
++- `app/api/admin/workspaces/[id]/route.ts`
++- `app/api/admin/workspaces/[id]/route.test.ts`
++- `components/orbit/workspaces/orbit-workspace-detail.tsx` (sends `confirmName`)
++- `components/orbit/workspaces/force-delete.ts` (`canForceDelete`)
++
++The route tests cover the order (files, then audit, then rows). A failing file of any kind gives 502 with no delete, audit or email, and every file is still tried. A missing file counts as deleted, and no more than 50 deletes run at once for 120 files. The name and reason are escaped in the HTML only. A missing, wrong-case, padded, empty or non-string `confirmName`, and a JSON `null` body, each give 400. The selects are rendered to show they cover the one workspace and include trashed tasks.
++
++## Why it works
++
++Files go first because the rows hold the only copy of the keys. A failure stops the whole delete before any row is lost, which is the rule the Trash purge already follows (`purgeTrashedTask`). Moving the name check to the server makes the dialog a convenience only.
++
++Files that an earlier force delete already orphaned are not recoverable by this change. Channel uploads that never became a message are covered by the prefix lookup.
+diff --git a/docs/integrations.md b/docs/integrations.md
+index 9ffe5bd..969c1e1 100644
+--- a/docs/integrations.md
++++ b/docs/integrations.md
+@@ -44,11 +44,11 @@ All settings live in one row of the `integration_settings` table (`db/schema/int
+ ## 2. Where to configure
+ 
+ | Where | Path | What |
+ |---|---|---|
+ | Orbit > Integrations | `/orbit/integrations` (`app/(orbit)/orbit/integrations/page.tsx`) | Google OAuth (group "Authentication"), SMTP ("Communication"), storage ("Storage"), Web Push ("Notifications"). One card open at a time. |
+-| Orbit > Settings > Authentication | `/orbit/settings/authentication` | The password sign-up switch |
++| Orbit > Settings > Authentication | `/orbit/settings/authentication` | The password sign-up switch, labeled "Open sign-up" |
+ | Orbit > Settings > Notifications | `/orbit/settings/notifications` | The notification email master switch |
+ | Orbit > Settings > API access (MCP) | `/orbit/settings/mcp` | The MCP switch |
+ | Orbit > Settings > GitHub webhooks | `/orbit/settings/github` | The GitHub webhooks switch |
+ | First-run wizard | `/setup`, step "Configure services" | SMTP, Google OAuth, file storage and Web Push cards, with "Skip for now" |
+ 
+@@ -79,11 +79,11 @@ Validation and behaviour:
+ - Storage driver must be `local`, `s3` or `r2`, else "Invalid storage driver."
+ - A non-empty Web Push subject is normalized by `normalizeVapidSubject`: an `https://` URL or a `mailto:` address is kept, a bare email gets `mailto:`, anything else is rejected with "Subject must be an email address, mailto: address or https:// URL."
+ - `auth.passwordSignupEnabled`, `mcp.enabled`, `notifications.emailsEnabled` and `github.enabled` must be booleans. A bad `github.enabled` reads "Invalid GitHub webhooks setting." They are plain switches, not clearable: the action has no way to set `passwordSignupEnabled` or `github.enabled` back to `null` (see below).
+ - A body with no recognized section returns "No settings provided."
+ - The write is one `INSERT ... ON CONFLICT (id) DO UPDATE`, so the first save creates the row. `updatedAt` is set.
+-- The action writes an `audit_logs` entry `integration_settings.updated` listing the sections touched. The four switch sections also record their on/off value, for example `auth (password sign-up off)` or `github (webhooks on)`. Field values and secrets are never recorded. It then calls `revalidatePath("/orbit/integrations")`.
++- The action writes an `audit_logs` entry `integration_settings.updated` listing the sections touched. The four switch sections also record their on/off value, for example `auth (open sign-up off)` or `github (webhooks on)`. Field values and secrets are never recorded. It then calls `revalidatePath("/orbit/integrations")`.
+ 
+ ### Other actions in the same file
+ 
+ | Action | What it does |
+ |---|---|
+@@ -109,11 +109,11 @@ Used for magic links, sign-in emails, invitations, password reset, email verific
+ | Password | `smtp_pass_encrypted` | `SMTP_PASS` | Encrypted |
+ | From address | `email_from` | `EMAIL_FROM` | Must be on a domain you have verified (SPF/DKIM); see `DEPLOYMENT.md` |
+ 
+ - Configured means host, username, password and from-address are all present after resolution. Otherwise `getSmtpSettings()` returns `null`.
+ - Resolved on every send and on every sign-up and sign-in request. A saved change applies at once. **No restart.**
+-- Whether SMTP is configured also switches **email verification** on or off. `/forgot-password` exists only when SMTP is configured and the password sign-up switch is on. See [`authentication.md`](./authentication.md#4-email-verification).
++- Whether SMTP is configured also switches **email verification** on or off. `/forgot-password` and `/reset-password` exist only when SMTP is configured, and the "Forgot password?" link on `/login` follows the same rule. The password sign-up switch plays no part. See [`authentication.md`](./authentication.md#4-email-verification).
+ - Mail is queued in the outbox and sent by the worker (`lib/worker/handlers/email-send.ts`), through nodemailer (`lib/smtp/client.ts`). The worker reads the same database settings.
+ - With no SMTP configured, `sendEmailViaSmtp` does not send anything. It logs the message to the server console (`[email:dev]`) and reports status `logged`. This happens in production too. The logged `text` contains working magic-link, password-reset, verification and invite URLs, so treat worker logs as sensitive while SMTP is unconfigured.
+ 
+ ### Google OAuth
+ 
+@@ -172,11 +172,11 @@ Browser and desktop push notifications. Uses the `web-push` package (v4).
+ |---|---|---|---|
+ | Email + password registration | `password_signup_enabled` (nullable boolean) | `ALLOW_PASSWORD_SIGNUP` | off |
+ 
+ - `null` means never set from the app, so `.env` decides. `true` or `false` overrides `.env`. Saved with `saveIntegrationSettingsAction({ auth: { passwordSignupEnabled } })`. Saving always writes a boolean, so the UI cannot return the column to `null`.
+ - Despite the name, this switch controls **registration for every method**, not just password. Off means invite-only. See [`authentication.md`](./authentication.md#2-sign-up-policy-invite-only-gate).
+-- Resolved per request by `isPasswordSignupEnabled()`. **No restart.** Sign-in is never affected.
++- Resolved per request by `isPasswordSignupEnabled()`. **No restart.** Sign-in is never affected, and neither is the login form: the password field is always shown.
+ 
+ ### Notification email master switch
+ 
+ | Setting | Column | Env fallback | Default |
+ |---|---|---|---|
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 97e5816..f9c7c4a 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -66,21 +66,21 @@ Migration: one additive `CREATE TABLE` (`pnpm db:generate`) plus a sibling `db/m
+ 
+ - Format: `kbn_` + 32 random bytes, base64url.
+ - Lookup: hash the presented token, then select by `token_hash` **joined to `user`**. Reject (`401`, one fixed message) when any of these holds:
+   - the token is revoked or expired;
+   - `user.banned` is true **and** `user.banExpires` is null or in the future.
+-- The ban is read live on every call because Orbit's `toggleUserBanAction` (`app/actions/orbit-users.ts:51`) sets `banned` but does not delete sessions.
++- The ban is read live on every call. An API token is not a session, so the session delete in Orbit's `toggleUserBanAction` (`app/actions/orbit-users.ts`) does not reach it.
+ - Max 20 active tokens per user.
+ - Agent tokens (`api_token.agent_id`) are managed in Workspace Settings → Agents, never on this page; see `docs/agents.md`. They don't count toward the 20-token cap.
+ - **Guests get no token access.** "Guest" is a role per workspace, not a user type: one person can be GUEST in workspace A and MEMBER in B. So the rule is per workspace, checked live on every call: a token **never** reaches a workspace where its owner's role is `GUEST`.
+   - `list_workspaces` leaves those workspaces out, and `resolveTaskContext` returns `null` for their tasks ("Task not found").
+   - If a member is changed to guest, token access to that workspace stops at once. If a guest is promoted, it starts.
+   - A user can create a token only if they have at least one ACTIVE, non-guest membership in an ACTIVE workspace. Otherwise the API tokens card explains why it is unavailable.
+   - The workspace-restriction picker lists only those non-guest workspaces.
+   - Why: guests are usually outside people (clients, contractors). A token is long-lived and works outside the browser, and the workspace Owner can neither see nor revoke it. There is also no workspace-level opt-out (§9.3). Letting guests hold tokens would give owners no way to stop a guest pulling every task they can see into an outside tool.
+ - Workspace and project access are computed live on every call. `removeMember` hard-deletes the `workspace_member` row (`app/actions/workspace.ts:1173`), so access ends at once.
+-- Audit entries go through `audit()`: `api_token.created` and `api_token.revoked`. They show in the legacy admin audit log only. Orbit has no audit view today.
++- Audit entries go through `audit()`: `api_token.created` and `api_token.revoked`. They show in Orbit → Audit log (`/orbit/audit-log`).
+ - **Account deletion:** in `lib/user-deletion.ts` `purgeUser`, add `tx.delete(apiToken).where(eq(apiToken.userId, userId))` next to the `pushSubscription` delete. Update `lib/user-deletion.test.ts` and the "Full transaction order" line in `CLAUDE.md`.
+ 
+ ```ts
+ type Actor = {
+   userId: string;
+diff --git a/docs/trash.md b/docs/trash.md
+index 8b8ee7b..1576be1 100644
+--- a/docs/trash.md
++++ b/docs/trash.md
+@@ -86,12 +86,15 @@ Archiving doesn't free a ref. An archived task keeps it.
+ 
+ ## Deleting a list / project / workspace
+ Still a hard cascade — it also removes any trashed tasks inside (their rows
+ cascade away, so they cannot be restored). `deleteList` and `deleteSpace` now
+ delete attachment files first via `deleteStorageForTasks`. The admin
+-force-delete of a whole workspace (`app/api/admin/workspaces/[id]`) and the
+-`DELETING` workspace status still do **not** clean up storage (pre-existing).
++force-delete of a whole workspace (`app/api/admin/workspaces/[id]`) deletes
++the files of every task (trashed ones too), the channel message files and the
++agent avatars first, and answers 502 and keeps the workspace if any of them
++can't be deleted. It also needs the exact workspace name in the request. The
++`DELETING` workspace status still does **not** clean up storage (pre-existing).
+ 
+ ## Not built
+ No undo toast on delete (restore is Owner/Admin-only, a task deleter with
+ space full access can't restore), no per-task "Restore" for space admins, no
+ restore-to-different-list, no retention setting UI (30 days is a constant).

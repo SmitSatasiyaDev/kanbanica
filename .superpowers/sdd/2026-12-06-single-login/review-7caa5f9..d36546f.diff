@@ -1,0 +1,1831 @@
+# Review package: 7caa5f9..d36546f
+
+## Commits
+d36546f fix(orbit): last-admin guard, impersonation session cleanup and review fixes for the users pages
+
+## Files changed
+ .../sdd/2026-12-06-single-login/task-4-report.md   |  45 +++
+ app/actions/orbit-users.test.ts                    | 359 ++++++++++++++++++---
+ app/actions/orbit-users.ts                         | 141 ++++++--
+ app/api/admin/users/[id]/impersonate/route.test.ts |  56 ++++
+ app/api/admin/users/[id]/impersonate/route.ts      |  28 ++
+ app/api/admin/users/legacy-routes-removed.test.ts  |  36 +++
+ components/orbit/user-actions.tsx                  |  18 +-
+ lib/orbit/admin-change-guard.test.ts               | 133 ++++++++
+ lib/orbit/admin-change-guard.ts                    |  85 +++++
+ lib/orbit/user-list-params.test.ts                 |  21 +-
+ lib/orbit/user-list-params.ts                      |  21 +-
+ lib/orbit/users.test.ts                            |  27 ++
+ lib/orbit/users.ts                                 |   4 +-
+ lib/user-deletion.test.ts                          |  49 ++-
+ lib/user-deletion.ts                               |  29 +-
+ 15 files changed, 946 insertions(+), 106 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-06-single-login/task-4-report.md b/.superpowers/sdd/2026-12-06-single-login/task-4-report.md
+index 02b8af3..d28c1a0 100644
+--- a/.superpowers/sdd/2026-12-06-single-login/task-4-report.md
++++ b/.superpowers/sdd/2026-12-06-single-login/task-4-report.md
+@@ -65,10 +65,55 @@ Not rendered: 1024 and 768 widths; the load-error states (the pages have none, t
+ ## For the docs task (Task 8)
+ 
+ - `docs/authentication.md` lines 192 and 266 (and the two `docs/bugs/2026-12-0*orbit-ban-does-not-revoke-sessions.md` files) mention `app/api/admin/users/[id]/ban/route.ts` and "the legacy admin user page". The ban route is gone: Orbit's `toggleUserBanAction` (revokes sessions in one transaction) is the only ban path. Impersonation now starts from `/orbit/users/[id]`. Leave the bug files as history.
+ - `CLAUDE.md` "Legacy admin impersonation" paragraph: impersonate route stays, the button lives on the Orbit user detail page.
+ - No `/api/admin/users` GET, DELETE, ban or unban routes exist any more (only `impersonate`).
+ 
+ ## Worth remembering (project map)
+ 
+ - `lib/orbit/` - server reads for Orbit pages (`users.ts`: `listOrbitUsers`, `getOrbitUserDetail`; `user-list-params.ts`: URL params for `/orbit/users`); `components/orbit/orbit-date-time.tsx` shows UTC timestamps in the viewer's zone.
+ - Memory note saved (git-ignored here): `reference-private-host-nip-io-cookie-jar`.
++
++---
++
++## Fix round 1
++
++Started with `git merge origin/feat/single-login` (Tasks 1, 5, 6 and `lib/like.ts` came in, no conflicts). All seven review items are fixed; none are deferred.
++
++### Results
++
++Docker, own volume: `pnpm exec vitest run lib/orbit lib/user-deletion.test.ts lib/like app/actions app/api/admin "app/(orbit)" app/post-auth` gave 65 files, 691 tests passed (includes `app/api/admin/route-guards.test.ts`, which now checks the impersonate route and the deleted routes). `pnpm typecheck` and `pnpm lint:tokens` are clean. The new tests were run red first (the guard, actions and route tests failed before the code). I did not re-render the UI in the browser; the only UI change is that the role and ban forms now toast a refusal.
++
++### I1: guard tests (`app/actions/orbit-users.test.ts`, rewritten)
++
++Self-demote is a no-op and self-ban and self-delete are refused (no transaction, no update, no audit, no revalidate). The sole-owner case returns the 409-style error with no `purgeUser` and no audit. A successful delete calls `purgeUser("target1", <image key or null>, { beforeDelete })`. With `requireAdmin` rejecting, each of the three actions leaves update, delete, transaction, purge, audit and revalidate untouched. The three actions now return `{ error?: string }` instead of `void`, and the role and ban forms in `components/orbit/user-actions.tsx` show it as a toast (a refusal used to be a silent button).
++
++### I2: last-admin rule under a row lock
++
++- New `lib/orbit/admin-change-guard.ts`: `assertAdminChangeAllowed(tx, { actorId, targetId, change })` selects the live admin rows (`role = admin AND banned = false`) `FOR UPDATE` ordered by id (so two callers cannot deadlock), then refuses with `AdminChangeError` when the target does not exist ("User not found."), when the acting admin is no longer a live admin ("Your admin access ended..."; this is what stops admins A and B demoting each other at once, because the second waits for the lock and then sees its own row gone), and when a demote, ban or delete would remove the only live admin. Promote and unban skip the last-admin rule.
++- `setUserRoleAction` and `toggleUserBanAction` call it first in their transaction. `deleteUserAction` calls it twice: once early with `db`, before the avatar file is deleted (so a refusal does not cost a user who stays their picture), and once under the lock through `purgeUser(..., { beforeDelete })`, which is a new optional third parameter run first inside the transaction. A refusal writes no audit row and does not revalidate.
++- Tests: `lib/orbit/admin-change-guard.test.ts` (lock requested, missing target, lost actor access, last admin for all three changes, two admins allowed, promote and unban exempt), the action tests above, and two `purgeUser` tests (guard runs first; a refusing guard deletes nothing and refreshes nothing).
++
++### M1, M2, M3, M4
++
++- M1: `escapeLikePattern` and its test are gone; `lib/orbit/users.ts` uses `likeContains`. A test spies on `ilike` and asserts both calls get `%50\%\_a\\%` for `q = "50%_a\"`, and none for an empty `q`.
++- M2: `parseOrbitUserListParams` strips every control character (below U+0020 and U+007F, NUL included) before trimming and capping at 100; tested, including NULs ahead of a 120-character string.
++- M3: `app/api/admin/users/legacy-routes-removed.test.ts` pins that the folder holds only `[id]/impersonate` (plus this test) and that the four route files do not exist.
++- M4: the impersonate route now returns 403 `"You can't impersonate your own account."` for yourself and 403 `"Admins can't be impersonated."` for an admin target, and 404 `"User not found."` for an unknown id (before, Better Auth's error became a 500). The `getAdminSession()` call is still the first await. Three new tests in the route test; the file now mocks `@/lib/db`. `allowImpersonatingAdmins: false` in `lib/auth.ts` is unchanged, so this is a second layer.
++
++### M5: sessions opened as someone else survive a ban or delete (for Task 8's bug pair)
++
++- Suggested pair title: `orbit-ban-and-delete-keep-impersonation-sessions`.
++- Symptom: an admin is banned, or their account is deleted, or (as found while fixing) demoted. Everything they were doing as themselves ends at once, but a session they had already opened as another user (Impersonate) keeps working until it expires, up to 3600 seconds. Through that session the banned or removed admin still acts with the impersonated user's rights. The new "Impersonated by" column on the user detail page makes these rows visible.
++- Root cause: Better Auth stores an impersonation as an ordinary `session` row whose `user_id` is the impersonated user and whose `impersonated_by` is the admin. The ban transaction in `toggleUserBanAction` and the auth-records step in `purgeUser` deleted sessions by `session.user_id = <banned user>` only, so rows where the banned user is `impersonated_by` were never matched. The legacy ban route had the same gap.
++- Fix: `session` rows are deleted by `user_id = X OR impersonated_by = X` in the ban transaction and in `purgeUser` (same transaction, so self-service account deletion in `app/actions/profile.ts` gets it too). I also delete `impersonated_by = X` rows in the demotion transaction, since a demoted admin should lose that power at once; the review only named ban and delete, so tell me if you would rather leave demotion out.
++- Tests: `app/actions/orbit-users.test.ts` and `lib/user-deletion.test.ts` render the delete condition with `PgDialect` and assert it names both `user_id` and `impersonated_by` with the right parameters; the demotion test asserts only `impersonated_by`.
++- Not covered, noted for the owner: removing an admin's role by SQL or `scripts/create-admin.ts` bypasses all of this, and an impersonation session already open when a role is demoted by another path (none exists today) would not be closed.
++
++### Other changes
++
++`PurgeTransaction` (type of the `db.transaction` handle) is exported from `lib/user-deletion.ts`. The existing purge tests still pass unchanged apart from capturing the `where` argument.
++
++### For Task 8 (docs)
++
++- CLAUDE.md "Account Deletion" and "Legacy admin impersonation": deletion by an admin runs under the last-admin guard, and `purgeUser` ends sessions opened via `impersonated_by`. The impersonate route refuses an admin target and yourself with 403.
++- `docs/authentication.md`: ban section should say sessions are removed by `user_id` and by `impersonated_by`.
+diff --git a/app/actions/orbit-users.test.ts b/app/actions/orbit-users.test.ts
+index 1e2f067..b5ed3ac 100644
+--- a/app/actions/orbit-users.test.ts
++++ b/app/actions/orbit-users.test.ts
+@@ -1,157 +1,418 @@
++import type { SQL } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ import { session as sessionTable, user as userTable } from "@/db/schema";
++import { AdminChangeError } from "@/lib/orbit/admin-change-guard";
+ 
+-const {
+-  requireAdminMock,
+-  transactionMock,
+-  auditMock,
+-  updateMock,
+-  deleteMock,
+-  revalidatePathMock,
+-  soleOwnedWorkspacesMock,
+-} = vi.hoisted(() => ({
++const h = vi.hoisted(() => ({
+   requireAdminMock: vi.fn(),
+   transactionMock: vi.fn(),
+   auditMock: vi.fn(),
+   updateMock: vi.fn(),
+   deleteMock: vi.fn(),
++  deleteWheres: [] as { table: unknown; condition: unknown }[],
+   revalidatePathMock: vi.fn(),
+   soleOwnedWorkspacesMock: vi.fn(),
++  purgeUserMock: vi.fn(),
++  guardMock: vi.fn(),
++  targetRows: [] as unknown[],
+ }));
+ 
+-vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
+-vi.mock("@/lib/authz", () => ({ requireAdmin: requireAdminMock }));
+-vi.mock("@/lib/audit", () => ({ audit: auditMock }));
++vi.mock("next/cache", () => ({ revalidatePath: h.revalidatePathMock }));
++vi.mock("@/lib/authz", () => ({ requireAdmin: h.requireAdminMock }));
++vi.mock("@/lib/audit", () => ({ audit: h.auditMock }));
+ vi.mock("@/lib/user-deletion", () => ({
+-  purgeUser: vi.fn(),
+-  soleOwnedWorkspaces: soleOwnedWorkspacesMock,
++  purgeUser: h.purgeUserMock,
++  soleOwnedWorkspaces: h.soleOwnedWorkspacesMock,
++}));
++vi.mock("@/lib/orbit/admin-change-guard", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("@/lib/orbit/admin-change-guard")>()),
++  assertAdminChangeAllowed: h.guardMock,
+ }));
+ 
+ // Both `db` and the transaction handle expose the same update/delete spies, so
+ // the test holds whether the action runs the writes inside a transaction or not.
+ function makeWriter() {
+   return {
+     update: (table: unknown) => {
+-      updateMock(table);
++      h.updateMock(table);
+       return {
+         set: (values: unknown) => {
+-          updateMock(values);
++          h.updateMock(values);
+           return { where: () => Promise.resolve(undefined) };
+         },
+       };
+     },
+     delete: (table: unknown) => {
+-      deleteMock(table);
+-      return { where: () => Promise.resolve(undefined) };
++      h.deleteMock(table);
++      return {
++        where: (condition: unknown) => {
++          h.deleteWheres.push({ condition, table });
++          return Promise.resolve(undefined);
++        },
++      };
+     },
+   };
+ }
+ 
+ vi.mock("@/lib/db", () => ({
+   db: {
+     ...makeWriter(),
+     select: () => {
+       const chain: Record<string, unknown> = {};
+       for (const m of ["from", "where", "limit"]) {
+         chain[m] = () => chain;
+       }
+       // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+       chain.then = (resolve: (v: unknown) => unknown) =>
+-        Promise.resolve([
+-          { email: "target@example.com", id: "target1", image: null },
+-        ]).then(resolve);
++        Promise.resolve(h.targetRows).then(resolve);
+       return chain;
+     },
+-    transaction: transactionMock,
++    transaction: h.transactionMock,
+   },
+ }));
+ 
+ import {
+   deleteUserAction,
+   setUserRoleAction,
+   toggleUserBanAction,
+ } from "@/app/actions/orbit-users";
+ 
+-function form(userId: string, banned: boolean) {
++function roleForm(userId: string, role: string) {
++  const data = new FormData();
++  data.set("userId", userId);
++  data.set("role", role);
++  return data;
++}
++
++function banForm(userId: string, banned: boolean) {
+   const data = new FormData();
+   data.set("userId", userId);
+   data.set("banned", String(banned));
+   return data;
+ }
+ 
++function sessionDeleteSql() {
++  const found = h.deleteWheres.filter((d) => d.table === sessionTable);
++  expect(found).toHaveLength(1);
++  return new PgDialect().sqlToQuery(found[0].condition as SQL);
++}
++
++function expectNoWrites() {
++  expect(h.updateMock).not.toHaveBeenCalled();
++  expect(h.deleteMock).not.toHaveBeenCalled();
++  expect(h.transactionMock).not.toHaveBeenCalled();
++  expect(h.purgeUserMock).not.toHaveBeenCalled();
++  expect(h.auditMock).not.toHaveBeenCalled();
++  expect(h.revalidatePathMock).not.toHaveBeenCalled();
++}
++
+ beforeEach(() => {
+   vi.clearAllMocks();
+-  requireAdminMock.mockResolvedValue({
++  h.deleteWheres.length = 0;
++  h.targetRows = [
++    { email: "target@example.com", id: "target1", image: null },
++  ];
++  h.requireAdminMock.mockResolvedValue({
+     user: { id: "admin1", email: "admin@example.com" },
+   });
+-  transactionMock.mockImplementation(
++  h.guardMock.mockResolvedValue(undefined);
++  h.soleOwnedWorkspacesMock.mockResolvedValue([]);
++  h.purgeUserMock.mockResolvedValue(undefined);
++  h.transactionMock.mockImplementation(
+     async (callback: (tx: unknown) => Promise<void>) => {
+       await callback(makeWriter());
+     }
+   );
+ });
+ 
+ describe("toggleUserBanAction", () => {
+   it("revokes every session of the target user when banning", async () => {
+-    await toggleUserBanAction(form("target1", true));
++    await toggleUserBanAction(banForm("target1", true));
+ 
+-    expect(updateMock).toHaveBeenCalledWith(userTable);
+-    expect(updateMock).toHaveBeenCalledWith(
++    expect(h.updateMock).toHaveBeenCalledWith(userTable);
++    expect(h.updateMock).toHaveBeenCalledWith(
+       expect.objectContaining({
+         banned: true,
+         banReason: "Disabled by Orbit admin",
+       })
+     );
+-    expect(deleteMock).toHaveBeenCalledTimes(1);
+-    expect(deleteMock).toHaveBeenCalledWith(sessionTable);
+-    expect(auditMock).toHaveBeenCalledWith(
++    expect(h.deleteMock).toHaveBeenCalledTimes(1);
++    expect(h.deleteMock).toHaveBeenCalledWith(sessionTable);
++    expect(h.auditMock).toHaveBeenCalledWith(
+       expect.objectContaining({
+         action: "orbit.user_banned",
+         entityId: "target1",
+       })
+     );
+   });
+ 
++  it("also revokes sessions the banned user opened as someone else", async () => {
++    await toggleUserBanAction(banForm("target1", true));
++
++    const { sql, params } = sessionDeleteSql();
++    expect(sql).toContain('"user_id"');
++    expect(sql).toContain('"impersonated_by"');
++    expect(params).toEqual(["target1", "target1"]);
++  });
++
+   it("does not touch sessions when unbanning", async () => {
+-    await toggleUserBanAction(form("target1", false));
++    await toggleUserBanAction(banForm("target1", false));
+ 
+-    expect(updateMock).toHaveBeenCalledWith(
++    expect(h.updateMock).toHaveBeenCalledWith(
+       expect.objectContaining({ banned: false, banReason: null })
+     );
+-    expect(deleteMock).not.toHaveBeenCalled();
+-    expect(auditMock).toHaveBeenCalledWith(
++    expect(h.deleteMock).not.toHaveBeenCalled();
++    expect(h.auditMock).toHaveBeenCalledWith(
+       expect.objectContaining({ action: "orbit.user_unbanned" })
+     );
+   });
+ 
+   it("is a no-op when an admin tries to ban themselves", async () => {
+-    await toggleUserBanAction(form("admin1", true));
++    const result = await toggleUserBanAction(banForm("admin1", true));
++
++    expect(result.error).toBeTruthy();
++    expectNoWrites();
++  });
++
++  it("checks the admin rules inside the transaction before writing", async () => {
++    await toggleUserBanAction(banForm("target1", true));
++
++    expect(h.guardMock).toHaveBeenCalledWith(expect.anything(), {
++      actorId: "admin1",
++      change: "ban",
++      targetId: "target1",
++    });
++    expect(h.guardMock.mock.invocationCallOrder[0]).toBeLessThan(
++      h.updateMock.mock.invocationCallOrder[0]
++    );
++  });
++
++  it("a refused change writes nothing and reports the reason", async () => {
++    h.guardMock.mockRejectedValue(
++      new AdminChangeError("This is the last active admin.")
++    );
++
++    const result = await toggleUserBanAction(banForm("target1", true));
++
++    expect(result).toEqual({ error: "This is the last active admin." });
++    expect(h.updateMock).not.toHaveBeenCalled();
++    expect(h.deleteMock).not.toHaveBeenCalled();
++    expect(h.auditMock).not.toHaveBeenCalled();
++    expect(h.revalidatePathMock).not.toHaveBeenCalled();
++  });
++
++  it("does not write when requireAdmin rejects", async () => {
++    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
++
++    await expect(toggleUserBanAction(banForm("target1", true))).rejects.toThrow(
++      "redirect"
++    );
++    expectNoWrites();
++  });
++});
++
++describe("setUserRoleAction", () => {
++  it("promotes a user and audits it", async () => {
++    const result = await setUserRoleAction(roleForm("target1", "admin"));
++
++    expect(result).toEqual({});
++    expect(h.guardMock).toHaveBeenCalledWith(expect.anything(), {
++      actorId: "admin1",
++      change: "promote",
++      targetId: "target1",
++    });
++    expect(h.updateMock).toHaveBeenCalledWith(
++      expect.objectContaining({ role: "admin" })
++    );
++    expect(h.auditMock).toHaveBeenCalledWith(
++      expect.objectContaining({
++        action: "orbit.user_role_updated",
++        entityId: "target1",
++      })
++    );
++  });
++
++  it("demotes inside the guard and ends the sessions the demoted user opened as someone else", async () => {
++    await setUserRoleAction(roleForm("target1", "user"));
++
++    expect(h.guardMock).toHaveBeenCalledWith(expect.anything(), {
++      actorId: "admin1",
++      change: "demote",
++      targetId: "target1",
++    });
++    expect(h.updateMock).toHaveBeenCalledWith(
++      expect.objectContaining({ role: "user" })
++    );
++    const { sql, params } = sessionDeleteSql();
++    expect(sql).toContain('"impersonated_by"');
++    expect(sql).not.toContain('"user_id"');
++    expect(params).toEqual(["target1"]);
++  });
++
++  it("self-demote is a no-op", async () => {
++    const result = await setUserRoleAction(roleForm("admin1", "user"));
++
++    expect(result.error).toBeTruthy();
++    expectNoWrites();
++  });
++
++  it("an unknown role is refused without a write", async () => {
++    const result = await setUserRoleAction(roleForm("target1", "owner"));
++
++    expect(result.error).toBeTruthy();
++    expectNoWrites();
++  });
++
++  it("a refused change (last admin, missing target) writes and audits nothing", async () => {
++    h.guardMock.mockRejectedValue(new AdminChangeError("User not found."));
++
++    const result = await setUserRoleAction(roleForm("ghost", "user"));
++
++    expect(result).toEqual({ error: "User not found." });
++    expect(h.updateMock).not.toHaveBeenCalled();
++    expect(h.deleteMock).not.toHaveBeenCalled();
++    expect(h.auditMock).not.toHaveBeenCalled();
++    expect(h.revalidatePathMock).not.toHaveBeenCalled();
++  });
++
++  it("does not write when requireAdmin rejects", async () => {
++    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
++
++    await expect(
++      setUserRoleAction(roleForm("target1", "admin"))
++    ).rejects.toThrow("redirect");
++    expectNoWrites();
++  });
++});
++
++describe("deleteUserAction", () => {
++  it("deletes a user, passing the avatar key to purgeUser", async () => {
++    h.targetRows = [
++      { email: "target@example.com", id: "target1", image: "avatars/t/a.webp" },
++    ];
++
++    const result = await deleteUserAction("target1");
++
++    expect(result).toEqual({});
++    expect(h.purgeUserMock).toHaveBeenCalledWith(
++      "target1",
++      "avatars/t/a.webp",
++      expect.objectContaining({ beforeDelete: expect.any(Function) })
++    );
++    expect(h.auditMock).toHaveBeenCalledWith(
++      expect.objectContaining({
++        action: "orbit.user_deleted",
++        entityId: "target1",
++      })
++    );
++  });
++
++  it("passes null when the user has no avatar", async () => {
++    await deleteUserAction("target1");
++
++    expect(h.purgeUserMock).toHaveBeenCalledWith(
++      "target1",
++      null,
++      expect.anything()
++    );
++  });
++
++  it("re-checks the admin rules inside purgeUser's transaction", async () => {
++    await deleteUserAction("target1");
++
++    const options = h.purgeUserMock.mock.calls[0][2] as {
++      beforeDelete: (tx: unknown) => Promise<void>;
++    };
++    const tx = { marker: "tx" };
++    await options.beforeDelete(tx);
++    expect(h.guardMock).toHaveBeenLastCalledWith(tx, {
++      actorId: "admin1",
++      change: "delete",
++      targetId: "target1",
++    });
++  });
++
++  it("self-delete is refused", async () => {
++    const result = await deleteUserAction("admin1");
++
++    expect(result.error).toBeTruthy();
++    expectNoWrites();
++  });
++
++  it("a missing user is refused with no audit row", async () => {
++    h.targetRows = [];
++
++    const result = await deleteUserAction("ghost");
++
++    expect(result).toEqual({ error: "User not found." });
++    expectNoWrites();
++  });
++
++  it("a sole workspace owner is refused: no purge, no audit", async () => {
++    h.soleOwnedWorkspacesMock.mockResolvedValue(["w1"]);
++
++    const result = await deleteUserAction("target1");
++
++    expect(result.error).toContain("sole owner");
++    expect(h.purgeUserMock).not.toHaveBeenCalled();
++    expect(h.auditMock).not.toHaveBeenCalled();
++    expect(h.revalidatePathMock).not.toHaveBeenCalled();
++  });
++
++  it("the last live admin is refused before anything is deleted", async () => {
++    h.guardMock.mockRejectedValue(
++      new AdminChangeError("This is the last active admin.")
++    );
++
++    const result = await deleteUserAction("target1");
++
++    expect(result).toEqual({ error: "This is the last active admin." });
++    expect(h.purgeUserMock).not.toHaveBeenCalled();
++    expect(h.auditMock).not.toHaveBeenCalled();
++  });
++
++  it("a refusal raised inside the purge transaction is reported and not audited", async () => {
++    h.purgeUserMock.mockRejectedValue(
++      new AdminChangeError("Your admin access ended. Reload the page to sign in again.")
++    );
++
++    const result = await deleteUserAction("target1");
++
++    expect(result.error).toContain("admin access ended");
++    expect(h.auditMock).not.toHaveBeenCalled();
++    expect(h.revalidatePathMock).not.toHaveBeenCalled();
++  });
++
++  it("other purge failures still throw", async () => {
++    h.purgeUserMock.mockRejectedValue(new Error("db down"));
++
++    await expect(deleteUserAction("target1")).rejects.toThrow("db down");
++    expect(h.auditMock).not.toHaveBeenCalled();
++  });
++
++  it("does not write when requireAdmin rejects", async () => {
++    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
+ 
+-    expect(updateMock).not.toHaveBeenCalled();
+-    expect(deleteMock).not.toHaveBeenCalled();
+-    expect(transactionMock).not.toHaveBeenCalled();
+-    expect(auditMock).not.toHaveBeenCalled();
++    await expect(deleteUserAction("target1")).rejects.toThrow("redirect");
++    expectNoWrites();
+   });
+ });
+ 
+ describe("Orbit user actions revalidate the whole users tree", () => {
+   it("ban refreshes the list and the detail page", async () => {
+-    await toggleUserBanAction(form("target1", true));
+-    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
++    await toggleUserBanAction(banForm("target1", true));
++    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+   });
+ 
+   it("role change refreshes the list and the detail page", async () => {
+-    const data = new FormData();
+-    data.set("userId", "target1");
+-    data.set("role", "admin");
+-    await setUserRoleAction(data);
+-    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
++    await setUserRoleAction(roleForm("target1", "admin"));
++    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+   });
+ 
+   it("delete refreshes the list and the detail page", async () => {
+-    soleOwnedWorkspacesMock.mockResolvedValue([]);
+     const result = await deleteUserAction("target1");
+     expect(result).toEqual({});
+-    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
++    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+   });
+ });
+diff --git a/app/actions/orbit-users.ts b/app/actions/orbit-users.ts
+index 1c9fcb5..a8e439a 100644
+--- a/app/actions/orbit-users.ts
++++ b/app/actions/orbit-users.ts
+@@ -1,124 +1,199 @@
+ "use server";
+ 
+-import { eq } from "drizzle-orm";
++import { eq, or } from "drizzle-orm";
+ import { revalidatePath } from "next/cache";
+ import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
+ import { session, user } from "@/db/schema";
+ import { audit } from "@/lib/audit";
+ import { requireAdmin } from "@/lib/authz";
+ import { db } from "@/lib/db";
++import {
++  AdminChangeError,
++  assertAdminChangeAllowed,
++} from "@/lib/orbit/admin-change-guard";
+ import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
+ 
+-export async function setUserRoleAction(formData: FormData): Promise<void> {
++export type OrbitUserActionResult = { error?: string };
++
++// "layout" also refreshes /orbit/users/[id], not only the list.
++function refreshUsers() {
++  revalidatePath("/orbit/users", "layout");
++}
++
++// Every change to an admin account runs `assertAdminChangeAllowed` first in its
++// transaction (live admin rows locked), so a refusal is reported and nothing
++// is written or audited.
++function refusal(error: unknown): OrbitUserActionResult {
++  if (error instanceof AdminChangeError) {
++    return { error: error.message };
++  }
++  throw error;
++}
++
++export async function setUserRoleAction(
++  formData: FormData
++): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+   const userId = String(formData.get("userId") ?? "");
+   const role = String(formData.get("role") ?? USER_ROLE);
+ 
+   if (![ADMIN_ROLE, USER_ROLE].includes(role)) {
+-    return;
++    return { error: "Choose a valid role." };
+   }
+   if (userId === admin.user.id && role !== ADMIN_ROLE) {
+-    return;
++    return { error: "You can't remove your own admin role." };
+   }
+ 
+-  await db
+-    .update(user)
+-    .set({ role, updatedAt: new Date() })
+-    .where(eq(user.id, userId));
++  try {
++    await db.transaction(async (tx) => {
++      await assertAdminChangeAllowed(tx, {
++        actorId: admin.user.id,
++        change: role === ADMIN_ROLE ? "promote" : "demote",
++        targetId: userId,
++      });
++      await tx
++        .update(user)
++        .set({ role, updatedAt: new Date() })
++        .where(eq(user.id, userId));
++      if (role !== ADMIN_ROLE) {
++        // A demoted admin may have opened sessions as other users. Those
++        // sessions end with the role, not an hour later.
++        await tx.delete(session).where(eq(session.impersonatedBy, userId));
++      }
++    });
++  } catch (error) {
++    return refusal(error);
++  }
+ 
+   await audit({
+     action: "orbit.user_role_updated",
+     actorEmail: admin.user.email,
+     actorId: admin.user.id,
+     description: `Updated user role to ${role}`,
+     entityId: userId,
+     entityType: "user",
+     metadata: { role },
+   });
+ 
+-  // "layout" also refreshes /orbit/users/[id], not only the list.
+-  revalidatePath("/orbit/users", "layout");
++  refreshUsers();
++  return {};
+ }
+ 
+-export async function toggleUserBanAction(formData: FormData): Promise<void> {
++export async function toggleUserBanAction(
++  formData: FormData
++): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+   const userId = String(formData.get("userId") ?? "");
+   const banned = String(formData.get("banned") ?? "false") === "true";
+ 
+   if (userId === admin.user.id && banned) {
+-    return;
++    return { error: "You can't ban your own account." };
+   }
+ 
+   // Better Auth only blocks session *creation* for banned users, so a ban must
+   // also delete the target's existing sessions or they keep working until they
+-  // expire. Same transaction: never a banned user with live sessions.
+-  await db.transaction(async (tx) => {
+-    await tx
+-      .update(user)
+-      .set({
+-        banReason: banned ? "Disabled by Orbit admin" : null,
+-        banned,
+-        updatedAt: new Date(),
+-      })
+-      .where(eq(user.id, userId));
+-
+-    if (banned) {
+-      await tx.delete(session).where(eq(session.userId, userId));
+-    }
+-  });
++  // expire. That includes sessions the target opened as someone else
++  // (`impersonated_by`). Same transaction: never a banned user with live
++  // sessions.
++  try {
++    await db.transaction(async (tx) => {
++      await assertAdminChangeAllowed(tx, {
++        actorId: admin.user.id,
++        change: banned ? "ban" : "unban",
++        targetId: userId,
++      });
++      await tx
++        .update(user)
++        .set({
++          banReason: banned ? "Disabled by Orbit admin" : null,
++          banned,
++          updatedAt: new Date(),
++        })
++        .where(eq(user.id, userId));
++
++      if (banned) {
++        await tx
++          .delete(session)
++          .where(
++            or(eq(session.userId, userId), eq(session.impersonatedBy, userId))
++          );
++      }
++    });
++  } catch (error) {
++    return refusal(error);
++  }
+ 
+   await audit({
+     action: banned ? "orbit.user_banned" : "orbit.user_unbanned",
+     actorEmail: admin.user.email,
+     actorId: admin.user.id,
+     description: banned ? "Banned user" : "Unbanned user",
+     entityId: userId,
+     entityType: "user",
+   });
+ 
+-  // "layout" also refreshes /orbit/users/[id], not only the list.
+-  revalidatePath("/orbit/users", "layout");
++  refreshUsers();
++  return {};
+ }
+ 
+ export async function deleteUserAction(
+   userId: string
+-): Promise<{ error?: string }> {
++): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+ 
+   if (userId === admin.user.id) {
+     return { error: "You can't delete your own account from Orbit." };
+   }
+ 
+   const targetUser = await db
+     .select({ email: user.email, id: user.id, image: user.image })
+     .from(user)
+     .where(eq(user.id, userId))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+   if (!targetUser) {
+     return { error: "User not found." };
+   }
+ 
++  const guardInput = {
++    actorId: admin.user.id,
++    change: "delete" as const,
++    targetId: userId,
++  };
++
++  // An early check, before the avatar file is deleted: a refusal must not cost
++  // a user who stays their picture. The locked re-check below is the real one.
++  try {
++    await assertAdminChangeAllowed(db, guardInput);
++  } catch (error) {
++    return refusal(error);
++  }
++
+   const soleOwned = await soleOwnedWorkspaces(userId);
+   if (soleOwned.length > 0) {
+     return {
+       error:
+         "This user is the sole owner of one or more workspaces. Transfer ownership to another member before deleting them.",
+     };
+   }
+ 
+-  await purgeUser(userId, targetUser.image);
++  try {
++    await purgeUser(userId, targetUser.image, {
++      beforeDelete: (tx) => assertAdminChangeAllowed(tx, guardInput),
++    });
++  } catch (error) {
++    return refusal(error);
++  }
+ 
+   await audit({
+     action: "orbit.user_deleted",
+     actorEmail: admin.user.email,
+     actorId: admin.user.id,
+     description: `Deleted user ${targetUser.email}`,
+     entityId: userId,
+     entityType: "user",
+   });
+ 
+-  // "layout" also refreshes /orbit/users/[id], not only the list.
+-  revalidatePath("/orbit/users", "layout");
++  refreshUsers();
+   return {};
+ }
+diff --git a/app/api/admin/users/[id]/impersonate/route.test.ts b/app/api/admin/users/[id]/impersonate/route.test.ts
+index a5b7b0d..72a092a 100644
+--- a/app/api/admin/users/[id]/impersonate/route.test.ts
++++ b/app/api/admin/users/[id]/impersonate/route.test.ts
+@@ -1,26 +1,41 @@
+ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ const h = vi.hoisted(() => ({
+   admin: vi.fn(),
+   audit: vi.fn(),
+   imp: vi.fn(),
++  targetRows: [] as unknown[],
+ }));
+ 
+ vi.mock("next/headers", () => ({
+   headers: async () => new Headers(),
+ }));
+ vi.mock("@/lib/admin-auth", () => ({ getAdminSession: h.admin }));
+ vi.mock("@/lib/audit", () => ({ audit: h.audit }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { impersonateUser: h.imp } } }));
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: () => {
++      const chain: Record<string, unknown> = {};
++      for (const m of ["from", "where", "limit"]) {
++        chain[m] = () => chain;
++      }
++      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++      chain.then = (resolve: (v: unknown) => unknown) =>
++        Promise.resolve(h.targetRows).then(resolve);
++      return chain;
++    },
++  },
++}));
+ vi.mock("@/lib/env", () => ({
+   env: { APP_URL: "https://tasks.example.com" },
+ }));
+ 
+ import { POST } from "./route";
+ 
+ const SESSION_COOKIE = "better-auth.session_token=s1.sig; Path=/; HttpOnly";
+ const ADMIN_COOKIE = "better-auth.admin_session=s0.sig; Path=/; HttpOnly";
+ 
+ function call(origin?: string) {
+@@ -37,22 +52,63 @@ function call(origin?: string) {
+ function adminWithCookies() {
+   h.admin.mockResolvedValue({ user: { id: "a1", email: "a@x.io" } });
+   const authHeaders = new Headers();
+   authHeaders.append("set-cookie", SESSION_COOKIE);
+   h.imp.mockResolvedValue({ headers: authHeaders, response: {} });
+ }
+ 
+ describe("POST /api/admin/users/[id]/impersonate", () => {
+   beforeEach(() => {
+     vi.resetAllMocks();
++    h.targetRows = [{ id: "u2", role: "user" }];
+   });
+ 
++  it("refuses an admin target and creates nothing", async () => {
++    adminWithCookies();
++    h.targetRows = [{ id: "u2", role: "admin" }];
++
++    const res = await call();
++
++    expect(res.status).toBe(403);
++    expect(await res.json()).toEqual({
++      error: "Admins can't be impersonated.",
++    });
++    expect(h.imp).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++
++  it("refuses to impersonate yourself", async () => {
++    h.admin.mockResolvedValue({ user: { id: "u2", email: "a@x.io" } });
++
++    const res = await call();
++
++    expect(res.status).toBe(403);
++    expect(await res.json()).toEqual({
++      error: "You can't impersonate your own account.",
++    });
++    expect(h.imp).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++
++  it("an unknown user is a 404 and nothing is created", async () => {
++    adminWithCookies();
++    h.targetRows = [];
++
++    const res = await call();
++
++    expect(res.status).toBe(404);
++    expect(await res.json()).toEqual({ error: "User not found." });
++    expect(h.imp).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++  });
++
++
+   it("non-admin gets 403 and nothing is created", async () => {
+     h.admin.mockResolvedValue(null);
+ 
+     const res = await call();
+ 
+     expect(res.status).toBe(403);
+     expect(await res.json()).toEqual({ error: "Forbidden" });
+     expect(h.imp).not.toHaveBeenCalled();
+   });
+ 
+diff --git a/app/api/admin/users/[id]/impersonate/route.ts b/app/api/admin/users/[id]/impersonate/route.ts
+index 67b0953..e465583 100644
+--- a/app/api/admin/users/[id]/impersonate/route.ts
++++ b/app/api/admin/users/[id]/impersonate/route.ts
+@@ -1,15 +1,19 @@
++import { eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
++import { ADMIN_ROLE } from "@/config/platform";
++import { user } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { audit } from "@/lib/audit";
+ import { auth } from "@/lib/auth";
++import { db } from "@/lib/db";
+ import { env } from "@/lib/env";
+ 
+ // Calling auth.api.impersonateUser from the server skips Better Auth's own
+ // origin check, so a cross-site POST is refused here. Requests without an
+ // Origin header (scripts, older clients) behave as before.
+ function isForeignOrigin(origin: string | null): boolean {
+   if (origin === null) {
+     return false;
+   }
+   try {
+@@ -27,20 +31,44 @@ export async function POST(
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const adminSession = await getAdminSession();
+   if (!adminSession) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+ 
++  // These two refusals are made here as well as in Better Auth's config
++  // (`allowImpersonatingAdmins: false`), so a later auth edit cannot quietly
++  // allow them.
++  if (id === adminSession.user.id) {
++    return NextResponse.json(
++      { error: "You can't impersonate your own account." },
++      { status: 403 }
++    );
++  }
++  const [target] = await db
++    .select({ id: user.id, role: user.role })
++    .from(user)
++    .where(eq(user.id, id))
++    .limit(1);
++  if (!target) {
++    return NextResponse.json({ error: "User not found." }, { status: 404 });
++  }
++  if (target.role === ADMIN_ROLE) {
++    return NextResponse.json(
++      { error: "Admins can't be impersonated." },
++      { status: 403 }
++    );
++  }
++
+   try {
+     const { headers: authHeaders } = await auth.api.impersonateUser({
+       body: { userId: id },
+       headers: await headers(),
+       returnHeaders: true,
+     });
+ 
+     await audit({
+       action: "impersonation_started",
+       actorId: adminSession.user.id,
+diff --git a/app/api/admin/users/legacy-routes-removed.test.ts b/app/api/admin/users/legacy-routes-removed.test.ts
+new file mode 100644
+index 0000000..d03defd
+--- /dev/null
++++ b/app/api/admin/users/legacy-routes-removed.test.ts
+@@ -0,0 +1,36 @@
++import { existsSync, readdirSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { describe, expect, it } from "vitest";
++
++const usersApiDir = dirname(fileURLToPath(import.meta.url));
++
++// Orbit's server actions (ban, role, delete) and server reads replaced the
++// legacy list, detail, ban, unban and delete routes. Impersonation is the one
++// route left, because it has to set cookies.
++describe("app/api/admin/users", () => {
++  it("holds only [id]/impersonate", () => {
++    const files = (readdirSync(usersApiDir, { recursive: true }) as string[])
++      .map((f) => f.split("\\").join("/"))
++      .filter((f) => !f.endsWith("legacy-routes-removed.test.ts"))
++      .sort();
++
++    expect(files).toEqual([
++      "[id]",
++      "[id]/impersonate",
++      "[id]/impersonate/route.test.ts",
++      "[id]/impersonate/route.ts",
++    ]);
++  });
++
++  it("the four legacy route files are gone", () => {
++    for (const file of [
++      "route.ts",
++      "[id]/route.ts",
++      "[id]/ban/route.ts",
++      "[id]/unban/route.ts",
++    ]) {
++      expect(existsSync(join(usersApiDir, file)), file).toBe(false);
++    }
++  });
++});
+diff --git a/components/orbit/user-actions.tsx b/components/orbit/user-actions.tsx
+index b72e607..88cde16 100644
+--- a/components/orbit/user-actions.tsx
++++ b/components/orbit/user-actions.tsx
+@@ -15,40 +15,54 @@ import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
+ 
+ export function UserRoleForm({
+   role,
+   userId,
+ }: {
+   role: string | null;
+   userId: string;
+ }) {
+   const nextRole = role === ADMIN_ROLE ? USER_ROLE : ADMIN_ROLE;
+ 
++  async function submit(formData: FormData) {
++    const result = await setUserRoleAction(formData);
++    if (result.error) {
++      toast.error(result.error);
++    }
++  }
++
+   return (
+-    <form action={setUserRoleAction}>
++    <form action={submit}>
+       <input name="userId" type="hidden" value={userId} />
+       <input name="role" type="hidden" value={nextRole} />
+       <Button size="sm" type="submit" variant="secondary">
+         Make {nextRole}
+       </Button>
+     </form>
+   );
+ }
+ 
+ export function UserBanForm({
+   banned,
+   userId,
+ }: {
+   banned: boolean;
+   userId: string;
+ }) {
++  async function submit(formData: FormData) {
++    const result = await toggleUserBanAction(formData);
++    if (result.error) {
++      toast.error(result.error);
++    }
++  }
++
+   return (
+-    <form action={toggleUserBanAction}>
++    <form action={submit}>
+       <input name="userId" type="hidden" value={userId} />
+       <input name="banned" type="hidden" value={String(!banned)} />
+       <Button
+         size="sm"
+         type="submit"
+         variant={banned ? "secondary" : "destructive"}
+       >
+         {banned ? "Unban" : "Ban"}
+       </Button>
+     </form>
+diff --git a/lib/orbit/admin-change-guard.test.ts b/lib/orbit/admin-change-guard.test.ts
+new file mode 100644
+index 0000000..974edbd
+--- /dev/null
++++ b/lib/orbit/admin-change-guard.test.ts
+@@ -0,0 +1,133 @@
++import { describe, expect, it, vi } from "vitest";
++import {
++  AdminChangeError,
++  assertAdminChangeAllowed,
++} from "@/lib/orbit/admin-change-guard";
++
++// A transaction stand-in: each select() takes the next queued result. Records
++// whether the live-admin select asked for a row lock.
++function makeTx(queue: unknown[][]) {
++  const calls = { forUpdate: 0, selects: 0 };
++  const select = () => {
++    calls.selects += 1;
++    const rows = queue.shift() ?? [];
++    const chain: Record<string, unknown> = {};
++    for (const m of ["from", "where", "orderBy", "limit"]) {
++      chain[m] = () => chain;
++    }
++    chain.for = (mode: string) => {
++      if (mode === "update") {
++        calls.forUpdate += 1;
++      }
++      return chain;
++    };
++    // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++    chain.then = (resolve: (v: unknown) => unknown) =>
++      Promise.resolve(rows).then(resolve);
++    return chain;
++  };
++  return { calls, tx: { select: vi.fn(select) } as never };
++}
++
++const admins = (...ids: string[]) => ids.map((id) => ({ id }));
++const target = (id: string, role = "user", banned = false) => [
++  { banned, id, role },
++];
++
++async function message(promise: Promise<void>): Promise<string> {
++  try {
++    await promise;
++  } catch (error) {
++    expect(error).toBeInstanceOf(AdminChangeError);
++    return (error as Error).message;
++  }
++  return "";
++}
++
++describe("assertAdminChangeAllowed", () => {
++  it("locks the live admin rows FOR UPDATE", async () => {
++    const { tx, calls } = makeTx([admins("a1", "a2"), target("u1")]);
++    await assertAdminChangeAllowed(tx, {
++      actorId: "a1",
++      change: "ban",
++      targetId: "u1",
++    });
++    expect(calls.forUpdate).toBe(1);
++  });
++
++  it("refuses a target that does not exist", async () => {
++    const { tx } = makeTx([admins("a1", "a2"), []]);
++    const text = await message(
++      assertAdminChangeAllowed(tx, {
++        actorId: "a1",
++        change: "delete",
++        targetId: "ghost",
++      })
++    );
++    expect(text).toBe("User not found.");
++  });
++
++  it("refuses when the acting admin lost admin access in the meantime", async () => {
++    // a1 and a2 acted on each other at once; a1's demotion committed first.
++    const { tx } = makeTx([admins("a1"), target("a1", "admin")]);
++    const text = await message(
++      assertAdminChangeAllowed(tx, {
++        actorId: "a2",
++        change: "demote",
++        targetId: "a1",
++      })
++    );
++    expect(text).toBe("Your admin access ended. Reload the page to sign in again.");
++  });
++
++  it("refuses to demote, ban or delete the last live admin", async () => {
++    for (const change of ["demote", "ban", "delete"] as const) {
++      const { tx } = makeTx([admins("a1"), target("a1", "admin")]);
++      const text = await message(
++        assertAdminChangeAllowed(tx, {
++          actorId: "a1",
++          change,
++          targetId: "a1",
++        })
++      );
++      expect(text, change).toContain("last active admin");
++    }
++  });
++
++  it("allows removing one of two live admins", async () => {
++    for (const change of ["demote", "ban", "delete"] as const) {
++      const { tx } = makeTx([admins("a1", "a2"), target("a2", "admin")]);
++      await expect(
++        assertAdminChangeAllowed(tx, {
++          actorId: "a1",
++          change,
++          targetId: "a2",
++        })
++      ).resolves.toBeUndefined();
++    }
++  });
++
++  it("a banned admin is not counted, so acting on a plain user is fine", async () => {
++    const { tx } = makeTx([admins("a1"), target("u1")]);
++    await expect(
++      assertAdminChangeAllowed(tx, {
++        actorId: "a1",
++        change: "delete",
++        targetId: "u1",
++      })
++    ).resolves.toBeUndefined();
++  });
++
++  it("promote and unban never hit the last-admin rule", async () => {
++    for (const change of ["promote", "unban"] as const) {
++      const { tx } = makeTx([admins("a1"), target("a1", "admin")]);
++      await expect(
++        assertAdminChangeAllowed(tx, {
++          actorId: "a1",
++          change,
++          targetId: "a1",
++        })
++      ).resolves.toBeUndefined();
++    }
++  });
++});
+diff --git a/lib/orbit/admin-change-guard.ts b/lib/orbit/admin-change-guard.ts
+new file mode 100644
+index 0000000..d8313af
+--- /dev/null
++++ b/lib/orbit/admin-change-guard.ts
+@@ -0,0 +1,85 @@
++import { and, eq } from "drizzle-orm";
++import { ADMIN_ROLE } from "@/config/platform";
++import { user } from "@/db/schema";
++import type { db } from "@/lib/db";
++
++// Anything with `select`: the db client or a transaction handle.
++type Executor = Pick<typeof db, "select">;
++
++export type AdminChange =
++  | "demote"
++  | "ban"
++  | "delete"
++  | "promote"
++  | "unban";
++
++// The change would remove an admin from the live set (role admin, not banned).
++const REMOVES_ADMIN: readonly AdminChange[] = ["demote", "ban", "delete"];
++
++/** A refusal with a message that is safe to show to the admin. */
++export class AdminChangeError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = "AdminChangeError";
++  }
++}
++
++const LAST_ADMIN_MESSAGE: Record<string, string> = {
++  ban: "This is the last active admin. Make another user an admin before banning them.",
++  delete:
++    "This is the last active admin. Make another user an admin before deleting them.",
++  demote:
++    "This is the last active admin. Make another user an admin before removing this role.",
++};
++
++/**
++ * Call as the first statement of the transaction that changes an admin
++ * account's role, ban state or existence.
++ *
++ * It locks every live admin row (`FOR UPDATE`, in id order so two callers
++ * cannot deadlock). A second admin acting at the same moment waits for the
++ * first to commit, then sees the new state: its own admin row no longer
++ * matches, so it is refused. Without the lock, admins A and B demoting each
++ * other at once would both pass their `requireAdmin` check and leave zero
++ * admins.
++ *
++ * Refuses (throws AdminChangeError) when the target does not exist, when the
++ * acting admin is no longer a live admin, and when the change would remove the
++ * last live admin.
++ */
++export async function assertAdminChangeAllowed(
++  tx: Executor,
++  input: { actorId: string; targetId: string; change: AdminChange }
++): Promise<void> {
++  const liveAdmins = await tx
++    .select({ id: user.id })
++    .from(user)
++    .where(and(eq(user.role, ADMIN_ROLE), eq(user.banned, false)))
++    .orderBy(user.id)
++    .for("update");
++
++  const [target] = await tx
++    .select({ banned: user.banned, id: user.id, role: user.role })
++    .from(user)
++    .where(eq(user.id, input.targetId))
++    .limit(1);
++
++  if (!target) {
++    throw new AdminChangeError("User not found.");
++  }
++
++  if (!liveAdmins.some((admin) => admin.id === input.actorId)) {
++    throw new AdminChangeError(
++      "Your admin access ended. Reload the page to sign in again."
++    );
++  }
++
++  const targetIsLiveAdmin = liveAdmins.some((admin) => admin.id === target.id);
++  if (
++    REMOVES_ADMIN.includes(input.change) &&
++    targetIsLiveAdmin &&
++    liveAdmins.length === 1
++  ) {
++    throw new AdminChangeError(LAST_ADMIN_MESSAGE[input.change]);
++  }
++}
+diff --git a/lib/orbit/user-list-params.test.ts b/lib/orbit/user-list-params.test.ts
+index 029babf..4058d7d 100644
+--- a/lib/orbit/user-list-params.test.ts
++++ b/lib/orbit/user-list-params.test.ts
+@@ -1,13 +1,12 @@
+ import { describe, expect, it } from "vitest";
+ import {
+-  escapeLikePattern,
+   ORBIT_USERS_PAGE_SIZE,
+   orbitUsersHref,
+   parseOrbitUserListParams,
+ } from "@/lib/orbit/user-list-params";
+ 
+ describe("parseOrbitUserListParams", () => {
+   it("defaults", () => {
+     expect(parseOrbitUserListParams({})).toEqual({
+       page: 1,
+       q: "",
+@@ -26,20 +25,33 @@ describe("parseOrbitUserListParams", () => {
+ 
+   it("trims q and caps it at 100", () => {
+     expect(parseOrbitUserListParams({ q: "  ann@example.com  " }).q).toBe(
+       "ann@example.com"
+     );
+     expect(parseOrbitUserListParams({ q: "a".repeat(150) }).q).toHaveLength(
+       100
+     );
+   });
+ 
++  it("strips control characters, NUL included, before trimming and capping", () => {
++    // Postgres rejects a 0x00 in a text parameter, which was a 500.
++    expect(parseOrbitUserListParams({ q: "an\u0000n\u0007\u001f" }).q).toBe(
++      "ann"
++    );
++    expect(parseOrbitUserListParams({ q: "\u0000\u007f" }).q).toBe("");
++    expect(parseOrbitUserListParams({ q: " \tann\n " }).q).toBe("ann");
++    expect(
++      parseOrbitUserListParams({ q: `${"\u0000".repeat(50)}${"a".repeat(120)}` })
++        .q
++    ).toHaveLength(100);
++  });
++
+   it("unknown status and bad page fall back", () => {
+     expect(parseOrbitUserListParams({ page: "-3", status: "x" })).toEqual({
+       page: 1,
+       q: "",
+       status: "all",
+     });
+     for (const page of ["0", "abc", "2.5", "1e3", "", "99999999999999999999"]) {
+       expect(parseOrbitUserListParams({ page }).page).toBe(1);
+     }
+   });
+@@ -48,27 +60,20 @@ describe("parseOrbitUserListParams", () => {
+     expect(
+       parseOrbitUserListParams({
+         page: ["2", "3"],
+         q: ["a", "b"],
+         status: ["banned", "active"],
+       })
+     ).toEqual({ page: 1, q: "", status: "all" });
+   });
+ });
+ 
+-describe("escapeLikePattern", () => {
+-  it("escapes LIKE wildcards and the escape character", () => {
+-    expect(escapeLikePattern("50%_off\\")).toBe("50\\%\\_off\\\\");
+-    expect(escapeLikePattern("plain")).toBe("plain");
+-  });
+-});
+-
+ describe("orbitUsersHref", () => {
+   it("omits default values", () => {
+     expect(orbitUsersHref({ page: 1, q: "", status: "all" })).toBe(
+       "/orbit/users"
+     );
+   });
+ 
+   it("keeps q and status and encodes q", () => {
+     expect(orbitUsersHref({ page: 1, q: "a b&c", status: "banned" })).toBe(
+       "/orbit/users?q=a+b%26c&status=banned"
+diff --git a/lib/orbit/user-list-params.ts b/lib/orbit/user-list-params.ts
+index ac87915..965b8bd 100644
+--- a/lib/orbit/user-list-params.ts
++++ b/lib/orbit/user-list-params.ts
+@@ -16,42 +16,49 @@ export type OrbitUserListParams = {
+ };
+ 
+ type SearchParams = Record<string, string | string[] | undefined>;
+ 
+ // A repeated parameter (`?q=a&q=b`) arrives as an array. It is ambiguous, so
+ // it counts as missing.
+ function single(value: string | string[] | undefined): string | undefined {
+   return typeof value === "string" ? value : undefined;
+ }
+ 
++// Postgres rejects a NUL (0x00) in a text parameter, which was a 500 for
++// `?q=%00`. Tabs and newlines mean nothing in a name or email search either.
++function withoutControlCharacters(value: string): string {
++  return [...value]
++    .filter((char) => {
++      const code = char.charCodeAt(0);
++      return code >= 0x20 && code !== 0x7f;
++    })
++    .join("");
++}
++
+ export function parseOrbitUserListParams(
+   sp: SearchParams
+ ): OrbitUserListParams {
+-  const q = (single(sp.q) ?? "").trim().slice(0, MAX_QUERY_LENGTH);
++  const q = withoutControlCharacters(single(sp.q) ?? "")
++    .trim()
++    .slice(0, MAX_QUERY_LENGTH);
+ 
+   const rawStatus = single(sp.status);
+   const status = STATUSES.find((s) => s === rawStatus) ?? "all";
+ 
+   const rawPage = single(sp.page);
+   const parsedPage =
+     rawPage !== undefined && /^\d{1,7}$/u.test(rawPage) ? Number(rawPage) : 1;
+   const page = parsedPage >= 1 && parsedPage <= MAX_PAGE ? parsedPage : 1;
+ 
+   return { page, q, status };
+ }
+ 
+-// `%` and `_` are wildcards in LIKE. A search for "50%" or "a_b" means those
+-// characters, so the backslash escape character and both wildcards are escaped.
+-export function escapeLikePattern(value: string): string {
+-  return value.replace(/[\\%_]/gu, "\\$&");
+-}
+-
+ export function orbitUsersHref(p: OrbitUserListParams): string {
+   const query = new URLSearchParams();
+   if (p.q) {
+     query.set("q", p.q);
+   }
+   if (p.status !== "all") {
+     query.set("status", p.status);
+   }
+   if (p.page > 1) {
+     query.set("page", String(p.page));
+diff --git a/lib/orbit/users.test.ts b/lib/orbit/users.test.ts
+index b24b883..50abc3f 100644
+--- a/lib/orbit/users.test.ts
++++ b/lib/orbit/users.test.ts
+@@ -1,17 +1,25 @@
++import { ilike } from "drizzle-orm";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ const h = vi.hoisted(() => ({
+   selectQueue: [] as unknown[][],
+   selectCalls: 0,
+ }));
+ 
++// A spy that still builds the real condition, so the test can see the pattern
++// the search hands to ILIKE (the db mock cannot see SQL).
++vi.mock("drizzle-orm", async (importOriginal) => {
++  const actual = await importOriginal<typeof import("drizzle-orm")>();
++  return { ...actual, ilike: vi.fn(actual.ilike) };
++});
++
+ vi.mock("@/lib/db", () => {
+   const select = () => {
+     h.selectCalls += 1;
+     const rows = h.selectQueue.shift() ?? [];
+     const chain: Record<string, unknown> = {};
+     for (const m of [
+       "from",
+       "where",
+       "limit",
+       "offset",
+@@ -138,16 +146,35 @@ describe("listOrbitUsers", () => {
+       [{ count: 51 }]
+     );
+ 
+     const result = await listOrbitUsers({ page: 2, q: "", status: "all" });
+ 
+     expect(result.total).toBe(51);
+     expect(result.users).toHaveLength(1);
+     expect(result.users[0].email).toBe("ann@example.com");
+   });
+ 
++  it("hands an escaped pattern to ILIKE for name and email", async () => {
++    vi.mocked(ilike).mockClear();
++    h.selectQueue.push([], [{ count: 0 }]);
++
++    await listOrbitUsers({ page: 1, q: "50%_a\\", status: "all" });
++
++    const patterns = vi.mocked(ilike).mock.calls.map((call) => call[1]);
++    expect(patterns).toEqual(["%50\\%\\_a\\\\%", "%50\\%\\_a\\\\%"]);
++  });
++
++  it("does not search when q is empty", async () => {
++    vi.mocked(ilike).mockClear();
++    h.selectQueue.push([], [{ count: 0 }]);
++
++    await listOrbitUsers({ page: 1, q: "", status: "all" });
++
++    expect(ilike).not.toHaveBeenCalled();
++  });
++
+   it("totals zero when the count row is missing", async () => {
+     h.selectQueue.push([], []);
+     const result = await listOrbitUsers({ page: 1, q: "x", status: "banned" });
+     expect(result).toEqual({ total: 0, users: [] });
+   });
+ });
+diff --git a/lib/orbit/users.ts b/lib/orbit/users.ts
+index 1e8136c..051bf78 100644
+--- a/lib/orbit/users.ts
++++ b/lib/orbit/users.ts
+@@ -1,16 +1,16 @@
+ import { and, count, desc, eq, gt, ilike, or } from "drizzle-orm";
+ import { alias } from "drizzle-orm/pg-core";
+ import { session, user, workspace, workspaceMember } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { likeContains } from "@/lib/like";
+ import {
+-  escapeLikePattern,
+   ORBIT_USERS_PAGE_SIZE,
+   type OrbitUserListParams,
+ } from "@/lib/orbit/user-list-params";
+ 
+ export type OrbitUserRow = {
+   id: string;
+   name: string;
+   email: string;
+   role: string | null;
+   banned: boolean;
+@@ -32,21 +32,21 @@ export type OrbitUserWorkspaceRow = {
+   role: string;
+   status: string;
+   joinedAt: Date | null;
+ };
+ 
+ export async function listOrbitUsers(
+   p: OrbitUserListParams
+ ): Promise<{ users: OrbitUserRow[]; total: number }> {
+   const conditions = [];
+   if (p.q) {
+-    const pattern = `%${escapeLikePattern(p.q)}%`;
++    const pattern = likeContains(p.q);
+     conditions.push(or(ilike(user.name, pattern), ilike(user.email, pattern)));
+   }
+   if (p.status === "active") {
+     conditions.push(eq(user.banned, false));
+   }
+   if (p.status === "banned") {
+     conditions.push(eq(user.banned, true));
+   }
+   const where = conditions.length > 0 ? and(...conditions) : undefined;
+ 
+diff --git a/lib/user-deletion.test.ts b/lib/user-deletion.test.ts
+index b9cedbd..6f0fc95 100644
+--- a/lib/user-deletion.test.ts
++++ b/lib/user-deletion.test.ts
+@@ -1,10 +1,12 @@
++import type { SQL } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ import {
+   account,
+   agent,
+   apiToken,
+   channelMember,
+   checklistTask,
+   commentReaction,
+   mutedEntity,
+   notification,
+@@ -23,29 +25,31 @@ import {
+   userSearchHistory,
+   workspaceMember,
+ } from "@/db/schema";
+ import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
+ 
+ const {
+   selectMock,
+   transactionMock,
+   storageDeleteMock,
+   deleteCallOrder,
++  deleteWheres,
+   updateCalls,
+   refreshMock,
+   events,
+   claimRows,
+ } = vi.hoisted(() => ({
+   selectMock: vi.fn(),
+   transactionMock: vi.fn(),
+   storageDeleteMock: vi.fn(),
+   deleteCallOrder: [] as unknown[],
++  deleteWheres: [] as { table: unknown; condition: unknown }[],
+   // `order` = how many deletes had run when the update happened.
+   updateCalls: [] as { table: unknown; order: number; set?: unknown }[],
+   refreshMock: vi.fn(),
+   // "commit" when the transaction callback resolves, "refresh:<id>" per refresh.
+   events: [] as string[],
+   // What the claim clear's `.returning()` hands back.
+   claimRows: [] as { workspaceId: string }[],
+ }));
+ 
+ vi.mock("@/lib/db", () => ({
+@@ -80,21 +84,26 @@ function queueSelectResults(...batches: unknown[][]) {
+     return createChain(result);
+   });
+ }
+ 
+ function stubTransaction() {
+   transactionMock.mockImplementation(
+     async (callback: (tx: unknown) => Promise<unknown>) => {
+       const tx = {
+         delete: (table: unknown) => {
+           deleteCallOrder.push(table);
+-          return { where: () => Promise.resolve(undefined) };
++          return {
++            where: (condition: unknown) => {
++              deleteWheres.push({ condition, table });
++              return Promise.resolve(undefined);
++            },
++          };
+         },
+         update: (table: unknown) => {
+           updateCalls.push({ table, order: deleteCallOrder.length });
+           const call = updateCalls[updateCalls.length - 1];
+           const chain = {
+             set: (values: unknown) => {
+               call.set = values;
+               return chain;
+             },
+             where: () =>
+@@ -113,20 +122,21 @@ function stubTransaction() {
+ }
+ 
+ beforeEach(() => {
+   selectMock.mockReset();
+   transactionMock.mockReset();
+   storageDeleteMock.mockReset();
+   refreshMock.mockReset().mockImplementation(async (id: string) => {
+     events.push(`refresh:${id}`);
+   });
+   deleteCallOrder.length = 0;
++  deleteWheres.length = 0;
+   updateCalls.length = 0;
+   events.length = 0;
+   claimRows.length = 0;
+ });
+ 
+ describe("soleOwnedWorkspaces", () => {
+   it("returns an empty array and makes only one query when the user owns nothing", async () => {
+     queueSelectResults([]);
+     const result = await soleOwnedWorkspaces("u1");
+     expect(result).toEqual([]);
+@@ -252,20 +262,57 @@ describe("purgeUser", () => {
+   });
+ 
+   it("deletes the avatar from storage before the transaction when an imageKey is given", async () => {
+     stubTransaction();
+     storageDeleteMock.mockResolvedValue(undefined);
+     await purgeUser("u1", "avatars/u1/pic.webp");
+     expect(storageDeleteMock).toHaveBeenCalledWith("avatars/u1/pic.webp");
+     expect(transactionMock).toHaveBeenCalled();
+   });
+ 
++  it("also ends sessions this user opened as someone else (impersonated_by)", async () => {
++    stubTransaction();
++    await purgeUser("u1", null);
++    const sessionDeletes = deleteWheres.filter((d) => d.table === sessionTable);
++    expect(sessionDeletes).toHaveLength(1);
++    const { sql, params } = new PgDialect().sqlToQuery(
++      sessionDeletes[0].condition as SQL
++    );
++    expect(sql).toContain('"user_id"');
++    expect(sql).toContain('"impersonated_by"');
++    expect(params).toEqual(["u1", "u1"]);
++  });
++
++  it("runs a beforeDelete guard first, inside the transaction", async () => {
++    stubTransaction();
++    const guard = vi.fn(async () => {
++      events.push(`guard:deleted=${deleteCallOrder.length}`);
++    });
++    await purgeUser("u1", null, { beforeDelete: guard });
++    expect(guard).toHaveBeenCalledTimes(1);
++    expect(events[0]).toBe("guard:deleted=0");
++  });
++
++  it("a refusing guard deletes nothing and refreshes nothing", async () => {
++    stubTransaction();
++    claimRows.push({ workspaceId: "ws-1" });
++    await expect(
++      purgeUser("u1", null, {
++        beforeDelete: async () => {
++          throw new Error("refused");
++        },
++      })
++    ).rejects.toThrow("refused");
++    expect(deleteCallOrder).toEqual([]);
++    expect(refreshMock).not.toHaveBeenCalled();
++  });
++
+   it("does not touch storage when imageKey is null", async () => {
+     stubTransaction();
+     await purgeUser("u1", null);
+     expect(storageDeleteMock).not.toHaveBeenCalled();
+   });
+ 
+   it("proceeds with deletion even when storage cleanup fails", async () => {
+     stubTransaction();
+     storageDeleteMock.mockRejectedValue(new Error("storage down"));
+     await expect(
+diff --git a/lib/user-deletion.ts b/lib/user-deletion.ts
+index 6b544f9..08c7279 100644
+--- a/lib/user-deletion.ts
++++ b/lib/user-deletion.ts
+@@ -1,11 +1,11 @@
+-import { and, count, eq, inArray } from "drizzle-orm";
++import { and, count, eq, inArray, or } from "drizzle-orm";
+ import {
+   account,
+   apiToken,
+   channelMember,
+   checklistTask,
+   commentReaction,
+   mutedEntity,
+   notification,
+   pushSubscription,
+   savedFilter,
+@@ -22,20 +22,25 @@ import {
+   workspaceMember,
+ } from "@/db/schema";
+ import {
+   clearOwnedAgentClaims,
+   endOwnedSessions,
+ } from "@/lib/agent-owner-cleanup";
+ import { db } from "@/lib/db";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import { storage } from "@/lib/storage";
+ 
++/** The handle `db.transaction` passes to its callback. */
++export type PurgeTransaction = Parameters<
++  Parameters<typeof db.transaction>[0]
++>[0];
++
+ /**
+  * If the user is the ONLY active owner of one or more workspaces, returns those
+  * workspaces (id) — the caller must block deletion and ask for an ownership
+  * transfer first. Returns an empty array when deletion is safe.
+  */
+ export async function soleOwnedWorkspaces(userId: string): Promise<string[]> {
+   const owned = await db
+     .select({ workspaceId: workspaceMember.workspaceId })
+     .from(workspaceMember)
+     .where(
+@@ -71,31 +76,38 @@ export async function soleOwnedWorkspaces(userId: string): Promise<string[]> {
+  * Permanently delete a user and all of their personal data, in the FK-safe
+  * order documented in docs/settings.md § 1.1a. Comments and activity logs are
+  * intentionally NOT deleted — they use plain text author columns with a
+  * "Deleted User" fallback. Avatar storage is cleaned up first (non-fatal).
+  *
+  * Shared by the self-service account deletion (app/actions/profile.ts) and the
+  * admin console "remove user" action so the cleanup can never drift.
+  */
+ export async function purgeUser(
+   userId: string,
+-  imageKey: string | null
++  imageKey: string | null,
++  options: {
++    // Runs first inside the transaction. Throwing rolls everything back, so a
++    // caller can enforce a rule under a row lock (the admin console uses it to
++    // keep the last live admin).
++    beforeDelete?: (tx: PurgeTransaction) => Promise<void>;
++  } = {}
+ ): Promise<void> {
+   if (imageKey) {
+     try {
+       await storage.delete(imageKey);
+     } catch {
+       // Non-fatal — proceed with deletion even if storage cleanup fails.
+     }
+   }
+ 
+   const clearedWorkspaceIds = await db.transaction(async (tx) => {
++    await options.beforeDelete?.(tx);
+     // Notification & preferences
+     await tx.delete(notification).where(eq(notification.recipientId, userId));
+     await tx
+       .delete(userNotificationPreference)
+       .where(eq(userNotificationPreference.userId, userId));
+     await tx
+       .delete(userEmailPreference)
+       .where(eq(userEmailPreference.userId, userId));
+     await tx.delete(mutedEntity).where(eq(mutedEntity.userId, userId));
+     await tx
+@@ -121,22 +133,31 @@ export async function purgeUser(
+     await tx.delete(taskAssignee).where(eq(taskAssignee.userId, userId));
+     await tx.delete(taskWatcher).where(eq(taskWatcher.userId, userId));
+     await tx.delete(timeEntry).where(eq(timeEntry.userId, userId));
+     await tx.delete(commentReaction).where(eq(commentReaction.userId, userId));
+     // Occurrences cascade from their items
+     await tx.delete(checklistTask).where(eq(checklistTask.userId, userId));
+     // Memberships (comments & activity logs intentionally kept — "Deleted User" fallback)
+     await tx.delete(spaceMember).where(eq(spaceMember.userId, userId));
+     await tx.delete(workspaceMember).where(eq(workspaceMember.userId, userId));
+     await tx.delete(channelMember).where(eq(channelMember.userId, userId));
+-    // Auth records last
+-    await tx.delete(sessionTable).where(eq(sessionTable.userId, userId));
++    // Auth records last. A session this user opened while impersonating
++    // someone else (`impersonated_by`) belongs to the user's powers too, so it
++    // goes with them instead of living on for up to an hour.
++    await tx
++      .delete(sessionTable)
++      .where(
++        or(
++          eq(sessionTable.userId, userId),
++          eq(sessionTable.impersonatedBy, userId)
++        )
++      );
+     await tx.delete(account).where(eq(account.userId, userId));
+     await tx.delete(user).where(eq(user.id, userId));
+     return clearedIds;
+   });
+ 
+   // Other viewers of those workspaces still show "Working now" until told.
+   for (const workspaceId of clearedWorkspaceIds) {
+     void refreshWorkspace(workspaceId);
+   }
+ }

@@ -1,0 +1,522 @@
+# Review package: 630c81e..da13dfa
+
+## Commits
+da13dfa fix(auth): validate the normalized return path, tighten admin guard test, proxy on APP_URL
+
+## Files changed
+ .../sdd/2026-12-06-single-login/task-1-report.md   | 15 +++++
+ app/api/admin/route-guards.test.ts                 | 65 ++++++++++++++++++----
+ app/post-auth/post-auth-next.test.ts               | 64 ++++++++++++++-------
+ lib/profile-name.test.ts                           |  5 ++
+ lib/return-path.test.ts                            | 21 +++++++
+ lib/return-path.ts                                 | 15 ++++-
+ proxy.test.ts                                      | 22 +++++++-
+ proxy.ts                                           |  6 +-
+ 8 files changed, 180 insertions(+), 33 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-06-single-login/task-1-report.md b/.superpowers/sdd/2026-12-06-single-login/task-1-report.md
+index f532aa7..9b4058f 100644
+--- a/.superpowers/sdd/2026-12-06-single-login/task-1-report.md
++++ b/.superpowers/sdd/2026-12-06-single-login/task-1-report.md
+@@ -33,11 +33,26 @@ Modified: `lib/profile-name.ts`, `lib/admin-auth.ts`, `lib/admin-auth.test.ts`,
+ - `parseSafePath` iterates code points for the control-character check (biome forbids `i++`); behavior is identical for the checked range.
+ - The `post-auth-next` test mocks `@/lib/db` with a chain that returns one membership, so "reaches the landing logic" is asserted as `/wsA/spA`.
+ - No `// SWAP` stand-ins. No dependency on Task 2.
+ - `/post-auth` reads `next` before `redirectToSetupIfNeeded()`; that does not change the order of the redirects themselves.
+ 
+ ## For the docs task (Task 8)
+ 
+ - Bug pair `dashboard-shows-instance-email-subjects`: any signed-in user saw the five newest outbox subjects of the whole instance on `/dashboard`; the panel is removed (Orbit -> Email still shows the outbox to admins).
+ - Bug pair for the `/complete-profile` open redirect: `safeNextPath` accepted `/\evil.com`, which browsers resolve to `//evil.com`; it now uses `parseSafePath`.
+ - `docs/authentication.md` and CLAUDE.md "Auth": `/post-auth?next=` is the only place that follows a return path; `/orbit` and `/admin` targets are followed only for a live admin (`liveAdminRow`); `proxy.ts` sends cookie-less `/orbit` requests to `/login?next=`; `requireAdmin()` sends a non-admin to `/post-auth` (not `/dashboard`); `next.config.mjs` `redirects()` maps legacy `/admin/*` (307).
++- Fix round 1 bug pair (open redirect through URL normalization): see the section below. Add it to the Task 8 list: `return-path-normalization-open-redirect`.
+ - Project map line: `proxy.ts` (root; Next 16 middleware, matcher `/orbit`) + `lib/return-path.ts` (return-path rules; `/post-auth` is the only follower) + `liveAdminRow` in `lib/admin-auth.ts` (the one live admin check, used by `getAdminSession`, `requireAdmin`, `/post-auth`).
++
++## Fix round 1
++
++Note: `task-1-review.md` does not exist in the main checkout (the workspace holds only `review-91ee9e0..630c81e.diff`), so I worked from the coordinator's message, which listed Critical 1 and Minors 1 to 4.
++
++Red first: before touching production code, 5 tests failed (`parseSafePath` normalization cases, over-long output, `safeNextPath` normalization, the `/post-auth` end-to-end case, and the proxy APP_URL case). The over-long case: the old code returned a 2402-char path for a 1202-char input (checked in Docker with `new URL`).
++
++- **Critical 1, open redirect through URL normalization.** `parseSafePath` checked the raw input but returned the normalized `url.pathname`, so `/..//evil.com`, `/.//evil.com`, `/a/..//evil.com`, `/%2e%2e//evil.com` and `/a/%2E%2E//evil.com` came out as `//evil.com`. It now validates the OUTPUT: null unless `out[0] === "/"` and `out[1]` is neither `/` nor `\`. Tests: the five payloads in `lib/return-path.test.ts` (for both `parseSafePath` and `safeReturnPath`), `safeNextPath` (`/complete-profile`) in `lib/profile-name.test.ts`, and an end-to-end `/post-auth` case (`next=/..//evil.com` and `/%2e%2e//evil.com` land on the workspace landing).
++- **Minor 4, output length.** The same check caps the normalized output at `RETURN_PATH_MAX_LENGTH` (spaces become `%20`, so a short input can grow). Test: `"a ".repeat(600)` is refused, `repeat(300)` is kept.
++- **Minor 2, route guards.** `app/api/admin/route-guards.test.ts` now splits each route file into its top-level `export` chunks and requires `await getAdminSession()` to be the first `await` in every exported handler. It also covers `export function`, `export const GET =` forms, and refuses `export { GET } from ...` re-exports (it cannot see their body). A second test pins the check itself (an arrow handler with a late guard fails the rule). All 17 current route files pass; `impersonate` passes because its origin check is synchronous.
++- **Minor 3, banned admin.** `post-auth-next.test.ts` no longer mocks `liveAdminRow`. The real one runs against a fake db that serves a configurable user row, so "banned admin" is a real `role: "admin", banned: true` row (for both `/admin/users` and `/orbit/users`). Added "a user row that no longer exists", and the app-path case asserts the user table is never read.
++- **Minor 1, proxy origin.** Picked `env.APP_URL`, which is what the repo's other redirects do (`app/api/join`, `app/api/invite`, `lib/env.ts` resolves it, with the trailing slash removed). `request.url` carries the internal host behind a reverse proxy and follows a client-sent Host or `x-forwarded-host`. Test: a request to `http://internal-host:3000/orbit` with `x-forwarded-host: evil.example` redirects to `https://tasks.example.com/login?next=%2Forbit`. `proxy.ts` now imports `lib/env`; the production build still lists `ƒ Proxy (Middleware)`.
++
++Verification (Docker): 13 files, 102 tests passed (`lib/return-path`, `lib/profile-name`, `next.config`, `proxy`, `lib/admin-auth`, `lib/authz`, `app/post-auth`, `app/api/admin`, `app/dashboard`, `app/page-auth-guards`). `pnpm typecheck` clean, `pnpm lint:tokens` clean, `pnpm build` exit 0. Biome on touched files: only `useImportsFirst` on the mock-before-import test pattern.
+diff --git a/app/api/admin/route-guards.test.ts b/app/api/admin/route-guards.test.ts
+index c0a59e7..40de67b 100644
+--- a/app/api/admin/route-guards.test.ts
++++ b/app/api/admin/route-guards.test.ts
+@@ -1,31 +1,74 @@
+ import { readdirSync, readFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { describe, expect, it } from "vitest";
+ 
+ const adminApiDir = dirname(fileURLToPath(import.meta.url));
+ 
++const METHODS = "GET|POST|PUT|PATCH|DELETE";
++// `export async function GET`, `export function GET` and `export const GET =`.
++const HANDLER = new RegExp(
++  `^export\\s+(?:async\\s+function|function|const)\\s+(?:${METHODS})\\b`,
++  "u"
++);
++// A re-export (`export { GET } from ...`) hides the handler body from this
++// test, so it is refused instead of silently skipped.
++const REEXPORT = new RegExp(`^export\\s*\\{[^}]*\\b(?:${METHODS})\\b`, "mu");
++
++/** Splits a route file into its top-level `export ...` chunks. */
++function exportChunks(src: string): string[] {
++  const starts = [...src.matchAll(/^export\s/gmu)].map((m) => m.index ?? 0);
++  return starts.map((start, i) =>
++    src.slice(start, starts[i + 1] ?? src.length)
++  );
++}
++
+ describe("app/api/admin route guards", () => {
+-  it("every exported admin handler calls getAdminSession", () => {
++  it("every exported admin handler awaits getAdminSession() first", () => {
+     const routes = (
+       readdirSync(adminApiDir, { recursive: true }) as string[]
+     ).filter((f) => f.endsWith("route.ts"));
+     expect(routes.length).toBeGreaterThan(0);
+ 
+     for (const file of routes) {
+       const src = readFileSync(join(adminApiDir, file), "utf8");
+-      const handlers = src.match(
+-        /export async function (?:GET|POST|PUT|PATCH|DELETE)\b/gu
+-      );
++      expect(REEXPORT.test(src), `${file} re-exports a handler`).toBe(false);
++
++      const handlers = exportChunks(src).filter((chunk) => HANDLER.test(chunk));
+       expect(
+-        handlers?.length ?? 0,
++        handlers.length,
+         `${file} has no exported handler`
+-      ).toBeGreaterThanOrEqual(1);
+-      const guards = src.match(/getAdminSession\(\)/gu);
+-      expect(
+-        guards?.length ?? 0,
+-        `${file}: ${handlers?.length} handlers but ${guards?.length ?? 0} getAdminSession() calls`
+-      ).toBeGreaterThanOrEqual(handlers?.length ?? 0);
++      ).toBeGreaterThan(0);
++
++      for (const chunk of handlers) {
++        const [name] = chunk.split("\n");
++        const firstAwait = chunk.indexOf("await ");
++        expect(firstAwait, `${file}: ${name} never awaits`).toBeGreaterThan(-1);
++        expect(
++          chunk.slice(firstAwait).startsWith("await getAdminSession()"),
++          `${file}: ${name} must make getAdminSession() its first await`
++        ).toBe(true);
++      }
+     }
+   });
++
++  it("the check catches an arrow-function handler and a late guard", () => {
++    const arrow =
++      "export const GET = async () => {\n  const x = await load();\n  await getAdminSession();\n};\n";
++    const guarded =
++      "export const GET = async () => {\n  const s = await getAdminSession();\n};\n";
++    const [arrowChunk] = exportChunks(arrow);
++    const [guardedChunk] = exportChunks(guarded);
++    expect(HANDLER.test(arrowChunk)).toBe(true);
++    expect(
++      arrowChunk
++        .slice(arrowChunk.indexOf("await "))
++        .startsWith("await getAdminSession()")
++    ).toBe(false);
++    expect(
++      guardedChunk
++        .slice(guardedChunk.indexOf("await "))
++        .startsWith("await getAdminSession()")
++    ).toBe(true);
++  });
+ });
+diff --git a/app/post-auth/post-auth-next.test.ts b/app/post-auth/post-auth-next.test.ts
+index f840008..4a88cfa 100644
+--- a/app/post-auth/post-auth-next.test.ts
++++ b/app/post-auth/post-auth-next.test.ts
+@@ -1,66 +1,88 @@
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ const h = vi.hoisted(() => ({
+   getSession: vi.fn(),
+   hasName: vi.fn(),
+   readPendingInvite: vi.fn(),
+   readPendingJoin: vi.fn(),
+   activate: vi.fn(),
+-  liveAdminRow: vi.fn(),
+   landing: vi.fn(),
+   completeProfileUrl: vi.fn(),
+ }));
+ 
++// State for the fake db below. liveAdminRow is NOT mocked: the real one runs
++// against this user row, so a banned or demoted row is really refused.
++const dbState = vi.hoisted(
++  (): {
++    userRow: { email: string; role: string; banned: boolean } | null;
++    fromTables: unknown[];
++  } => ({ userRow: null, fromTables: [] })
++);
++
+ class Redirect extends Error {
+   constructor(public url: string) {
+     super(url);
+   }
+ }
+ 
+ vi.mock("next/navigation", () => ({
+   redirect: (url: string) => {
+     throw new Redirect(url);
+   },
+ }));
+ vi.mock("next/headers", () => ({
+   headers: vi.fn(async () => new Headers()),
+   cookies: vi.fn(async () => ({ get: () => undefined })),
+ }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+-vi.mock("@/lib/db", () => {
++vi.mock("@/lib/db", async () => {
++  const { user: userTable } = await import("@/db/schema");
++  let last: unknown;
+   const chain: Record<string, unknown> = {};
+-  for (const m of ["select", "from", "innerJoin", "where", "orderBy"]) {
++  for (const m of ["select", "innerJoin", "where", "orderBy"]) {
+     chain[m] = () => chain;
+   }
+-  chain.limit = () => Promise.resolve([{ workspaceId: "wsA", role: "OWNER" }]);
++  chain.from = (table: unknown) => {
++    last = table;
++    dbState.fromTables.push(table);
++    return chain;
++  };
++  chain.limit = () =>
++    Promise.resolve(
++      last === userTable
++        ? dbState.userRow
++          ? [dbState.userRow]
++          : []
++        : [{ workspaceId: "wsA", role: "OWNER" }]
++    );
+   return { db: chain };
+ });
+ vi.mock("@/lib/setup", () => ({ redirectToSetupIfNeeded: vi.fn() }));
+ vi.mock("@/lib/workspace-landing", () => ({
+   getWorkspaceLandingState: h.landing,
+ }));
+ vi.mock("@/lib/last-workspace", () => ({ LAST_WORKSPACE_COOKIE: "lw" }));
+ vi.mock("@/app/actions/workspace", () => ({
+   activatePendingInvites: h.activate,
+ }));
+ vi.mock("@/lib/pending-join", () => ({
+   readPendingInvite: h.readPendingInvite,
+   readPendingJoin: h.readPendingJoin,
+ }));
+-vi.mock("@/lib/admin-auth", () => ({ liveAdminRow: h.liveAdminRow }));
+ vi.mock("@/lib/profile-name", () => ({
+   userHasDisplayName: h.hasName,
+   completeProfileUrl: h.completeProfileUrl,
+ }));
+ 
+ import PostAuthPage from "@/app/post-auth/page";
++import { user } from "@/db/schema";
+ 
+ async function run(next?: string | string[]) {
+   try {
+     await PostAuthPage({ searchParams: Promise.resolve({ next }) });
+   } catch (e) {
+     if (e instanceof Redirect) {
+       return e.url;
+     }
+     throw e;
+   }
+@@ -68,64 +90,68 @@ async function run(next?: string | string[]) {
+ }
+ 
+ beforeEach(() => {
+   for (const fn of Object.values(h)) {
+     fn.mockReset();
+   }
+   h.getSession.mockResolvedValue({ user: { id: "u1" } });
+   h.hasName.mockResolvedValue(true);
+   h.readPendingInvite.mockResolvedValue(null);
+   h.readPendingJoin.mockResolvedValue(null);
+-  h.liveAdminRow.mockResolvedValue(null);
++  dbState.userRow = { email: "u@example.com", role: "user", banned: false };
++  dbState.fromTables = [];
+   h.landing.mockResolvedValue({
+     kind: "ACTIVE_SPACE",
+     spaceId: "spA",
+     listId: null,
+   });
+   h.completeProfileUrl.mockImplementation(
+     (n: string) => `/complete-profile?next=${n}`
+   );
+ });
+ 
+ describe("/post-auth with a next path", () => {
+   it("an admin follows next into Orbit", async () => {
+-    h.liveAdminRow.mockResolvedValue({
+-      email: "a@example.com",
+-      role: "admin",
+-      banned: false,
+-    });
++    dbState.userRow = { email: "a@example.com", role: "admin", banned: false };
+     expect(await run("/orbit/users")).toBe("/orbit/users");
+-    expect(h.liveAdminRow).toHaveBeenCalledWith("u1");
+   });
+ 
+   it("a non-admin never lands in Orbit", async () => {
+-    h.liveAdminRow.mockResolvedValue(null);
+     expect(await run("/orbit/users")).toBe("/wsA/spA");
+   });
+ 
+   it("a banned admin is treated as a non-admin", async () => {
+-    // liveAdminRow is the one check: it returns null for a banned admin.
+-    h.liveAdminRow.mockResolvedValue(null);
+-    const url = await run("/admin/users");
+-    expect(url).not.toBe("/admin/users");
+-    expect(url).toBe("/wsA/spA");
++    // A real admin row that is banned: the real liveAdminRow refuses it.
++    dbState.userRow = { email: "a@example.com", role: "admin", banned: true };
++    expect(await run("/admin/users")).toBe("/wsA/spA");
++    expect(await run("/orbit/users")).toBe("/wsA/spA");
++  });
++
++  it("a user row that no longer exists is treated as a non-admin", async () => {
++    dbState.userRow = null;
++    expect(await run("/orbit/users")).toBe("/wsA/spA");
+   });
+ 
+   it("a non-admin follows an app path", async () => {
+     expect(await run("/ws-1")).toBe("/ws-1");
+-    expect(h.liveAdminRow).not.toHaveBeenCalled();
++    expect(dbState.fromTables).not.toContain(user);
+   });
+ 
+   it("next=//evil.com is ignored", async () => {
+     expect(await run("//evil.com")).toBe("/wsA/spA");
+   });
+ 
++  it("next=/..//evil.com is ignored, not normalized into //evil.com", async () => {
++    expect(await run("/..//evil.com")).toBe("/wsA/spA");
++    expect(await run("/%2e%2e//evil.com")).toBe("/wsA/spA");
++  });
++
+   it("an array next is ignored", async () => {
+     expect(await run(["/a", "/b"])).toBe("/wsA/spA");
+   });
+ 
+   it("a pending invite wins over next", async () => {
+     h.readPendingInvite.mockResolvedValue("tok");
+     expect(await run("/orbit/users")).toBe("/api/invite/consume");
+   });
+ 
+   it("the name step keeps next", async () => {
+diff --git a/lib/profile-name.test.ts b/lib/profile-name.test.ts
+index 3b2ce43..0b89527 100644
+--- a/lib/profile-name.test.ts
++++ b/lib/profile-name.test.ts
+@@ -2,20 +2,25 @@ import { describe, expect, it, vi } from "vitest";
+ 
+ vi.mock("@/lib/db", () => ({ db: {} }));
+ 
+ import { safeNextPath } from "@/lib/profile-name";
+ 
+ describe("safeNextPath", () => {
+   it("refuses a backslash path", () => {
+     expect(safeNextPath("/\\evil.com")).toBe("/post-auth");
+   });
+ 
++  it("refuses a path that normalizes to a scheme-relative one", () => {
++    expect(safeNextPath("/..//evil.com")).toBe("/post-auth");
++    expect(safeNextPath("/%2e%2e//evil.com")).toBe("/post-auth");
++  });
++
+   it("refuses a scheme-relative path and a missing value", () => {
+     expect(safeNextPath("//evil.com")).toBe("/post-auth");
+     expect(safeNextPath(null)).toBe("/post-auth");
+     expect(safeNextPath(undefined)).toBe("/post-auth");
+   });
+ 
+   it("keeps /post-auth with its next", () => {
+     expect(safeNextPath("/post-auth?next=%2Forbit")).toBe(
+       "/post-auth?next=%2Forbit"
+     );
+diff --git a/lib/return-path.test.ts b/lib/return-path.test.ts
+index 21b9f0c..56ffe3e 100644
+--- a/lib/return-path.test.ts
++++ b/lib/return-path.test.ts
+@@ -30,20 +30,41 @@ describe("parseSafePath", () => {
+       "orbit",
+       undefined,
+       null,
+       42,
+       ["/a"],
+       `/${"a".repeat(2048)}`,
+     ]) {
+       expect(parseSafePath(v)).toBeNull();
+     }
+   });
++
++  it("rejects values that normalize into a scheme-relative path", () => {
++    // URL normalization collapses the dot segments, so the shape checks on the
++    // raw input are not enough: each of these comes out as "//evil.com".
++    for (const v of [
++      "/..//evil.com",
++      "/.//evil.com",
++      "/a/..//evil.com",
++      "/%2e%2e//evil.com",
++      "/a/%2E%2E//evil.com",
++    ]) {
++      expect(parseSafePath(v)).toBeNull();
++      expect(safeReturnPath(v)).toBeNull();
++    }
++  });
++
++  it("rejects an input whose normalized form is over-long", () => {
++    // Each inner space becomes %20, so a short input can grow past the cap.
++    expect(parseSafePath(`/${"a ".repeat(600)}x`)).toBeNull();
++    expect(parseSafePath(`/${"a ".repeat(300)}x`)).not.toBeNull();
++  });
+ });
+ 
+ describe("safeReturnPath", () => {
+   it("refuses auth and API targets on a segment boundary", () => {
+     for (const v of [
+       "/login",
+       "/login?next=/x",
+       "/api/join/consume",
+       "/post-auth",
+       "/admin/login",
+diff --git a/lib/return-path.ts b/lib/return-path.ts
+index 86edfac..053d69f 100644
+--- a/lib/return-path.ts
++++ b/lib/return-path.ts
+@@ -62,21 +62,34 @@ export function parseSafePath(raw: unknown): string | null {
+   }
+   let url: URL;
+   try {
+     url = new URL(raw, PLACEHOLDER_ORIGIN);
+   } catch {
+     return null;
+   }
+   if (url.origin !== PLACEHOLDER_ORIGIN) {
+     return null;
+   }
+-  return url.pathname + url.search + url.hash;
++  const out = url.pathname + url.search + url.hash;
++  // Validate the OUTPUT too. URL parsing collapses dot segments (including
++  // %2e), so "/..//evil.com" comes out as "//evil.com", a scheme-relative URL
++  // that the shape checks on the raw input cannot see. Encoding can also make
++  // the output longer than the input.
++  if (
++    out.length > RETURN_PATH_MAX_LENGTH ||
++    out[0] !== "/" ||
++    out[1] === "/" ||
++    out[1] === "\\"
++  ) {
++    return null;
++  }
++  return out;
+ }
+ 
+ /** `parseSafePath`, minus the auth and API targets that must never be a return path. */
+ export function safeReturnPath(raw: unknown): string | null {
+   const path = parseSafePath(raw);
+   if (path === null) {
+     return null;
+   }
+   // A bare `?` or `#` directly after the prefix still counts as a boundary.
+   if (BLOCKED_PREFIXES.some((prefix) => matchesPrefix(path, prefix))) {
+diff --git a/proxy.test.ts b/proxy.test.ts
+index 4bc66dd..1f5af46 100644
+--- a/proxy.test.ts
++++ b/proxy.test.ts
+@@ -1,25 +1,45 @@
+ import { NextRequest } from "next/server";
+-import { describe, expect, it } from "vitest";
++import { describe, expect, it, vi } from "vitest";
++
++vi.mock("@/lib/env", () => ({ env: { APP_URL: "https://tasks.example.com" } }));
++
+ import { config, proxy } from "./proxy";
+ 
+ describe("proxy", () => {
+   it("a request without a session cookie goes to login with next", () => {
+     const res = proxy(
+       new NextRequest("http://localhost/orbit/users?status=banned")
+     );
+     expect(res.status).toBe(307);
+     expect(res.headers.get("location")).toMatch(
+       /\/login\?next=%2Forbit%2Fusers%3Fstatus%3Dbanned$/u
+     );
+   });
+ 
++  it("builds the login URL on APP_URL, not on the request's own host", () => {
++    // Behind a reverse proxy the server sees an internal host (and a client can
++    // send any Host or x-forwarded-host); the redirect must still point at the
++    // configured public URL.
++    const res = proxy(
++      new NextRequest("http://internal-host:3000/orbit", {
++        headers: {
++          host: "internal-host:3000",
++          "x-forwarded-host": "evil.example",
++        },
++      })
++    );
++    expect(res.headers.get("location")).toBe(
++      "https://tasks.example.com/login?next=%2Forbit"
++    );
++  });
++
+   it("a request with a session cookie passes", () => {
+     for (const name of [
+       "better-auth.session_token",
+       "__Secure-better-auth.session_token",
+     ]) {
+       const res = proxy(
+         new NextRequest("http://localhost/orbit", {
+           headers: { cookie: `${name}=a.b` },
+         })
+       );
+diff --git a/proxy.ts b/proxy.ts
+index a9d1faa..e620611 100644
+--- a/proxy.ts
++++ b/proxy.ts
+@@ -1,26 +1,30 @@
+ import { getSessionCookie } from "better-auth/cookies";
+ import type { NextRequest } from "next/server";
+ import { NextResponse } from "next/server";
++import { env } from "@/lib/env";
+ import { loginUrl } from "@/lib/return-path";
+ 
+ // Next 16's name for middleware. Orbit pages can't read their own path on the
+ // server, so this is the one place that keeps the return path: a request with
+ // no session cookie goes to /login?next=<path>.
+ //
+ // Optimistic only: it checks that a cookie is present, never that it is valid
+ // (no database access). A present but expired cookie passes, and then
+ // requireAdmin() sends the user to /login without `next`. It never grants
+ // access; requireAdmin() stays the real check.
+ export function proxy(request: NextRequest): NextResponse {
+   if (getSessionCookie(request)) {
+     return NextResponse.next();
+   }
+   const { pathname, search } = request.nextUrl;
++  // Built on APP_URL like the other redirects in the app's route handlers
++  // (app/api/join, app/api/invite), not on request.url: behind a reverse proxy
++  // request.url carries the internal host, not the public one.
+   return NextResponse.redirect(
+-    new URL(loginUrl(pathname + search), request.url)
++    new URL(loginUrl(pathname + search), env.APP_URL)
+   );
+ }
+ 
+ export const config = {
+   matcher: ["/orbit", "/orbit/:path*"],
+ };
