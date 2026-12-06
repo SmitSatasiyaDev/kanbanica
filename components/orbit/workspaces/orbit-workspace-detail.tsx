@@ -1,13 +1,15 @@
 "use client";
 
-import { ArrowLeftIcon, TrashIcon } from "@phosphor-icons/react";
+import { TrashIcon } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
 import { StatBlock } from "@/components/orbit/insights/stat-block";
+import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
@@ -21,7 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Spinner } from "@/components/ui/spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -32,6 +34,7 @@ import {
 } from "@/components/ui/table";
 import { formatCount } from "@/lib/orbit/format";
 import { canForceDelete } from "./force-delete";
+import { workspaceApiUrl } from "./workspace-url";
 
 interface WorkspaceMemberRow {
   email: string;
@@ -54,7 +57,7 @@ const DELETE_ERROR = "Couldn't delete this workspace.";
 export function OrbitWorkspaceDetail({ id }: { id: string }) {
   const router = useRouter();
   const { data, error, isLoading } = useSWR<WorkspaceDetailResponse>(
-    `/api/admin/workspaces/${id}`,
+    workspaceApiUrl(id),
     orbitFetcher
   );
   const [open, setOpen] = useState(false);
@@ -65,7 +68,7 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
     // A header keeps the page's h1 and its place when the workspace is gone.
     return (
       <div>
-        <OrbitPageHeader eyebrow="Admin" title="Workspace" />
+        <OrbitPageHeader eyebrow="People" title="Workspace" />
         <OrbitLoadError
           backHref="/orbit/workspaces"
           backLabel="Back to workspaces"
@@ -76,8 +79,9 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
   }
   if (isLoading || !data) {
     return (
-      <div className="flex justify-center py-12 text-base-content/60">
-        <Spinner />
+      <div aria-busy="true" className="space-y-4">
+        <Skeleton className="h-20 w-full rounded-xl" />
+        <Skeleton className="h-32 w-full rounded-xl" />
       </div>
     );
   }
@@ -100,7 +104,7 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
     }
     setDeleting(true);
     try {
-      const res = await fetch(`/api/admin/workspaces/${id}`, {
+      const res = await fetch(workspaceApiUrl(id), {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -134,18 +138,15 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
     <div>
       <OrbitPageHeader
         description={`/${ws.slug}`}
-        eyebrow="Workspace"
+        eyebrow="People"
         title={ws.name}
       />
 
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Button asChild size="sm" variant="ghost">
-            <Link href="/orbit/workspaces">
-              <ArrowLeftIcon data-icon="inline-start" />
-              Back to workspaces
-            </Link>
-          </Button>
+          <OrbitBackLink href="/orbit/workspaces">
+            Back to workspaces
+          </OrbitBackLink>
           <Button
             onClick={() => setOpen(true)}
             size="sm"
@@ -193,7 +194,7 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
                         <TableCell>
                           {m.userId ? (
                             <Link
-                              className="font-semibold hover:underline"
+                              className={`font-semibold hover:underline ${ORBIT_LINK_FOCUS}`}
                               href={`/orbit/users/${m.userId}`}
                             >
                               {m.userName ?? m.userEmail ?? m.email}

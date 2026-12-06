@@ -3,12 +3,17 @@
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
+import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
 import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPagination } from "@/components/orbit/orbit-pagination";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { SearchInput } from "@/components/ui/search-input";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -26,6 +31,8 @@ import {
 } from "./ticket-status";
 
 const PAGE_SIZE = 50;
+const COLUMN_COUNT = 6;
+const SKELETON_ROWS = ["a", "b", "c", "d", "e", "f"];
 
 type StatusFilter = "ALL" | TicketStatus;
 
@@ -69,7 +76,18 @@ function isTicketStatus(value: string): value is TicketStatus {
 export function OrbitTicketsList() {
   const { query, setQuery, debouncedQuery } = useDebouncedSearch();
   const [status, setStatus] = useState<StatusFilter>("ALL");
-  const [page, setPage] = useState(1);
+  // The page belongs to the search and tab it was chosen for, so a new search
+  // or tab starts on page 1 without a wasted fetch of the old search.
+  const [pageChoice, setPageChoice] = useState({
+    page: 1,
+    search: "",
+    status: "ALL" as StatusFilter,
+  });
+  const page =
+    pageChoice.search === debouncedQuery && pageChoice.status === status
+      ? pageChoice.page
+      : 1;
+  const filtered = debouncedQuery !== "" || status !== "ALL";
 
   const params = new URLSearchParams({ page: String(page) });
   if (debouncedQuery) {
@@ -89,32 +107,34 @@ export function OrbitTicketsList() {
   const total = data?.total ?? 0;
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
+  function changePage(next: number) {
+    setPageChoice({ page: next, search: debouncedQuery, status });
+  }
+
+  function clearFilters() {
+    setQuery("");
+    setStatus("ALL");
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="sm:w-72">
           <SearchInput
             aria-label="Search tickets by subject"
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setPage(1);
-            }}
-            onClear={() => {
-              setQuery("");
-              setPage(1);
-            }}
+            onChange={(e) => setQuery(e.target.value)}
+            onClear={() => setQuery("")}
             placeholder="Search by subject…"
             value={query}
           />
         </div>
         <div className="max-w-full overflow-x-auto">
           <Tabs
-            onValueChange={(value) => {
+            onValueChange={(value) =>
               setStatus(
                 value === "ALL" || !isTicketStatus(value) ? "ALL" : value
-              );
-              setPage(1);
-            }}
+              )
+            }
             value={status}
           >
             <TabsList>
@@ -138,89 +158,106 @@ export function OrbitTicketsList() {
 
           <Card className="py-0">
             <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Number</TableHead>
-                    <TableHead>Subject</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Submitted by</TableHead>
-                    <TableHead>Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isLoading ? (
+              <OrbitTableScroll label="Support tickets">
+                <Table>
+                  <TableHeader>
                     <TableRow>
-                      <TableCell
-                        className="py-6 text-center text-base-content/60"
-                        colSpan={6}
-                      >
-                        Loading…
-                      </TableCell>
+                      <TableHead>Number</TableHead>
+                      <TableHead>Subject</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Submitted by</TableHead>
+                      <TableHead>Created</TableHead>
                     </TableRow>
-                  ) : tickets.length === 0 ? (
-                    <TableRow>
-                      <TableCell
-                        className="py-6 text-center text-base-content/60"
-                        colSpan={6}
-                      >
-                        No tickets found
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    tickets.map((t) => (
-                      <TableRow key={t.id}>
-                        <TableCell className="font-mono text-base-content/60 text-xs">
-                          {t.ticketNumber}
-                        </TableCell>
-                        <TableCell className="min-w-56 whitespace-normal">
-                          <Link
-                            className="font-medium underline-offset-4 hover:underline focus-visible:underline"
-                            href={`/orbit/tickets/${t.id}`}
-                          >
-                            {t.subject}
-                          </Link>
-                        </TableCell>
-                        <TableCell className="text-base-content/60">
-                          {t.category}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            className={
-                              isTicketStatus(t.status)
-                                ? STATUS_BADGE_CLASS[t.status]
-                                : "text-base-content/60"
-                            }
-                          >
-                            {ticketStatusLabel(t.status)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-base-content/60">
-                          {t.userEmail ? (
-                            <Link
-                              className="underline-offset-4 hover:text-base-content hover:underline focus-visible:underline"
-                              href={`/orbit/users/${t.userId}`}
+                  </TableHeader>
+                  <TableBody>
+                    {isLoading ? (
+                      SKELETON_ROWS.map((key) => (
+                        <TableRow key={key}>
+                          <TableCell colSpan={COLUMN_COUNT}>
+                            <Skeleton className="h-4 w-full rounded-md" />
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    ) : tickets.length === 0 ? (
+                      <TableRow>
+                        <TableCell
+                          className="py-10 text-center"
+                          colSpan={COLUMN_COUNT}
+                        >
+                          <p className="font-semibold">No tickets found</p>
+                          <p className="mt-1 text-base-content/60 text-sm">
+                            {filtered
+                              ? "No tickets match this search and status."
+                              : "Tickets that people send from the app appear here."}
+                          </p>
+                          {filtered ? (
+                            <Button
+                              className="mt-4"
+                              onClick={clearFilters}
+                              size="sm"
+                              type="button"
+                              variant="outline"
                             >
-                              {t.userEmail}
-                            </Link>
-                          ) : (
-                            t.userId
-                          )}
-                        </TableCell>
-                        <TableCell className="text-base-content/60">
-                          {new Date(t.createdAt).toLocaleDateString()}
+                              Clear filters
+                            </Button>
+                          ) : null}
                         </TableCell>
                       </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                    ) : (
+                      tickets.map((t) => (
+                        <TableRow key={t.id}>
+                          <TableCell className="font-mono text-base-content/60 text-xs">
+                            {t.ticketNumber}
+                          </TableCell>
+                          <TableCell className="min-w-56 whitespace-normal">
+                            <Link
+                              className={`font-medium underline-offset-4 hover:underline ${ORBIT_LINK_FOCUS}`}
+                              href={`/orbit/tickets/${t.id}`}
+                            >
+                              {t.subject}
+                            </Link>
+                          </TableCell>
+                          <TableCell className="text-base-content/60">
+                            {t.category}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              className={
+                                isTicketStatus(t.status)
+                                  ? STATUS_BADGE_CLASS[t.status]
+                                  : "text-base-content/60"
+                              }
+                            >
+                              {ticketStatusLabel(t.status)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-base-content/60">
+                            {t.userEmail ? (
+                              <Link
+                                className={`underline-offset-4 hover:text-base-content hover:underline ${ORBIT_LINK_FOCUS}`}
+                                href={`/orbit/users/${t.userId}`}
+                              >
+                                {t.userEmail}
+                              </Link>
+                            ) : (
+                              t.userId
+                            )}
+                          </TableCell>
+                          <TableCell className="text-base-content/60">
+                            <OrbitDateTime value={t.createdAt} variant="date" />
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </OrbitTableScroll>
             </CardContent>
           </Card>
 
           <OrbitPagination
-            onPageChange={setPage}
+            onPageChange={changePage}
             page={page}
             totalPages={totalPages}
           />

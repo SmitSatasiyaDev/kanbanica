@@ -33,7 +33,7 @@ export default async function OrbitQueuesPage() {
     <div>
       <OrbitPageHeader
         description="pg-boss queue state grouped by queue name and state. Start the worker to create the pgboss schema."
-        eyebrow="Admin"
+        eyebrow="System"
         title="Queues"
       />
 

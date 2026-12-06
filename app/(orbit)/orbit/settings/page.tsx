@@ -54,7 +54,7 @@ export default async function OrbitSettingsPage() {
     <div>
       <OrbitPageHeader
         description="Platform-wide settings."
-        eyebrow="Admin"
+        eyebrow="System"
         title="Settings"
       />
       <div className="grid max-w-5xl gap-4 md:grid-cols-2">

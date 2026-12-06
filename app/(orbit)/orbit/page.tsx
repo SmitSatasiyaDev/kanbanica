@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AuditEntity } from "@/components/orbit/audit-log/audit-entity";
 import { StatBlock } from "@/components/orbit/insights/stat-block";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,8 +47,7 @@ export default async function OrbitPage() {
   return (
     <div>
       <OrbitPageHeader
-        description="Operator surface for users, queues, email, and audit-ready admin actions."
-        eyebrow="Admin"
+        description="Users, workspaces, support, analytics and system health."
         title="Overview"
       />
 
@@ -116,7 +116,7 @@ export default async function OrbitPage() {
                   }
                   variant={item.role === ADMIN_ROLE ? "default" : "secondary"}
                 >
-                  {item.role}
+                  {item.role === ADMIN_ROLE ? "Admin" : "User"}
                 </Badge>
                 <span className="hidden font-mono text-base-content/60 text-xs sm:block">
                   {item.id.slice(0, 8)}
@@ -140,49 +140,51 @@ export default async function OrbitPage() {
           </CardAction>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Time</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Entity</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {overview.recentActivity.map((entry) => (
-                <TableRow key={entry.id}>
-                  <TableCell className="text-base-content/60 text-xs">
-                    {formatInstant(entry.createdAt, timeZone)}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {entry.action}
-                  </TableCell>
-                  <TableCell className="text-base-content/60 text-xs">
-                    {entry.actorEmail ?? entry.actorId ?? (
-                      <span title="No actor recorded">—</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    <AuditEntity
-                      entityId={entry.entityId}
-                      entityType={entry.entityType}
-                    />
-                  </TableCell>
-                </TableRow>
-              ))}
-              {overview.recentActivity.length === 0 ? (
+          <OrbitTableScroll label="Recent activity">
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell
-                    className="py-8 text-center text-base-content/60"
-                    colSpan={4}
-                  >
-                    No activity yet
-                  </TableCell>
+                  <TableHead>Time</TableHead>
+                  <TableHead>Action</TableHead>
+                  <TableHead>Actor</TableHead>
+                  <TableHead>Entity</TableHead>
                 </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {overview.recentActivity.map((entry) => (
+                  <TableRow key={entry.id}>
+                    <TableCell className="text-base-content/60 text-xs">
+                      {formatInstant(entry.createdAt, timeZone)}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {entry.action}
+                    </TableCell>
+                    <TableCell className="text-base-content/60 text-xs">
+                      {entry.actorEmail ?? entry.actorId ?? (
+                        <span title="No actor recorded">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <AuditEntity
+                        entityId={entry.entityId}
+                        entityType={entry.entityType}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {overview.recentActivity.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      className="py-8 text-center text-base-content/60"
+                      colSpan={4}
+                    >
+                      No activity yet
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+              </TableBody>
+            </Table>
+          </OrbitTableScroll>
         </CardContent>
       </Card>
     </div>

@@ -15,7 +15,7 @@ export default async function OrbitAuditLogPage() {
     <div>
       <OrbitPageHeader
         description="Admin and security events, newest first."
-        eyebrow="Admin"
+        eyebrow="Insights"
         title="Audit log"
       />
       <OrbitAuditLog timeZone={timeZone} />
