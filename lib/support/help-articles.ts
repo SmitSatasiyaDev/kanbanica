@@ -16,6 +16,7 @@ export async function createHelpArticle({
   slug,
   category,
   body,
+  isPublished = false,
   authorId,
   authorEmail,
 }: {
@@ -23,6 +24,7 @@ export async function createHelpArticle({
   slug?: string;
   category: string;
   body: unknown;
+  isPublished?: boolean;
   authorId: string;
   authorEmail: string;
 }) {
@@ -51,7 +53,8 @@ export async function createHelpArticle({
       slug: finalSlug,
       category,
       body: body as Record<string, unknown>,
-      isPublished: false,
+      isPublished,
+      publishedAt: isPublished ? now : null,
       authorId,
       orderIndex: 0,
       createdAt: now,

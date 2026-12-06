@@ -72,5 +72,33 @@ Not rendered: 1024 and 768 widths; the load-error state (403/404) on the three p
 - Orbit Support lives at `/orbit/tickets`, `/orbit/tickets/[id]` and `/orbit/help-center`; the legacy `/admin/tickets`, `/admin/tickets/:id` and `/admin/help-center` redirects (Ruling 8) land on them.
 - Project map line to add: `components/orbit/support/` - Orbit tickets list, ticket detail and help center client components (`ticket-status.ts` holds the status labels and message tones; `send-json.ts` the mutating-call helper) on the unchanged `/api/admin/tickets/**` and `/api/admin/support/help/**` routes.
 
+## Fix round 1
+
+Items 1 to 3 of the concerns above are now fixed. Deviation 1 and the first two concerns in the sections above are superseded by this section.
+
+### 1. First ticket on a fresh database (500)
+- Symptom: on a new install, the first `POST /api/support/tickets` answers 500 (`TypeError: Cannot read properties of undefined (reading 'nextNum')`). No user can file a ticket until someone inserts a row by hand.
+- Root cause: `nextTicketNumber` in `lib/support/tickets.ts` ran `UPDATE support_ticket_sequence SET value = value + 1 WHERE id = 1 RETURNING ...`. Migration `0005` creates the table but nothing inserts the `id = 1` row, so the UPDATE matched nothing, returned no row, and `rows[0].nextNum` threw.
+- Fix: one atomic statement, `INSERT INTO support_ticket_sequence (id, value) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET value = support_ticket_sequence.value + 1 RETURNING value AS "nextNum"`. The first ticket inserts the row at 1, later ones bump it. Concurrent first tickets cannot both insert: the loser waits on the row lock, then bumps.
+- Test `lib/support/tickets.test.ts` (3 tests): "creates the sequence row on first use instead of failing" renders the executed SQL and asserts `INSERT INTO support_ticket_sequence`, `ON CONFLICT (id) DO UPDATE` and `RETURNING`; it failed before the fix (`expected 'UPDATE support_ticket_sequence SET va…' to contain 'INSERT INTO support_ticket_sequence'`). The other two pin the `TKT-0001` / `TKT-0123` formatting.
+- Real Postgres check: fresh database, empty `support_ticket_sequence`, three simultaneous `POST /api/support/tickets` calls from one user returned 201, 201, 201 with `TKT-0001`, `TKT-0002`, `TKT-0003`.
+
+### 2. Publish on create
+- `app/api/admin/support/help/route.ts` POST now reads `isPublished`. Absent is a draft; a boolean is passed on; anything else (a string, a number, null, an object) returns 400 `{ error: "isPublished must be true or false" }`.
+- `createHelpArticle` (`lib/support/help-articles.ts`) takes `isPublished` (default false) and stores `publishedAt` (now when published, otherwise null), matching what `updateHelpArticle` does when publishing.
+- The client's second PATCH is removed from `orbit-help-center.tsx`.
+- Tests: `app/api/admin/support/help/route.test.ts` (403 for a non-admin, `isPublished: true` passed through, draft when false or missing, 400 for non-booleans) and `lib/support/help-articles.test.ts` (published with a publish time; draft without). All six failed before the change.
+- Rendered: a new article with the switch on came out Published, and the page made one POST and no PATCH.
+
+### 3. Long titles in the page header
+- `components/orbit/orbit-page-header.tsx`: the `h1` now has `line-clamp-2 break-words` and `title={title}`; the full text stays in the DOM, so screen readers still read all of it. A one-line static test, `components/orbit/orbit-page-header.test.ts`, pins the classes.
+- Rendered at 390 (light): the 104-character seeded subject clamps to 2 lines with an ellipsis (`scrollHeight > clientHeight`, `title` holds all 104 characters), no horizontal overflow.
+- Other Orbit pages that use the header (`/orbit`, `/orbit/users`, `/orbit/settings`, `/orbit/tickets`) measured at 390: 1 line, not clamped, no overflow. Their titles are short fixed strings, so the clamp never applies; the other callers are the same.
+
+### Checks
+- `pnpm vitest run lib/support app/api/admin components/orbit "app/(orbit)" app/legacy-admin-removed.test.ts app/admin-console-links.test.ts` -> 12 files, 49 tests pass.
+- `pnpm typecheck` clean; `pnpm lint:tokens` clean; `biome format` clean on the touched folders.
+- Render-check note: the dev server entered a full-reload loop on a stale `.next` directory; deleting `.next` and restarting fixed it. The login page redirects as soon as the sign-in call sets the session, so sign in from `/api/auth/ok` rather than `/login`.
+
 ## Cleanup
 Container `kanbanica-15t7-test` and volume `kanbanica-15t7-nm` removed at the end; compose stack torn down with `down -v`; `next.config.mjs` restored (the `allowedDevOrigins` line was temporary and is not committed); my browser tab closed; no background jobs remain.

@@ -108,30 +108,12 @@ export function OrbitHelpCenter() {
           "Couldn't save this article."
         );
       } else {
-        const created = await sendJson<{ article: { id: string } }>(
+        await sendJson(
           HELP_URL,
           "POST",
           payload,
           "Couldn't save this article."
         );
-        // The create route ignores `isPublished`, so publish in a second call.
-        if (isPublished) {
-          try {
-            await sendJson(
-              `${HELP_URL}/${created.article.id}`,
-              "PATCH",
-              { isPublished: true },
-              "Couldn't publish this article."
-            );
-          } catch (err) {
-            toast.error(
-              `Article created as a draft. ${errorMessage(err, "Couldn't publish it.")}`
-            );
-            setFormOpen(false);
-            await mutate();
-            return;
-          }
-        }
       }
       toast.success(editing ? "Article saved." : "Article created.");
       setFormOpen(false);
