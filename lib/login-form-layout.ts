@@ -9,12 +9,20 @@ export const LOGIN_SUBTITLE_PASSWORD_ONLY =
 /** Shown under the error alert after a wrong email or password. */
 export const WRONG_PASSWORD_HINT = `Haven't set a password? Use "Email me a magic link instead".`;
 
+/**
+ * Shown when neither a reset link nor a magic link can be delivered (no SMTP in
+ * production), so a forgotten password has no self-service way out.
+ */
+export const ADMIN_RESET_NOTE =
+  "Forgot your password? Ask your admin to reset it.";
+
 export type LoginFormLayout = {
   google: boolean;
   magicLinkButton: boolean;
   forgotPassword: boolean;
   subtitle: string;
   wrongPasswordHint: string | null;
+  adminResetNote: string | null;
 };
 
 /**
@@ -31,5 +39,7 @@ export function loginFormLayout(methods: AuthMethods): LoginFormLayout {
       ? LOGIN_SUBTITLE_WITH_LINK
       : LOGIN_SUBTITLE_PASSWORD_ONLY,
     wrongPasswordHint: methods.magicLink ? WRONG_PASSWORD_HINT : null,
+    adminResetNote:
+      methods.magicLink || methods.passwordReset ? null : ADMIN_RESET_NOTE,
   };
 }

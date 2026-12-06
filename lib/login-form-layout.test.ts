@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuthMethods } from "./auth-config";
 import {
+  ADMIN_RESET_NOTE,
   LOGIN_SUBTITLE_PASSWORD_ONLY,
   LOGIN_SUBTITLE_WITH_LINK,
   loginFormLayout,
@@ -45,6 +46,9 @@ describe("loginFormLayout", () => {
               expect(layout.wrongPasswordHint).toBe(
                 magicLink ? WRONG_PASSWORD_HINT : null
               );
+              expect(layout.adminResetNote).toBe(
+                magicLink || passwordReset ? null : ADMIN_RESET_NOTE
+              );
             });
           }
         }
@@ -69,6 +73,7 @@ describe("loginFormLayout", () => {
   it("the layout has no sign-up control", () => {
     const layout = loginFormLayout(methods(true, true, true, true));
     expect(Object.keys(layout).sort()).toEqual([
+      "adminResetNote",
       "forgotPassword",
       "google",
       "magicLinkButton",

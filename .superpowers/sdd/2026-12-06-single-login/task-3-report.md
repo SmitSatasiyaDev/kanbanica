@@ -60,4 +60,35 @@ Branch `wt-15-task3`, based on origin/main (91ee9e0), then merged `origin/feat/s
 - Pre-existing, not changed: after a failed sign-in the "Sign in" button stays greyed until a field changes (react-hook-form `isValid` after `setError("root")`); Enter still submits.
 
 ## Concerns
-- None blocking. The `SWAP(task-1)` stand-in must be removed after Task 1 merges.
+- None blocking. The `SWAP(task-1)` stand-in must be removed after Task 1 merges. (Done in fix round 1.)
+
+## Fix round 1
+
+Merged `origin/feat/single-login` (c7e2d6b, Task 1 included) with no conflicts. Deleted `lib/return-path-swap.ts`, pointed `auth-form.tsx` and `login/page.tsx` at `@/lib/return-path`. No `SWAP` marker is left in `app`, `lib` or `components`.
+
+**Important: login error contrast (fixed, measured)**
+- Cause: `.force-light` pins the light palette but not `--destructive`, so with `.dark` on `<html>` the error text was the dark theme's `#f87171` (2.5:1 on white). The primitive also used `text-error/90`.
+- Option chosen: fix at the root, not on the login alert.
+  - `app/globals.css` `.force-light` now sets `--destructive: #dc2626`.
+  - `components/ui/alert.tsx` destructive description uses `text-error` (no `/90`).
+- Other callers (15 destructive `Alert`s in the app): the ones on normal themed pages only get fully opaque text. In light mode `#dc2626` at 90% was about 4.3:1 and full is 4.8:1. In dark mode `#f87171` on the dark elevated surface gets slightly brighter. The `.force-light` pages (login, signup, forgot, reset, landing) get a real fix. No caller loses contrast.
+- Measured on `/login` with `.dark` on `<html>`, after a failed sign-in: error text `rgb(220, 38, 38)` on white, 4.83:1. The hint is `#0f1117` at 70% on white, about 7.2:1 by hand calculation.
+
+**Minor**
+1. Sign in stays enabled and focus stays: the failure no longer goes through `form.setError("root")` (that marked the form invalid). It lives in component state, clears when either field changes, and the form focuses the password field after a failed sign-in (the button is disabled while the request runs, which drops focus on a mouse click). Rendered: after a wrong password the button is enabled and the password field is the active element.
+2. Orbit Authentication description: "Control who can create an account on this instance."
+3. The wrong-password hint is a `span` inside `AlertDescription`, so the `role=alert` announces it.
+4. New layout key `adminResetNote` (`ADMIN_RESET_NOTE` = "Forgot your password? Ask your admin to reset it.") when there is neither a magic link nor a reset. It shows under the buttons. The layout key list in `login-form-layout.test.ts` now has six keys; the 16-combination test checks the new key.
+5. Removed `useRouter`, `router.push` and `router.refresh`. `callbackURL: postAuthUrl(next)` stays, so `next` still works through Better Auth's redirect.
+6. `components/common/password-input.tsx`: removed `tabIndex={-1}` and switched its ring to `ring-inset ring-base-content`. Other users: signup, reset-password, the profile password card and four Orbit integration forms. They all gain a tab stop on the eye button, which is the intended behavior. Rendered: Tab from the password field lands on "Show password" with `:focus-visible` true, and the next Tab goes to the magic-link button.
+7. "Forgot password?", Terms and Privacy links: `inline-block py-1` (24px tall, measured 24 and 24 at 390), `focus-visible:ring-2 ring-base-content ring-offset-1 ring-offset-base-100`.
+8. Audit label is `auth (open sign-up on/off)` in `app/actions/integrations.ts`.
+9. `BANNED_USER` maps to "This account has been suspended. Ask your admin if you think this is a mistake." (the code exists in Better Auth's admin plugin).
+10. Stand-in removed (see above).
+
+**Tests**
+- New: `lib/auth-errors.test.ts`; more cases in `app/(auth)/login-form-static.test.ts` (no router, no root error, hint inside the alert, link hit area and ring, tab stop, `--destructive` pin, audit label, Orbit description); `adminResetNote` in `lib/login-form-layout.test.ts`.
+- In Docker (own volume): `pnpm vitest run lib/auth-config.test.ts lib/login-form-layout.test.ts lib/auth-errors.test.ts 'app/(auth)' lib/auth-signup-gate.test.ts lib/return-path.test.ts` gave 10 files, 93 tests, all passing. `pnpm typecheck` and `pnpm lint:tokens` clean.
+- Biome on touched files: only the existing `noJsxPropsBind` and `noLeakedRender` patterns remain.
+
+**Render check** (throwaway stack, `.dark` on `<html>`, SMTP off): `/login` after a failed sign-in at 1440 and 390 shows the alert, hint, an enabled "Sign in", and no horizontal overflow (390 wide, scrollWidth 390). Production without SMTP (the admin note) is covered by the layout test only. Stack, test container, volume and the temporary `allowedDevOrigins` edit are gone.

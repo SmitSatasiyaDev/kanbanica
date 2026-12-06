@@ -3,8 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { PaperPlaneTiltIcon, SignInIcon } from "@phosphor-icons/react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -27,8 +26,7 @@ import { authClient } from "@/lib/auth-client";
 import type { AuthMethods } from "@/lib/auth-config";
 import { authClientErrorMessage, authErrorMessage } from "@/lib/auth-errors";
 import { loginFormLayout } from "@/lib/login-form-layout";
-// SWAP(task-1): import from "@/lib/return-path" once Task 1 has merged.
-import { postAuthUrl } from "@/lib/return-path-swap";
+import { postAuthUrl } from "@/lib/return-path";
 import { SentPanel } from "./sent-panel";
 
 const schema = z.object({
@@ -43,11 +41,16 @@ type FormData = z.infer<typeof schema>;
  * the person lands.
  */
 function useLoginForm(next: string | null) {
-  const router = useRouter();
   const [sent, setSent] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [magicLoading, setMagicLoading] = useState(false);
-  const [wrongPassword, setWrongPassword] = useState(false);
+  // Kept outside react-hook-form on purpose: a form-level error marks the form
+  // invalid, which disabled "Sign in" and dropped keyboard focus after a
+  // failed attempt.
+  const [failure, setFailure] = useState<{
+    message: string;
+    wrongPassword: boolean;
+  } | null>(null);
 
   const form = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -55,12 +58,17 @@ function useLoginForm(next: string | null) {
     mode: "onChange",
   });
 
+  // Editing either field clears a stale failure.
+  useEffect(() => {
+    const subscription = form.watch(() => setFailure(null));
+    return () => subscription.unsubscribe();
+  }, [form]);
+
   const { isSubmitting, isValid } = form.formState;
   const busy = isSubmitting || googleLoading || magicLoading;
 
   async function handleGoogleSignIn() {
-    form.clearErrors("root");
-    setWrongPassword(false);
+    setFailure(null);
     setGoogleLoading(true);
     try {
       await authClient.signIn.social({
@@ -68,16 +76,16 @@ function useLoginForm(next: string | null) {
         callbackURL: postAuthUrl(next),
       });
     } catch {
-      form.setError("root", {
+      setFailure({
         message: "Failed to sign in with Google. Please try again.",
+        wrongPassword: false,
       });
       setGoogleLoading(false);
     }
   }
 
   async function sendMagicLink() {
-    form.clearErrors("root");
-    setWrongPassword(false);
+    setFailure(null);
     const email = form.getValues("email");
     const parsedEmail = z.string().email().safeParse(email);
     if (!parsedEmail.success) {
@@ -94,9 +102,11 @@ function useLoginForm(next: string | null) {
     setMagicLoading(false);
 
     if (error) {
-      form.setError("root", {
+      setFailure({
         message: authClientErrorMessage(error),
+        wrongPassword: false,
       });
+      form.setFocus("email");
       return;
     }
     setSent(true);
@@ -124,32 +134,33 @@ function useLoginForm(next: string | null) {
   }
 
   async function onSubmit({ email, password }: FormData) {
-    form.clearErrors("root");
-    setWrongPassword(false);
+    setFailure(null);
 
     if (!password) {
       form.setError("password", { message: "Enter your password" });
       return;
     }
 
+    // On success Better Auth follows `callbackURL` itself (a full page load),
+    // so nothing navigates from here.
     const { error } = await authClient.signIn.email({
       email,
       password,
       callbackURL: postAuthUrl(next),
     });
     if (error) {
-      form.setError("root", {
+      setFailure({
         message: authErrorMessage(error.code, error.message),
+        wrongPassword: error.code === "INVALID_EMAIL_OR_PASSWORD",
       });
-      setWrongPassword(error.code === "INVALID_EMAIL_OR_PASSWORD");
-      return;
+      // The button is disabled while the request runs, which drops focus when
+      // it was clicked. Put it back where the person retries.
+      form.setFocus("password");
     }
-    router.push(postAuthUrl(next));
-    router.refresh();
   }
 
   return {
-    wrongPassword,
+    failure,
     sent,
     setSent,
     googleLoading,
@@ -166,21 +177,19 @@ function useLoginForm(next: string | null) {
   };
 }
 
+// 24px tall hit area (WCAG 2.5.8) and the repo's keyboard focus ring.
+const LINK_CLASS =
+  "inline-block rounded-sm py-1 underline underline-offset-4 transition-colors hover:text-base-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
+
 function TermsNotice({ className = "" }: { className?: string }) {
   return (
     <p className={`text-center text-base-content/60 text-xs ${className}`}>
       By signing in you agree to our{" "}
-      <a
-        className="underline underline-offset-4 hover:text-base-content transition-colors"
-        href="/terms"
-      >
+      <a className={LINK_CLASS} href="/terms">
         Terms of Service
       </a>{" "}
       and{" "}
-      <a
-        className="underline underline-offset-4 hover:text-base-content transition-colors"
-        href="/privacy"
-      >
+      <a className={LINK_CLASS} href="/privacy">
         Privacy Policy
       </a>
       .
@@ -199,7 +208,7 @@ export function LoginFormFlat({
 }) {
   const layout = loginFormLayout(methods);
   const {
-    wrongPassword,
+    failure,
     sent,
     setSent,
     googleLoading,
@@ -293,7 +302,7 @@ export function LoginFormFlat({
                   </FormLabel>
                   {layout.forgotPassword && (
                     <Link
-                      className="text-xs text-base-content/60 underline underline-offset-4 hover:text-base-content transition-colors"
+                      className={`${LINK_CLASS} text-xs text-base-content/60`}
                       href="/forgot-password"
                     >
                       Forgot password?
@@ -314,19 +323,17 @@ export function LoginFormFlat({
             )}
           />
 
-          {form.formState.errors.root && (
-            <div className="flex flex-col gap-2">
-              <Alert variant="destructive">
-                <AlertDescription>
-                  {form.formState.errors.root.message}
-                </AlertDescription>
-              </Alert>
-              {wrongPassword && layout.wrongPasswordHint && (
-                <p className="text-xs text-base-content/60">
-                  {layout.wrongPasswordHint}
-                </p>
-              )}
-            </div>
+          {failure && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {failure.message}
+                {failure.wrongPassword && layout.wrongPasswordHint && (
+                  <span className="mt-1 block text-xs text-base-content/70">
+                    {layout.wrongPasswordHint}
+                  </span>
+                )}
+              </AlertDescription>
+            </Alert>
           )}
 
           <Button
@@ -363,6 +370,12 @@ export function LoginFormFlat({
               )}
               {magicLoading ? "Sending…" : "Email me a magic link instead"}
             </Button>
+          )}
+
+          {layout.adminResetNote && (
+            <p className="text-center text-xs text-base-content/70">
+              {layout.adminResetNote}
+            </p>
           )}
         </form>
       </Form>

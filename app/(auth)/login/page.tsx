@@ -6,12 +6,7 @@ import { getAuthMethods } from "@/lib/auth-config";
 import { authErrorMessage } from "@/lib/auth-errors";
 import { getCurrentSession } from "@/lib/authz";
 import { loginFormLayout } from "@/lib/login-form-layout";
-// SWAP(task-1): import from "@/lib/return-path" once Task 1 has merged.
-import {
-  postAuthUrl,
-  safeReturnPath,
-  singleParam,
-} from "@/lib/return-path-swap";
+import { postAuthUrl, safeReturnPath, singleParam } from "@/lib/return-path";
 import { redirectToSetupIfNeeded } from "@/lib/setup";
 import { LoginFormFlat } from "../_components/auth-form";
 import { WatermarkBackground } from "../_components/watermark-background";
