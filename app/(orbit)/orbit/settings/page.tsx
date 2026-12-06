@@ -22,7 +22,7 @@ const SETTINGS_SECTIONS = [
   {
     href: "/orbit/settings/authentication",
     title: "Authentication",
-    description: "Email + password access for this instance.",
+    description: "Who can create an account on this instance.",
     icon: UserPlusIcon,
   },
   {

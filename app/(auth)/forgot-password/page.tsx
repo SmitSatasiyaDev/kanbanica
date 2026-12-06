@@ -13,11 +13,11 @@ export default async function ForgotPasswordPage() {
     redirect("/post-auth");
   }
 
-  // Needs both: password auth must be on (otherwise nobody has a password to
-  // reset), and SMTP must exist — without it `sendEmailViaSmtp` only
-  // console-logs, so the flow would silently do nothing.
+  // Follows SMTP only. Without it `sendEmailViaSmtp` just console-logs, so the
+  // flow would silently do nothing. The sign-up switch plays no part: anyone
+  // with an account can sign in with a password.
   const methods = await getAuthMethods();
-  if (!methods.passwordSignup || !methods.passwordReset) {
+  if (!methods.passwordReset) {
     notFound();
   }
 
