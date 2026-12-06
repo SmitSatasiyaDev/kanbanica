@@ -1,9 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/admin-auth";
+import { validateHelpArticleInput } from "@/lib/support/help-article-input";
 import {
   deleteHelpArticle,
   updateHelpArticle,
 } from "@/lib/support/help-articles";
+import { readJsonObject } from "@/lib/support/read-json-object";
 
 export async function PATCH(
   req: NextRequest,
@@ -16,25 +18,19 @@ export async function PATCH(
 
   const { id } = await params;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const read = await readJsonObject(req);
+  if (!read.ok) {
+    return read.response;
   }
 
-  const updates = body as Record<string, unknown>;
-  const allowed = ["title", "slug", "category", "body", "isPublished"];
-  const filtered: Record<string, unknown> = {};
-  for (const key of allowed) {
-    if (key in updates) {
-      filtered[key] = updates[key];
-    }
+  const input = validateHelpArticleInput(read.value, "update");
+  if (!input.ok) {
+    return NextResponse.json({ error: input.error }, { status: 400 });
   }
 
   const result = await updateHelpArticle({
     id,
-    updates: filtered as Parameters<typeof updateHelpArticle>[0]["updates"],
+    updates: input.value,
     authorId: session.user.id,
     authorEmail: session.user.email,
   });

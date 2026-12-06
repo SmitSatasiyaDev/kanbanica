@@ -1,0 +1,1316 @@
+# Review package: 91ee9e0..wt-15-task1
+
+## Commits
+630c81e feat(auth): safe next return path, Orbit proxy, legacy admin redirects
+
+## Files changed
+ .../sdd/2026-12-06-single-login/task-1-report.md   |  43 +++++++
+ app/api/admin/route-guards.test.ts                 |  31 +++++
+ app/dashboard/page.test.ts                         |  60 +++++++++
+ app/dashboard/page.tsx                             |  57 ++------
+ app/post-auth/page.tsx                             |  32 ++++-
+ app/post-auth/post-auth-invite.test.ts             |   3 +-
+ app/post-auth/post-auth-next.test.ts               | 143 +++++++++++++++++++++
+ lib/admin-auth.test.ts                             |  22 +++-
+ lib/admin-auth.ts                                  |  33 +++--
+ lib/authz.test.ts                                  |  14 +-
+ lib/authz.ts                                       |  20 +--
+ lib/profile-name.test.ts                           |  27 ++++
+ lib/profile-name.ts                                |   9 +-
+ lib/return-path.test.ts                            |  86 +++++++++++++
+ lib/return-path.ts                                 | 106 +++++++++++++++
+ next.config.mjs                                    |  59 +++++++++
+ next.config.test.ts                                |  74 +++++++++++
+ proxy.test.ts                                      |  33 +++++
+ proxy.ts                                           |  26 ++++
+ 19 files changed, 788 insertions(+), 90 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-06-single-login/task-1-report.md b/.superpowers/sdd/2026-12-06-single-login/task-1-report.md
+new file mode 100644
+index 0000000..f532aa7
+--- /dev/null
++++ b/.superpowers/sdd/2026-12-06-single-login/task-1-report.md
+@@ -0,0 +1,43 @@
++# Task 1 report: return path, proxy, legacy redirects, live admin check, /post-auth, /dashboard leak
++
++Branch `wt-15-task1`, base `origin/main` (91ee9e0). Status: done.
++
++## Files
++
++Created: `lib/return-path.ts`, `lib/return-path.test.ts`, `lib/profile-name.test.ts`, `proxy.ts`, `proxy.test.ts`, `next.config.test.ts`, `app/post-auth/post-auth-next.test.ts`, `app/api/admin/route-guards.test.ts`, `app/dashboard/page.test.ts`.
++
++Modified: `lib/profile-name.ts`, `lib/admin-auth.ts`, `lib/admin-auth.test.ts`, `lib/authz.ts`, `lib/authz.test.ts`, `next.config.mjs`, `app/post-auth/page.tsx`, `app/post-auth/post-auth-invite.test.ts`, `app/dashboard/page.tsx` (Ruling L2).
++
++## Interfaces exported (as published in the brief)
++
++- `lib/return-path.ts`: `RETURN_PATH_MAX_LENGTH`, `parseSafePath`, `safeReturnPath`, `isAdminOnlyPath`, `postAuthUrl`, `loginUrl`, `singleParam`.
++- `lib/admin-auth.ts`: `type LiveAdmin`, `liveAdminRow(userId)`, `getAdminSession()` (unchanged signature, now calls `liveAdminRow`).
++- `lib/authz.ts`: `requireAdmin()` unchanged signature, now calls `liveAdminRow`; a non-admin goes to `/post-auth`.
++- `proxy.ts`: `proxy(request)`, `config.matcher = ["/orbit", "/orbit/:path*"]`.
++- `app/post-auth/page.tsx`: `PostAuthPage({ searchParams })`.
++
++## Tests (run in Docker, own node_modules volume)
++
++- Red first: all new and changed tests failed (missing module, `liveAdminRow is not a function`, `/dashboard` vs `/post-auth`, backslash path accepted). The `/dashboard` test was also checked red against the old page (2 failures), then green after the fix.
++- Green: `pnpm vitest run lib/return-path.test.ts lib/profile-name.test.ts next.config.test.ts proxy.test.ts lib/admin-auth.test.ts lib/authz.test.ts app/post-auth app/api/admin/route-guards.test.ts app/dashboard` -> 10 files, 44 tests passed.
++- Neighbours: `app/page-auth-guards.test.ts`, `app/actions/orbit-users.test.ts`, `app/actions/integrations.test.ts`, `app/api/admin`, `app/(auth)` -> 8 files, 68 tests passed.
++- `pnpm typecheck` clean. `pnpm lint:tokens` clean.
++- `pnpm build` succeeded (build env vars). The route summary lists `ƒ Proxy (Middleware)`, so `proxy.ts` is recognized with no rename needed.
++- Biome on touched files: the only remaining findings are `lint/style/useImportsFirst` on test files that put `vi.mock` before the import under test (same pattern as the existing `post-auth-invite.test.ts`), plus one in `app/dashboard/profile/page.tsx` which this task does not touch.
++- Not run: the full `pnpm test` suite (dispatch rule: CI runs it on the PR).
++
++## Deviations and notes
++
++- `app/dashboard/page.tsx` (Ruling L2): removed the instance-wide "Recent Email Outbox" card and its `emailOutbox` query. The page now reads only the viewer's own audit entries. Added `app/dashboard/page.test.ts` (outbox is never read; source has no `emailOutbox`). The remaining audit card is a single column now (`grid gap-4`).
++- The route-guards regex uses a non-capturing group (`(?:GET|POST|...)`) and the `u` flag, to satisfy biome's named-group rule without a named group (tsconfig target ES2017 rejects them). Counts are the same as the brief's regex.
++- `parseSafePath` iterates code points for the control-character check (biome forbids `i++`); behavior is identical for the checked range.
++- The `post-auth-next` test mocks `@/lib/db` with a chain that returns one membership, so "reaches the landing logic" is asserted as `/wsA/spA`.
++- No `// SWAP` stand-ins. No dependency on Task 2.
++- `/post-auth` reads `next` before `redirectToSetupIfNeeded()`; that does not change the order of the redirects themselves.
++
++## For the docs task (Task 8)
++
++- Bug pair `dashboard-shows-instance-email-subjects`: any signed-in user saw the five newest outbox subjects of the whole instance on `/dashboard`; the panel is removed (Orbit -> Email still shows the outbox to admins).
++- Bug pair for the `/complete-profile` open redirect: `safeNextPath` accepted `/\evil.com`, which browsers resolve to `//evil.com`; it now uses `parseSafePath`.
++- `docs/authentication.md` and CLAUDE.md "Auth": `/post-auth?next=` is the only place that follows a return path; `/orbit` and `/admin` targets are followed only for a live admin (`liveAdminRow`); `proxy.ts` sends cookie-less `/orbit` requests to `/login?next=`; `requireAdmin()` sends a non-admin to `/post-auth` (not `/dashboard`); `next.config.mjs` `redirects()` maps legacy `/admin/*` (307).
++- Project map line: `proxy.ts` (root; Next 16 middleware, matcher `/orbit`) + `lib/return-path.ts` (return-path rules; `/post-auth` is the only follower) + `liveAdminRow` in `lib/admin-auth.ts` (the one live admin check, used by `getAdminSession`, `requireAdmin`, `/post-auth`).
+diff --git a/app/api/admin/route-guards.test.ts b/app/api/admin/route-guards.test.ts
+new file mode 100644
+index 0000000..c0a59e7
+--- /dev/null
++++ b/app/api/admin/route-guards.test.ts
+@@ -0,0 +1,31 @@
++import { readdirSync, readFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { describe, expect, it } from "vitest";
++
++const adminApiDir = dirname(fileURLToPath(import.meta.url));
++
++describe("app/api/admin route guards", () => {
++  it("every exported admin handler calls getAdminSession", () => {
++    const routes = (
++      readdirSync(adminApiDir, { recursive: true }) as string[]
++    ).filter((f) => f.endsWith("route.ts"));
++    expect(routes.length).toBeGreaterThan(0);
++
++    for (const file of routes) {
++      const src = readFileSync(join(adminApiDir, file), "utf8");
++      const handlers = src.match(
++        /export async function (?:GET|POST|PUT|PATCH|DELETE)\b/gu
++      );
++      expect(
++        handlers?.length ?? 0,
++        `${file} has no exported handler`
++      ).toBeGreaterThanOrEqual(1);
++      const guards = src.match(/getAdminSession\(\)/gu);
++      expect(
++        guards?.length ?? 0,
++        `${file}: ${handlers?.length} handlers but ${guards?.length ?? 0} getAdminSession() calls`
++      ).toBeGreaterThanOrEqual(handlers?.length ?? 0);
++    }
++  });
++});
+diff --git a/app/dashboard/page.test.ts b/app/dashboard/page.test.ts
+new file mode 100644
+index 0000000..9990d5b
+--- /dev/null
++++ b/app/dashboard/page.test.ts
+@@ -0,0 +1,60 @@
++import { readFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  fromTables: [] as unknown[],
++}));
++
++vi.mock("@/lib/authz", () => ({
++  requireSession: vi.fn(async () => ({
++    user: { id: "u1", email: "u1@example.com" },
++  })),
++}));
++vi.mock("@/components/scaffold/app-shell", () => ({
++  AppShell: () => null,
++}));
++vi.mock("@/components/scaffold/page-header", () => ({
++  PageHeader: () => null,
++}));
++vi.mock("@/lib/db", () => {
++  const chain: Record<string, unknown> = {};
++  chain.select = () => chain;
++  chain.from = (table: unknown) => {
++    h.fromTables.push(table);
++    return chain;
++  };
++  for (const m of ["where", "orderBy"]) {
++    chain[m] = () => chain;
++  }
++  const rows = [{ id: "u1", email: "u1@example.com", role: "user" }];
++  chain.limit = () => Promise.resolve(rows);
++  // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's thenable query builder
++  chain.then = (res: (v: unknown) => unknown) => Promise.resolve([]).then(res);
++  return { db: chain };
++});
++
++import DashboardPage from "@/app/dashboard/page";
++import { emailOutbox } from "@/db/schema";
++
++beforeEach(() => {
++  h.fromTables.length = 0;
++});
++
++describe("/dashboard", () => {
++  it("no longer reads the instance-wide email outbox", async () => {
++    await DashboardPage();
++    expect(h.fromTables.length).toBeGreaterThan(0);
++    expect(h.fromTables).not.toContain(emailOutbox);
++  });
++
++  it("does not mention the outbox in its source", () => {
++    const src = readFileSync(
++      join(dirname(fileURLToPath(import.meta.url)), "page.tsx"),
++      "utf8"
++    );
++    expect(src).not.toContain("emailOutbox");
++    expect(src).not.toContain("Email Outbox");
++  });
++});
+diff --git a/app/dashboard/page.tsx b/app/dashboard/page.tsx
+index 822b3b6..f9f7d08 100644
+--- a/app/dashboard/page.tsx
++++ b/app/dashboard/page.tsx
+@@ -13,46 +13,43 @@ import {
+ } from "@/components/ui/card";
+ import {
+   Table,
+   TableBody,
+   TableCell,
+   TableHead,
+   TableHeader,
+   TableRow,
+ } from "@/components/ui/table";
+ import { ADMIN_ROLE } from "@/config/platform";
+-import { auditLogs, emailOutbox, user } from "@/db/schema";
++import { auditLogs, user } from "@/db/schema";
+ import { requireSession } from "@/lib/authz";
+ import { db } from "@/lib/db";
+ import { formatDateTime } from "@/lib/utils";
+ 
+ export const metadata = {
+   title: "Dashboard",
+ };
+ 
+ export default async function DashboardPage() {
+   const session = await requireSession();
+   const [freshUser] = await db
+     .select()
+     .from(user)
+     .where(eq(user.id, session.user.id))
+     .limit(1);
+ 
+-  const [emails, audits] = await Promise.all([
+-    db.select().from(emailOutbox).orderBy(desc(emailOutbox.createdAt)).limit(5),
+-    db
+-      .select()
+-      .from(auditLogs)
+-      .where(eq(auditLogs.actorId, session.user.id))
+-      .orderBy(desc(auditLogs.createdAt))
+-      .limit(8),
+-  ]);
++  const audits = await db
++    .select()
++    .from(auditLogs)
++    .where(eq(auditLogs.actorId, session.user.id))
++    .orderBy(desc(auditLogs.createdAt))
++    .limit(8);
+ 
+   return (
+     <AppShell
+       email={freshUser?.email ?? session.user.email}
+       isAdmin={freshUser?.role === ADMIN_ROLE}
+     >
+       <PageHeader
+         description="A clean authenticated starting point for your product UI."
+         eyebrow="Workspace"
+         title={`Welcome, ${freshUser?.name ?? freshUser?.email ?? session.user.email}`}
+@@ -113,59 +110,21 @@ export default async function DashboardPage() {
+               Replace this dashboard with your application logic while keeping
+               the auth/admin/worker backbone.
+             </p>
+             <Button asChild size="sm" variant="secondary">
+               <Link href="/dashboard/profile">Edit profile</Link>
+             </Button>
+           </CardContent>
+         </Card>
+       </div>
+ 
+-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
+-        <Card>
+-          <CardHeader>
+-            <CardTitle>Recent Email Outbox</CardTitle>
+-            <CardDescription>
+-              Latest transactional emails sent from this workspace.
+-            </CardDescription>
+-          </CardHeader>
+-          <CardContent className="overflow-x-auto p-0">
+-            <Table>
+-              <TableHeader>
+-                <TableRow>
+-                  <TableHead>Subject</TableHead>
+-                  <TableHead>Status</TableHead>
+-                  <TableHead>Created</TableHead>
+-                </TableRow>
+-              </TableHeader>
+-              <TableBody>
+-                {emails.map((email) => (
+-                  <TableRow key={email.id}>
+-                    <TableCell>{email.payload.subject}</TableCell>
+-                    <TableCell>
+-                      <Badge
+-                        className={
+-                          email.status === "sent"
+-                            ? "text-success"
+-                            : "text-warning"
+-                        }
+-                      >
+-                        {email.status}
+-                      </Badge>
+-                    </TableCell>
+-                    <TableCell>{formatDateTime(email.createdAt)}</TableCell>
+-                  </TableRow>
+-                ))}
+-              </TableBody>
+-            </Table>
+-          </CardContent>
+-        </Card>
++      <div className="mt-6 grid gap-4">
+         <Card>
+           <CardHeader>
+             <CardTitle>Recent Audit</CardTitle>
+             <CardDescription>
+               Your recent account actions and security events.
+             </CardDescription>
+           </CardHeader>
+           <CardContent className="overflow-x-auto p-0">
+             <Table>
+               <TableHeader>
+diff --git a/app/post-auth/page.tsx b/app/post-auth/page.tsx
+index b6690e3..88c4f0e 100644
+--- a/app/post-auth/page.tsx
++++ b/app/post-auth/page.tsx
+@@ -1,60 +1,86 @@
+ import { and, asc, eq } from "drizzle-orm";
+ import { cookies, headers } from "next/headers";
+ import { redirect } from "next/navigation";
+ import { activatePendingInvites } from "@/app/actions/workspace";
+ import { workspace, workspaceMember } from "@/db/schema";
++import { liveAdminRow } from "@/lib/admin-auth";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { LAST_WORKSPACE_COOKIE } from "@/lib/last-workspace";
+ import { readPendingInvite, readPendingJoin } from "@/lib/pending-join";
+ import { completeProfileUrl, userHasDisplayName } from "@/lib/profile-name";
++import {
++  isAdminOnlyPath,
++  loginUrl,
++  postAuthUrl,
++  safeReturnPath,
++  singleParam,
++} from "@/lib/return-path";
+ import { redirectToSetupIfNeeded } from "@/lib/setup";
+ import { getWorkspaceLandingState } from "@/lib/workspace-landing";
+ 
+-export default async function PostAuthPage() {
++export default async function PostAuthPage({
++  searchParams,
++}: {
++  searchParams: Promise<{ next?: string | string[] }>;
++}) {
++  // The return path is parsed once, here. Never trust the hop: /login already
++  // sanitized it, but this is the only place that follows it.
++  const next = safeReturnPath(singleParam((await searchParams).next));
++
+   await redirectToSetupIfNeeded();
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+-    redirect("/login");
++    redirect(loginUrl(next));
+   }
+ 
+   // A logged-out visitor's `/invite/<token>` was stashed across login — go back
+   // to it. This runs BEFORE the name step: the invite page shows the invitation
+   // first and asks for the name only as its "Create account & join" step.
+   if (await readPendingInvite()) {
+     redirect("/api/invite/consume");
+   }
+ 
+   // First-time users (no display name) set one before any invite is
+   // activated or a join link is continued; the form returns here afterwards.
+   if (!(await userHasDisplayName(session.user.id))) {
+-    redirect(completeProfileUrl("/post-auth"));
++    redirect(completeProfileUrl(postAuthUrl(next)));
+   }
+ 
+   // Activate pending email invitations for this user, but only when the email
+   // on the user row (read from the DB) is verified: a verified address proves
+   // the invite is theirs. Unverified accounts must accept through the invite
+   // link instead. Must run before the membership lookup below so a
+   // freshly-activated workspace is picked up for the redirect.
+   await activatePendingInvites();
+ 
+   // Continue a shared-invite-link join that started while logged out: the token
+   // was stashed in a cookie at `/join/[token]` and survives the auth round-trip
+   // (incl. Google OAuth). This never joins automatically: the route handler
+   // (cookies can't be mutated during a page render) clears the cookie and
+   // redirects to `/join/<token>`, where the user clicks Join or Cancel
+   // explicitly. With no valid token it redirects back here to fall through.
+   if (await readPendingJoin()) {
+     redirect("/api/join/consume");
+   }
+ 
++  // Follow the return path. A path under /orbit or /admin is followed only for
++  // a live admin (role and ban re-read from the database); anyone else falls
++  // through to the normal landing below.
++  if (
++    next &&
++    (!isAdminOnlyPath(next) || (await liveAdminRow(session.user.id)))
++  ) {
++    redirect(next);
++  }
++
+   // Platform admins are normal users with extra capabilities — they land in the
+   // regular app (their workspaces), and reach the Admin Console via the sidebar.
+ 
+   const memberOf = (workspaceId: string) =>
+     db
+       .select({
+         workspaceId: workspaceMember.workspaceId,
+         role: workspaceMember.role,
+       })
+       .from(workspaceMember)
+diff --git a/app/post-auth/post-auth-invite.test.ts b/app/post-auth/post-auth-invite.test.ts
+index 11e3375..b8c8e89 100644
+--- a/app/post-auth/post-auth-invite.test.ts
++++ b/app/post-auth/post-auth-invite.test.ts
+@@ -21,41 +21,42 @@ vi.mock("next/headers", () => ({
+   headers: vi.fn(async () => new Headers()),
+   cookies: vi.fn(async () => ({ get: () => undefined })),
+ }));
+ vi.mock("@/lib/auth", () => ({
+   auth: {
+     api: { getSession: vi.fn(async () => ({ user: { id: "u1" } })) },
+   },
+ }));
+ vi.mock("@/lib/db", () => ({ db: {} }));
+ vi.mock("@/lib/setup", () => ({ redirectToSetupIfNeeded: vi.fn() }));
++vi.mock("@/lib/admin-auth", () => ({ liveAdminRow: vi.fn(async () => null) }));
+ vi.mock("@/lib/workspace-landing", () => ({
+   getWorkspaceLandingState: vi.fn(),
+ }));
+ vi.mock("@/lib/last-workspace", () => ({ LAST_WORKSPACE_COOKIE: "lw" }));
+ vi.mock("@/app/actions/workspace", () => ({
+   activatePendingInvites: h.activate,
+ }));
+ vi.mock("@/lib/pending-join", () => ({
+   readPendingInvite: h.readPendingInvite,
+   readPendingJoin: vi.fn(async () => null),
+ }));
+ vi.mock("@/lib/profile-name", () => ({
+   userHasDisplayName: h.hasName,
+   completeProfileUrl: (n: string) => `/complete-profile?next=${n}`,
+ }));
+ 
+ import PostAuthPage from "@/app/post-auth/page";
+ 
+ async function run() {
+   try {
+-    await PostAuthPage();
++    await PostAuthPage({ searchParams: Promise.resolve({}) });
+   } catch (e) {
+     if (e instanceof Redirect) {
+       return e.url;
+     }
+     throw e;
+   }
+   return null;
+ }
+ 
+ beforeEach(() => {
+diff --git a/app/post-auth/post-auth-next.test.ts b/app/post-auth/post-auth-next.test.ts
+new file mode 100644
+index 0000000..f840008
+--- /dev/null
++++ b/app/post-auth/post-auth-next.test.ts
+@@ -0,0 +1,143 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  hasName: vi.fn(),
++  readPendingInvite: vi.fn(),
++  readPendingJoin: vi.fn(),
++  activate: vi.fn(),
++  liveAdminRow: vi.fn(),
++  landing: vi.fn(),
++  completeProfileUrl: vi.fn(),
++}));
++
++class Redirect extends Error {
++  constructor(public url: string) {
++    super(url);
++  }
++}
++
++vi.mock("next/navigation", () => ({
++  redirect: (url: string) => {
++    throw new Redirect(url);
++  },
++}));
++vi.mock("next/headers", () => ({
++  headers: vi.fn(async () => new Headers()),
++  cookies: vi.fn(async () => ({ get: () => undefined })),
++}));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/db", () => {
++  const chain: Record<string, unknown> = {};
++  for (const m of ["select", "from", "innerJoin", "where", "orderBy"]) {
++    chain[m] = () => chain;
++  }
++  chain.limit = () => Promise.resolve([{ workspaceId: "wsA", role: "OWNER" }]);
++  return { db: chain };
++});
++vi.mock("@/lib/setup", () => ({ redirectToSetupIfNeeded: vi.fn() }));
++vi.mock("@/lib/workspace-landing", () => ({
++  getWorkspaceLandingState: h.landing,
++}));
++vi.mock("@/lib/last-workspace", () => ({ LAST_WORKSPACE_COOKIE: "lw" }));
++vi.mock("@/app/actions/workspace", () => ({
++  activatePendingInvites: h.activate,
++}));
++vi.mock("@/lib/pending-join", () => ({
++  readPendingInvite: h.readPendingInvite,
++  readPendingJoin: h.readPendingJoin,
++}));
++vi.mock("@/lib/admin-auth", () => ({ liveAdminRow: h.liveAdminRow }));
++vi.mock("@/lib/profile-name", () => ({
++  userHasDisplayName: h.hasName,
++  completeProfileUrl: h.completeProfileUrl,
++}));
++
++import PostAuthPage from "@/app/post-auth/page";
++
++async function run(next?: string | string[]) {
++  try {
++    await PostAuthPage({ searchParams: Promise.resolve({ next }) });
++  } catch (e) {
++    if (e instanceof Redirect) {
++      return e.url;
++    }
++    throw e;
++  }
++  return null;
++}
++
++beforeEach(() => {
++  for (const fn of Object.values(h)) {
++    fn.mockReset();
++  }
++  h.getSession.mockResolvedValue({ user: { id: "u1" } });
++  h.hasName.mockResolvedValue(true);
++  h.readPendingInvite.mockResolvedValue(null);
++  h.readPendingJoin.mockResolvedValue(null);
++  h.liveAdminRow.mockResolvedValue(null);
++  h.landing.mockResolvedValue({
++    kind: "ACTIVE_SPACE",
++    spaceId: "spA",
++    listId: null,
++  });
++  h.completeProfileUrl.mockImplementation(
++    (n: string) => `/complete-profile?next=${n}`
++  );
++});
++
++describe("/post-auth with a next path", () => {
++  it("an admin follows next into Orbit", async () => {
++    h.liveAdminRow.mockResolvedValue({
++      email: "a@example.com",
++      role: "admin",
++      banned: false,
++    });
++    expect(await run("/orbit/users")).toBe("/orbit/users");
++    expect(h.liveAdminRow).toHaveBeenCalledWith("u1");
++  });
++
++  it("a non-admin never lands in Orbit", async () => {
++    h.liveAdminRow.mockResolvedValue(null);
++    expect(await run("/orbit/users")).toBe("/wsA/spA");
++  });
++
++  it("a banned admin is treated as a non-admin", async () => {
++    // liveAdminRow is the one check: it returns null for a banned admin.
++    h.liveAdminRow.mockResolvedValue(null);
++    const url = await run("/admin/users");
++    expect(url).not.toBe("/admin/users");
++    expect(url).toBe("/wsA/spA");
++  });
++
++  it("a non-admin follows an app path", async () => {
++    expect(await run("/ws-1")).toBe("/ws-1");
++    expect(h.liveAdminRow).not.toHaveBeenCalled();
++  });
++
++  it("next=//evil.com is ignored", async () => {
++    expect(await run("//evil.com")).toBe("/wsA/spA");
++  });
++
++  it("an array next is ignored", async () => {
++    expect(await run(["/a", "/b"])).toBe("/wsA/spA");
++  });
++
++  it("a pending invite wins over next", async () => {
++    h.readPendingInvite.mockResolvedValue("tok");
++    expect(await run("/orbit/users")).toBe("/api/invite/consume");
++  });
++
++  it("the name step keeps next", async () => {
++    h.hasName.mockResolvedValue(false);
++    await run("/orbit/users");
++    expect(h.completeProfileUrl).toHaveBeenCalledWith(
++      "/post-auth?next=%2Forbit%2Fusers"
++    );
++  });
++
++  it("no session sends to login with next", async () => {
++    h.getSession.mockResolvedValue(null);
++    expect(await run("/orbit/users")).toBe("/login?next=%2Forbit%2Fusers");
++  });
++});
+diff --git a/lib/admin-auth.test.ts b/lib/admin-auth.test.ts
+index c562006..16a219a 100644
+--- a/lib/admin-auth.test.ts
++++ b/lib/admin-auth.test.ts
+@@ -1,12 +1,12 @@
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+-import { getAdminSession } from "@/lib/admin-auth";
++import { getAdminSession, liveAdminRow } from "@/lib/admin-auth";
+ 
+ const { headersMock, getSessionMock, selectMock } = vi.hoisted(() => ({
+   headersMock: vi.fn(),
+   getSessionMock: vi.fn(),
+   selectMock: vi.fn(),
+ }));
+ 
+ vi.mock("next/headers", () => ({ headers: headersMock }));
+ vi.mock("@/lib/auth", () => ({
+   auth: { api: { getSession: getSessionMock } },
+@@ -41,20 +41,40 @@ const baseSession = {
+   session: { id: "sess1" },
+ };
+ 
+ beforeEach(() => {
+   headersMock.mockReset();
+   getSessionMock.mockReset();
+   selectMock.mockReset();
+   headersMock.mockResolvedValue(requestHeaders);
+ });
+ 
++describe("liveAdminRow", () => {
++  it("returns null for a banned admin, a user role and a missing row, and the row for an active admin", async () => {
++    queueUserRow([{ email: "a@example.com", role: "admin", banned: true }]);
++    expect(await liveAdminRow("u1")).toBeNull();
++
++    queueUserRow([{ email: "a@example.com", role: "user", banned: false }]);
++    expect(await liveAdminRow("u1")).toBeNull();
++
++    queueUserRow([]);
++    expect(await liveAdminRow("u1")).toBeNull();
++
++    queueUserRow([{ email: "a@example.com", role: "admin", banned: false }]);
++    expect(await liveAdminRow("u1")).toEqual({
++      email: "a@example.com",
++      role: "admin",
++      banned: false,
++    });
++  });
++});
++
+ describe("getAdminSession", () => {
+   it("returns null without querying the DB when there is no session", async () => {
+     getSessionMock.mockResolvedValue(null);
+     const result = await getAdminSession();
+     expect(result).toBeNull();
+     expect(selectMock).not.toHaveBeenCalled();
+   });
+ 
+   it("returns null without querying the DB when the session has no user", async () => {
+     getSessionMock.mockResolvedValue({ user: null, session: { id: "sess1" } });
+diff --git a/lib/admin-auth.ts b/lib/admin-auth.ts
+index e5c7661..7efc217 100644
+--- a/lib/admin-auth.ts
++++ b/lib/admin-auth.ts
+@@ -1,29 +1,40 @@
+ import { eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { ADMIN_ROLE } from "@/config/platform";
+ import { user } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ 
++export type LiveAdmin = { email: string; role: string; banned: boolean };
++
++// The one live admin check. Re-reads role + banned + email from the user row
++// rather than trusting the session object, so a demoted or banned admin loses
++// access on the next request even if a session cache is ever turned back on.
++// Returns null unless the user is an active platform admin. Used by
++// getAdminSession() (API routes), requireAdmin() (pages, actions) and
++// /post-auth (before it follows a return path into Orbit).
++export async function liveAdminRow(userId: string): Promise<LiveAdmin | null> {
++  const [fresh] = await db
++    .select({ email: user.email, role: user.role, banned: user.banned })
++    .from(user)
++    .where(eq(user.id, userId))
++    .limit(1);
++
++  if (!fresh || fresh.banned || fresh.role !== ADMIN_ROLE) {
++    return null;
++  }
++  return fresh;
++}
++
+ // Returns the session if the user is a platform admin, otherwise returns null.
+-// Re-reads role + banned from the user row rather than trusting the session
+-// object, so a demoted or banned admin loses access on the next request even if
+-// a session cache is ever turned back on, matching requireAdmin() in
+-// lib/authz.ts.
+ export async function getAdminSession() {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session?.user) {
+     return null;
+   }
+ 
+-  const [fresh] = await db
+-    .select({ role: user.role, banned: user.banned })
+-    .from(user)
+-    .where(eq(user.id, session.user.id))
+-    .limit(1);
+-
+-  if (!fresh || fresh.banned || fresh.role !== ADMIN_ROLE) {
++  if (!(await liveAdminRow(session.user.id))) {
+     return null;
+   }
+   return session;
+ }
+diff --git a/lib/authz.test.ts b/lib/authz.test.ts
+index e14f237..4eabc2b 100644
+--- a/lib/authz.test.ts
++++ b/lib/authz.test.ts
+@@ -100,39 +100,39 @@ describe("requireAdmin", () => {
+       user: {
+         ...baseSession.user,
+         banned: false,
+         email: "fresh@example.com",
+         role: "admin",
+       },
+     });
+     expect(redirectMock).not.toHaveBeenCalled();
+   });
+ 
+-  it("redirects to /dashboard when the fresh role is not admin", async () => {
++  it("redirects to /post-auth when the fresh role is not admin", async () => {
+     getSessionMock.mockResolvedValue(baseSession);
+     queueUserRow([
+       { id: "u1", role: "user", banned: false, email: "u1@example.com" },
+     ]);
+-    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+-    expect(redirectMock).toHaveBeenCalledWith("/dashboard");
++    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/post-auth");
++    expect(redirectMock).toHaveBeenCalledWith("/post-auth");
+   });
+ 
+-  it("redirects to /dashboard when the user is banned, even if their role is admin", async () => {
++  it("redirects to /post-auth when the user is banned, even if their role is admin", async () => {
+     getSessionMock.mockResolvedValue(baseSession);
+     queueUserRow([
+       { id: "u1", role: "admin", banned: true, email: "u1@example.com" },
+     ]);
+-    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
++    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/post-auth");
+   });
+ 
+-  it("redirects to /dashboard when the user row no longer exists", async () => {
++  it("redirects to /post-auth when the user row no longer exists", async () => {
+     getSessionMock.mockResolvedValue(baseSession);
+     queueUserRow([]);
+-    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
++    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/post-auth");
+   });
+ 
+   it("redirects to /login before ever querying the DB when there is no session", async () => {
+     getSessionMock.mockResolvedValue(null);
+     await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/login");
+     expect(selectMock).not.toHaveBeenCalled();
+   });
+ });
+diff --git a/lib/authz.ts b/lib/authz.ts
+index d1916c1..3a6894d 100644
+--- a/lib/authz.ts
++++ b/lib/authz.ts
+@@ -1,45 +1,33 @@
+-import { eq } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { redirect } from "next/navigation";
+-import { ADMIN_ROLE } from "@/config/platform";
+-import { user } from "@/db/schema";
++import { liveAdminRow } from "@/lib/admin-auth";
+ import { auth } from "@/lib/auth";
+-import { db } from "@/lib/db";
+ 
+ export async function getCurrentSession() {
+   return auth.api.getSession({ headers: await headers() });
+ }
+ 
+ export async function requireSession() {
+   const session = await getCurrentSession();
+   if (!session) {
+     redirect("/login");
+   }
+   return session;
+ }
+ 
+ export async function requireAdmin() {
+   const session = await requireSession();
+-  const [freshUser] = await db
+-    .select({
+-      banned: user.banned,
+-      email: user.email,
+-      id: user.id,
+-      role: user.role,
+-    })
+-    .from(user)
+-    .where(eq(user.id, session.user.id))
+-    .limit(1);
++  const freshUser = await liveAdminRow(session.user.id);
+ 
+-  if (!freshUser || freshUser.banned || freshUser.role !== ADMIN_ROLE) {
+-    redirect("/dashboard");
++  if (!freshUser) {
++    redirect("/post-auth");
+   }
+ 
+   return {
+     ...session,
+     user: {
+       ...session.user,
+       banned: freshUser.banned,
+       email: freshUser.email,
+       role: freshUser.role,
+     },
+diff --git a/lib/profile-name.test.ts b/lib/profile-name.test.ts
+new file mode 100644
+index 0000000..3b2ce43
+--- /dev/null
++++ b/lib/profile-name.test.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, it, vi } from "vitest";
++
++vi.mock("@/lib/db", () => ({ db: {} }));
++
++import { safeNextPath } from "@/lib/profile-name";
++
++describe("safeNextPath", () => {
++  it("refuses a backslash path", () => {
++    expect(safeNextPath("/\\evil.com")).toBe("/post-auth");
++  });
++
++  it("refuses a scheme-relative path and a missing value", () => {
++    expect(safeNextPath("//evil.com")).toBe("/post-auth");
++    expect(safeNextPath(null)).toBe("/post-auth");
++    expect(safeNextPath(undefined)).toBe("/post-auth");
++  });
++
++  it("keeps /post-auth with its next", () => {
++    expect(safeNextPath("/post-auth?next=%2Forbit")).toBe(
++      "/post-auth?next=%2Forbit"
++    );
++  });
++
++  it("keeps /join/abc", () => {
++    expect(safeNextPath("/join/abc")).toBe("/join/abc");
++  });
++});
+diff --git a/lib/profile-name.ts b/lib/profile-name.ts
+index f8120fd..397d85f 100644
+--- a/lib/profile-name.ts
++++ b/lib/profile-name.ts
+@@ -1,22 +1,27 @@
+ import { eq } from "drizzle-orm";
+ import { user } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { parseSafePath } from "@/lib/return-path";
+ 
+ /** A user "has a name" only if it's non-blank — signup can leave it as "". */
+ export function hasDisplayName(name: string | null | undefined): boolean {
+   return !!name?.trim();
+ }
+ 
+-/** Same-origin path guard for the post-profile redirect (no open redirects). */
++/**
++ * Same-origin path guard for the post-profile redirect (no open redirects).
++ * Uses parseSafePath, not safeReturnPath: the legitimate target here is
++ * `/post-auth?next=...`, which safeReturnPath refuses.
++ */
+ export function safeNextPath(next: string | null | undefined): string {
+-  return next?.startsWith("/") && !next.startsWith("//") ? next : "/post-auth";
++  return parseSafePath(next) ?? "/post-auth";
+ }
+ 
+ export function completeProfileUrl(next: string): string {
+   return `/complete-profile?next=${encodeURIComponent(next)}`;
+ }
+ 
+ /**
+  * Reads the name from the user row, not the session object, so a name the user
+  * just saved counts at once. The session cookie cache is off today
+  * (lib/auth.ts); this stays correct if a cache that could serve a stale, blank
+diff --git a/lib/return-path.test.ts b/lib/return-path.test.ts
+new file mode 100644
+index 0000000..21b9f0c
+--- /dev/null
++++ b/lib/return-path.test.ts
+@@ -0,0 +1,86 @@
++import { describe, expect, it } from "vitest";
++import {
++  isAdminOnlyPath,
++  loginUrl,
++  parseSafePath,
++  postAuthUrl,
++  safeReturnPath,
++  singleParam,
++} from "@/lib/return-path";
++
++describe("parseSafePath", () => {
++  it("keeps a same-origin path with query and hash", () => {
++    expect(parseSafePath("/orbit/users?status=banned#x")).toBe(
++      "/orbit/users?status=banned#x"
++    );
++    expect(parseSafePath("/a/../orbit")).toBe("/orbit");
++    expect(parseSafePath("/%2F%2Fevil.com")).toBe("/%2F%2Fevil.com");
++  });
++
++  it("rejects scheme-relative, backslash, absolute, control-character, array and over-long values", () => {
++    for (const v of [
++      "//evil.com",
++      "/\\evil.com",
++      "/a\\b",
++      "https://evil.com",
++      "javascript:alert(1)",
++      "/\tevil",
++      "/a\u007f",
++      "",
++      "orbit",
++      undefined,
++      null,
++      42,
++      ["/a"],
++      `/${"a".repeat(2048)}`,
++    ]) {
++      expect(parseSafePath(v)).toBeNull();
++    }
++  });
++});
++
++describe("safeReturnPath", () => {
++  it("refuses auth and API targets on a segment boundary", () => {
++    for (const v of [
++      "/login",
++      "/login?next=/x",
++      "/api/join/consume",
++      "/post-auth",
++      "/admin/login",
++      "/complete-profile",
++      "/setup",
++      "/signup",
++      "/forgot-password",
++      "/reset-password/x",
++      "/_next/x",
++    ]) {
++      expect(safeReturnPath(v)).toBeNull();
++    }
++    expect(safeReturnPath("/loginx")).toBe("/loginx");
++    expect(safeReturnPath("/admin/users")).toBe("/admin/users");
++  });
++});
++
++describe("isAdminOnlyPath", () => {
++  it("is true only for /orbit and /admin on a segment boundary", () => {
++    expect(isAdminOnlyPath("/orbit")).toBe(true);
++    expect(isAdminOnlyPath("/orbit/users?x=1")).toBe(true);
++    expect(isAdminOnlyPath("/admin")).toBe(true);
++    expect(isAdminOnlyPath("/orbital")).toBe(false);
++    expect(isAdminOnlyPath("/administrator")).toBe(false);
++    expect(isAdminOnlyPath("/ws-1/space/list/l")).toBe(false);
++  });
++});
++
++describe("url builders", () => {
++  it("builds encoded post-auth and login URLs", () => {
++    expect(postAuthUrl(null)).toBe("/post-auth");
++    expect(postAuthUrl("/orbit/users?status=banned")).toBe(
++      "/post-auth?next=%2Forbit%2Fusers%3Fstatus%3Dbanned"
++    );
++    expect(loginUrl("/orbit")).toBe("/login?next=%2Forbit");
++    expect(loginUrl(null)).toBe("/login");
++    expect(singleParam(["/a", "/b"])).toBeUndefined();
++    expect(singleParam("/a")).toBe("/a");
++  });
++});
+diff --git a/lib/return-path.ts b/lib/return-path.ts
+new file mode 100644
+index 0000000..86edfac
+--- /dev/null
++++ b/lib/return-path.ts
+@@ -0,0 +1,106 @@
++// Return path ("next") rules. Pure and client-safe: no imports.
++//
++// `/post-auth` is the only place that follows `next`. Every reader goes through
++// parseSafePath / safeReturnPath, never a raw query value.
++
++export const RETURN_PATH_MAX_LENGTH = 2048;
++
++const PLACEHOLDER_ORIGIN = "http://return.invalid";
++
++// Auth and API targets are never a return path (matched on a segment boundary).
++const BLOCKED_PREFIXES = [
++  "/api",
++  "/_next",
++  "/login",
++  "/signup",
++  "/post-auth",
++  "/forgot-password",
++  "/reset-password",
++  "/complete-profile",
++  "/setup",
++  "/admin/login",
++];
++
++const ADMIN_ONLY_PREFIXES = ["/orbit", "/admin"];
++
++function hasControlCharacter(value: string): boolean {
++  for (const char of value) {
++    const code = char.charCodeAt(0);
++    if (code < 0x20 || code === 0x7f) {
++      return true;
++    }
++  }
++  return false;
++}
++
++function pathnameOf(path: string): string {
++  const end = path.search(/[?#]/u);
++  return end === -1 ? path : path.slice(0, end);
++}
++
++function matchesPrefix(path: string, prefix: string): boolean {
++  const pathname = pathnameOf(path);
++  return pathname === prefix || pathname.startsWith(`${prefix}/`);
++}
++
++/**
++ * Checks shape only: a same-origin, path-only value. Returns the normalized
++ * `pathname + search + hash`, or null for anything that could leave the origin.
++ */
++export function parseSafePath(raw: unknown): string | null {
++  if (typeof raw !== "string") {
++    return null;
++  }
++  if (raw.length < 1 || raw.length > RETURN_PATH_MAX_LENGTH) {
++    return null;
++  }
++  if (raw[0] !== "/" || raw[1] === "/" || raw[1] === "\\") {
++    return null;
++  }
++  if (raw.includes("\\") || hasControlCharacter(raw)) {
++    return null;
++  }
++  let url: URL;
++  try {
++    url = new URL(raw, PLACEHOLDER_ORIGIN);
++  } catch {
++    return null;
++  }
++  if (url.origin !== PLACEHOLDER_ORIGIN) {
++    return null;
++  }
++  return url.pathname + url.search + url.hash;
++}
++
++/** `parseSafePath`, minus the auth and API targets that must never be a return path. */
++export function safeReturnPath(raw: unknown): string | null {
++  const path = parseSafePath(raw);
++  if (path === null) {
++    return null;
++  }
++  // A bare `?` or `#` directly after the prefix still counts as a boundary.
++  if (BLOCKED_PREFIXES.some((prefix) => matchesPrefix(path, prefix))) {
++    return null;
++  }
++  return path;
++}
++
++/** True for `/orbit` and `/admin` and anything below them. */
++export function isAdminOnlyPath(path: string): boolean {
++  return ADMIN_ONLY_PREFIXES.some((prefix) => matchesPrefix(path, prefix));
++}
++
++export function postAuthUrl(next: string | null): string {
++  return next ? `/post-auth?next=${encodeURIComponent(next)}` : "/post-auth";
++}
++
++export function loginUrl(next: string | null): string {
++  return next ? `/login?next=${encodeURIComponent(next)}` : "/login";
++}
++
++/** A repeated query parameter (`?next=a&next=b`) is treated as absent. */
++export function singleParam(
++  v: string | string[] | undefined
++): string | undefined {
++  return Array.isArray(v) ? undefined : v;
++}
+diff --git a/next.config.mjs b/next.config.mjs
+index c0527ac..1832c42 100644
+--- a/next.config.mjs
++++ b/next.config.mjs
+@@ -27,20 +27,79 @@ const nextConfig = {
+     },
+   },
+   // sharp loads its native binary dynamically based on platform/arch, so keep it
+   // as a real require() against node_modules rather than letting Next.js bundle
+   // it — the recommendation in sharp's own docs.
+   serverExternalPackages: ["sharp"],
+   turbopack: {
+     root: resolve(__dirname),
+   },
+   transpilePackages: ["@emoji-mart/react"],
++  // The legacy /admin panel now lives in Orbit. Every old URL redirects to its
++  // Orbit page. 307 (permanent: false) on purpose: browsers cache 308 forever
++  // and this map may change. Next passes the incoming query string through.
++  // Order matters: first match wins. /api/admin is not affected (the sources
++  // all start with /admin).
++  async redirects() {
++    return [
++      {
++        source: "/admin/login",
++        missing: [{ type: "query", key: "next" }],
++        destination: "/login?next=%2Forbit",
++        permanent: false,
++      },
++      { source: "/admin/login", destination: "/login", permanent: false },
++      { source: "/admin", destination: "/orbit", permanent: false },
++      { source: "/admin/users", destination: "/orbit/users", permanent: false },
++      {
++        source: "/admin/users/:id",
++        destination: "/orbit/users/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/workspaces",
++        destination: "/orbit/workspaces",
++        permanent: false,
++      },
++      {
++        source: "/admin/workspaces/:id",
++        destination: "/orbit/workspaces/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/analytics",
++        destination: "/orbit/analytics",
++        permanent: false,
++      },
++      {
++        source: "/admin/audit-log",
++        destination: "/orbit/audit-log",
++        permanent: false,
++      },
++      {
++        source: "/admin/tickets",
++        destination: "/orbit/tickets",
++        permanent: false,
++      },
++      {
++        source: "/admin/tickets/:id",
++        destination: "/orbit/tickets/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/help-center",
++        destination: "/orbit/help-center",
++        permanent: false,
++      },
++      { source: "/admin/:path*", destination: "/orbit", permanent: false },
++    ];
++  },
+   // Always revalidate the service worker so a CDN (e.g. Cloudflare, which caches
+   // .js by default) or the browser never serves a stale /sw.js after a deploy.
+   async headers() {
+     return [
+       {
+         source: "/sw.js",
+         headers: [
+           {
+             key: "Cache-Control",
+             value: "no-cache, no-store, must-revalidate",
+diff --git a/next.config.test.ts b/next.config.test.ts
+new file mode 100644
+index 0000000..d829315
+--- /dev/null
++++ b/next.config.test.ts
+@@ -0,0 +1,74 @@
++import { describe, expect, it } from "vitest";
++
++async function loadRedirects() {
++  const mod = await import("./next.config.mjs");
++  return ((await mod.default.redirects?.()) ?? []) as Array<{
++    source: string;
++    destination: string;
++    permanent: boolean;
++    missing?: unknown[];
++  }>;
++}
++
++describe("next.config redirects", () => {
++  it("maps every legacy admin URL in order", async () => {
++    expect(await loadRedirects()).toEqual([
++      {
++        source: "/admin/login",
++        missing: [{ type: "query", key: "next" }],
++        destination: "/login?next=%2Forbit",
++        permanent: false,
++      },
++      { source: "/admin/login", destination: "/login", permanent: false },
++      { source: "/admin", destination: "/orbit", permanent: false },
++      { source: "/admin/users", destination: "/orbit/users", permanent: false },
++      {
++        source: "/admin/users/:id",
++        destination: "/orbit/users/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/workspaces",
++        destination: "/orbit/workspaces",
++        permanent: false,
++      },
++      {
++        source: "/admin/workspaces/:id",
++        destination: "/orbit/workspaces/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/analytics",
++        destination: "/orbit/analytics",
++        permanent: false,
++      },
++      {
++        source: "/admin/audit-log",
++        destination: "/orbit/audit-log",
++        permanent: false,
++      },
++      {
++        source: "/admin/tickets",
++        destination: "/orbit/tickets",
++        permanent: false,
++      },
++      {
++        source: "/admin/tickets/:id",
++        destination: "/orbit/tickets/:id",
++        permanent: false,
++      },
++      {
++        source: "/admin/help-center",
++        destination: "/orbit/help-center",
++        permanent: false,
++      },
++      { source: "/admin/:path*", destination: "/orbit", permanent: false },
++    ]);
++  });
++
++  it("never redirects /api/admin", async () => {
++    for (const r of await loadRedirects()) {
++      expect(r.source.startsWith("/api")).toBe(false);
++    }
++  });
++});
+diff --git a/proxy.test.ts b/proxy.test.ts
+new file mode 100644
+index 0000000..4bc66dd
+--- /dev/null
++++ b/proxy.test.ts
+@@ -0,0 +1,33 @@
++import { NextRequest } from "next/server";
++import { describe, expect, it } from "vitest";
++import { config, proxy } from "./proxy";
++
++describe("proxy", () => {
++  it("a request without a session cookie goes to login with next", () => {
++    const res = proxy(
++      new NextRequest("http://localhost/orbit/users?status=banned")
++    );
++    expect(res.status).toBe(307);
++    expect(res.headers.get("location")).toMatch(
++      /\/login\?next=%2Forbit%2Fusers%3Fstatus%3Dbanned$/u
++    );
++  });
++
++  it("a request with a session cookie passes", () => {
++    for (const name of [
++      "better-auth.session_token",
++      "__Secure-better-auth.session_token",
++    ]) {
++      const res = proxy(
++        new NextRequest("http://localhost/orbit", {
++          headers: { cookie: `${name}=a.b` },
++        })
++      );
++      expect(res.headers.get("location")).toBeNull();
++    }
++  });
++
++  it("matches /orbit only", () => {
++    expect(config.matcher).toEqual(["/orbit", "/orbit/:path*"]);
++  });
++});
+diff --git a/proxy.ts b/proxy.ts
+new file mode 100644
+index 0000000..a9d1faa
+--- /dev/null
++++ b/proxy.ts
+@@ -0,0 +1,26 @@
++import { getSessionCookie } from "better-auth/cookies";
++import type { NextRequest } from "next/server";
++import { NextResponse } from "next/server";
++import { loginUrl } from "@/lib/return-path";
++
++// Next 16's name for middleware. Orbit pages can't read their own path on the
++// server, so this is the one place that keeps the return path: a request with
++// no session cookie goes to /login?next=<path>.
++//
++// Optimistic only: it checks that a cookie is present, never that it is valid
++// (no database access). A present but expired cookie passes, and then
++// requireAdmin() sends the user to /login without `next`. It never grants
++// access; requireAdmin() stays the real check.
++export function proxy(request: NextRequest): NextResponse {
++  if (getSessionCookie(request)) {
++    return NextResponse.next();
++  }
++  const { pathname, search } = request.nextUrl;
++  return NextResponse.redirect(
++    new URL(loginUrl(pathname + search), request.url)
++  );
++}
++
++export const config = {
++  matcher: ["/orbit", "/orbit/:path*"],
++};

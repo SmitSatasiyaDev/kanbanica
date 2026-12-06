@@ -3,6 +3,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { supportTicket } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
+import { readJsonObject } from "@/lib/support/read-json-object";
 
 export async function PATCH(
   req: NextRequest,
@@ -14,10 +15,16 @@ export async function PATCH(
   }
 
   const { id } = await params;
-  const body = await req.json();
-  const { status } = body;
+  const read = await readJsonObject(req);
+  if (!read.ok) {
+    return read.response;
+  }
+  const { status } = read.value;
 
-  if (!["OPEN", "IN_PROGRESS", "CLOSED"].includes(status)) {
+  if (
+    typeof status !== "string" ||
+    !["OPEN", "IN_PROGRESS", "CLOSED"].includes(status)
+  ) {
     return NextResponse.json({ error: "Invalid status" }, { status: 400 });
   }
 

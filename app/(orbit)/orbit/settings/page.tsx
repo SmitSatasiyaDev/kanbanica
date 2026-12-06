@@ -5,7 +5,7 @@ import {
   UserPlusIcon,
 } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import {
   Card,
   CardDescription,
@@ -22,7 +22,7 @@ const SETTINGS_SECTIONS = [
   {
     href: "/orbit/settings/authentication",
     title: "Authentication",
-    description: "Email + password access for this instance.",
+    description: "Who can create an account on this instance.",
     icon: UserPlusIcon,
   },
   {
@@ -54,7 +54,7 @@ export default async function OrbitSettingsPage() {
     <div>
       <OrbitPageHeader
         description="Platform-wide settings."
-        eyebrow="Admin"
+        eyebrow="System"
         title="Settings"
       />
       <div className="grid max-w-5xl gap-4 md:grid-cols-2">

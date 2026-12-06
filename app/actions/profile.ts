@@ -8,6 +8,10 @@ import { audit } from "@/lib/audit";
 import { requireSession } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { isValidTimeZone } from "@/lib/due-date";
+import {
+  AdminChangeError,
+  assertNotLastAdminAccount,
+} from "@/lib/orbit/admin-change-guard";
 import { isRecentSignIn } from "@/lib/reauth";
 import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
 
@@ -200,6 +204,22 @@ export async function deleteAccountAction(
     };
   }
 
+  // The only live admin must not delete themselves: the instance would be left
+  // without one. Checked early, before the avatar file is deleted, and again
+  // under the row lock inside purgeUser's transaction.
+  try {
+    await assertNotLastAdminAccount(db, freshUser.id);
+    await purgeUser(freshUser.id, freshUser.image, {
+      beforeDelete: (tx) => assertNotLastAdminAccount(tx, freshUser.id),
+    });
+  } catch (error) {
+    if (error instanceof AdminChangeError) {
+      return { error: error.message };
+    }
+    throw error;
+  }
+
+  // After the purge, so a refused deletion leaves no "Deleted account" row.
   await audit({
     action: "profile.account_deleted",
     actorEmail: freshUser.email,
@@ -208,8 +228,6 @@ export async function deleteAccountAction(
     entityId: freshUser.id,
     entityType: "user",
   });
-
-  await purgeUser(freshUser.id, freshUser.image);
 
   redirect("/login");
 }

@@ -220,9 +220,9 @@ Kanbanica ships three login methods. They all create the same session and the sa
 
 | Method | What it needs | Enabled when |
 |--------|---------------|--------------|
-| **Magic link** | SMTP (in production) | always on |
+| **Magic link** | SMTP (in production) | SMTP is configured, or the app is not in production (the link is then logged to the console) |
 | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | both are set |
-| **Email + password** | nothing | sign-**in** is always accepted; sign-**up** needs the sign-up switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). With the switch off, password users sign in at `/admin/login`. |
+| **Email + password** | nothing | sign-**in** is always accepted, and the login form always shows the password field. Sign-**up** needs the "Open sign-up" switch on (`ALLOW_PASSWORD_SIGNUP=true`, or Orbit → Settings → Authentication, which wins). |
 
 "Who can create an account" follows the same switch. Off = invite-only for every method: a new account (password, magic link or Google) needs a workspace invitation or invite link. Existing users always sign in. On = open registration by every method.
 
@@ -253,7 +253,9 @@ account (for example, one created while SMTP is off) joins through the workspace
 instead.
 
 Password rules: **8–128 characters**, enforced server-side. `/forgot-password` only exists
-when SMTP is configured and password sign-up is on — without a mail path the reset link could never be delivered, and without password sign-up nobody has a password to reset.
+when SMTP is configured, because without a mail path the reset link could never be delivered. The sign-up switch plays no part. "Forgot password?" shows on the login form whenever SMTP is configured. Without SMTP in production the form tells people to ask an admin, and an admin sets a new password in Orbit → Users → the user → "Set password" (it signs the user out everywhere and is audited as `orbit.user_password_set`). A forgotten admin password: another admin demotes the account, sets the password and promotes it again, or you run `pnpm create:admin <email> --password-stdin` (the only admin can't be demoted, so use the command for them).
+
+Failed password sign-ins are limited per account: 10 failures per account and client address, and 100 per account across all addresses, in each 15-minute window. Past that, `/sign-in/email` answers 429 `TOO_MANY_SIGN_IN_ATTEMPTS` with a `Retry-After` header, and the login form says how many minutes to wait. Magic link, the sign-in code and Google are not affected. If someone is locked out and can't wait for the window to end, clear their counters in the database (the SQL is in [`docs/authentication.md`](./docs/authentication.md) § 9, "Failed password sign-ins, per account").
 
 Full reference: [`docs/authentication.md`](./docs/authentication.md).
 
@@ -328,13 +330,13 @@ curl -f http://localhost:3000/api/health     # → {"ok":true,"db":"connected"}
 
 ## 5. Create your first admin
 
-**First-run setup (recommended):** open the app in a browser right after deploying. On a brand-new install (empty user table) every entry point redirects to the **`/setup` wizard** — enter a name, email, and password and you get the platform (Orbit) admin account, signed straight in. No environment flag, no terminal step. The page disappears the moment the first user exists, so it can't be used to create a second admin.
+**First-run setup (recommended):** open the app in a browser right after deploying. On a brand-new install (empty user table) every entry point redirects to the **`/setup` wizard** — enter a name, email, and password and you get the platform (Orbit) admin account, signed straight in. After that you sign in at `/login` with the same email and password, like every other user. No environment flag, no terminal step. The page disappears the moment the first user exists, so it can't be used to create a second admin.
 
 ### Advanced / recovery options
 
 Not needed for a normal first launch — use these only if you prefer a different bootstrap or an instance ends up with zero admins.
 
-- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup`, `/post-auth` and `/admin/login` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
+- **`AUTO_PROMOTE_FIRST_ADMIN=true`**: promotes the first user created through Better Auth's create hook to admin, and only while that user is the only one in the table. It has **no UI path on an empty instance**: while no user exists, `/`, `/login`, `/signup` and `/post-auth` all redirect to `/setup`, and the `/setup` wizard inserts the admin directly, so the flag never runs. It only applies to a user created directly through the auth API. Use the `/setup` wizard or the CLI scripts below instead.
 - **CLI scripts** — the recovery path if the sole admin was removed:
 
 ```bash
@@ -346,7 +348,7 @@ docker compose exec app pnpm make:admin you@yourcompany.com
 | Script | Use when |
 |---|---|
 | `scripts/make-admin.ts <email>` | The user **already signed in** — promotes that existing account. |
-| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/admin/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
+| `scripts/create-admin.ts <email> --password-stdin [name]` | No account exists — creates one with a password that can sign in at `/login`. If the account already exists, it is promoted to admin, gets the new password, and is signed out everywhere. |
 
 Pipe the password in so it never lands in your shell history or the process list:
 
@@ -664,6 +666,31 @@ What changes for people on the instance:
 
 A local development database that applied an earlier draft of 0047 must be reset (`pnpm db:reset`, which deletes local data), because the migration was edited after it first ran.
 
+### Upgrading to 0.15.0 (migration 0048, channel uploads)
+
+Back up the database first, as always (§ 7). Migration `0048_channel_attachment_pending` deletes no rows and changes no existing value. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running. The file has two statements:
+
+- `SET LOCAL lock_timeout = '5s'`. If the lock on `channel_message_attachment` can't be taken within 5 seconds, the statement fails, the migration rolls back and nothing is half applied. Run it again at a quieter time. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0048 get the same 5-second limit.
+- `ALTER TABLE "channel_message_attachment" ALTER COLUMN "message_id" DROP NOT NULL`. This is a metadata change with no table rewrite. Nothing else changes in the schema.
+
+Why: attaching a file in a channel never worked, because the upload inserted a placeholder message id that the foreign key rejected. A channel upload now waits with a null `message_id` until the message is sent. The worker's daily `trash.auto-purge` job deletes uploads that were never sent after 24 hours, and the files of deleted channel messages that could not be deleted at the time, files first. Nothing to configure; its log line `[trash-auto-purge] channel attachments` shows counts only. A person can have 20 unsent uploads at once.
+
+What changes for you and your users:
+
+- **`/admin` is gone and its URLs redirect.** Every `/admin/*` URL answers a 307 redirect to its Orbit page (`/admin/users` goes to `/orbit/users`, and anything unmapped goes to `/orbit`). `/admin/login` goes to `/login`, and it brings an old bookmark to Orbit after sign-in. `/api/admin/**` is not redirected. A reverse-proxy rule that special-cased `/admin` can be removed. Admins use Orbit at `/orbit`, which you reach from "Admin Console" in the app's sidebar.
+- **The password field is always on `/login`.** Everyone, admins included, sees email and password first. "Email me a magic link instead" shows when SMTP is configured or the app is not running in production. Who may create an account is unchanged: it is still the sign-up switch, now labeled "Open sign-up" in Orbit → Settings → Authentication, and the login form never creates an account.
+- **"Forgot password?" now shows whenever SMTP is configured**, whether or not sign-up is open. `/forgot-password` and `/reset-password` return 404 without SMTP.
+- **Signed-out visits to Orbit return to where they were.** A request to `/orbit` with no session cookie goes to `/login?next=<that page>`, and an admin lands back on it after sign-in. The redirect is built on `APP_URL`, so the proxy needs no change, but `APP_URL` must be the address people use. In development with `APP_URL` unset it points at `http://localhost:3000`.
+- **Impersonation starts from Orbit → Users → a user**, and "Exit impersonation" returns to that user's page.
+- **Removed admin API routes.** `GET /api/admin/dashboard`, `GET /api/admin/analytics/feature-usage` and the user routes `GET /api/admin/users`, `GET` and `DELETE /api/admin/users/[id]`, and `POST .../ban` and `.../unban` no longer exist. Only a browser session ever called them. Use Orbit.
+- **Better Auth's admin HTTP endpoints answer 404.** `/api/auth/admin/set-role`, `ban-user`, `remove-user`, `impersonate-user`, `list-user-sessions` and the other admin routes are switched off, so a script that called them stops working. `stop-impersonating` and `has-permission` stay. Use Orbit. If a reverse proxy or monitor probes `/api/auth/admin/*`, expect 404.
+- **Deleting a workspace removes its files first.** The Orbit force delete needs the workspace name in the request. The owner's "Delete forever" is now a permanent delete at once: it used to mark the workspace `DELETING` and leave every row and file in place. Both set the workspace to `DELETING` and delete its stored files (task attachments, inline images, channel files and agent avatars) before its rows, and both remove its unsent channel uploads. The owner's delete writes the audit entry `workspace_deleted` before it removes the workspace (Orbit → Audit log), is refused while an admin is impersonating the owner, and refreshes the members' open tabs. A channel upload to a workspace that isn't active is refused. If a file can't be deleted, the force delete answers 502 and the owner's delete returns an error, and either leaves the workspace `DELETING` and hidden. The owner can press the button again while the dialog is open. After a reload the workspace is hidden from its members, and you finish it with the force delete in Orbit → Workspaces (the list shows its status). The delete runs in one request, so a very large workspace can hit the proxy or server time limit and end up the same way; the files already deleted are skipped on the next try. No background job finishes a `DELETING` workspace. A workspace an owner deleted before this release stays `DELETING` with its rows; finish it the same way.
+- **Deleting a channel or a channel message removes its files first.** A channel with a file that can't be deleted stays until you retry.
+- **The last admin is protected.** Orbit refuses to demote, ban or delete the only active admin, and so does "Delete account" on the Profile page.
+- **Orbit can set a user's password.** Orbit → Users → a user → "Set password" is the answer to "Ask your admin to reset it" on an instance with no SMTP. It refuses your own account, banned users and admins, ends all of the user's sessions and writes the audit entry `orbit.user_password_set`. See § 3, "Authentication".
+- **Password sign-in is limited per account.** 10 failed attempts per account and client address, and 100 per account across all addresses, in each 15-minute window, then a 429. The counters live in the database (`rate_limit_counter`), so they survive restarts. The recovery SQL is in `docs/authentication.md` § 9. Behind a reverse proxy that doesn't pass the client address (see "Client IP and rate limiting" in § 6), every visitor counts as one address, so the first limit then applies to the account as a whole.
+- **`/dashboard` no longer lists email subjects.** The instance-wide "Recent Email Outbox" panel is gone from that page. Admins still see the outbox in Orbit → Email.
+
 ---
 
 ## 9. Operational notes & limits
@@ -748,6 +775,7 @@ If you deploy a Compose stack, check that your platform keeps volume names stabl
 | Password user gets "account not linked" on Google sign-in | Their email isn't verified yet. Verification is what allows linking Google to an existing account. |
 | `/signup` returns 404 | The sign-up switch is off: either in Orbit → Settings → Authentication, or in `.env` (`ALLOW_PASSWORD_SIGNUP` is not `true`) when the switch was never saved. The instance is invite-only by design. |
 | New user sees "You need an invitation to create an account here" | Expected while password sign-up is off (invite-only). Invite their email from Workspace Settings → Members, or share the workspace invite link, then have them sign in again. |
+| A user is told "Too many failed sign-in attempts for this account" | Expected after 10 wrong passwords from one address, or 100 across all addresses, in 15 minutes. It clears when the window ends. To clear it earlier, delete the counters (SQL in [`docs/authentication.md`](./docs/authentication.md) § 9). |
 | "Sign in again" when deleting an account | Account deletion needs a sign-in within the last 10 minutes. |
 | `/api/health` returns 503 | App can't reach Postgres — check `DATABASE_URL` host is `postgres` and the DB is healthy (`docker compose ps`). |
 | Real-time updates lag or don't appear | Reverse proxy is buffering `/api/me/notifications/stream` (see step 6), or you're running multiple app instances (step 9). |

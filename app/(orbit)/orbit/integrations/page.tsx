@@ -1,4 +1,4 @@
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { IntegrationsConsole } from "@/components/orbit/integrations/integrations-console";
 import { isGoogleOAuthLive } from "@/lib/auth";
 import { requireAdmin } from "@/lib/authz";
@@ -39,7 +39,7 @@ export default async function OrbitIntegrationsPage() {
     <div>
       <OrbitPageHeader
         description="Optional — the app works without any of these. Configure what you need here instead of editing .env; everything below applies live except Google OAuth, which needs a restart."
-        eyebrow="Admin"
+        eyebrow="System"
         title="Integrations"
       />
       <div className="max-w-5xl">

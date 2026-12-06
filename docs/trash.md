@@ -87,9 +87,51 @@ Archiving doesn't free a ref. An archived task keeps it.
 ## Deleting a list / project / workspace
 Still a hard cascade — it also removes any trashed tasks inside (their rows
 cascade away, so they cannot be restored). `deleteList` and `deleteSpace` now
-delete attachment files first via `deleteStorageForTasks`. The admin
-force-delete of a whole workspace (`app/api/admin/workspaces/[id]`) and the
-`DELETING` workspace status still do **not** clean up storage (pre-existing).
+delete attachment files first via `deleteStorageForTasks`.
+
+Deleting a whole workspace has two entry points, and both call the same helper,
+`deleteWorkspaceFiles` (`lib/workspace-storage.ts`). It deletes the files of
+every task (trashed ones too, inline images included), the channel message
+files (sent and unsent) and the agent avatars first, 50 at a time. A file that
+is already missing counts as deleted.
+
+- The owner's "Delete forever" (`deleteWorkspace`, `app/actions/workspace.ts`)
+  is refused while an admin is impersonating the owner. Otherwise it sets the
+  status to `DELETING` and refreshes the workspace while the member rows still
+  exist, so the members' open tabs hear about it (the broadcast reads those
+  rows, and the cascade removes them). It runs the helper, removes the
+  workspace's unsent channel upload rows, writes the audit entry
+  `workspace_deleted` ("Owner deleted workspace "name"", so an admin can tell
+  who deleted it and when), and then deletes the workspace row, so it is a
+  permanent delete. If a file can't be deleted it
+  returns an error with no audit entry and keeps every row, and the workspace
+  stays `DELETING`.
+  The owner can press the button again while the dialog is open. Once the page
+  reloads the workspace reads as not found for everyone (the workspace layout,
+  channel access and channel file reads all need an `ACTIVE` workspace), so only an admin can
+  finish it, with the force delete in Orbit → Workspaces, where the status
+  column shows `DELETING`. No job finishes a `DELETING` workspace.
+  The delete runs inside one server action, and the files go 50 at a time. A
+  very large workspace can reach the request time limit before every file is
+  gone. The workspace then stays `DELETING` and the same steps apply: files
+  already deleted count as done on the next run, so a retry continues where it
+  stopped.
+- The admin force-delete (`app/api/admin/workspaces/[id]`) needs the exact
+  workspace name in the request (400 otherwise), sets the status to
+  `DELETING` first, runs the helper, and removes the unsent channel upload
+  rows. It then writes `workspace_force_deleted`, deletes the row and emails
+  the owner. If any file can't be deleted it answers 502 and keeps the
+  workspace, which stays `DELETING` and hidden. Run the same delete again to
+  finish: the route finds the workspace by id whatever its status. A wrong
+  name (400) or a missing workspace (404) changes nothing.
+
+The channel upload route answers 404 for a workspace that isn't `ACTIVE`, and
+checks again after the upload. A workspace that starts deleting while a large
+file is uploading gets that file and its row taken back, so nothing is stored
+after the files were listed.
+
+Deleting a channel or a channel message works the same way: the files go
+first, and a failure keeps the channel (or the failed file's row).
 
 ## Not built
 No undo toast on delete (restore is Owner/Admin-only, a task deleter with

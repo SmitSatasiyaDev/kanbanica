@@ -1,0 +1,3255 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index c01e8a9..8f8b81f 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -203,20 +203,34 @@ jobs:
+             const r = require(process.argv[1]);
+             console.log(`git-effects pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+             if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+               console.error("::error::The git-effects pg test did not run to a pass (skipped or failed).");
+               process.exit(1);
+             }
+           ' "$RUNNER_TEMP/git-effects-pg.json"
+         env:
+           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+ 
++      - name: Run the channel-attachment test against the migrated database
++        run: |
++          CHANNEL_ATTACHMENT_PG_TEST=1 pnpm vitest run lib/channel-attachments.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/channel-attachment-pg.json"
++          node -e '
++            const r = require(process.argv[1]);
++            console.log(`channel-attachment pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
++            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
++              console.error("::error::The channel-attachment pg test did not run to a pass (skipped or failed).");
++              process.exit(1);
++            }
++          ' "$RUNNER_TEMP/channel-attachment-pg.json"
++        env:
++          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
++
+       - name: Run the support-ticket numbering test against the migrated database
+         run: |
+           SUPPORT_TICKET_PG_TEST=1 pnpm vitest run lib/support/tickets.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/support-ticket-pg.json"
+           node -e '
+             const r = require(process.argv[1]);
+             console.log(`support-ticket pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+             if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+               console.error("::error::The support-ticket pg test did not run to a pass (skipped or failed).");
+               process.exit(1);
+             }
+diff --git a/app/actions/channel-attachment-lifecycle.test.ts b/app/actions/channel-attachment-lifecycle.test.ts
+new file mode 100644
+index 0000000..f68b6ba
+--- /dev/null
++++ b/app/actions/channel-attachment-lifecycle.test.ts
+@@ -0,0 +1,323 @@
++import type { SQL } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// A channel attachment's file must go before its row (the DB cascade never
++// touches storage and the row is the only holder of the key). Deleting a
++// message or a channel therefore deletes the files first through
++// deleteAttachmentFiles, and a file that fails keeps its row.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  createNotifications: vi.fn(),
++  refreshWorkspace: vi.fn(),
++  deleteAttachmentFiles: vi.fn(),
++  inArray: vi.fn(),
++  order: [] as string[],
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: h.refreshWorkspace,
++}));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: h.createNotifications,
++}));
++vi.mock("@/lib/storage-cleanup", () => ({
++  deleteAttachmentFiles: h.deleteAttachmentFiles,
++}));
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++// Record the id lists the actions filter by; the real builder still runs.
++vi.mock("drizzle-orm", async (orig) => {
++  const actual = await orig<typeof import("drizzle-orm")>();
++  h.inArray.mockImplementation(actual.inArray);
++  return { ...actual, inArray: h.inArray };
++});
++
++import { channel, channelMessage, channelMessageAttachment } from "@/db/schema";
++import {
++  deleteChannel,
++  deleteChannelMessage,
++  getChannelMessages,
++  sendChannelMessage,
++} from "@/app/actions/channel";
++import { db } from "@/lib/db";
++import { authz, channelRow, dbState } from "@/test/authz-mock";
++
++const FILES_FAILED = { error: "Some files could not be deleted. Try again." };
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  h.order.length = 0;
++  h.createNotifications.mockReset();
++  h.refreshWorkspace.mockReset();
++  h.inArray.mockClear();
++  h.deleteAttachmentFiles.mockReset();
++  h.deleteAttachmentFiles.mockImplementation(async (rows: { id: string }[]) => {
++    h.order.push("files");
++    return rows.map((r) => r.id);
++  });
++  h.getSession.mockResolvedValue({
++    user: { id: "u1", name: "Sender", email: "s@example.com" },
++  });
++  authz.memberships = { "ws-1": "MEMBER" };
++});
++
++const writesOn = (op: string, table: unknown) =>
++  dbState.writes.filter((w) => w.op === op && w.table === table);
++
++describe("deleteChannelMessage: its files go first", () => {
++  const ATTACHMENTS = [
++    { id: "a1", fileUrl: "channels/ws-1/a1.png" },
++    { id: "a2", fileUrl: "channels/ws-1/a2.txt" },
++  ];
++
++  function queueMessage(attachments = ATTACHMENTS) {
++    dbState.selectQueue.push(
++      [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
++      [{ senderId: "u1" }],
++      attachments
++    );
++  }
++
++  it("deletes the files, then the rows whose file is gone, and marks the message deleted", async () => {
++    queueMessage();
++
++    expect(await deleteChannelMessage("ws-1", "ch-A", "m1")).toEqual({
++      ok: true,
++    });
++
++    expect(h.deleteAttachmentFiles).toHaveBeenCalledWith(ATTACHMENTS);
++    expect(writesOn("update", channelMessage)).toHaveLength(1);
++    const rows = writesOn("delete", channelMessageAttachment);
++    expect(rows).toHaveLength(1);
++    const where = rows[0].args[rows[0].args.indexOf("where") + 1];
++    expect(new PgDialect().sqlToQuery(where as SQL).params).toEqual([
++      "a1",
++      "a2",
++    ]);
++  });
++
++  it("keeps the row of a file that could not be deleted", async () => {
++    queueMessage();
++    h.deleteAttachmentFiles.mockResolvedValue(["a2"]);
++
++    const res = await deleteChannelMessage("ws-1", "ch-A", "m1");
++
++    expect(res).toEqual({ ok: true });
++    const rows = writesOn("delete", channelMessageAttachment);
++    const where = rows[0].args[rows[0].args.indexOf("where") + 1];
++    expect(new PgDialect().sqlToQuery(where as SQL).params).toEqual(["a2"]);
++  });
++
++  it("deletes no row when no file could be deleted (the sweep retries them)", async () => {
++    queueMessage();
++    h.deleteAttachmentFiles.mockResolvedValue([]);
++
++    expect(await deleteChannelMessage("ws-1", "ch-A", "m1")).toEqual({
++      ok: true,
++    });
++    expect(writesOn("delete", channelMessageAttachment)).toEqual([]);
++    expect(writesOn("update", channelMessage)).toHaveLength(1);
++  });
++
++  it("does not touch storage for a message without files", async () => {
++    queueMessage([]);
++
++    await deleteChannelMessage("ws-1", "ch-A", "m1");
++
++    expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
++    expect(writesOn("delete", channelMessageAttachment)).toEqual([]);
++  });
++
++  it("still refuses to delete someone else's message", async () => {
++    dbState.selectQueue.push(
++      [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
++      [{ senderId: "u2" }]
++    );
++
++    expect(await deleteChannelMessage("ws-1", "ch-A", "m1")).toEqual({
++      error: "You can only delete your own messages",
++    });
++    expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++});
++
++describe("getChannelMessages: a deleted message shows no attachments", () => {
++  const message = (id: string, isDeleted: boolean) => ({
++    id,
++    senderId: "u2",
++    senderName: "Two",
++    senderEmail: "two@example.com",
++    senderImage: null,
++    content: isDeleted ? "" : "hi",
++    isDeleted,
++    createdAt: new Date("2026-12-06T10:00:00Z"),
++  });
++
++  it("does not read attachments when every message is deleted", async () => {
++    dbState.selectQueue.push(
++      [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
++      [message("m1", true)]
++    );
++
++    const res = await getChannelMessages("ws-1", "ch-A");
++
++    expect(res).toMatchObject({ messages: [{ id: "m1", attachments: [] }] });
++    // channel lookup + messages; no third select for attachments
++    expect(db.select).toHaveBeenCalledTimes(2);
++  });
++
++  it("asks for the attachments of the live messages only", async () => {
++    dbState.selectQueue.push(
++      [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
++      [message("m-live", false), message("m-gone", true)],
++      [
++        {
++          id: "a1",
++          messageId: "m-live",
++          fileName: "f.txt",
++          fileUrl: "channels/ws-1/f.txt",
++          fileSize: 1,
++          mimeType: "text/plain",
++        },
++      ]
++    );
++
++    const res = await getChannelMessages("ws-1", "ch-A");
++
++    expect(h.inArray).toHaveBeenCalledWith(channelMessageAttachment.messageId, [
++      "m-live",
++    ]);
++    const messages = (
++      res as { messages: { id: string; attachments: unknown[] }[] }
++    ).messages;
++    expect(messages.find((m) => m.id === "m-live")?.attachments).toHaveLength(
++      1
++    );
++    expect(messages.find((m) => m.id === "m-gone")?.attachments).toEqual([]);
++  });
++});
++
++describe("deleteChannel: the files go before the channel", () => {
++  const KEYS = [
++    { id: "a1", fileUrl: "channels/ws-1/a1.png" },
++    { id: "a2", fileUrl: "channels/ws-1/a2.png" },
++  ];
++
++  function queueChannel(files = KEYS) {
++    authz.memberships = { "ws-1": "OWNER" };
++    dbState.selectQueue.push(files);
++  }
++
++  it("deletes the files, their rows, then the channel", async () => {
++    queueChannel();
++
++    expect(await deleteChannel("ws-1", "ch-A")).toEqual({ ok: true });
++
++    expect(h.deleteAttachmentFiles).toHaveBeenCalledWith(KEYS);
++    const ops = dbState.writes.map(
++      (w) => `${w.op}:${w.table === channel ? "channel" : "attachment"}`
++    );
++    expect(ops).toEqual(["delete:attachment", "delete:channel"]);
++    expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1");
++  });
++
++  it("refuses and keeps the channel when a file cannot be deleted", async () => {
++    queueChannel();
++    h.deleteAttachmentFiles.mockResolvedValue(["a1"]);
++
++    expect(await deleteChannel("ws-1", "ch-A")).toEqual(FILES_FAILED);
++
++    // The row of the file that did go is removed; the failed one stays so a
++    // retry finds its key. The channel itself is untouched.
++    expect(writesOn("delete", channel)).toEqual([]);
++    const rows = writesOn("delete", channelMessageAttachment);
++    const where = rows[0].args[rows[0].args.indexOf("where") + 1];
++    expect(new PgDialect().sqlToQuery(where as SQL).params).toEqual(["a1"]);
++    expect(h.refreshWorkspace).not.toHaveBeenCalled();
++  });
++
++  it("deletes no row and no channel when no file could be deleted", async () => {
++    queueChannel();
++    h.deleteAttachmentFiles.mockResolvedValue([]);
++
++    expect(await deleteChannel("ws-1", "ch-A")).toEqual(FILES_FAILED);
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("deletes a channel with no files straight away", async () => {
++    queueChannel([]);
++
++    expect(await deleteChannel("ws-1", "ch-A")).toEqual({ ok: true });
++    expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
++    expect(writesOn("delete", channel)).toHaveLength(1);
++  });
++
++  it("still refuses someone who is not a channel admin", async () => {
++    authz.memberships = { "ws-1": "MEMBER" };
++    dbState.selectQueue.push([{ role: "MEMBER" }]);
++
++    expect(await deleteChannel("ws-1", "ch-A")).toEqual({
++      error: "Only channel admins can delete channels",
++    });
++    expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++});
++
++describe("sendChannelMessage: linking uploads", () => {
++  // The shared db mock's returning() always resolves empty, so a link that
++  // finds a row needs its own update chain.
++  function linkResolves(rows: { id: string }[]) {
++    const chain: Record<string, unknown> = {};
++    chain.set = () => chain;
++    chain.where = () => chain;
++    chain.returning = () => Promise.resolve(rows);
++    vi.mocked(db.update).mockReturnValueOnce(chain as never);
++  }
++
++  beforeEach(() => {
++    dbState.selectQueue.push([
++      channelRow({ workspaceId: "ws-1", channelId: "ch-A" }),
++    ]);
++  });
++
++  it("posts an attachment-only message when an upload was linked", async () => {
++    linkResolves([{ id: "att-1" }]);
++
++    const res = await sendChannelMessage("ws-1", "ch-A", "", ["att-1"]);
++
++    expect(res).toHaveProperty("messageId");
++  });
++
++  it("refuses an empty message when no upload could be linked", async () => {
++    // returning() resolves empty: the upload was swept, someone else's, or sent.
++    const res = await sendChannelMessage("ws-1", "ch-A", "  ", ["att-gone"]);
++
++    expect(res).toEqual({
++      error: "The attachments are no longer available. Upload them again.",
++    });
++    expect(h.createNotifications).not.toHaveBeenCalled();
++  });
++
++  it("still posts the text when no upload could be linked", async () => {
++    const res = await sendChannelMessage("ws-1", "ch-A", "hello", ["att-gone"]);
++
++    expect(res).toHaveProperty("messageId");
++  });
++
++  it("inserts the message and links the uploads in one transaction", async () => {
++    linkResolves([{ id: "att-1" }]);
++
++    await sendChannelMessage("ws-1", "ch-A", "hi", ["att-1"]);
++
++    expect(db.transaction).toHaveBeenCalledTimes(1);
++  });
++});
+diff --git a/app/actions/channel-scope.test.ts b/app/actions/channel-scope.test.ts
+index 3c0abee..79143af 100644
+--- a/app/actions/channel-scope.test.ts
++++ b/app/actions/channel-scope.test.ts
+@@ -1,10 +1,12 @@
++import type { SQL } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ // Channel actions must derive the channel's workspace from the channel row and
+ // refuse a channel id that belongs to another workspace than the one the
+ // caller is a member of.
+ 
+ const h = vi.hoisted(() => ({
+   getSession: vi.fn(),
+   createNotifications: vi.fn(),
+   refreshWorkspace: vi.fn(),
+@@ -116,31 +118,35 @@ describe("channel ids are bound to the caller's workspace", () => {
+       channelRow({ workspaceId: "ws-1", channelId: "ch-A" }),
+     ]);
+ 
+     const res = await sendChannelMessage("ws-1", "ch-A", "hi", ["att-V"]);
+ 
+     expect(res).toHaveProperty("messageId");
+     const link = dbState.writes.find(
+       (w) => w.op === "update" && w.table === channelMessageAttachment
+     );
+     expect(link).toBeDefined();
+-    // One and() of the attachment id filter (inArray, the one extra argument),
+-    // the uploader and the "pending" guard.
+-    expect(
+-      builtAnd(
+-        [
+-          [channelMessageAttachment.uploadedBy, "u1"],
+-          [channelMessageAttachment.messageId, "pending"],
+-        ],
+-        1
+-      )
+-    ).toBe(true);
++    // Only the caller's own, still-unsent uploads of this workspace: the id
++    // filter, the uploader, message_id IS NULL and the workspace key prefix.
++    const where = link?.args[link.args.indexOf("where") + 1];
++    const query = new PgDialect().sqlToQuery(where as SQL);
++    expect(query.sql).toContain('"channel_message_attachment"."id" in ($1)');
++    expect(query.sql).toContain(
++      '"channel_message_attachment"."uploaded_by" = $2'
++    );
++    expect(query.sql).toContain(
++      '"channel_message_attachment"."message_id" is null'
++    );
++    expect(query.sql).toContain(
++      '"channel_message_attachment"."file_url" like $3'
++    );
++    expect(query.params).toEqual(["att-V", "u1", "channels/ws-1/%"]);
+   });
+ 
+   it("sendChannelMessage: mentions of non-members are dropped", async () => {
+     dbState.selectQueue.push(
+       [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
+       [] // no ACTIVE workspace members among the mentioned ids
+     );
+ 
+     const res = await sendChannelMessage("ws-1", "ch-A", "hi @v", undefined, [
+       "user-V",
+diff --git a/app/actions/channel.ts b/app/actions/channel.ts
+index 7e82d3e..9315839 100644
+--- a/app/actions/channel.ts
++++ b/app/actions/channel.ts
+@@ -1,28 +1,29 @@
+ "use server";
+ 
+ import { createId } from "@paralleldrive/cuid2";
+-import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
++import { and, asc, desc, eq, inArray, isNull, like, lt } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import {
+   channel,
+   channelMember,
+   channelMessage,
+   channelMessageAttachment,
+   user,
+   workspaceMember,
+ } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { createNotifications } from "@/lib/notifications/create-notification";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
++import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
+ import { resolveChannelContext } from "@/lib/services/resource-context";
+ 
+ // ─── Helpers ──────────────────────────────────────────────────────────────────
+ 
+ async function getSessionUser() {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return null;
+   }
+   return session.user;
+@@ -64,20 +65,25 @@ async function guestCanSee(
+   role: string,
+   userId: string,
+   channelId: string
+ ): Promise<boolean> {
+   if (role !== "GUEST") {
+     return true;
+   }
+   return (await channelRoleOf(userId, channelId)) !== null;
+ }
+ 
++// Thrown inside the send transaction to roll back a message that would be empty.
++class NothingToPostError extends Error {}
++
++const FILES_NOT_DELETED = "Some files could not be deleted. Try again.";
++
+ // ─── Types ────────────────────────────────────────────────────────────────────
+ 
+ export interface ChannelSummary {
+   createdAt: Date;
+   id: string;
+   name: string;
+ }
+ 
+ export interface ChannelMemberInfo {
+   email: string;
+@@ -273,20 +279,49 @@ export async function deleteChannel(
+           eq(channelMember.userId, sessionUser.id)
+         )
+       )
+       .limit(1);
+ 
+     if (chMember?.role !== "ADMIN") {
+       return { error: "Only channel admins can delete channels" };
+     }
+   }
+ 
++  // The delete cascades to the messages and their attachment rows, which hold
++  // the only copy of each file key. Delete the files first; if any cannot be
++  // deleted, keep the channel (and that file's row) so the delete can be retried.
++  const files = await db
++    .select({
++      id: channelMessageAttachment.id,
++      fileUrl: channelMessageAttachment.fileUrl,
++    })
++    .from(channelMessageAttachment)
++    .innerJoin(
++      channelMessage,
++      eq(channelMessageAttachment.messageId, channelMessage.id)
++    )
++    .innerJoin(channel, eq(channelMessage.channelId, channel.id))
++    .where(
++      and(eq(channel.id, channelId), eq(channel.workspaceId, workspaceId))
++    );
++  if (files.length > 0) {
++    const removable = await deleteAttachmentFiles(files);
++    if (removable.length > 0) {
++      await db
++        .delete(channelMessageAttachment)
++        .where(inArray(channelMessageAttachment.id, removable));
++    }
++    if (removable.length < files.length) {
++      return { error: FILES_NOT_DELETED };
++    }
++  }
++
+   await db
+     .delete(channel)
+     .where(
+       and(eq(channel.id, channelId), eq(channel.workspaceId, workspaceId))
+     );
+ 
+   void refreshWorkspace(workspaceId);
+   return { ok: true };
+ }
+ 
+@@ -515,39 +550,44 @@ export async function getChannelMessages(
+     })
+     .from(channelMessage)
+     .leftJoin(user, eq(channelMessage.senderId, user.id))
+     .where(and(...conditions))
+     .orderBy(desc(channelMessage.createdAt))
+     .limit(PAGE_SIZE + 1);
+ 
+   const hasMore = rows.length > PAGE_SIZE;
+   const pageRows = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+ 
+-  // Fetch attachments for all messages
+-  const messageIds = pageRows.map((r) => r.id);
++  // Fetch attachments for the live messages. A deleted message shows none, even
++  // while a file that could not be deleted keeps its row.
++  const messageIds = pageRows.filter((r) => !r.isDeleted).map((r) => r.id);
+   const attachmentMap = new Map<string, ChannelMessageInfo["attachments"]>();
+ 
+   if (messageIds.length > 0) {
+     const attachments = await db
+       .select({
+         id: channelMessageAttachment.id,
+         messageId: channelMessageAttachment.messageId,
+         fileName: channelMessageAttachment.fileName,
+         fileUrl: channelMessageAttachment.fileUrl,
+         fileSize: channelMessageAttachment.fileSize,
+         mimeType: channelMessageAttachment.mimeType,
+       })
+       .from(channelMessageAttachment)
+       .where(inArray(channelMessageAttachment.messageId, messageIds))
+       .orderBy(asc(channelMessageAttachment.createdAt));
+ 
+     for (const a of attachments) {
++      // The query matches message ids, so none is null; this narrows the type.
++      if (!a.messageId) {
++        continue;
++      }
+       if (!attachmentMap.has(a.messageId)) {
+         attachmentMap.set(a.messageId, []);
+       }
+       attachmentMap.get(a.messageId)!.push({
+         id: a.id,
+         fileName: a.fileName,
+         fileUrl: `/api/files/${a.fileUrl}`,
+         fileSize: a.fileSize,
+         mimeType: a.mimeType,
+       });
+@@ -598,43 +638,68 @@ export async function sendChannelMessage(
+   }
+ 
+   const trimmed = content.trim();
+   if (!trimmed && (!attachmentIds || attachmentIds.length === 0)) {
+     return { error: "Message cannot be empty" };
+   }
+ 
+   const messageId = createId();
+   const now = new Date();
+ 
+-  await db.insert(channelMessage).values({
+-    id: messageId,
+-    channelId,
+-    senderId: sessionUser.id,
+-    content: trimmed,
+-    isDeleted: false,
+-    createdAt: now,
+-    updatedAt: now,
+-  });
++  // The message and its uploads go in together: a message with nothing in it
++  // (no text and no upload that could still be linked) is rolled back.
++  try {
++    await db.transaction(async (tx) => {
++      await tx.insert(channelMessage).values({
++        id: messageId,
++        channelId,
++        senderId: sessionUser.id,
++        content: trimmed,
++        isDeleted: false,
++        createdAt: now,
++        updatedAt: now,
++      });
+ 
+-  // Link pre-uploaded attachments to this message: only the caller's own,
+-  // still-unsent uploads.
+-  if (attachmentIds && attachmentIds.length > 0) {
+-    await db
+-      .update(channelMessageAttachment)
+-      .set({ messageId })
+-      .where(
+-        and(
+-          inArray(channelMessageAttachment.id, attachmentIds),
+-          eq(channelMessageAttachment.uploadedBy, sessionUser.id),
+-          eq(channelMessageAttachment.messageId, "pending")
+-        )
+-      );
++      // Link pre-uploaded attachments to this message: only the caller's own,
++      // still-unsent uploads (no message yet), stored for this workspace. A row
++      // has no channel or workspace column; the upload route puts the workspace
++      // id in the key (`channels/<workspaceId>/...`), so a file from another
++      // workspace cannot be linked here. An upload can be gone by now (swept
++      // after 24 h), so the rows actually linked are counted.
++      if (attachmentIds && attachmentIds.length > 0) {
++        const linked = await tx
++          .update(channelMessageAttachment)
++          .set({ messageId })
++          .where(
++            and(
++              inArray(channelMessageAttachment.id, attachmentIds),
++              eq(channelMessageAttachment.uploadedBy, sessionUser.id),
++              isNull(channelMessageAttachment.messageId),
++              like(
++                channelMessageAttachment.fileUrl,
++                `channels/${workspaceId}/%`
++              )
++            )
++          )
++          .returning({ id: channelMessageAttachment.id });
++        if (!trimmed && linked.length === 0) {
++          throw new NothingToPostError();
++        }
++      }
++    });
++  } catch (err) {
++    if (err instanceof NothingToPostError) {
++      return {
++        error: "The attachments are no longer available. Upload them again.",
++      };
++    }
++    throw err;
+   }
+ 
+   // Send mention notifications, only to ACTIVE members of this workspace
+   const mentionedRows =
+     mentionedUserIds && mentionedUserIds.length > 0
+       ? await db
+           .select({
+             userId: workspaceMember.userId,
+             role: workspaceMember.role,
+           })
+@@ -737,25 +802,45 @@ export async function deleteChannelMessage(
+ 
+   if (!msg) {
+     return { error: "Message not found" };
+   }
+ 
+   const isWsAdmin = membership.role === "OWNER" || membership.role === "ADMIN";
+   if (msg.senderId !== sessionUser.id && !isWsAdmin) {
+     return { error: "You can only delete your own messages" };
+   }
+ 
++  // Mark the message deleted first: readers and the file route refuse a deleted
++  // message's files from here on, even if a file below cannot be removed yet.
+   await db
+     .update(channelMessage)
+     .set({ isDeleted: true, content: "", updatedAt: new Date() })
+     .where(eq(channelMessage.id, messageId));
+ 
++  // Then its files, storage first. A file that cannot be deleted keeps its row
++  // (the key), and the daily sweep retries it.
++  const files = await db
++    .select({
++      id: channelMessageAttachment.id,
++      fileUrl: channelMessageAttachment.fileUrl,
++    })
++    .from(channelMessageAttachment)
++    .where(eq(channelMessageAttachment.messageId, messageId));
++  if (files.length > 0) {
++    const removable = await deleteAttachmentFiles(files);
++    if (removable.length > 0) {
++      await db
++        .delete(channelMessageAttachment)
++        .where(inArray(channelMessageAttachment.id, removable));
++    }
++  }
++
+   return { ok: true };
+ }
+ 
+ // ─── getWorkspaceMembers (for mention autocomplete) ───────────────────────────
+ 
+ export interface MentionableMember {
+   email: string;
+   id: string;
+   image: string | null;
+   name: string;
+diff --git a/app/actions/workspace-delete.test.ts b/app/actions/workspace-delete.test.ts
+new file mode 100644
+index 0000000..e5a71f4
+--- /dev/null
++++ b/app/actions/workspace-delete.test.ts
+@@ -0,0 +1,123 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The owner's "Delete forever" removes the workspace for good. The database
++// cascade never touches storage, so the files must go first, and a file that
++// cannot be deleted must keep the workspace rows so a retry still finds the keys.
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  refresh: vi.fn(),
++  deleteWorkspaceFiles: vi.fn(),
++  order: [] as string[],
++}));
++
++vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: h.refresh }));
++vi.mock("@/lib/email", () => ({ enqueueEmail: vi.fn() }));
++vi.mock("@/lib/email/templates/workspace-invite", () => ({
++  workspaceInviteTemplate: vi.fn(async () => ({ html: "h", text: "t" })),
++}));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(),
++}));
++vi.mock("@/lib/rate-limit", () => ({ rateLimit: vi.fn(() => ({ ok: true })) }));
++vi.mock("@/lib/env", () => ({
++  env: { APP_URL: "http://localhost", NODE_ENV: "test" },
++}));
++vi.mock("@/lib/invite-link-server", () => ({ consumeInviteLinkUse: vi.fn() }));
++vi.mock("@/lib/workspace-limits", () => ({ requireMemberCapacity: vi.fn() }));
++vi.mock("@/lib/workspace-storage", () => ({
++  deleteWorkspaceFiles: h.deleteWorkspaceFiles,
++}));
++vi.mock("@/lib/permissions", async () =>
++  (await import("@/test/authz-mock")).permissionsMock()
++);
++vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
++
++import { workspace } from "@/db/schema";
++import { deleteWorkspace } from "@/app/actions/workspace";
++import { authz, dbState } from "@/test/authz-mock";
++
++const input = { workspaceId: "ws-1", confirmName: "Acme" };
++
++const writesOf = (op: string) =>
++  dbState.writes.filter((w) => w.op === op && w.table === workspace);
++
++beforeEach(() => {
++  authz.reset();
++  dbState.reset();
++  h.order.length = 0;
++  h.refresh.mockReset();
++  h.getSession.mockResolvedValue({ user: { id: "u1" } });
++  authz.memberships = { "ws-1": "OWNER" };
++  h.deleteWorkspaceFiles.mockReset();
++  h.deleteWorkspaceFiles.mockImplementation(async () => {
++    h.order.push("files");
++    return { total: 3, failed: 0 };
++  });
++});
++
++describe("deleteWorkspace", () => {
++  it("deletes the files first, then the workspace rows, and points at the next workspace", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }], [{ id: "ws-2" }]);
++
++    const res = await deleteWorkspace(input);
++
++    expect(res).toEqual({ ok: true, nextWorkspaceId: "ws-2" });
++    expect(h.deleteWorkspaceFiles).toHaveBeenCalledWith("ws-1");
++    // The workspace is shut (DELETING) before the files go, and the rows are
++    // deleted only after them.
++    const ops = dbState.writes.map((w) => w.op);
++    expect(ops).toEqual(["update", "delete"]);
++    expect(writesOf("delete")).toHaveLength(1);
++    expect(h.refresh).toHaveBeenCalledWith("ws-1");
++  });
++
++  it("keeps the workspace rows and refuses when a file cannot be deleted", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }]);
++    h.deleteWorkspaceFiles.mockResolvedValue({ total: 3, failed: 1 });
++
++    const res = await deleteWorkspace(input);
++
++    expect(res).toEqual({
++      error: "Some files could not be deleted. Try again.",
++    });
++    expect(writesOf("delete")).toEqual([]);
++    expect(h.refresh).not.toHaveBeenCalled();
++  });
++
++  it("lets the owner retry a workspace left in DELETING by a failed attempt", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }]);
++    h.deleteWorkspaceFiles.mockResolvedValue({ total: 3, failed: 1 });
++    await deleteWorkspace(input);
++
++    dbState.reset();
++    dbState.selectQueue.push([{ name: "Acme" }], []);
++    h.deleteWorkspaceFiles.mockResolvedValue({ total: 2, failed: 0 });
++    const res = await deleteWorkspace(input);
++
++    expect(res).toEqual({ ok: true, nextWorkspaceId: null });
++    expect(writesOf("delete")).toHaveLength(1);
++  });
++
++  it("touches nothing when the typed name does not match", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }]);
++
++    const res = await deleteWorkspace({ ...input, confirmName: "nope" });
++
++    expect(res).toEqual({ error: "Workspace name does not match" });
++    expect(h.deleteWorkspaceFiles).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++
++  it("refuses anyone who is not the owner", async () => {
++    authz.memberships = { "ws-1": "ADMIN" };
++
++    const res = await deleteWorkspace(input);
++
++    expect(res).toEqual({ error: "Only the owner can delete the workspace" });
++    expect(h.deleteWorkspaceFiles).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
++});
+diff --git a/app/actions/workspace.ts b/app/actions/workspace.ts
+index 139d160..40c1c5c 100644
+--- a/app/actions/workspace.ts
++++ b/app/actions/workspace.ts
+@@ -40,20 +40,21 @@ import { createNotifications } from "@/lib/notifications/create-notification";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { userHasDisplayName } from "@/lib/profile-name";
+ import { rateLimit } from "@/lib/rate-limit";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   isValidTaskLimit,
+   MAX_TASK_LIMIT,
+   MIN_TASK_LIMIT,
+ } from "@/lib/task-limit";
+ import { requireMemberCapacity } from "@/lib/workspace-limits";
++import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
+ 
+ /** "ADMIN" → "Admin" for user-facing notification titles. */
+ function roleLabel(role: string): string {
+   return role.charAt(0).toUpperCase() + role.slice(1).toLowerCase();
+ }
+ 
+ async function requireSession() {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return null;
+@@ -1417,25 +1418,38 @@ export async function deleteWorkspace(data: {
+     .select({ name: workspace.name })
+     .from(workspace)
+     .where(eq(workspace.id, data.workspaceId));
+   if (!ws) {
+     return { error: "Workspace not found" };
+   }
+   if (data.confirmName.trim() !== ws.name.trim()) {
+     return { error: "Workspace name does not match" };
+   }
+ 
++  // Shut the workspace first (it reads as not found everywhere), then delete
++  // for good. The database cascade never touches storage and the rows are the
++  // only holders of the file keys, so the files go before the rows. If a file
++  // cannot be deleted the rows stay, and the workspace stays DELETING: the
++  // owner can run this again, and an admin can finish it in Orbit.
+   await db
+     .update(workspace)
+     .set({ status: "DELETING", updatedAt: new Date() })
+     .where(eq(workspace.id, data.workspaceId));
+ 
++  const files = await deleteWorkspaceFiles(data.workspaceId);
++  if (files.failed > 0) {
++    return { error: "Some files could not be deleted. Try again." };
++  }
++
++  await db.delete(workspace).where(eq(workspace.id, data.workspaceId));
++  void refreshWorkspace(data.workspaceId);
++
+   // Where should the owner land now that this workspace is gone? Pick their
+   // next active workspace (if any) so the client can navigate straight there;
+   // otherwise the client sends them to onboarding (create-workspace step).
+   const [next] = await db
+     .select({ id: workspace.id })
+     .from(workspaceMember)
+     .innerJoin(workspace, eq(workspaceMember.workspaceId, workspace.id))
+     .where(
+       and(
+         eq(workspaceMember.userId, session.user.id),
+diff --git a/app/api/admin/workspaces/[id]/route.test.ts b/app/api/admin/workspaces/[id]/route.test.ts
+index 44074c7..e592c3f 100644
+--- a/app/api/admin/workspaces/[id]/route.test.ts
++++ b/app/api/admin/workspaces/[id]/route.test.ts
+@@ -34,24 +34,26 @@ vi.mock("@/lib/db", () => {
+           h.order.push("delete-workspace");
+         },
+       })),
+     },
+   };
+ });
+ 
+ import { DELETE } from "./route";
+ 
+ const ctx = { params: Promise.resolve({ id: "ws-1" }) };
+-const request = () =>
++const request = (body: Record<string, unknown> | null = {}) =>
+   new NextRequest("http://localhost/api/admin/workspaces/ws-1", {
+     method: "DELETE",
+-    body: JSON.stringify({ reason: "abuse" }),
++    body: JSON.stringify(
++      body === null ? null : { reason: "abuse", confirmName: "Acme", ...body }
++    ),
+   });
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.order.length = 0;
+   h.getAdminSession.mockResolvedValue({
+     user: { id: "admin1", email: "admin@example.com" },
+   });
+   h.audit.mockResolvedValue(undefined);
+@@ -80,51 +82,89 @@ function queueWorkspace(
+ }
+ 
+ describe("DELETE /api/admin/workspaces/[id]", () => {
+   it("refuses without an admin session", async () => {
+     h.getAdminSession.mockResolvedValue(null);
+     const res = await DELETE(request(), ctx);
+     expect(res.status).toBe(403);
+     expect(h.storageDelete).not.toHaveBeenCalled();
+   });
+ 
++  describe("name confirmation", () => {
++    it.each([
++      ["no name", undefined],
++      ["a wrong name", "acme"],
++      ["a name with a trailing space", "Acme "],
++      ["an empty name", ""],
++      ["a name that is not a string", 42],
++    ])(
++      "answers 400 and touches nothing for %s",
++      async (_label, confirmName) => {
++        queueWorkspace(
++          [{ image: "avatars/agents/ag1/a.webp" }],
++          [{ fileUrl: "attachments/a/1" }],
++          "Acme",
++          [{ fileUrl: "channels/a/1" }]
++        );
++
++        const res = await DELETE(request({ confirmName }), ctx);
++
++        expect(res.status).toBe(400);
++        expect(await res.json()).toEqual({
++          error: "Type the workspace name to confirm.",
++        });
++        expect(h.audit).not.toHaveBeenCalled();
++        expect(h.storageDelete).not.toHaveBeenCalled();
++        expect(h.enqueueEmail).not.toHaveBeenCalled();
++        expect(h.order).toEqual([]);
++      }
++    );
++
++    it("deletes when the exact name is sent", async () => {
++      queueWorkspace([]);
++      const res = await DELETE(request({ confirmName: "Acme" }), ctx);
++      expect(res.status).toBe(200);
++      expect(h.audit).toHaveBeenCalledTimes(1);
++      expect(h.order).toEqual(["delete-workspace"]);
++    });
++
++    it("answers 404 for an unknown workspace before checking the name", async () => {
++      h.selectQueue.push([]);
++      const res = await DELETE(request({ confirmName: "whatever" }), ctx);
++      expect(res.status).toBe(404);
++    });
++  });
++
++  it("copes with a JSON null body", async () => {
++    queueWorkspace([]);
++    const res = await DELETE(request(null), ctx);
++    expect(res.status).toBe(400);
++    expect(h.storageDelete).not.toHaveBeenCalled();
++  });
++
+   it("deletes the agents' avatar files before the workspace rows", async () => {
+     queueWorkspace([
+       { image: "avatars/agents/ag1/a.webp" },
+       { image: null },
+       { image: "avatars/agents/ag2/b.webp" },
+     ]);
+ 
+     const res = await DELETE(request(), ctx);
+ 
+     expect(res.status).toBe(200);
+     expect(h.order).toEqual([
+       "storage:avatars/agents/ag1/a.webp",
+       "storage:avatars/agents/ag2/b.webp",
+       "delete-workspace",
+     ]);
+   });
+ 
+-  it("still deletes the workspace when a stored file cannot be deleted", async () => {
+-    queueWorkspace([
+-      { image: "avatars/agents/ag1/a.webp" },
+-      { image: "avatars/agents/ag2/b.webp" },
+-    ]);
+-    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
+-
+-    const res = await DELETE(request(), ctx);
+-
+-    expect(res.status).toBe(200);
+-    expect(h.storageDelete).toHaveBeenCalledTimes(2);
+-    expect(h.order).toContain("delete-workspace");
+-  });
+-
+   it("deletes the task attachment and inline image files before the workspace rows", async () => {
+     queueWorkspace(
+       [{ image: "avatars/agents/ag1/a.webp" }],
+       [
+         { fileUrl: "attachments/ws-1/t1/u1/report.pdf" },
+         { fileUrl: "attachments/ws-1/t2/u2/inline.png" },
+       ]
+     );
+ 
+     const res = await DELETE(request(), ctx);
+@@ -154,56 +194,115 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
+     expect(res.status).toBe(200);
+     expect(h.order).toEqual([
+       "storage:attachments/ws-1/t1/u1/report.pdf",
+       "storage:channels/ws-1/c1/m1/notes.txt",
+       "storage:channels/ws-1/c2/m2/photo.png",
+       "storage:avatars/agents/ag1/a.webp",
+       "delete-workspace",
+     ]);
+   });
+ 
+-  it("still deletes the workspace when a channel file cannot be deleted", async () => {
+-    queueWorkspace([], [], "Acme", [
+-      { fileUrl: "channels/a/1" },
+-      { fileUrl: "channels/a/2" },
+-    ]);
+-    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
++  describe("when a stored file cannot be deleted", () => {
++    const failing = [
++      ["an agent avatar", [{ image: "avatars/agents/ag1/a.webp" }], [], []],
++      ["a task file", [], [{ fileUrl: "attachments/a/1" }], []],
++      ["a channel file", [], [], [{ fileUrl: "channels/a/1" }]],
++    ] as const;
+ 
+-    const res = await DELETE(request(), ctx);
++    it.each(failing)(
++      "answers 502 and keeps the workspace rows for %s",
++      async (_label, images, files, channelFiles) => {
++        queueWorkspace([...images], [...files], "Acme", [...channelFiles]);
++        h.storageDelete.mockRejectedValue(new Error("storage down"));
+ 
+-    expect(res.status).toBe(200);
+-    expect(h.storageDelete).toHaveBeenCalledTimes(2);
+-    expect(h.order).toContain("delete-workspace");
+-  });
++        const res = await DELETE(request(), ctx);
+ 
+-  it("still deletes the workspace when a task file cannot be deleted", async () => {
+-    queueWorkspace(
+-      [],
+-      [{ fileUrl: "attachments/a/1" }, { fileUrl: "attachments/a/2" }]
++        expect(res.status).toBe(502);
++        expect(await res.json()).toEqual({
++          error: "Some files could not be deleted. Try again.",
++        });
++        expect(h.order).not.toContain("delete-workspace");
++        expect(h.audit).not.toHaveBeenCalled();
++        expect(h.enqueueEmail).not.toHaveBeenCalled();
++      }
+     );
+-    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
++
++    it("tries every file and fails once, so a retry can finish", async () => {
++      queueWorkspace(
++        [],
++        [{ fileUrl: "attachments/a/1" }, { fileUrl: "attachments/a/2" }]
++      );
++      h.storageDelete.mockRejectedValueOnce(new Error("gone"));
++
++      const res = await DELETE(request(), ctx);
++
++      expect(res.status).toBe(502);
++      expect(h.storageDelete).toHaveBeenCalledTimes(2);
++    });
++
++    it("counts a file that is already missing as deleted", async () => {
++      queueWorkspace([], [{ fileUrl: "attachments/a/1" }]);
++      h.storageDelete.mockRejectedValue(
++        Object.assign(new Error("missing"), { code: "NotFound" })
++      );
++
++      const res = await DELETE(request(), ctx);
++
++      expect(res.status).toBe(200);
++      expect(h.order).toContain("delete-workspace");
++    });
++
++    it("counts a synchronous throw from storage as a failed delete", async () => {
++      queueWorkspace([{ image: "avatars/agents/ag1/a.webp" }]);
++      h.storageDelete.mockImplementation(() => {
++        throw new Error("sync");
++      });
++
++      const res = await DELETE(request(), ctx);
++
++      expect(res.status).toBe(502);
++      expect(h.order).not.toContain("delete-workspace");
++    });
++  });
++
++  it("deletes files in batches of about 50", async () => {
++    const files = Array.from({ length: 120 }, (_, i) => ({
++      fileUrl: `attachments/ws-1/t/${i}`,
++    }));
++    queueWorkspace([], files);
++    let inFlight = 0;
++    let peak = 0;
++    h.storageDelete.mockImplementation(async () => {
++      inFlight += 1;
++      peak = Math.max(peak, inFlight);
++      await new Promise((resolve) => setTimeout(resolve, 1));
++      inFlight -= 1;
++    });
+ 
+     const res = await DELETE(request(), ctx);
+ 
+     expect(res.status).toBe(200);
+-    expect(h.storageDelete).toHaveBeenCalledTimes(2);
+-    expect(h.order).toContain("delete-workspace");
++    expect(h.storageDelete).toHaveBeenCalledTimes(120);
++    expect(peak).toBeLessThanOrEqual(50);
+   });
+ 
++  // How the file selects are scoped to the workspace is proven where they live,
++  // in lib/workspace-storage.test.ts.
++
+   it("escapes the workspace name and the reason in the notice email", async () => {
+-    queueWorkspace([], [], `<img src=x onerror="alert(1)"> & Co`);
+-    const req = new NextRequest("http://localhost/api/admin/workspaces/ws-1", {
+-      method: "DELETE",
+-      body: JSON.stringify({ reason: "<script>x</script>" }),
+-    });
++    const name = `<img src=x onerror="alert(1)"> & Co`;
++    queueWorkspace([], [], name);
+ 
+-    const res = await DELETE(req, ctx);
++    const res = await DELETE(
++      request({ confirmName: name, reason: "<script>x</script>" }),
++      ctx
++    );
+ 
+     expect(res.status).toBe(200);
+     const mail = h.enqueueEmail.mock.calls[0][0] as {
+       html: string;
+       text: string;
+     };
+     expect(mail.html).not.toContain("<img");
+     expect(mail.html).not.toContain("<script>");
+     expect(mail.html).toContain(
+       "&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; Co"
+diff --git a/app/api/admin/workspaces/[id]/route.ts b/app/api/admin/workspaces/[id]/route.ts
+index d4e3143..d368d39 100644
+--- a/app/api/admin/workspaces/[id]/route.ts
++++ b/app/api/admin/workspaces/[id]/route.ts
+@@ -1,58 +1,35 @@
+ import { count, eq, inArray, sql } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import {
+-  agent,
+-  channel,
+-  channelMessage,
+-  channelMessageAttachment,
+   comment,
+   space,
+   task,
+-  taskAttachment,
+   user,
+   workspace,
+   workspaceMember,
+ } from "@/db/schema";
++import { canForceDelete } from "@/components/orbit/workspaces/force-delete";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { audit } from "@/lib/audit";
+ import { db } from "@/lib/db";
+ import { enqueueEmail } from "@/lib/email";
+-import { storage } from "@/lib/storage";
+-import { isMissingFileError } from "@/lib/storage-cleanup";
++import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
+ 
+ const HTML_ESCAPES: Record<string, string> = {
+   "&": "&amp;",
+   "<": "&lt;",
+   ">": "&gt;",
+   '"': "&quot;",
+   "'": "&#39;",
+ };
+ 
+-// Deletes stored files, never throws. A file that is already missing counts as
+-// deleted; other failures are logged by count only (no keys) and do not stop the
+-// workspace delete.
+-async function deleteFilesBestEffort(keys: string[], label: string) {
+-  const results = await Promise.allSettled(
+-    // An async callback turns a synchronous throw into a rejection.
+-    keys.map(async (key) => storage.delete(key))
+-  );
+-  const failed = results.filter(
+-    (r) => r.status === "rejected" && !isMissingFileError(r.reason)
+-  ).length;
+-  if (failed > 0) {
+-    console.error(
+-      `[admin] ${failed} ${label} could not be deleted from storage`
+-    );
+-  }
+-}
+-
+ function escapeHtml(value: string): string {
+   return value.replace(/[&<>"']/gu, (ch) => HTML_ESCAPES[ch]);
+ }
+ 
+ export async function GET(
+   _req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const adminSession = await getAdminSession();
+   if (!adminSession) {
+@@ -121,96 +98,82 @@ export async function GET(
+ export async function DELETE(
+   req: NextRequest,
+   { params }: { params: Promise<{ id: string }> }
+ ) {
+   const adminSession = await getAdminSession();
+   if (!adminSession) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { id } = await params;
+-  const body = await req.json().catch(() => ({}));
+-  const reason = body.reason ?? null;
++  // A JSON `null` body is valid JSON, so read through `?.`.
++  const body = await req.json().catch(() => null);
++  const reason = body?.reason ?? null;
+ 
+   const ws = await db
+     .select({
+       id: workspace.id,
+       name: workspace.name,
+       createdBy: workspace.createdBy,
+     })
+     .from(workspace)
+     .where(eq(workspace.id, id))
+     .limit(1)
+     .then((r) => r[0] ?? null);
+ 
+   if (!ws) {
+     return NextResponse.json({ error: "Not found" }, { status: 404 });
+   }
+ 
++  // The server enforces the typed-name confirmation too, so a script or stray
++  // request cannot delete a workspace the way the dialog would refuse.
++  const confirmName: unknown = body?.confirmName;
++  if (
++    typeof confirmName !== "string" ||
++    !canForceDelete(confirmName, ws.name)
++  ) {
++    return NextResponse.json(
++      { error: "Type the workspace name to confirm." },
++      { status: 400 }
++    );
++  }
++
+   const ownerUser = ws.createdBy
+     ? await db
+         .select({ email: user.email })
+         .from(user)
+         .where(eq(user.id, ws.createdBy))
+         .limit(1)
+         .then((r) => r[0] ?? null)
+     : null;
+ 
++  // Storage first, then rows. The workspace delete cascades to every row that
++  // holds a storage key, so the files go before it. If any file cannot be
++  // deleted the rows stay, so a retry still finds the keys.
++  const files = await deleteWorkspaceFiles(id);
++  if (files.failed > 0) {
++    return NextResponse.json(
++      { error: "Some files could not be deleted. Try again." },
++      { status: 502 }
++    );
++  }
++
+   await audit({
+     action: "workspace_force_deleted",
+     actorId: adminSession.user.id,
+     actorEmail: adminSession.user.email,
+     entityType: "workspace",
+     entityId: id,
+     description: `Admin force deleted workspace "${ws.name}"`,
+     metadata: { reason },
+   });
+ 
+-  // The workspace delete cascades to its tasks and their attachment rows, which
+-  // leaves the stored files unreachable (rows hold the only keys). Delete the
+-  // files of every task, trashed ones included, first. A failure does not stop
+-  // the delete, and a file that is already missing is fine.
+-  const taskFiles = await db
+-    .select({ fileUrl: taskAttachment.fileUrl })
+-    .from(taskAttachment)
+-    .innerJoin(task, eq(taskAttachment.taskId, task.id))
+-    .where(eq(task.workspaceId, id));
+-  await deleteFilesBestEffort(
+-    taskFiles.map((f) => f.fileUrl),
+-    `task file(s) of workspace ${id}`
+-  );
+-
+-  // Channel message attachments cascade the same way (workspace, channel,
+-  // message, attachment row), so their files go first too.
+-  const channelFiles = await db
+-    .select({ fileUrl: channelMessageAttachment.fileUrl })
+-    .from(channelMessageAttachment)
+-    .innerJoin(
+-      channelMessage,
+-      eq(channelMessageAttachment.messageId, channelMessage.id)
+-    )
+-    .innerJoin(channel, eq(channelMessage.channelId, channel.id))
+-    .where(eq(channel.workspaceId, id));
+-  await deleteFilesBestEffort(
+-    channelFiles.map((f) => f.fileUrl),
+-    `channel file(s) of workspace ${id}`
+-  );
+-
+-  // The same cascade reaches the workspace's agents and their avatar files.
+-  const agentImages = await db
+-    .select({ image: agent.image })
+-    .from(agent)
+-    .where(eq(agent.workspaceId, id));
+-  await Promise.allSettled(
+-    agentImages.flatMap(({ image }) => (image ? [storage.delete(image)] : []))
+-  );
+-
+   await db.delete(workspace).where(eq(workspace.id, id));
+ 
+   if (ownerUser?.email) {
+     await enqueueEmail({
+       to: ownerUser.email,
+       subject: "Your workspace has been deleted",
+       html: `<p>Your workspace <strong>${escapeHtml(ws.name)}</strong> has been deleted by an administrator.${reason ? ` Reason: ${escapeHtml(String(reason))}` : ""}</p>`,
+       text: `Your workspace "${ws.name}" has been deleted by an administrator.${reason ? ` Reason: ${reason}` : ""}`,
+     });
+   }
+diff --git a/app/api/channel-attachments/route.test.ts b/app/api/channel-attachments/route.test.ts
+new file mode 100644
+index 0000000..c71c026
+--- /dev/null
++++ b/app/api/channel-attachments/route.test.ts
+@@ -0,0 +1,152 @@
++import { NextRequest } from "next/server";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  getSession: vi.fn(),
++  getWorkspaceMembership: vi.fn(),
++  rateLimit: vi.fn(),
++  upload: vi.fn(),
++  remove: vi.fn(),
++  insertValues: vi.fn(),
++  deleteWhere: vi.fn(),
++  unsentCount: 0,
++  order: [] as string[],
++}));
++
++vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
++vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
++vi.mock("@/lib/permissions", () => ({
++  getWorkspaceMembership: h.getWorkspaceMembership,
++}));
++vi.mock("@/lib/rate-limit", () => ({ rateLimit: h.rateLimit }));
++vi.mock("@/lib/storage", () => ({
++  storage: { upload: h.upload, delete: h.remove },
++}));
++vi.mock("@/lib/db", () => ({
++  db: {
++    select: () => ({
++      from: () => ({
++        where: async () => [{ count: h.unsentCount }],
++      }),
++    }),
++    insert: () => ({ values: h.insertValues }),
++    delete: () => ({ where: h.deleteWhere }),
++  },
++}));
++
++import { POST } from "./route";
++
++function uploadRequest() {
++  const form = new FormData();
++  form.set("file", new File(["hello"], "notes.txt", { type: "text/plain" }));
++  form.set("workspaceId", "ws-1");
++  return new NextRequest("http://localhost/api/channel-attachments", {
++    method: "POST",
++    body: form,
++  });
++}
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.order.length = 0;
++  h.unsentCount = 0;
++  h.getSession.mockResolvedValue({ user: { id: "u1" } });
++  h.getWorkspaceMembership.mockResolvedValue({ role: "MEMBER" });
++  h.rateLimit.mockReturnValue({ ok: true });
++  h.insertValues.mockImplementation(async () => {
++    h.order.push("insert-row");
++  });
++  h.upload.mockImplementation(async () => {
++    h.order.push("upload-file");
++  });
++  h.remove.mockResolvedValue(undefined);
++  h.deleteWhere.mockImplementation(async () => {
++    h.order.push("delete-row");
++  });
++  vi.spyOn(console, "error").mockImplementation(() => undefined);
++});
++
++describe("POST /api/channel-attachments", () => {
++  it("saves the row first, then uploads the file, and keeps both", async () => {
++    const res = await POST(uploadRequest());
++
++    expect(res.status).toBe(200);
++    // A row exists for every file that reaches storage, so the sweep can find it.
++    expect(h.order).toEqual(["insert-row", "upload-file"]);
++    expect(h.deleteWhere).not.toHaveBeenCalled();
++    expect(h.remove).not.toHaveBeenCalled();
++  });
++
++  it("saves an unsent upload with no message id", async () => {
++    await POST(uploadRequest());
++
++    const [values] = h.insertValues.mock.calls[0];
++    expect(values.messageId).toBeNull();
++    expect(values.uploadedBy).toBe("u1");
++    expect(values.fileUrl).toMatch(/^channels\/ws-1\//);
++    const [key] = h.upload.mock.calls[0];
++    expect(key).toBe(values.fileUrl);
++  });
++
++  it("deletes the row when the upload fails", async () => {
++    h.upload.mockRejectedValue(new Error("storage down"));
++
++    const res = await POST(uploadRequest());
++
++    expect(res.status).toBe(500);
++    expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
++    expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++  });
++
++  it("deletes the row when the upload throws synchronously", async () => {
++    h.upload.mockImplementation(() => {
++      throw new Error("sync");
++    });
++
++    const res = await POST(uploadRequest());
++
++    expect(res.status).toBe(500);
++    expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++  });
++
++  it("still answers 500 when removing the row also fails", async () => {
++    h.upload.mockRejectedValue(new Error("storage down"));
++    h.deleteWhere.mockRejectedValue(new Error("db down"));
++
++    const res = await POST(uploadRequest());
++
++    expect(res.status).toBe(500);
++    expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
++  });
++
++  it("uploads nothing when the row cannot be saved", async () => {
++    h.insertValues.mockRejectedValue(new Error("db down"));
++
++    const res = await POST(uploadRequest());
++
++    expect(res.status).toBe(500);
++    expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
++    expect(h.upload).not.toHaveBeenCalled();
++  });
++
++  describe("unsent upload cap", () => {
++    it("accepts the 20th unsent file", async () => {
++      h.unsentCount = 19;
++      expect((await POST(uploadRequest())).status).toBe(200);
++    });
++
++    it("refuses the 21st with 429 and stores nothing", async () => {
++      h.unsentCount = 20;
++
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(429);
++      expect(await res.json()).toEqual({
++        error:
++          "Too many files waiting to be sent. Send your message or remove some files first.",
++      });
++      expect(h.insertValues).not.toHaveBeenCalled();
++      expect(h.upload).not.toHaveBeenCalled();
++    });
++  });
++});
+diff --git a/app/api/channel-attachments/route.ts b/app/api/channel-attachments/route.ts
+index e898bbf..9e698e1 100644
+--- a/app/api/channel-attachments/route.ts
++++ b/app/api/channel-attachments/route.ts
+@@ -1,21 +1,24 @@
+ import { createId } from "@paralleldrive/cuid2";
++import { and, count, eq, isNull } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { channelMessageAttachment } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { rateLimit } from "@/lib/rate-limit";
+ import { storage } from "@/lib/storage";
+ 
+ const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB
++// Uploads a person can have waiting for a message at once.
++const MAX_UNSENT_UPLOADS = 20;
+ const ALLOWED_MIME_PREFIXES = [
+   "image/",
+   "video/",
+   "audio/",
+   "application/pdf",
+   "application/msword",
+   "application/vnd.openxmlformats",
+   "application/vnd.ms-excel",
+   "application/zip",
+   "application/x-zip",
+@@ -64,36 +67,91 @@ export async function POST(request: NextRequest) {
+     );
+   }
+ 
+   if (!isAllowedMime(file.type)) {
+     return NextResponse.json(
+       { error: "File type not allowed" },
+       { status: 400 }
+     );
+   }
+ 
++  // Uploads that wait for a message are swept after 24 h, but until then each
++  // one holds a file of up to 25 MB, so one person can only have so many.
++  const [unsent] = await db
++    .select({ count: count() })
++    .from(channelMessageAttachment)
++    .where(
++      and(
++        eq(channelMessageAttachment.uploadedBy, session.user.id),
++        isNull(channelMessageAttachment.messageId)
++      )
++    );
++  if ((unsent?.count ?? 0) >= MAX_UNSENT_UPLOADS) {
++    return NextResponse.json(
++      {
++        error:
++          "Too many files waiting to be sent. Send your message or remove some files first.",
++      },
++      { status: 429 }
++    );
++  }
++
+   const ext = file.name.split(".").pop() ?? "bin";
+   const key = `channels/${workspaceId}/${createId()}.${ext}`;
+   const buffer = Buffer.from(await file.arrayBuffer());
+ 
+-  await storage.upload(key, buffer, { contentType: file.type });
+-
++  // The row goes in first and the file second, so every file that reaches
++  // storage has a row holding its key (the daily sweep can then find it, even
++  // if this process dies between the two steps).
+   const attachmentId = createId();
+-  await db.insert(channelMessageAttachment).values({
+-    id: attachmentId,
+-    messageId: "pending", // Will be updated when message is sent
+-    uploadedBy: session.user.id,
+-    fileName: file.name,
+-    fileUrl: key,
+-    fileSize: file.size,
+-    mimeType: file.type,
+-    createdAt: new Date(),
+-  });
++  try {
++    await db.insert(channelMessageAttachment).values({
++      id: attachmentId,
++      messageId: null, // Linked by sendChannelMessage; swept after 24 h if never sent
++      uploadedBy: session.user.id,
++      fileName: file.name,
++      fileUrl: key,
++      fileSize: file.size,
++      mimeType: file.type,
++      createdAt: new Date(),
++    });
++  } catch (err) {
++    console.error(
++      "[channel-attachments] could not save the attachment row",
++      err
++    );
++    return NextResponse.json(
++      { error: "Couldn't upload this file." },
++      { status: 500 }
++    );
++  }
++
++  try {
++    await storage.upload(key, buffer, { contentType: file.type });
++  } catch (err) {
++    console.error("[channel-attachments] could not store the file", err);
++    // No file was stored, so the row would point at nothing. Remove it.
++    try {
++      await db
++        .delete(channelMessageAttachment)
++        .where(eq(channelMessageAttachment.id, attachmentId));
++    } catch (deleteErr) {
++      // Left behind, the row is swept after 24 h.
++      console.error(
++        "[channel-attachments] could not remove the row after a failed upload",
++        deleteErr
++      );
++    }
++    return NextResponse.json(
++      { error: "Couldn't upload this file." },
++      { status: 500 }
++    );
++  }
+ 
+   return NextResponse.json({
+     id: attachmentId,
+     fileName: file.name,
+     fileSize: file.size,
+     mimeType: file.type,
+     url: `/api/files/${key}`,
+   });
+ }
+diff --git a/components/orbit/workspaces/orbit-workspace-detail.tsx b/components/orbit/workspaces/orbit-workspace-detail.tsx
+index 28b5193..070a817 100644
+--- a/components/orbit/workspaces/orbit-workspace-detail.tsx
++++ b/components/orbit/workspaces/orbit-workspace-detail.tsx
+@@ -7,21 +7,26 @@ import { useState } from "react";
+ import { toast } from "sonner";
+ import useSWR from "swr";
+ import { StatBlock } from "@/components/orbit/insights/stat-block";
+ import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+ import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+ import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
+ import { Badge } from "@/components/ui/badge";
+ import { Button } from "@/components/ui/button";
+ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogTitle,
++} from "@/components/ui/dialog";
+ import { Input } from "@/components/ui/input";
+ import { Spinner } from "@/components/ui/spinner";
+ import {
+   Table,
+   TableBody,
+   TableCell,
+   TableHead,
+   TableHeader,
+   TableRow,
+ } from "@/components/ui/table";
+@@ -91,21 +96,24 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
+ 
+   async function confirmDelete() {
+     if (!canForceDelete(confirmName, ws.name)) {
+       return;
+     }
+     setDeleting(true);
+     try {
+       const res = await fetch(`/api/admin/workspaces/${id}`, {
+         method: "DELETE",
+         headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify({ reason: "Force deleted by admin" }),
++        body: JSON.stringify({
++          reason: "Force deleted by admin",
++          confirmName,
++        }),
+       });
+       if (!res.ok) {
+         const body = (await res.json().catch(() => null)) as {
+           error?: string;
+         } | null;
+         toast.error(body?.error ?? DELETE_ERROR);
+         setDeleting(false);
+         return;
+       }
+     } catch {
+@@ -214,24 +222,24 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
+       <Dialog onOpenChange={closeDialog} open={open}>
+         <DialogContent className="min-w-0 text-center sm:max-w-sm">
+           <div className="flex min-w-0 flex-col items-center gap-3 pt-2">
+             <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-error/10">
+               <TrashIcon className="size-6 text-error" weight="fill" />
+             </div>
+             <div className="w-full min-w-0">
+               <DialogTitle className="font-bold text-base">
+                 Delete this workspace?
+               </DialogTitle>
+-              <p className="mt-1 w-full whitespace-normal break-words text-base-content/60 text-sm">
++              <DialogDescription className="mt-1 w-full whitespace-normal break-words">
+                 This permanently deletes <strong>{ws.name}</strong> and all its
+                 data. Type the workspace name to confirm.
+-              </p>
++              </DialogDescription>
+             </div>
+           </div>
+           <Input
+             aria-label="Workspace name"
+             autoComplete="off"
+             onChange={(e) => setConfirmName(e.target.value)}
+             placeholder={ws.name}
+             value={confirmName}
+           />
+           <div className="mt-2 flex min-w-0 gap-2">
+diff --git a/db/migrations/0048_channel_attachment_pending.sql b/db/migrations/0048_channel_attachment_pending.sql
+new file mode 100644
+index 0000000..3e4a5be
+--- /dev/null
++++ b/db/migrations/0048_channel_attachment_pending.sql
+@@ -0,0 +1,2 @@
++SET LOCAL lock_timeout = '5s';--> statement-breakpoint
++ALTER TABLE "channel_message_attachment" ALTER COLUMN "message_id" DROP NOT NULL;
+diff --git a/db/migrations/channel-attachment-pending-migration.test.ts b/db/migrations/channel-attachment-pending-migration.test.ts
+new file mode 100644
+index 0000000..53a084d
+--- /dev/null
++++ b/db/migrations/channel-attachment-pending-migration.test.ts
+@@ -0,0 +1,47 @@
++import { existsSync, readFileSync } from "node:fs";
++import { join } from "node:path";
++import { getTableColumns } from "drizzle-orm";
++import { describe, expect, it } from "vitest";
++import { channelMessageAttachment } from "@/db/schema";
++
++const dir = __dirname;
++const journal = JSON.parse(
++  readFileSync(join(dir, "meta/_journal.json"), "utf8")
++) as { entries: { idx: number; tag: string }[] };
++
++describe("channel_message_attachment.message_id migration", () => {
++  const entry = journal.entries.find((e) =>
++    e.tag.endsWith("_channel_attachment_pending")
++  );
++
++  it("is registered in the journal and its SQL file exists", () => {
++    expect(entry).toBeDefined();
++    expect(entry?.tag).toBe("0048_channel_attachment_pending");
++    expect(existsSync(join(dir, `${entry?.tag}.sql`))).toBe(true);
++  });
++
++  // No row can hold the old placeholder: the foreign key refused it, so the
++  // insert never succeeded. The migration deletes nothing, because a deleted
++  // row would be the only record of its file's key.
++  it("sets a lock timeout first, then drops NOT NULL, and deletes nothing", () => {
++    const statements = readFileSync(join(dir, `${entry?.tag}.sql`), "utf8")
++      .split("--> statement-breakpoint")
++      .map((s) => s.trim());
++    expect(statements).toEqual([
++      "SET LOCAL lock_timeout = '5s';",
++      `ALTER TABLE "channel_message_attachment" ALTER COLUMN "message_id" DROP NOT NULL;`,
++    ]);
++    expect(statements.join("\n")).not.toMatch(/DELETE/i);
++  });
++
++  it("keeps the foreign key to channel_message", () => {
++    const sql = readFileSync(join(dir, `${entry?.tag}.sql`), "utf8");
++    expect(sql).not.toMatch(/DROP CONSTRAINT/i);
++  });
++
++  it("schema column is nullable (an unsent upload has no message yet)", () => {
++    expect(getTableColumns(channelMessageAttachment).messageId.notNull).toBe(
++      false
++    );
++  });
++});
+diff --git a/db/schema/channel.ts b/db/schema/channel.ts
+index 5760eb7..7f8eb4a 100644
+--- a/db/schema/channel.ts
++++ b/db/schema/channel.ts
+@@ -53,22 +53,25 @@ export const channelMessage = pgTable(
+   (t) => [
+     index("channel_message_channel_id_idx").on(t.channelId),
+     index("channel_message_created_at_idx").on(t.createdAt),
+   ],
+ );
+ 
+ export const channelMessageAttachment = pgTable(
+   "channel_message_attachment",
+   {
+     id: text("id").primaryKey(),
+-    messageId: text("message_id")
+-      .notNull()
+-      .references(() => channelMessage.id, { onDelete: "cascade" }),
++    // Null while the upload waits for its message to be sent (still-unsent
++    // upload). sendChannelMessage links it; the daily sweep deletes the ones
++    // never sent after 24 h.
++    messageId: text("message_id").references(() => channelMessage.id, {
++      onDelete: "cascade",
++    }),
+     uploadedBy: text("uploaded_by").notNull(),
+     fileName: text("file_name").notNull(),
+     fileUrl: text("file_url").notNull(),
+     fileSize: integer("file_size").notNull(),
+     mimeType: text("mime_type").notNull(),
+     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+   },
+   (t) => [index("channel_message_attachment_message_id_idx").on(t.messageId)],
+ );
+diff --git a/lib/channel-attachment-sweep.test.ts b/lib/channel-attachment-sweep.test.ts
+new file mode 100644
+index 0000000..efb8738
+--- /dev/null
++++ b/lib/channel-attachment-sweep.test.ts
+@@ -0,0 +1,196 @@
++import { type SQL, sql } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { channelMessageAttachment } from "@/db/schema";
++
++const h = vi.hoisted(() => ({
++  deleteAttachmentFiles: vi.fn(),
++  batches: [] as { id: string; fileUrl: string }[][],
++  selects: [] as {
++    where: unknown;
++    joins: { kind: string; on: unknown }[];
++    lock: unknown[] | undefined;
++  }[],
++  deletes: [] as unknown[],
++  order: [] as string[],
++}));
++
++vi.mock("@/lib/storage-cleanup", () => ({
++  deleteAttachmentFiles: h.deleteAttachmentFiles,
++}));
++vi.mock("@/lib/db", () => {
++  const makeTx = () => ({
++    select: () => {
++      const rows = h.batches.shift() ?? [];
++      const record = {
++        where: undefined as unknown,
++        joins: [] as { kind: string; on: unknown }[],
++        lock: undefined as unknown[] | undefined,
++      };
++      h.selects.push(record);
++      const chain: Record<string, unknown> = {};
++      chain.from = () => chain;
++      chain.orderBy = () => chain;
++      chain.limit = () => chain;
++      chain.leftJoin = (_table: unknown, on: unknown) => {
++        record.joins.push({ kind: "leftJoin", on });
++        return chain;
++      };
++      chain.where = (clause: unknown) => {
++        record.where = clause;
++        return chain;
++      };
++      chain.for = (...args: unknown[]) => {
++        record.lock = args;
++        return Promise.resolve(rows);
++      };
++      return chain;
++    },
++    delete: () => ({
++      where: async (clause: unknown) => {
++        h.deletes.push(clause);
++        h.order.push("delete-rows");
++      },
++    }),
++  });
++  return {
++    db: {
++      transaction: async (cb: (tx: ReturnType<typeof makeTx>) => unknown) =>
++        cb(makeTx()),
++    },
++  };
++});
++
++import { sweepChannelAttachments } from "@/lib/channel-attachment-sweep";
++
++const NOW = new Date("2026-12-06T12:00:00Z");
++const CUTOFF = "2026-12-05T12:00:00.000Z";
++const render = (clause: unknown) => new PgDialect().sqlToQuery(clause as SQL);
++const row = (id: string) => ({ id, fileUrl: `channels/ws-1/${id}` });
++
++beforeEach(() => {
++  h.batches.length = 0;
++  h.selects.length = 0;
++  h.deletes.length = 0;
++  h.order.length = 0;
++  h.deleteAttachmentFiles.mockReset();
++  h.deleteAttachmentFiles.mockImplementation(async (rows: { id: string }[]) => {
++    h.order.push("delete-files");
++    return rows.map((r) => r.id);
++  });
++});
++
++describe("sweepChannelAttachments", () => {
++  it("selects unsent uploads over 24 hours old and files of deleted messages", async () => {
++    h.batches.push([]);
++
++    await sweepChannelAttachments({ now: NOW });
++
++    const q = render(h.selects[0].where);
++    expect(q.sql).toBe(
++      '(("channel_message_attachment"."message_id" is null and "channel_message_attachment"."created_at" < $1) or "channel_message"."is_deleted" = $2)'
++    );
++    // The cutoff is now minus 24 hours (the dialect renders a Date as ISO text).
++    expect(q.params).toEqual([CUTOFF, true]);
++    // The message is reached through a left join, so an unsent upload (no
++    // message) stays in the result.
++    expect(h.selects[0].joins.map((j) => j.kind)).toEqual(["leftJoin"]);
++    expect(render(h.selects[0].joins[0].on).sql).toBe(
++      '"channel_message_attachment"."message_id" = "channel_message"."id"'
++    );
++  });
++
++  it("locks only the attachment rows and skips rows another run holds", async () => {
++    h.batches.push([]);
++
++    await sweepChannelAttachments({ now: NOW });
++
++    expect(h.selects[0].lock).toEqual([
++      "update",
++      { of: channelMessageAttachment, skipLocked: true },
++    ]);
++  });
++
++  it("narrows the sweep with an extra condition when one is given", async () => {
++    h.batches.push([]);
++
++    await sweepChannelAttachments({ now: NOW, where: sql`1 = 1` });
++
++    const q = render(h.selects[0].where);
++    expect(q.sql).toContain(" and 1 = 1)");
++  });
++
++  it("does nothing when nothing is stale", async () => {
++    h.batches.push([]);
++
++    const stats = await sweepChannelAttachments({ now: NOW });
++
++    expect(stats).toEqual({ found: 0, removed: 0, kept: 0 });
++    expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
++    expect(h.deletes).toEqual([]);
++  });
++
++  it("deletes the files first and removes only the rows whose file is gone", async () => {
++    h.batches.push([row("a"), row("b")]);
++    h.deleteAttachmentFiles.mockImplementation(async () => {
++      h.order.push("delete-files");
++      return ["a"];
++    });
++
++    const stats = await sweepChannelAttachments({ now: NOW });
++
++    expect(h.order).toEqual(["delete-files", "delete-rows"]);
++    expect(render(h.deletes[0]).params).toEqual(["a"]);
++    expect(stats).toEqual({ found: 2, removed: 1, kept: 1 });
++  });
++
++  it("keeps every row when no file could be deleted", async () => {
++    h.batches.push([row("a")]);
++    h.deleteAttachmentFiles.mockResolvedValue([]);
++
++    const stats = await sweepChannelAttachments({ now: NOW });
++
++    expect(h.deletes).toEqual([]);
++    expect(stats).toEqual({ found: 1, removed: 0, kept: 1 });
++  });
++
++  it("works through batches by id until a short batch, even when rows are kept", async () => {
++    h.batches.push([row("a"), row("b")], [row("c")]);
++    h.deleteAttachmentFiles.mockImplementation(async (rows: { id: string }[]) =>
++      rows.filter((r) => r.id !== "b").map((r) => r.id)
++    );
++
++    const stats = await sweepChannelAttachments({ now: NOW, batchSize: 2 });
++
++    expect(h.selects).toHaveLength(2);
++    // The second batch starts after the last id of the first, so a kept row
++    // is not selected again in this run.
++    expect(render(h.selects[1].where).params).toEqual([CUTOFF, true, "b"]);
++    expect(stats).toEqual({ found: 3, removed: 2, kept: 1 });
++  });
++
++  it("stops after the batch cap even when every batch is full", async () => {
++    for (let i = 0; i < 5; i += 1) {
++      h.batches.push([row(`a${i}`), row(`b${i}`)]);
++    }
++
++    const stats = await sweepChannelAttachments({
++      now: NOW,
++      batchSize: 2,
++      maxBatches: 3,
++    });
++
++    expect(h.selects).toHaveLength(3);
++    expect(stats.found).toBe(6);
++  });
++
++  it("caps a run at 20 batches by default", async () => {
++    for (let i = 0; i < 30; i += 1) {
++      h.batches.push([row(`a${i}`), row(`b${i}`)]);
++    }
++
++    await sweepChannelAttachments({ now: NOW, batchSize: 2 });
++
++    expect(h.selects).toHaveLength(20);
++  });
++});
+diff --git a/lib/channel-attachment-sweep.ts b/lib/channel-attachment-sweep.ts
+new file mode 100644
+index 0000000..57b0350
+--- /dev/null
++++ b/lib/channel-attachment-sweep.ts
+@@ -0,0 +1,102 @@
++import {
++  and,
++  asc,
++  eq,
++  gt,
++  inArray,
++  isNull,
++  lt,
++  or,
++  type SQL,
++} from "drizzle-orm";
++import { channelMessage, channelMessageAttachment } from "@/db/schema";
++import { db } from "@/lib/db";
++import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
++
++// A channel upload has no message until the person sends it. One that is still
++// unsent after this long was abandoned (the composer was closed, the file was
++// removed from the draft, the page was left).
++export const UNSENT_CHANNEL_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
++export const CHANNEL_SWEEP_BATCH = 500;
++// A run stops after this many batches; the next daily run continues.
++export const CHANNEL_SWEEP_MAX_BATCHES = 20;
++
++// Deletes the channel attachment rows nobody can reach any more, storage first
++// (`deleteAttachmentFiles`, 50 files at a time): each file goes before its row,
++// and only the rows whose file is gone are deleted. A row whose file still
++// won't delete stays for the next run. Two kinds of rows:
++//   - uploads never sent (no message after 24 h);
++//   - files of a deleted message whose storage delete failed when it was
++//     deleted (`deleteChannelMessage` keeps such a row).
++// The batch is read `FOR UPDATE SKIP LOCKED` in a transaction, so a send that
++// links one of these rows at the same moment waits and then finds the row gone,
++// instead of linking a row whose file was just deleted. Only the attachment
++// rows are locked (`of`), because the message is on the nullable side of a left
++// join. Batches walk the ids upward, so a kept row is not read again in the
++// same run. `where` narrows the sweep (tests use it). Returns counts only.
++export async function sweepChannelAttachments(
++  opts: {
++    batchSize?: number;
++    maxBatches?: number;
++    now?: Date;
++    where?: SQL;
++  } = {}
++): Promise<{ found: number; removed: number; kept: number }> {
++  const batchSize = opts.batchSize ?? CHANNEL_SWEEP_BATCH;
++  const maxBatches = opts.maxBatches ?? CHANNEL_SWEEP_MAX_BATCHES;
++  const cutoff = new Date(
++    (opts.now ?? new Date()).getTime() - UNSENT_CHANNEL_UPLOAD_TTL_MS
++  );
++  const totals = { found: 0, removed: 0, kept: 0 };
++
++  let afterId: string | undefined;
++  for (let run = 0; run < maxBatches; run += 1) {
++    const batch = await db.transaction(async (tx) => {
++      const rows = await tx
++        .select({
++          id: channelMessageAttachment.id,
++          fileUrl: channelMessageAttachment.fileUrl,
++        })
++        .from(channelMessageAttachment)
++        .leftJoin(
++          channelMessage,
++          eq(channelMessageAttachment.messageId, channelMessage.id)
++        )
++        .where(
++          and(
++            or(
++              and(
++                isNull(channelMessageAttachment.messageId),
++                lt(channelMessageAttachment.createdAt, cutoff)
++              ),
++              eq(channelMessage.isDeleted, true)
++            ),
++            afterId ? gt(channelMessageAttachment.id, afterId) : undefined,
++            opts.where
++          )
++        )
++        .orderBy(asc(channelMessageAttachment.id))
++        .limit(batchSize)
++        .for("update", { of: channelMessageAttachment, skipLocked: true });
++      if (rows.length === 0) {
++        return { rows, removed: 0 };
++      }
++      const removable = await deleteAttachmentFiles(rows);
++      if (removable.length > 0) {
++        await tx
++          .delete(channelMessageAttachment)
++          .where(inArray(channelMessageAttachment.id, removable));
++      }
++      return { rows, removed: removable.length };
++    });
++
++    totals.found += batch.rows.length;
++    totals.removed += batch.removed;
++    totals.kept += batch.rows.length - batch.removed;
++    if (batch.rows.length < batchSize) {
++      break;
++    }
++    afterId = batch.rows[batch.rows.length - 1].id;
++  }
++  return totals;
++}
+diff --git a/lib/channel-attachments.pg.test.ts b/lib/channel-attachments.pg.test.ts
+new file mode 100644
+index 0000000..6039f2c
+--- /dev/null
++++ b/lib/channel-attachments.pg.test.ts
+@@ -0,0 +1,443 @@
++import { eq, inArray, like, or, sql } from "drizzle-orm";
++import { NextRequest } from "next/server";
++import {
++  afterAll,
++  beforeAll,
++  beforeEach,
++  describe,
++  expect,
++  it,
++  vi,
++} from "vitest";
++import {
++  channel,
++  channelMessage,
++  channelMessageAttachment,
++  user,
++  workspace,
++  workspaceMember,
++} from "@/db/schema";
++import { db, dbClient } from "@/lib/db";
++
++// A channel upload is saved with no message, linked when the message is sent,
++// read back with it, and deleted file-first. The mocked unit tests cannot show
++// that the migrated column really accepts NULL, that the foreign key still
++// refuses a bogus id, that a deleted message's file is refused, or how the
++// sweep's FOR UPDATE SKIP LOCKED behaves. This runs the real upload route, the
++// channel actions, the file-access check, the sweep and the workspace file
++// helper on a real Postgres with the migrations applied.
++// Off by default: set CHANNEL_ATTACHMENT_PG_TEST=1 and DATABASE_URL to a
++// scratch database. It writes rows under the "cap-" id prefix (and the
++// "channels/cap-ws..." keys) and deletes them afterwards. Its sweeps are
++// limited to its own rows, so other data in that database is left alone.
++const enabled =
++  process.env.CHANNEL_ATTACHMENT_PG_TEST === "1" &&
++  Boolean(process.env.DATABASE_URL);
++
++const h = vi.hoisted(() => ({
++  sessionUserId: "cap-u1",
++  upload: vi.fn(async (..._args: unknown[]) => undefined),
++  remove: vi.fn(async (_key: string) => undefined),
++}));
++
++vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
++vi.mock("@/lib/auth", () => ({
++  auth: {
++    api: {
++      getSession: async () => ({
++        user: { id: h.sessionUserId, name: "Uploader", email: "u@x.io" },
++      }),
++    },
++  },
++}));
++vi.mock("@/lib/storage", () => ({
++  storage: { upload: h.upload, delete: h.remove },
++}));
++vi.mock("@/lib/realtime/refresh", () => ({
++  refreshWorkspace: vi.fn(async () => undefined),
++}));
++vi.mock("@/lib/notifications/create-notification", () => ({
++  createNotifications: vi.fn(async () => undefined),
++}));
++
++import {
++  deleteChannel,
++  deleteChannelMessage,
++  getChannelMessages,
++  sendChannelMessage,
++} from "@/app/actions/channel";
++import { POST } from "@/app/api/channel-attachments/route";
++import { sweepChannelAttachments } from "@/lib/channel-attachment-sweep";
++import { canReadStoredFile } from "@/lib/file-access";
++import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
++
++const OLD = new Date(Date.now() - 48 * 60 * 60 * 1000);
++
++async function cleanup() {
++  await db
++    .delete(channelMessageAttachment)
++    .where(
++      or(
++        like(channelMessageAttachment.id, "cap-%"),
++        like(channelMessageAttachment.fileUrl, "channels/cap-ws%")
++      )
++    );
++  await db
++    .delete(workspace)
++    .where(inArray(workspace.id, ["cap-ws", "cap-ws2"]));
++  await db.delete(user).where(inArray(user.id, ["cap-u1", "cap-u2"]));
++}
++
++function uploadRequest(fileName: string) {
++  const form = new FormData();
++  form.set("file", new File(["x"], fileName, { type: "text/plain" }));
++  form.set("workspaceId", "cap-ws");
++  return new NextRequest("http://localhost/api/channel-attachments", {
++    method: "POST",
++    body: form,
++  });
++}
++
++function unsent(
++  id: string,
++  over: Partial<typeof channelMessageAttachment.$inferInsert> = {}
++) {
++  return {
++    id,
++    messageId: null,
++    uploadedBy: "cap-u1",
++    fileName: "f.txt",
++    fileUrl: `channels/cap-ws/${id}.txt`,
++    fileSize: 1,
++    mimeType: "text/plain",
++    ...over,
++  };
++}
++
++const own = (ids: string[]) => inArray(channelMessageAttachment.id, ids);
++
++async function rowIds(ids: string[]) {
++  const rows = await db
++    .select({ id: channelMessageAttachment.id })
++    .from(channelMessageAttachment)
++    .where(own(ids));
++  return rows.map((r) => r.id);
++}
++
++describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
++  beforeAll(async () => {
++    await cleanup();
++    await db.insert(user).values([
++      { id: "cap-u1", email: "cap-u1@x.io", name: "One" },
++      { id: "cap-u2", email: "cap-u2@x.io", name: "Two" },
++    ]);
++    await db.insert(workspace).values([
++      { id: "cap-ws", name: "WS", slug: "cap-ws", createdBy: "cap-u1" },
++      { id: "cap-ws2", name: "WS2", slug: "cap-ws2", createdBy: "cap-u1" },
++    ]);
++    await db.insert(workspaceMember).values({
++      id: "cap-m1",
++      workspaceId: "cap-ws",
++      userId: "cap-u1",
++      role: "OWNER",
++      status: "ACTIVE",
++    });
++    await db.insert(channel).values({
++      id: "cap-ch",
++      workspaceId: "cap-ws",
++      name: "general",
++      createdBy: "cap-u1",
++    });
++  });
++
++  afterAll(async () => {
++    await cleanup();
++    await dbClient.end();
++  });
++
++  beforeEach(() => {
++    h.sessionUserId = "cap-u1";
++    h.upload.mockReset();
++    h.upload.mockResolvedValue(undefined);
++    h.remove.mockReset();
++    h.remove.mockResolvedValue(undefined);
++  });
++
++  it("saves an unsent upload, links it on send, reads it back, and sweeps stale ones", async () => {
++    // 1. The upload route saves a row with no message.
++    const res = await POST(uploadRequest("notes.txt"));
++    expect(res.status).toBe(200);
++    const uploaded = (await res.json()) as { id: string };
++    const [saved] = await db
++      .select()
++      .from(channelMessageAttachment)
++      .where(eq(channelMessageAttachment.id, uploaded.id));
++    expect(saved.messageId).toBeNull();
++    expect(saved.fileUrl).toMatch(/^channels\/cap-ws\//);
++
++    // Rows that must not be linked: another user's, another workspace's key.
++    await db
++      .insert(channelMessageAttachment)
++      .values([
++        unsent("cap-other-user", { uploadedBy: "cap-u2" }),
++        unsent("cap-other-ws", { fileUrl: "channels/cap-ws2/x.txt" }),
++      ]);
++
++    // 2. Sending links only the caller's own unsent upload of this workspace.
++    const sent = await sendChannelMessage("cap-ws", "cap-ch", "hello", [
++      uploaded.id,
++      "cap-other-user",
++      "cap-other-ws",
++    ]);
++    expect(sent).toHaveProperty("messageId");
++    const messageId = (sent as { messageId: string }).messageId;
++    const rows = await db
++      .select({
++        id: channelMessageAttachment.id,
++        messageId: channelMessageAttachment.messageId,
++      })
++      .from(channelMessageAttachment)
++      .where(own([uploaded.id, "cap-other-user", "cap-other-ws"]));
++    const byId = Object.fromEntries(rows.map((r) => [r.id, r.messageId]));
++    expect(byId[uploaded.id]).toBe(messageId);
++    expect(byId["cap-other-user"]).toBeNull();
++    expect(byId["cap-other-ws"]).toBeNull();
++
++    // 3. A read shows the attachment on the message.
++    const read = await getChannelMessages("cap-ws", "cap-ch");
++    expect("messages" in read).toBe(true);
++    const message = (
++      read as { messages: { id: string; attachments: { id: string }[] }[] }
++    ).messages.find((m) => m.id === messageId);
++    expect(message?.attachments.map((a) => a.id)).toEqual([uploaded.id]);
++
++    // 4. The foreign key still refuses a message id that does not exist.
++    await expect(
++      db
++        .insert(channelMessageAttachment)
++        .values(unsent("cap-bogus", { messageId: "no-such-message" }))
++    ).rejects.toThrow();
++
++    // 5. The sweep deletes a stale unsent upload and keeps a young one and a
++    // sent one, however old.
++    await db
++      .insert(channelMessageAttachment)
++      .values([unsent("cap-stale", { createdAt: OLD }), unsent("cap-young")]);
++    await db
++      .update(channelMessageAttachment)
++      .set({ createdAt: OLD })
++      .where(eq(channelMessageAttachment.id, uploaded.id));
++    const mine = [uploaded.id, "cap-stale", "cap-young"];
++
++    await sweepChannelAttachments({ where: own(mine) });
++
++    const left = await rowIds(mine);
++    expect(left).not.toContain("cap-stale");
++    expect(left).toContain("cap-young");
++    expect(left).toContain(uploaded.id);
++    expect(h.remove).toHaveBeenCalledWith("channels/cap-ws/cap-stale.txt");
++  });
++
++  it("refuses an empty message whose upload is gone, and leaves no message behind", async () => {
++    const before = await db
++      .select({ id: channelMessage.id })
++      .from(channelMessage)
++      .where(eq(channelMessage.channelId, "cap-ch"));
++
++    const res = await sendChannelMessage("cap-ws", "cap-ch", "  ", [
++      "cap-no-such-upload",
++    ]);
++
++    expect(res).toEqual({
++      error: "The attachments are no longer available. Upload them again.",
++    });
++    const after = await db
++      .select({ id: channelMessage.id })
++      .from(channelMessage)
++      .where(eq(channelMessage.channelId, "cap-ch"));
++    // The transaction rolled the empty message back.
++    expect(after.length).toBe(before.length);
++  });
++
++  it("deleting a message hides its file at once, and the sweep retries a failed delete", async () => {
++    await db.insert(channelMessageAttachment).values(unsent("cap-del"));
++    const sent = await sendChannelMessage("cap-ws", "cap-ch", "to delete", [
++      "cap-del",
++    ]);
++    const messageId = (sent as { messageId: string }).messageId;
++    const key = "channels/cap-ws/cap-del.txt";
++    expect(await canReadStoredFile("cap-u1", key)).toBe(true);
++
++    // The file cannot be deleted: the row stays, but nobody can read the file
++    // and the message shows no attachment.
++    h.remove.mockRejectedValue(new Error("storage down"));
++    vi.spyOn(console, "error").mockImplementation(() => undefined);
++    expect(await deleteChannelMessage("cap-ws", "cap-ch", messageId)).toEqual({
++      ok: true,
++    });
++    expect(await rowIds(["cap-del"])).toEqual(["cap-del"]);
++    expect(await canReadStoredFile("cap-u1", key)).toBe(false);
++    const read = await getChannelMessages("cap-ws", "cap-ch");
++    const shown = (
++      read as { messages: { id: string; attachments: unknown[] }[] }
++    ).messages.find((m) => m.id === messageId);
++    expect(shown?.attachments).toEqual([]);
++
++    // Storage works again: the sweep finds the kept row and removes the file
++    // first, then the row.
++    h.remove.mockReset();
++    h.remove.mockResolvedValue(undefined);
++    await sweepChannelAttachments({ where: own(["cap-del"]) });
++    expect(h.remove).toHaveBeenCalledWith(key);
++    expect(await rowIds(["cap-del"])).toEqual([]);
++  });
++
++  it("deleting a message removes its files and rows when storage works", async () => {
++    await db.insert(channelMessageAttachment).values(unsent("cap-del2"));
++    const sent = await sendChannelMessage("cap-ws", "cap-ch", "to delete", [
++      "cap-del2",
++    ]);
++
++    await deleteChannelMessage(
++      "cap-ws",
++      "cap-ch",
++      (sent as { messageId: string }).messageId
++    );
++
++    expect(h.remove).toHaveBeenCalledWith("channels/cap-ws/cap-del2.txt");
++    expect(await rowIds(["cap-del2"])).toEqual([]);
++  });
++
++  it("the sweep skips a row another transaction holds, then takes it once released", async () => {
++    await db
++      .insert(channelMessageAttachment)
++      .values(unsent("cap-locked", { createdAt: OLD }));
++    const key = "channels/cap-ws/cap-locked.txt";
++
++    let release: () => void = () => undefined;
++    const held = new Promise<void>((resolve) => {
++      release = resolve;
++    });
++    let locked: () => void = () => undefined;
++    const lockTaken = new Promise<void>((resolve) => {
++      locked = resolve;
++    });
++    const holder = db.transaction(async (tx) => {
++      await tx.execute(
++        sql`select 1 from channel_message_attachment where id = 'cap-locked' for update`
++      );
++      locked();
++      await held;
++    });
++    await lockTaken;
++
++    const during = await sweepChannelAttachments({
++      where: own(["cap-locked"]),
++    });
++
++    expect(during).toEqual({ found: 0, removed: 0, kept: 0 });
++    expect(h.remove).not.toHaveBeenCalledWith(key);
++    expect(await rowIds(["cap-locked"])).toEqual(["cap-locked"]);
++
++    release();
++    await holder;
++    const after = await sweepChannelAttachments({
++      where: own(["cap-locked"]),
++    });
++
++    expect(after.removed).toBe(1);
++    expect(h.remove).toHaveBeenCalledWith(key);
++    expect(await rowIds(["cap-locked"])).toEqual([]);
++  });
++
++  it("refuses the 21st unsent upload of a person with 429", async () => {
++    await db.insert(workspaceMember).values({
++      id: "cap-m2",
++      workspaceId: "cap-ws",
++      userId: "cap-u2",
++      role: "MEMBER",
++      status: "ACTIVE",
++    });
++    await db
++      .insert(channelMessageAttachment)
++      .values(
++        Array.from({ length: 20 }, (_, i) =>
++          unsent(`cap-many-${i}`, { uploadedBy: "cap-u2" })
++        )
++      );
++    h.sessionUserId = "cap-u2";
++
++    const res = await POST(uploadRequest("one-too-many.txt"));
++
++    expect(res.status).toBe(429);
++    expect(h.upload).not.toHaveBeenCalled();
++    // Someone else is not affected by it.
++    h.sessionUserId = "cap-u1";
++    expect((await POST(uploadRequest("fine.txt"))).status).toBe(200);
++  });
++
++  it("deleting a channel removes its files first and keeps everything when one fails", async () => {
++    await db.insert(channel).values({
++      id: "cap-ch2",
++      workspaceId: "cap-ws",
++      name: "doomed",
++      createdBy: "cap-u1",
++    });
++    await db
++      .insert(channelMessageAttachment)
++      .values([unsent("cap-c1"), unsent("cap-c2")]);
++    await sendChannelMessage("cap-ws", "cap-ch2", "files", [
++      "cap-c1",
++      "cap-c2",
++    ]);
++
++    // One of the two files cannot be deleted: the channel stays, and so does
++    // the row of the file that failed.
++    h.remove.mockImplementation(async (key: string) => {
++      if (key.includes("cap-c2")) {
++        throw new Error("storage down");
++      }
++    });
++    vi.spyOn(console, "error").mockImplementation(() => undefined);
++    expect(await deleteChannel("cap-ws", "cap-ch2")).toEqual({
++      error: "Some files could not be deleted. Try again.",
++    });
++    const stillThere = await db
++      .select({ id: channel.id })
++      .from(channel)
++      .where(eq(channel.id, "cap-ch2"));
++    expect(stillThere).toHaveLength(1);
++    expect(await rowIds(["cap-c1", "cap-c2"])).toEqual(["cap-c2"]);
++
++    // Retry with working storage: files, rows, then the channel.
++    h.remove.mockReset();
++    h.remove.mockResolvedValue(undefined);
++    expect(await deleteChannel("cap-ws", "cap-ch2")).toEqual({ ok: true });
++    expect(h.remove).toHaveBeenCalledWith("channels/cap-ws/cap-c2.txt");
++    const gone = await db
++      .select({ id: channel.id })
++      .from(channel)
++      .where(eq(channel.id, "cap-ch2"));
++    expect(gone).toHaveLength(0);
++  });
++
++  it("deleteWorkspaceFiles finds sent files, unsent uploads and nothing of another workspace", async () => {
++    await db.insert(channelMessageAttachment).values([
++      unsent("cap-ws-sent"),
++      unsent("cap-ws-unsent"),
++      unsent("cap-ws-other", {
++        fileUrl: "channels/cap-ws2/cap-ws-other.txt",
++      }),
++    ]);
++    await sendChannelMessage("cap-ws", "cap-ch", "x", ["cap-ws-sent"]);
++    h.remove.mockClear();
++
++    const result = await deleteWorkspaceFiles("cap-ws");
++
++    const keys = h.remove.mock.calls.map((c) => c[0]);
++    expect(keys).toContain("channels/cap-ws/cap-ws-sent.txt");
++    expect(keys).toContain("channels/cap-ws/cap-ws-unsent.txt");
++    expect(keys).not.toContain("channels/cap-ws2/cap-ws-other.txt");
++    expect(result.failed).toBe(0);
++  });
++});
+diff --git a/lib/file-access.test.ts b/lib/file-access.test.ts
+index 75808b6..cf941a5 100644
+--- a/lib/file-access.test.ts
++++ b/lib/file-access.test.ts
+@@ -241,20 +241,32 @@ describe("canReadStoredFile: channel files", () => {
+     ).toBe(true);
+     expect(builtEq(channel.id, channelMessage.channelId)).toBe(true);
+   });
+ 
+   it("refuses a non-member", async () => {
+     queueRows([fileRow()], [{ status: "ACTIVE" }]);
+     membershipMock.mockResolvedValue(null);
+     expect(await canReadStoredFile("u1", KEY)).toBe(false);
+   });
+ 
++  it("refuses a file whose message was deleted, even for the owner", async () => {
++    queueRows([fileRow({ messageDeleted: true })], [{ status: "ACTIVE" }]);
++    membershipMock.mockResolvedValue({ role: "OWNER" });
++    expect(await canReadStoredFile("u1", KEY)).toBe(false);
++  });
++
++  it("allows a file whose message is not deleted", async () => {
++    queueRows([fileRow({ messageDeleted: false })], [{ status: "ACTIVE" }]);
++    membershipMock.mockResolvedValue({ role: "MEMBER" });
++    expect(await canReadStoredFile("u1", KEY)).toBe(true);
++  });
++
+   it("refuses when no attachment row exists", async () => {
+     queueRows([]);
+     membershipMock.mockResolvedValue({ role: "OWNER" });
+     expect(await canReadStoredFile("u1", KEY)).toBe(false);
+   });
+ 
+   it("refuses when the workspace is not active", async () => {
+     queueRows([fileRow()], [{ status: "DELETING" }]);
+     membershipMock.mockResolvedValue({ role: "OWNER" });
+     expect(await canReadStoredFile("u1", KEY)).toBe(false);
+diff --git a/lib/file-access.ts b/lib/file-access.ts
+index a3e4690..2b61b70 100644
+--- a/lib/file-access.ts
++++ b/lib/file-access.ts
+@@ -82,40 +82,47 @@ async function canReadTaskAttachment(
+ 
+ async function canReadChannelFile(
+   userId: string,
+   key: string
+ ): Promise<boolean> {
+   const keyWorkspace = key.split("/")[1];
+   if (!keyWorkspace) {
+     return false;
+   }
+ 
+-  // A sent file resolves to its channel; a pending upload ("pending"
+-  // messageId) has no message row, so both joins come back null.
++  // A sent file resolves to its channel; an unsent upload (null message_id)
++  // has no message row, so both joins come back null.
+   const [attachment] = await db
+     .select({
+       uploadedBy: channelMessageAttachment.uploadedBy,
+       channelId: channel.id,
+       channelWorkspaceId: channel.workspaceId,
++      messageDeleted: channelMessage.isDeleted,
+     })
+     .from(channelMessageAttachment)
+     .leftJoin(
+       channelMessage,
+       eq(channelMessage.id, channelMessageAttachment.messageId)
+     )
+     .leftJoin(channel, eq(channel.id, channelMessage.channelId))
+     .where(eq(channelMessageAttachment.fileUrl, key))
+     .limit(1);
+   if (!attachment) {
+     return false;
+   }
+ 
++  // A deleted message's files are gone for everyone. The file may still be in
++  // storage when its delete failed (its row is kept so the sweep can retry).
++  if (attachment.messageDeleted) {
++    return false;
++  }
++
+   // The channel row is the authority; the key prefix must agree with it.
+   if (
+     attachment.channelWorkspaceId &&
+     attachment.channelWorkspaceId !== keyWorkspace
+   ) {
+     return false;
+   }
+   const workspaceId = attachment.channelWorkspaceId ?? keyWorkspace;
+ 
+   const [ws] = await db
+diff --git a/lib/storage-cleanup.test.ts b/lib/storage-cleanup.test.ts
+index cd80d03..6b8813c 100644
+--- a/lib/storage-cleanup.test.ts
++++ b/lib/storage-cleanup.test.ts
+@@ -52,11 +52,32 @@ describe("deleteAttachmentFiles", () => {
+     return expect(deleteAttachmentFiles(rows)).resolves.toEqual(["a2"]);
+   });
+ 
+   it("counts an already-missing object (NotFound) as removed", async () => {
+     h.storageDelete.mockRejectedValue(
+       Object.assign(new Error("nf"), { code: "NotFound" })
+     );
+     expect(await deleteAttachmentFiles(rows)).toEqual(["a1", "a2"]);
+     expect(console.error).not.toHaveBeenCalled();
+   });
++
++  it("deletes in batches of 50, in order, never more than 50 at once", async () => {
++    const many = Array.from({ length: 120 }, (_, i) => ({
++      id: `a${i}`,
++      fileUrl: `k${i}`,
++    }));
++    let inFlight = 0;
++    let peak = 0;
++    h.storageDelete.mockImplementation(async () => {
++      inFlight += 1;
++      peak = Math.max(peak, inFlight);
++      await new Promise((resolve) => setTimeout(resolve, 1));
++      inFlight -= 1;
++    });
++
++    const removable = await deleteAttachmentFiles(many);
++
++    expect(removable).toEqual(many.map((r) => r.id));
++    expect(h.storageDelete).toHaveBeenCalledTimes(120);
++    expect(peak).toBeLessThanOrEqual(50);
++  });
+ });
+diff --git a/lib/storage-cleanup.ts b/lib/storage-cleanup.ts
+index 2a759ff..bcb4491 100644
+--- a/lib/storage-cleanup.ts
++++ b/lib/storage-cleanup.ts
+@@ -1,38 +1,45 @@
+ import { storage } from "@/lib/storage";
+ 
++// Storage deletes fired at once. Shared by every storage-first sweep.
++export const STORAGE_DELETE_BATCH = 50;
++
+ // A file that is already gone counts as cleaned up; any other error is real.
+ // (files-sdk's fs driver and S3 deletes don't throw for missing keys, but a
+ // provider may surface FilesError code "NotFound".)
+ export function isMissingFileError(err: unknown): boolean {
+   return (
+     typeof err === "object" &&
+     err !== null &&
+     (err as { code?: unknown }).code === "NotFound"
+   );
+ }
+ 
+ // Storage-first sweep of attachment rows. Deletes each row's storage object and
+ // returns the ids whose object is gone (deleted, or already missing): only
+ // those rows may be deleted. A row whose storage delete failed stays, so the
+ // object is not orphaned with no row left to find it. The failure is logged and
+ // never thrown: a storage outage must not fail an edit that already committed.
+ export async function deleteAttachmentFiles(
+   rows: { id: string; fileUrl: string }[]
+ ): Promise<string[]> {
+-  const results = await Promise.allSettled(
+-    // An async callback turns a synchronous throw into a rejection for that row.
+-    rows.map(async (row) => storage.delete(row.fileUrl))
+-  );
+   const removable: string[] = [];
+-  results.forEach((result, i) => {
+-    if (result.status === "fulfilled" || isMissingFileError(result.reason)) {
+-      removable.push(rows[i].id);
+-      return;
+-    }
+-    console.error(
+-      `[storage] could not delete attachment ${rows[i].id}; keeping its row`,
+-      result.reason
++  // Batches keep a large sweep from firing thousands of storage calls at once.
++  for (let start = 0; start < rows.length; start += STORAGE_DELETE_BATCH) {
++    const batch = rows.slice(start, start + STORAGE_DELETE_BATCH);
++    const results = await Promise.allSettled(
++      // An async callback turns a synchronous throw into a rejection for that row.
++      batch.map(async (row) => storage.delete(row.fileUrl))
+     );
+-  });
++    results.forEach((result, i) => {
++      if (result.status === "fulfilled" || isMissingFileError(result.reason)) {
++        removable.push(batch[i].id);
++        return;
++      }
++      console.error(
++        `[storage] could not delete attachment ${batch[i].id}; keeping its row`,
++        result.reason
++      );
++    });
++  }
+   return removable;
+ }
+diff --git a/lib/worker/handlers/trash-auto-purge.test.ts b/lib/worker/handlers/trash-auto-purge.test.ts
+index 87ae181..259ba44 100644
+--- a/lib/worker/handlers/trash-auto-purge.test.ts
++++ b/lib/worker/handlers/trash-auto-purge.test.ts
+@@ -1,38 +1,44 @@
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+-const { findMock, purgeMock, sweepMock } = vi.hoisted(() => ({
++const { findMock, purgeMock, sweepMock, unsentSweepMock } = vi.hoisted(() => ({
+   findMock: vi.fn(),
+   purgeMock: vi.fn(),
+   sweepMock: vi.fn(),
++  unsentSweepMock: vi.fn(),
+ }));
+ 
+ vi.mock("@/lib/trash", () => ({
+   findExpiredTrashedTaskIds: findMock,
+   purgeTrashedTask: purgeMock,
+ }));
+ vi.mock("@/lib/deleted-comment-attachments", () => ({
+   sweepDeletedCommentAttachments: sweepMock,
+ }));
++vi.mock("@/lib/channel-attachment-sweep", () => ({
++  sweepChannelAttachments: unsentSweepMock,
++}));
+ 
+ import {
+   handleTrashAutoPurge,
+   runTrashAutoPurge,
+ } from "@/lib/worker/handlers/trash-auto-purge";
+ 
+ const NOW = new Date("2026-10-05T12:00:00Z");
+ 
+ beforeEach(() => {
+   findMock.mockReset();
+   purgeMock.mockReset();
+   sweepMock.mockReset();
+   sweepMock.mockResolvedValue({ found: 0, removed: 0, kept: 0 });
++  unsentSweepMock.mockReset();
++  unsentSweepMock.mockResolvedValue({ found: 0, removed: 0, kept: 0 });
+ });
+ 
+ describe("runTrashAutoPurge", () => {
+   it("queries by deletedAt cutoff (now − 30d) and purges with reason=retention", async () => {
+     findMock.mockResolvedValueOnce(["a"]).mockResolvedValueOnce([]);
+     purgeMock.mockResolvedValue({ status: "purged", rootId: "a", ids: ["a"] });
+ 
+     await runTrashAutoPurge({ now: NOW });
+ 
+     const cutoff = new Date("2026-09-05T12:00:00Z");
+@@ -126,27 +132,61 @@ describe("handleTrashAutoPurge", () => {
+   });
+ 
+   it("also retries the kept files of deleted comments and logs counts only", async () => {
+     findMock.mockResolvedValueOnce([]);
+     sweepMock.mockResolvedValue({ found: 3, removed: 2, kept: 1 });
+     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+ 
+     await handleTrashAutoPurge([]);
+ 
+     expect(sweepMock).toHaveBeenCalledTimes(1);
+-    expect(log).toHaveBeenCalledWith("[trash-auto-purge] deleted-comment files", {
+-      found: 3,
+-      removed: 2,
++    expect(log).toHaveBeenCalledWith(
++      "[trash-auto-purge] deleted-comment files",
++      {
++        found: 3,
++        removed: 2,
++        kept: 1,
++      }
++    );
++  });
++
++  it("also sweeps never-sent channel uploads and logs counts only", async () => {
++    findMock.mockResolvedValueOnce([]);
++    unsentSweepMock.mockResolvedValue({ found: 4, removed: 3, kept: 1 });
++    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
++
++    await handleTrashAutoPurge([]);
++
++    expect(unsentSweepMock).toHaveBeenCalledTimes(1);
++    expect(log).toHaveBeenCalledWith("[trash-auto-purge] channel attachments", {
++      found: 4,
++      removed: 3,
+       kept: 1,
+     });
+   });
+ 
++  it("a failing channel upload sweep is logged and the comment sweep still runs", async () => {
++    findMock.mockResolvedValueOnce([]);
++    unsentSweepMock.mockRejectedValue(new Error("storage down"));
++    vi.spyOn(console, "log").mockImplementation(() => undefined);
++    const error = vi
++      .spyOn(console, "error")
++      .mockImplementation(() => undefined);
++
++    await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
++
++    expect(error).toHaveBeenCalled();
++    expect(sweepMock).toHaveBeenCalledTimes(1);
++  });
++
+   it("a failing sweep is logged and does not fail the job", async () => {
+     findMock.mockResolvedValueOnce([]);
+     sweepMock.mockRejectedValue(new Error("db down"));
+     vi.spyOn(console, "log").mockImplementation(() => undefined);
+-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
++    const error = vi
++      .spyOn(console, "error")
++      .mockImplementation(() => undefined);
+ 
+     await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
+     expect(error).toHaveBeenCalled();
+   });
+ });
+diff --git a/lib/worker/handlers/trash-auto-purge.ts b/lib/worker/handlers/trash-auto-purge.ts
+index e2c0a7e..2efb7cf 100644
+--- a/lib/worker/handlers/trash-auto-purge.ts
++++ b/lib/worker/handlers/trash-auto-purge.ts
+@@ -1,14 +1,15 @@
+ import type { Job } from "pg-boss";
+ import { sweepDeletedCommentAttachments } from "@/lib/deleted-comment-attachments";
+ import { findExpiredTrashedTaskIds, purgeTrashedTask } from "@/lib/trash";
+ import { trashRetentionCutoff } from "@/lib/trash-retention";
++import { sweepChannelAttachments } from "@/lib/channel-attachment-sweep";
+ 
+ export interface TrashAutoPurgeStats {
+   batches: number;
+   failed: number;
+   purged: number;
+   skipped: number;
+   /** True when the time budget ran out; the next run (or startup catch-up) continues. */
+   timedOut: boolean;
+ }
+ 
+@@ -72,11 +73,21 @@ export async function handleTrashAutoPurge(
+   console.log("[trash-auto-purge] done", stats);
+ 
+   // The same daily run retries the files that a deleted comment could not
+   // delete. It never fails the job: the trash purge above has already run.
+   try {
+     const swept = await sweepDeletedCommentAttachments();
+     console.log("[trash-auto-purge] deleted-comment files", swept);
+   } catch (err) {
+     console.error("[trash-auto-purge] deleted-comment file sweep failed", err);
+   }
++
++  // Channel uploads that were never sent (no message after 24 h) and files of
++  // deleted channel messages that could not be deleted at the time are deleted
++  // the same way: file first, then the row. Counts only in the log.
++  try {
++    const swept = await sweepChannelAttachments();
++    console.log("[trash-auto-purge] channel attachments", swept);
++  } catch (err) {
++    console.error("[trash-auto-purge] channel attachment sweep failed", err);
++  }
+ }
+diff --git a/lib/workspace-storage.test.ts b/lib/workspace-storage.test.ts
+new file mode 100644
+index 0000000..5d36534
+--- /dev/null
++++ b/lib/workspace-storage.test.ts
+@@ -0,0 +1,184 @@
++import type { SQL } from "drizzle-orm";
++import { PgDialect } from "drizzle-orm/pg-core";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  storageDelete: vi.fn(),
++  selectQueue: [] as unknown[][],
++  // One entry per select, in call order: its where clause and its joins.
++  selects: [] as { where: unknown; joins: { kind: string; on: unknown }[] }[],
++  order: [] as string[],
++}));
++
++vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
++vi.mock("@/lib/db", () => {
++  const select = () => {
++    const rows = h.selectQueue.shift() ?? [];
++    const record = {
++      where: undefined as unknown,
++      joins: [] as { kind: string; on: unknown }[],
++    };
++    h.selects.push(record);
++    const chain: Record<string, unknown> = {};
++    chain.from = () => chain;
++    chain.where = (clause: unknown) => {
++      record.where = clause;
++      return chain;
++    };
++    for (const kind of ["leftJoin", "innerJoin"]) {
++      chain[kind] = (_table: unknown, on: unknown) => {
++        record.joins.push({ kind, on });
++        return chain;
++      };
++    }
++    // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++    chain.then = (resolve: (v: unknown) => unknown) =>
++      Promise.resolve(rows).then(resolve);
++    return chain;
++  };
++  return { db: { select } };
++});
++
++import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
++
++const render = (clause: unknown) => new PgDialect().sqlToQuery(clause as SQL);
++
++// Select positions, matching the helper: task files, channel files, agent images.
++const TASK_FILES = 0;
++const CHANNEL_FILES = 1;
++
++function queue(
++  taskFiles: string[] = [],
++  channelFiles: string[] = [],
++  images: (string | null)[] = []
++) {
++  h.selectQueue.push(
++    taskFiles.map((fileUrl) => ({ fileUrl })),
++    channelFiles.map((fileUrl) => ({ fileUrl })),
++    images.map((image) => ({ image }))
++  );
++}
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  h.selectQueue.length = 0;
++  h.selects.length = 0;
++  h.order.length = 0;
++  h.storageDelete.mockImplementation(async (key: string) => {
++    h.order.push(key);
++  });
++  vi.spyOn(console, "error").mockImplementation(() => undefined);
++});
++
++describe("deleteWorkspaceFiles", () => {
++  it("deletes task files, channel files, then agent avatars, and counts them", async () => {
++    queue(["attachments/a"], ["channels/ws-1/b"], ["avatars/agents/c", null]);
++
++    const result = await deleteWorkspaceFiles("ws-1");
++
++    expect(h.order).toEqual([
++      "attachments/a",
++      "channels/ws-1/b",
++      "avatars/agents/c",
++    ]);
++    expect(result).toEqual({ total: 3, failed: 0 });
++  });
++
++  it("tries every file and counts the failures, not the missing ones", async () => {
++    queue(["k1", "k2", "k3", "k4"]);
++    h.storageDelete.mockImplementation(async (key: string) => {
++      if (key === "k1") {
++        throw new Error("down");
++      }
++      if (key === "k2") {
++        throw Object.assign(new Error("gone"), { code: "NotFound" });
++      }
++      if (key === "k3") {
++        // A synchronous throw must count as a failure too.
++        throw new Error("sync");
++      }
++    });
++
++    const result = await deleteWorkspaceFiles("ws-1");
++
++    expect(h.storageDelete).toHaveBeenCalledTimes(4);
++    expect(result).toEqual({ total: 4, failed: 2 });
++  });
++
++  it("never logs a storage key", async () => {
++    queue(["attachments/secret-key"]);
++    h.storageDelete.mockRejectedValue(new Error("down"));
++
++    await deleteWorkspaceFiles("ws-1");
++
++    const logged = JSON.stringify(
++      (console.error as ReturnType<typeof vi.fn>).mock.calls
++    );
++    expect(logged).toContain("ws-1");
++    expect(logged).not.toContain("secret-key");
++  });
++
++  it("deletes in batches of 50", async () => {
++    queue(Array.from({ length: 120 }, (_, i) => `attachments/${i}`));
++    let inFlight = 0;
++    let peak = 0;
++    h.storageDelete.mockImplementation(async () => {
++      inFlight += 1;
++      peak = Math.max(peak, inFlight);
++      await new Promise((resolve) => setTimeout(resolve, 1));
++      inFlight -= 1;
++    });
++
++    const result = await deleteWorkspaceFiles("ws-1");
++
++    expect(result.failed).toBe(0);
++    expect(h.storageDelete).toHaveBeenCalledTimes(120);
++    expect(peak).toBeLessThanOrEqual(50);
++  });
++
++  it("touches no storage for a workspace with no files", async () => {
++    queue();
++    expect(await deleteWorkspaceFiles("ws-1")).toEqual({ total: 0, failed: 0 });
++    expect(h.storageDelete).not.toHaveBeenCalled();
++  });
++
++  describe("the file selects are scoped to the workspace", () => {
++    beforeEach(async () => {
++      queue();
++      await deleteWorkspaceFiles("ws-1");
++    });
++
++    it("selects task files by the workspace id, trashed tasks included", () => {
++      const where = render(h.selects[TASK_FILES].where);
++      expect(where.params).toEqual(["ws-1"]);
++      expect(where.sql).toContain('"task"."workspace_id"');
++      // No soft-delete filter: files of trashed tasks must be swept too.
++      expect(where.sql).not.toContain("deleted_at");
++      const [join] = h.selects[TASK_FILES].joins;
++      expect(join.kind).toBe("innerJoin");
++      expect(render(join.on).sql).toBe(
++        '"task_attachment"."task_id" = "task"."id"'
++      );
++    });
++
++    it("selects channel files by channel workspace OR the key prefix (unsent uploads)", () => {
++      const where = render(h.selects[CHANNEL_FILES].where);
++      // One OR of the two predicates, not an AND.
++      expect(where.sql).toBe(
++        '("channel"."workspace_id" = $1 or "channel_message_attachment"."file_url" like $2)'
++      );
++      expect(where.params).toEqual(["ws-1", "channels/ws-1/%"]);
++    });
++
++    it("reaches the channel through left joins, so an unsent upload (no message) is still found", () => {
++      const joins = h.selects[CHANNEL_FILES].joins;
++      expect(joins.map((j) => j.kind)).toEqual(["leftJoin", "leftJoin"]);
++      expect(render(joins[0].on).sql).toBe(
++        '"channel_message_attachment"."message_id" = "channel_message"."id"'
++      );
++      expect(render(joins[1].on).sql).toBe(
++        '"channel_message"."channel_id" = "channel"."id"'
++      );
++    });
++  });
++});
+diff --git a/lib/workspace-storage.ts b/lib/workspace-storage.ts
+new file mode 100644
+index 0000000..f793d53
+--- /dev/null
++++ b/lib/workspace-storage.ts
+@@ -0,0 +1,94 @@
++import { eq, like, or } from "drizzle-orm";
++import {
++  agent,
++  channel,
++  channelMessage,
++  channelMessageAttachment,
++  task,
++  taskAttachment,
++} from "@/db/schema";
++import { db } from "@/lib/db";
++import { storage } from "@/lib/storage";
++import {
++  isMissingFileError,
++  STORAGE_DELETE_BATCH,
++} from "@/lib/storage-cleanup";
++
++// Where the channel upload route stores a workspace's files.
++function channelKeyPrefix(workspaceId: string): string {
++  return `channels/${workspaceId}/`;
++}
++
++// Deletes every stored file that belongs to a workspace, before the workspace
++// rows are deleted. The rows are the only holders of the storage keys and the
++// database cascade never touches storage, so a workspace delete without this
++// leaves its files unreachable. It covers:
++//   - task attachments and inline images, trashed tasks included;
++//   - channel message attachments, including uploads that were never sent
++//     (they have no message, so they are found by the `channels/<id>/` prefix);
++//   - agent avatars.
++//
++// Callers delete the workspace rows only when `failed` is 0. A file that is
++// already missing counts as deleted, so retrying after a partial failure is
++// safe. Keys are never logged.
++export async function deleteWorkspaceFiles(
++  workspaceId: string
++): Promise<{ total: number; failed: number }> {
++  const taskFiles = await db
++    .select({ fileUrl: taskAttachment.fileUrl })
++    .from(taskAttachment)
++    .innerJoin(task, eq(taskAttachment.taskId, task.id))
++    .where(eq(task.workspaceId, workspaceId));
++
++  // A channel attachment row has no workspace column: it reaches the workspace
++  // through its message and channel. An unsent upload has no message, so the
++  // left joins keep it and its key prefix finds it.
++  const channelFiles = await db
++    .select({ fileUrl: channelMessageAttachment.fileUrl })
++    .from(channelMessageAttachment)
++    .leftJoin(
++      channelMessage,
++      eq(channelMessageAttachment.messageId, channelMessage.id)
++    )
++    .leftJoin(channel, eq(channelMessage.channelId, channel.id))
++    .where(
++      or(
++        eq(channel.workspaceId, workspaceId),
++        like(
++          channelMessageAttachment.fileUrl,
++          `${channelKeyPrefix(workspaceId)}%`
++        )
++      )
++    );
++
++  const agentImages = await db
++    .select({ image: agent.image })
++    .from(agent)
++    .where(eq(agent.workspaceId, workspaceId));
++
++  const keys = [
++    ...taskFiles.map((f) => f.fileUrl),
++    ...channelFiles.map((f) => f.fileUrl),
++    ...agentImages.flatMap(({ image }) => (image ? [image] : [])),
++  ];
++
++  let failed = 0;
++  for (let i = 0; i < keys.length; i += STORAGE_DELETE_BATCH) {
++    const results = await Promise.allSettled(
++      keys
++        .slice(i, i + STORAGE_DELETE_BATCH)
++        // An async callback turns a synchronous throw into a rejection.
++        .map(async (key) => storage.delete(key))
++    );
++    failed += results.filter(
++      (r) => r.status === "rejected" && !isMissingFileError(r.reason)
++    ).length;
++  }
++
++  if (failed > 0) {
++    console.error(
++      `[workspace-storage] ${failed} of ${keys.length} file(s) of workspace ${workspaceId} could not be deleted from storage`
++    );
++  }
++  return { total: keys.length, failed };
++}

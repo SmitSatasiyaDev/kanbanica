@@ -1,0 +1,4181 @@
+diff --git a/app/(orbit)/orbit/users/[id]/not-found.test.ts b/app/(orbit)/orbit/users/[id]/not-found.test.ts
+index bb632e2..7e25eb0 100644
+--- a/app/(orbit)/orbit/users/[id]/not-found.test.ts
++++ b/app/(orbit)/orbit/users/[id]/not-found.test.ts
+@@ -11,20 +11,50 @@ describe("/orbit/users/[id] not found", () => {
+     expect(source).toContain("OrbitPageHeader");
+     expect(source).toContain('backHref="/orbit/users"');
+     expect(source).toContain('backLabel="Back to users"');
+   });
+ 
+   it("is a client module, because OrbitLoadError receives an error object", () => {
+     expect(source.startsWith('"use client"')).toBe(true);
+   });
+ });
+ 
++describe("/orbit/users pages follow the rest of Orbit", () => {
++  const detail = read("page.tsx");
++  const list = read("../page.tsx");
++  const notFound = read("not-found.tsx");
++
++  it("use the People eyebrow, the name of their rail group", () => {
++    for (const source of [detail, list, notFound]) {
++      expect(source).toContain('eyebrow="People"');
++      expect(source).not.toContain('eyebrow="Admin"');
++      expect(source).not.toContain('eyebrow="User"');
++    }
++  });
++
++  it("share ORBIT_LINK_FOCUS instead of a private copy of the ring", () => {
++    for (const source of [detail, list]) {
++      expect(source).toContain("ORBIT_LINK_FOCUS");
++      expect(source).not.toMatch(/const LINK_FOCUS\b/u);
++    }
++  });
++
++  it("the detail page uses the one Orbit back link", () => {
++    expect(detail).toContain("<OrbitBackLink");
++    expect(detail).not.toContain("ArrowLeftIcon");
++  });
++
++  it("the ban reason alert clips its side stripe to the rounded corners", () => {
++    expect(detail).toMatch(/<Alert className="[^"]*overflow-hidden[^"]*"/u);
++  });
++});
++
+ describe("/orbit/users tables", () => {
+   const detail = read("page.tsx");
+   const list = read("../page.tsx");
+ 
+   it("wrap the sessions and workspaces tables in OrbitTableScroll", () => {
+     expect(detail.match(/<OrbitTableScroll/gu)).toHaveLength(2);
+     expect(detail).toContain('label="Workspaces"');
+     expect(detail).toContain('label="Sessions"');
+   });
+ 
+diff --git a/app/(orbit)/orbit/users/[id]/not-found.tsx b/app/(orbit)/orbit/users/[id]/not-found.tsx
+index 1bf448f..a89bd4f 100644
+--- a/app/(orbit)/orbit/users/[id]/not-found.tsx
++++ b/app/(orbit)/orbit/users/[id]/not-found.tsx
+@@ -3,19 +3,19 @@
+ import { OrbitFetchError } from "@/components/orbit/orbit-fetcher";
+ import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+ import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ 
+ // The page calls notFound() for an id that matches no account. Without this
+ // file Next shows the app-wide "Page not found" card, whose only action goes
+ // to the site home. This keeps the admin in Orbit with a way back to the list.
+ export default function OrbitUserNotFound() {
+   return (
+     <div>
+-      <OrbitPageHeader eyebrow="User" title="User not found" />
++      <OrbitPageHeader eyebrow="People" title="User not found" />
+       <OrbitLoadError
+         backHref="/orbit/users"
+         backLabel="Back to users"
+         error={new OrbitFetchError(404)}
+       />
+     </div>
+   );
+ }
+diff --git a/app/(orbit)/orbit/users/[id]/page.test.ts b/app/(orbit)/orbit/users/[id]/page.test.ts
+index e769b01..8033ba1 100644
+--- a/app/(orbit)/orbit/users/[id]/page.test.ts
++++ b/app/(orbit)/orbit/users/[id]/page.test.ts
+@@ -14,28 +14,55 @@ vi.mock("next/navigation", () => ({
+     throw new NotFound("not-found");
+   },
+ }));
+ vi.mock("@/lib/authz", () => ({ requireAdmin: h.requireAdmin }));
+ vi.mock("@/lib/orbit/users", () => ({
+   getOrbitUserDetail: h.getOrbitUserDetail,
+ }));
+ vi.mock("@/components/orbit/user-actions", () => ({
+   UserBanForm: () => null,
+   UserDeleteButton: () => null,
++  UserPasswordButton: () => null,
+   UserRoleForm: () => null,
+ }));
+ vi.mock("@/components/orbit/user-impersonate-button", () => ({
+   UserImpersonateButton: () => null,
+ }));
+ 
++import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
++import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
++import {
++  UserBanForm,
++  UserPasswordButton,
++} from "@/components/orbit/user-actions";
+ import OrbitUserDetailPage from "./page";
+ 
++type Node = {
++  type?: unknown;
++  props?: { children?: unknown } & Record<string, unknown>;
++};
++
++// Every React element of a rendered tree whose type is `type`. The page is an
++// async server component with no hooks, so its returned elements can be walked
++// without rendering.
++function findAll(node: unknown, type: unknown): Node[] {
++  if (Array.isArray(node)) {
++    return node.flatMap((child) => findAll(child, type));
++  }
++  if (typeof node !== "object" || node === null) {
++    return [];
++  }
++  const element = node as Node;
++  const here = element.type === type ? [element] : [];
++  return [...here, ...findAll(element.props?.children, type)];
++}
++
+ const detail = {
+   sessions: [],
+   user: {
+     banReason: null,
+     banned: false,
+     createdAt: new Date("2026-12-01T10:00:00Z"),
+     email: "ann@example.com",
+     emailVerified: true,
+     id: "u1",
+     name: "Ann",
+@@ -71,18 +98,83 @@ describe("/orbit/users/[id]", () => {
+     h.getOrbitUserDetail.mockImplementation(async () => {
+       h.order.push("getOrbitUserDetail");
+       return null;
+     });
+     await expect(OrbitUserDetailPage(params("nope"))).rejects.toBeInstanceOf(
+       NotFound
+     );
+     expect(h.order).toEqual(["requireAdmin", "getOrbitUserDetail", "notFound"]);
+   });
+ 
++  it("shows the email once: as the title, with no description repeating it", async () => {
++    h.getOrbitUserDetail.mockResolvedValue({
++      ...detail,
++      user: { ...detail.user, name: "" },
++    });
++
++    const tree = await OrbitUserDetailPage(params("u1"));
++
++    const [header] = findAll(tree, OrbitPageHeader);
++    expect(header.props?.title).toBe("ann@example.com");
++    expect(header.props?.description).toBeUndefined();
++  });
++
++  it("keeps the email as the description when the title is the name", async () => {
++    const tree = await OrbitUserDetailPage(params("u1"));
++
++    const [header] = findAll(tree, OrbitPageHeader);
++    expect(header.props?.title).toBe("Ann");
++    expect(header.props?.description).toBe("ann@example.com");
++  });
++
++  it("uses the People eyebrow of the rail and the shared back link", async () => {
++    const tree = await OrbitUserDetailPage(params("u1"));
++
++    const [header] = findAll(tree, OrbitPageHeader);
++    expect(header.props?.eyebrow).toBe("People");
++    const [back] = findAll(tree, OrbitBackLink);
++    expect(back.props?.href).toBe("/orbit/users");
++    expect(back.props?.children).toBe("Back to users");
++  });
++
++  describe("Set password", () => {
++    it("is offered for another user who is not banned", async () => {
++      const tree = await OrbitUserDetailPage(params("u1"));
++
++      const [button] = findAll(tree, UserPasswordButton);
++      expect(button.props).toMatchObject({
++        email: "ann@example.com",
++        userId: "u1",
++      });
++    });
++
++    it("is not offered for a banned user, who cannot sign in anyway", async () => {
++      h.getOrbitUserDetail.mockResolvedValue({
++        ...detail,
++        user: { ...detail.user, banned: true },
++      });
++
++      const tree = await OrbitUserDetailPage(params("u1"));
++
++      expect(findAll(tree, UserPasswordButton)).toEqual([]);
++      // The other controls are still there.
++      expect(findAll(tree, UserBanForm)).toHaveLength(1);
++    });
++
++    it("is not offered on your own account (use Profile)", async () => {
++      h.getOrbitUserDetail.mockResolvedValue({
++        ...detail,
++        user: { ...detail.user, id: "admin1" },
++      });
++
++      const tree = await OrbitUserDetailPage(params("admin1"));
++
++      expect(findAll(tree, UserPasswordButton)).toEqual([]);
++    });
++  });
++
+   it("a signed-out visitor never reaches the read", async () => {
+     h.requireAdmin.mockRejectedValue(new Error("redirect"));
+-    await expect(OrbitUserDetailPage(params("u1"))).rejects.toThrow(
+-      "redirect"
+-    );
++    await expect(OrbitUserDetailPage(params("u1"))).rejects.toThrow("redirect");
+     expect(h.getOrbitUserDetail).not.toHaveBeenCalled();
+   });
+ });
+diff --git a/app/(orbit)/orbit/users/[id]/page.tsx b/app/(orbit)/orbit/users/[id]/page.tsx
+index bbb1df5..de9e788 100644
+--- a/app/(orbit)/orbit/users/[id]/page.tsx
++++ b/app/(orbit)/orbit/users/[id]/page.tsx
+@@ -1,19 +1,21 @@
+-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
+ import Link from "next/link";
+ import { notFound } from "next/navigation";
++import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
+ import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
++import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
+ import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
+ import {
+   UserBanForm,
+   UserDeleteButton,
++  UserPasswordButton,
+   UserRoleForm,
+ } from "@/components/orbit/user-actions";
+ import { UserImpersonateButton } from "@/components/orbit/user-impersonate-button";
+ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+ import { Badge } from "@/components/ui/badge";
+ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+ import {
+   Table,
+   TableBody,
+   TableCell,
+@@ -22,23 +24,20 @@ import {
+   TableRow,
+ } from "@/components/ui/table";
+ import { ADMIN_ROLE } from "@/config/platform";
+ import { requireAdmin } from "@/lib/authz";
+ import { getOrbitUserDetail } from "@/lib/orbit/users";
+ 
+ export const metadata = {
+   title: "User",
+ };
+ 
+-const LINK_FOCUS =
+-  "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
+-
+ // Workspace roles and statuses are stored in capitals ("OWNER", "ACTIVE").
+ function sentenceCase(value: string): string {
+   const lower = value.toLowerCase();
+   return lower.charAt(0).toUpperCase() + lower.slice(1);
+ }
+ 
+ export default async function OrbitUserDetailPage({
+   params,
+ }: {
+   params: Promise<{ id: string }>;
+@@ -50,43 +49,47 @@ export default async function OrbitUserDetailPage({
+     notFound();
+   }
+ 
+   const { user: target, sessions, workspaces } = detail;
+   const isSelf = target.id === admin.user.id;
+   const isAdminTarget = target.role === ADMIN_ROLE;
+ 
+   return (
+     <div className="space-y-6">
+       <div>
+-        <Link
+-          className={`mb-4 inline-flex items-center gap-1.5 text-base-content/60 text-sm hover:text-base-content ${LINK_FOCUS}`}
+-          href="/orbit/users"
+-        >
+-          <ArrowLeftIcon className="size-3.5" />
+-          Back to users
+-        </Link>
++        <div className="mb-4">
++          <OrbitBackLink href="/orbit/users">Back to users</OrbitBackLink>
++        </div>
++        {/* With no name the email is the title: repeating it as the
++            description would show it twice. */}
+         <OrbitPageHeader
+-          description={target.email}
+-          eyebrow="User"
++          description={target.name ? target.email : undefined}
++          eyebrow="People"
+           title={target.name || target.email}
+         />
+       </div>
+ 
+       {isSelf ? (
+         <p className="text-base-content/60 text-sm">
+-          This is your own account. Role, ban, impersonation and delete are not
+-          available here.
++          This is your own account. Role, ban, impersonation, delete and
++          password changes are not available here. Change your password from
++          your Profile.
+         </p>
+       ) : (
+         <div className="flex flex-wrap gap-2">
+           <UserRoleForm role={target.role} userId={target.id} />
+           <UserBanForm banned={target.banned} userId={target.id} />
++          {/* A banned user cannot sign in, so there is nothing to reset until
++              they are unbanned. */}
++          {!target.banned && (
++            <UserPasswordButton email={target.email} userId={target.id} />
++          )}
+           {/* Better Auth refuses to impersonate an admin, so the button is not
+               offered for one. */}
+           {!isAdminTarget && <UserImpersonateButton userId={target.id} />}
+           <UserDeleteButton
+             afterDeleteHref="/orbit/users"
+             currentUserId={admin.user.id}
+             email={target.email}
+             userId={target.id}
+           />
+         </div>
+@@ -122,21 +125,21 @@ export default async function OrbitUserDetailPage({
+               <dt className="text-base-content/60 text-xs">Joined</dt>
+               <dd className="mt-1 font-medium">
+                 <OrbitDateTime value={target.createdAt} variant="date" />
+               </dd>
+             </div>
+           </dl>
+         </CardContent>
+       </Card>
+ 
+       {target.banReason && (
+-        <Alert className="rounded-xl" variant="destructive">
++        <Alert className="overflow-hidden rounded-xl" variant="destructive">
+           <AlertTitle>Ban reason</AlertTitle>
+           <AlertDescription>{target.banReason}</AlertDescription>
+         </Alert>
+       )}
+ 
+       <Card>
+         <CardHeader>
+           <CardTitle>Workspaces ({workspaces.length})</CardTitle>
+         </CardHeader>
+         <CardContent className="p-0">
+@@ -158,21 +161,21 @@ export default async function OrbitUserDetailPage({
+                       colSpan={4}
+                     >
+                       No workspaces
+                     </TableCell>
+                   </TableRow>
+                 ) : (
+                   workspaces.map((w) => (
+                     <TableRow key={w.workspaceId}>
+                       <TableCell className="min-w-40 max-w-64 whitespace-normal wrap-anywhere">
+                         <Link
+-                          className={`font-semibold hover:underline ${LINK_FOCUS}`}
++                          className={`font-semibold hover:underline ${ORBIT_LINK_FOCUS}`}
+                           href={`/orbit/workspaces/${w.workspaceId}`}
+                         >
+                           {w.workspaceName}
+                         </Link>
+                       </TableCell>
+                       <TableCell>{sentenceCase(w.role)}</TableCell>
+                       <TableCell>{sentenceCase(w.status)}</TableCell>
+                       <TableCell className="whitespace-nowrap text-base-content/60">
+                         <OrbitDateTime
+                           fallback="Not joined yet"
+diff --git a/app/(orbit)/orbit/users/page.tsx b/app/(orbit)/orbit/users/page.tsx
+index d1c53a2..b644f06 100644
+--- a/app/(orbit)/orbit/users/page.tsx
++++ b/app/(orbit)/orbit/users/page.tsx
+@@ -1,13 +1,14 @@
+ import Link from "next/link";
+ import { redirect } from "next/navigation";
+ import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
++import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
+ import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+ import { OrbitPagination } from "@/components/orbit/orbit-pagination";
+ import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
+ import {
+   UserBanForm,
+   UserDeleteButton,
+   UserRoleForm,
+ } from "@/components/orbit/user-actions";
+ import { Badge } from "@/components/ui/badge";
+ import { Button } from "@/components/ui/button";
+@@ -34,44 +35,41 @@ import { listOrbitUsers } from "@/lib/orbit/users";
+ export const metadata = {
+   title: "Users",
+ };
+ 
+ const STATUS_TABS: readonly { label: string; value: OrbitUserStatus }[] = [
+   { label: "All", value: "all" },
+   { label: "Active", value: "active" },
+   { label: "Banned", value: "banned" },
+ ];
+ 
+-const LINK_FOCUS =
+-  "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
+-
+ export default async function OrbitUsersPage({
+   searchParams,
+ }: {
+   searchParams: Promise<Record<string, string | string[] | undefined>>;
+ }) {
+   const admin = await requireAdmin();
+   const params = parseOrbitUserListParams(await searchParams);
+   const { users, total } = await listOrbitUsers(params);
+ 
+   const totalPages = Math.max(1, Math.ceil(total / ORBIT_USERS_PAGE_SIZE));
+   if (params.page > totalPages) {
+     redirect(orbitUsersHref({ ...params, page: totalPages }));
+   }
+ 
+   const filtered = params.q !== "" || params.status !== "all";
+ 
+   return (
+     <div className="space-y-6">
+       <OrbitPageHeader
+         description={`Search accounts, change roles, ban and delete. Open a user for sessions, workspaces and impersonation. ${total} ${total === 1 ? "user" : "users"}.`}
+-        eyebrow="Admin"
++        eyebrow="People"
+         title="Users"
+       />
+ 
+       <Card>
+         <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+           <form
+             action="/orbit/users"
+             className="flex min-w-0 flex-1 gap-2 sm:max-w-md"
+             method="get"
+             role="search"
+@@ -153,21 +151,21 @@ export default async function OrbitUsersPage({
+                       )}
+                     </TableCell>
+                   </TableRow>
+                 ) : (
+                   users.map((item) => {
+                     const isSelf = item.id === admin.user.id;
+                     return (
+                       <TableRow key={item.id}>
+                         <TableCell className="min-w-48 max-w-72 whitespace-normal">
+                           <Link
+-                            className={`break-all font-semibold hover:underline ${LINK_FOCUS}`}
++                            className={`break-all font-semibold hover:underline ${ORBIT_LINK_FOCUS}`}
+                             href={`/orbit/users/${item.id}`}
+                           >
+                             {item.email}
+                           </Link>
+                           <div className="break-words text-base-content/60 text-xs">
+                             {item.name}
+                           </div>
+                         </TableCell>
+                         <TableCell>
+                           <Badge
+diff --git a/app/actions/channel-attachment-lifecycle.test.ts b/app/actions/channel-attachment-lifecycle.test.ts
+index f68b6ba..f46c123 100644
+--- a/app/actions/channel-attachment-lifecycle.test.ts
++++ b/app/actions/channel-attachment-lifecycle.test.ts
+@@ -128,20 +128,35 @@ describe("deleteChannelMessage: its files go first", () => {
+ 
+   it("does not touch storage for a message without files", async () => {
+     queueMessage([]);
+ 
+     await deleteChannelMessage("ws-1", "ch-A", "m1");
+ 
+     expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
+     expect(writesOn("delete", channelMessageAttachment)).toEqual([]);
+   });
+ 
++  it("selects only the files of that message", async () => {
++    queueMessage();
++
++    await deleteChannelMessage("ws-1", "ch-A", "m1");
++
++    // The mock feeds rows from a queue and never evaluates the clause, so the
++    // clause itself is rendered: without it every attachment file in storage
++    // would be deleted.
++    const files = dbState.selectLog[2];
++    expect(files.table).toBe(channelMessageAttachment);
++    const where = new PgDialect().sqlToQuery(files.where as SQL);
++    expect(where.sql).toBe('"channel_message_attachment"."message_id" = $1');
++    expect(where.params).toEqual(["m1"]);
++  });
++
+   it("still refuses to delete someone else's message", async () => {
+     dbState.selectQueue.push(
+       [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
+       [{ senderId: "u2" }]
+     );
+ 
+     expect(await deleteChannelMessage("ws-1", "ch-A", "m1")).toEqual({
+       error: "You can only delete your own messages",
+     });
+     expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
+@@ -245,20 +260,36 @@ describe("deleteChannel: the files go before the channel", () => {
+   });
+ 
+   it("deletes no row and no channel when no file could be deleted", async () => {
+     queueChannel();
+     h.deleteAttachmentFiles.mockResolvedValue([]);
+ 
+     expect(await deleteChannel("ws-1", "ch-A")).toEqual(FILES_FAILED);
+     expect(dbState.writes).toEqual([]);
+   });
+ 
++  it("selects only the files of that channel in that workspace", async () => {
++    queueChannel();
++
++    await deleteChannel("ws-1", "ch-A");
++
++    // Rendered because the mock ignores the clause: dropping it would delete
++    // every channel attachment file in storage.
++    const files = dbState.selectLog[0];
++    expect(files.table).toBe(channelMessageAttachment);
++    const where = new PgDialect().sqlToQuery(files.where as SQL);
++    expect(where.sql).toBe(
++      '("channel"."id" = $1 and "channel"."workspace_id" = $2)'
++    );
++    expect(where.params).toEqual(["ch-A", "ws-1"]);
++  });
++
+   it("deletes a channel with no files straight away", async () => {
+     queueChannel([]);
+ 
+     expect(await deleteChannel("ws-1", "ch-A")).toEqual({ ok: true });
+     expect(h.deleteAttachmentFiles).not.toHaveBeenCalled();
+     expect(writesOn("delete", channel)).toHaveLength(1);
+   });
+ 
+   it("still refuses someone who is not a channel admin", async () => {
+     authz.memberships = { "ws-1": "MEMBER" };
+diff --git a/app/actions/orbit-users.test.ts b/app/actions/orbit-users.test.ts
+index b5ed3ac..a68e232 100644
+--- a/app/actions/orbit-users.test.ts
++++ b/app/actions/orbit-users.test.ts
+@@ -8,24 +8,31 @@ const h = vi.hoisted(() => ({
+   requireAdminMock: vi.fn(),
+   transactionMock: vi.fn(),
+   auditMock: vi.fn(),
+   updateMock: vi.fn(),
+   deleteMock: vi.fn(),
+   deleteWheres: [] as { table: unknown; condition: unknown }[],
+   revalidatePathMock: vi.fn(),
+   soleOwnedWorkspacesMock: vi.fn(),
+   purgeUserMock: vi.fn(),
+   guardMock: vi.fn(),
++  setUserPasswordMock: vi.fn(),
+   targetRows: [] as unknown[],
+ }));
+ 
+ vi.mock("next/cache", () => ({ revalidatePath: h.revalidatePathMock }));
++vi.mock("next/headers", () => ({
++  headers: async () => new Headers({ cookie: "admin-session" }),
++}));
++vi.mock("@/lib/auth", () => ({
++  auth: { api: { setUserPassword: h.setUserPasswordMock } },
++}));
+ vi.mock("@/lib/authz", () => ({ requireAdmin: h.requireAdminMock }));
+ vi.mock("@/lib/audit", () => ({ audit: h.auditMock }));
+ vi.mock("@/lib/user-deletion", () => ({
+   purgeUser: h.purgeUserMock,
+   soleOwnedWorkspaces: h.soleOwnedWorkspacesMock,
+ }));
+ vi.mock("@/lib/orbit/admin-change-guard", async (importOriginal) => ({
+   ...(await importOriginal<typeof import("@/lib/orbit/admin-change-guard")>()),
+   assertAdminChangeAllowed: h.guardMock,
+ }));
+@@ -65,65 +72,78 @@ vi.mock("@/lib/db", () => ({
+       }
+       // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+       chain.then = (resolve: (v: unknown) => unknown) =>
+         Promise.resolve(h.targetRows).then(resolve);
+       return chain;
+     },
+     transaction: h.transactionMock,
+   },
+ }));
+ 
++import { APIError } from "better-auth/api";
+ import {
+   deleteUserAction,
++  setUserPasswordAction,
+   setUserRoleAction,
+   toggleUserBanAction,
+ } from "@/app/actions/orbit-users";
+ 
+ function roleForm(userId: string, role: string) {
+   const data = new FormData();
+   data.set("userId", userId);
+   data.set("role", role);
+   return data;
+ }
+ 
+ function banForm(userId: string, banned: boolean) {
+   const data = new FormData();
+   data.set("userId", userId);
+   data.set("banned", String(banned));
+   return data;
+ }
+ 
++function passwordForm(
++  userId: string,
++  newPassword: string,
++  confirmPassword = newPassword
++) {
++  const data = new FormData();
++  data.set("userId", userId);
++  data.set("newPassword", newPassword);
++  data.set("confirmPassword", confirmPassword);
++  return data;
++}
++
+ function sessionDeleteSql() {
+   const found = h.deleteWheres.filter((d) => d.table === sessionTable);
+   expect(found).toHaveLength(1);
+   return new PgDialect().sqlToQuery(found[0].condition as SQL);
+ }
+ 
+ function expectNoWrites() {
+   expect(h.updateMock).not.toHaveBeenCalled();
+   expect(h.deleteMock).not.toHaveBeenCalled();
+   expect(h.transactionMock).not.toHaveBeenCalled();
+   expect(h.purgeUserMock).not.toHaveBeenCalled();
+   expect(h.auditMock).not.toHaveBeenCalled();
+   expect(h.revalidatePathMock).not.toHaveBeenCalled();
+ }
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.deleteWheres.length = 0;
+-  h.targetRows = [
+-    { email: "target@example.com", id: "target1", image: null },
+-  ];
++  h.targetRows = [{ email: "target@example.com", id: "target1", image: null }];
+   h.requireAdminMock.mockResolvedValue({
+     user: { id: "admin1", email: "admin@example.com" },
+   });
+   h.guardMock.mockResolvedValue(undefined);
++  h.setUserPasswordMock.mockResolvedValue({ status: true });
+   h.soleOwnedWorkspacesMock.mockResolvedValue([]);
+   h.purgeUserMock.mockResolvedValue(undefined);
+   h.transactionMock.mockImplementation(
+     async (callback: (tx: unknown) => Promise<void>) => {
+       await callback(makeWriter());
+     }
+   );
+ });
+ 
+ describe("toggleUserBanAction", () => {
+@@ -367,21 +387,23 @@ describe("deleteUserAction", () => {
+ 
+     const result = await deleteUserAction("target1");
+ 
+     expect(result).toEqual({ error: "This is the last active admin." });
+     expect(h.purgeUserMock).not.toHaveBeenCalled();
+     expect(h.auditMock).not.toHaveBeenCalled();
+   });
+ 
+   it("a refusal raised inside the purge transaction is reported and not audited", async () => {
+     h.purgeUserMock.mockRejectedValue(
+-      new AdminChangeError("Your admin access ended. Reload the page to sign in again.")
++      new AdminChangeError(
++        "Your admin access ended. Reload the page to sign in again."
++      )
+     );
+ 
+     const result = await deleteUserAction("target1");
+ 
+     expect(result.error).toContain("admin access ended");
+     expect(h.auditMock).not.toHaveBeenCalled();
+     expect(h.revalidatePathMock).not.toHaveBeenCalled();
+   });
+ 
+   it("other purge failures still throw", async () => {
+@@ -392,20 +414,170 @@ describe("deleteUserAction", () => {
+   });
+ 
+   it("does not write when requireAdmin rejects", async () => {
+     h.requireAdminMock.mockRejectedValue(new Error("redirect"));
+ 
+     await expect(deleteUserAction("target1")).rejects.toThrow("redirect");
+     expectNoWrites();
+   });
+ });
+ 
++describe("setUserPasswordAction", () => {
++  const PASSWORD = "a-new-passphrase";
++
++  beforeEach(() => {
++    h.targetRows = [
++      { banned: false, email: "target@example.com", id: "target1" },
++    ];
++  });
++
++  it("sets the password through Better Auth with the admin's own request headers", async () => {
++    const result = await setUserPasswordAction(
++      passwordForm("target1", PASSWORD)
++    );
++
++    expect(result).toEqual({});
++    expect(h.setUserPasswordMock).toHaveBeenCalledTimes(1);
++    const call = h.setUserPasswordMock.mock.calls[0][0] as {
++      body: { newPassword: string; userId: string };
++      headers: Headers;
++    };
++    expect(call.body).toEqual({ newPassword: PASSWORD, userId: "target1" });
++    expect(call.headers.get("cookie")).toBe("admin-session");
++  });
++
++  it("ends the user's sessions, including ones they opened as someone else", async () => {
++    await setUserPasswordAction(passwordForm("target1", PASSWORD));
++
++    const { sql, params } = sessionDeleteSql();
++    expect(sql).toContain('"user_id"');
++    expect(sql).toContain('"impersonated_by"');
++    expect(params).toEqual(["target1", "target1"]);
++  });
++
++  it("changes the password first, then ends the sessions, then audits", async () => {
++    await setUserPasswordAction(passwordForm("target1", PASSWORD));
++
++    const [password] = h.setUserPasswordMock.mock.invocationCallOrder;
++    const [sessions] = h.deleteMock.mock.invocationCallOrder;
++    const [audited] = h.auditMock.mock.invocationCallOrder;
++    expect(password).toBeLessThan(sessions);
++    expect(sessions).toBeLessThan(audited);
++  });
++
++  it("audits user_password_set and never records the password", async () => {
++    await setUserPasswordAction(passwordForm("target1", PASSWORD));
++
++    expect(h.auditMock).toHaveBeenCalledTimes(1);
++    const entry = h.auditMock.mock.calls[0][0] as Record<string, unknown>;
++    expect(entry).toMatchObject({
++      action: "user_password_set",
++      actorEmail: "admin@example.com",
++      actorId: "admin1",
++      entityId: "target1",
++      entityType: "user",
++    });
++    expect(JSON.stringify(entry)).not.toContain(PASSWORD);
++    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
++  });
++
++  it("checks the live admin first and writes nothing when that fails", async () => {
++    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
++
++    await expect(
++      setUserPasswordAction(passwordForm("target1", PASSWORD))
++    ).rejects.toThrow("redirect");
++    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
++    expectNoWrites();
++  });
++
++  it("refuses your own account and points at Profile", async () => {
++    const result = await setUserPasswordAction(
++      passwordForm("admin1", PASSWORD)
++    );
++
++    expect(result.error).toMatch(/profile/iu);
++    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
++    expectNoWrites();
++  });
++
++  it("refuses a user that does not exist", async () => {
++    h.targetRows = [];
++
++    const result = await setUserPasswordAction(passwordForm("ghost", PASSWORD));
++
++    expect(result).toEqual({ error: "User not found." });
++    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
++    expectNoWrites();
++  });
++
++  it("refuses a banned user", async () => {
++    h.targetRows = [
++      { banned: true, email: "target@example.com", id: "target1" },
++    ];
++
++    const result = await setUserPasswordAction(
++      passwordForm("target1", PASSWORD)
++    );
++
++    expect(result.error).toMatch(/banned/iu);
++    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
++    expectNoWrites();
++  });
++
++  it.each([
++    ["too short", "short12", "short12", /at least 8/u],
++    ["too long", "x".repeat(129), "x".repeat(129), /at most 128/u],
++    ["not matching its confirmation", PASSWORD, `${PASSWORD}!`, /match/u],
++    ["empty", "", "", /at least 8/u],
++  ])("refuses a password that is %s", async (_label, a, b, message) => {
++    const result = await setUserPasswordAction(passwordForm("target1", a, b));
++
++    expect(result.error).toMatch(message);
++    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
++    expectNoWrites();
++  });
++
++  it("accepts exactly 8 and exactly 128 characters", async () => {
++    expect(
++      await setUserPasswordAction(passwordForm("target1", "x".repeat(8)))
++    ).toEqual({});
++    expect(
++      await setUserPasswordAction(passwordForm("target1", "y".repeat(128)))
++    ).toEqual({});
++  });
++
++  it("reports Better Auth's refusal and ends no session and writes no audit row", async () => {
++    h.setUserPasswordMock.mockRejectedValue(
++      new APIError("FORBIDDEN", { message: "You are not allowed to do this." })
++    );
++
++    const result = await setUserPasswordAction(
++      passwordForm("target1", PASSWORD)
++    );
++
++    expect(result).toEqual({ error: "You are not allowed to do this." });
++    expect(h.deleteMock).not.toHaveBeenCalled();
++    expect(h.auditMock).not.toHaveBeenCalled();
++    expect(h.revalidatePathMock).not.toHaveBeenCalled();
++  });
++
++  it("lets an unexpected failure through instead of hiding it", async () => {
++    h.setUserPasswordMock.mockRejectedValue(new Error("db down"));
++
++    await expect(
++      setUserPasswordAction(passwordForm("target1", PASSWORD))
++    ).rejects.toThrow("db down");
++    expect(h.auditMock).not.toHaveBeenCalled();
++  });
++});
++
+ describe("Orbit user actions revalidate the whole users tree", () => {
+   it("ban refreshes the list and the detail page", async () => {
+     await toggleUserBanAction(banForm("target1", true));
+     expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+   });
+ 
+   it("role change refreshes the list and the detail page", async () => {
+     await setUserRoleAction(roleForm("target1", "admin"));
+     expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+   });
+diff --git a/app/actions/orbit-users.ts b/app/actions/orbit-users.ts
+index a8e439a..146cf41 100644
+--- a/app/actions/orbit-users.ts
++++ b/app/actions/orbit-users.ts
+@@ -1,17 +1,20 @@
+ "use server";
+ 
++import { isAPIError } from "better-auth/api";
+ import { eq, or } from "drizzle-orm";
+ import { revalidatePath } from "next/cache";
++import { headers } from "next/headers";
+ import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
+ import { session, user } from "@/db/schema";
+ import { audit } from "@/lib/audit";
++import { auth } from "@/lib/auth";
+ import { requireAdmin } from "@/lib/authz";
+ import { db } from "@/lib/db";
+ import {
+   AdminChangeError,
+   assertAdminChangeAllowed,
+ } from "@/lib/orbit/admin-change-guard";
+ import { purgeUser, soleOwnedWorkspaces } from "@/lib/user-deletion";
+ 
+ export type OrbitUserActionResult = { error?: string };
+ 
+@@ -129,20 +132,110 @@ export async function toggleUserBanAction(
+     actorId: admin.user.id,
+     description: banned ? "Banned user" : "Unbanned user",
+     entityId: userId,
+     entityType: "user",
+   });
+ 
+   refreshUsers();
+   return {};
+ }
+ 
++// Same bounds Better Auth enforces on every password (8 to 128 characters).
++const MIN_PASSWORD_LENGTH = 8;
++const MAX_PASSWORD_LENGTH = 128;
++
++/**
++ * Sets a new password for another user, for the person who has lost theirs on
++ * an instance with no email (the login form tells them to ask an admin).
++ *
++ * It goes through Better Auth's server-side `auth.api.setUserPassword`, called
++ * with the admin's own request headers: the plugin checks that session and the
++ * admin role again. The HTTP route `/api/auth/admin/set-user-password` is
++ * switched off (lib/auth-disabled-paths.ts); `disabledPaths` applies to the
++ * router only, so this call still works. It creates the sign-in password when
++ * the account has none.
++ *
++ * Every session of the user ends (their own, and any they opened as someone
++ * else), so a stolen session does not survive the reset. The audit row never
++ * holds the password.
++ */
++export async function setUserPasswordAction(
++  formData: FormData
++): Promise<OrbitUserActionResult> {
++  const admin = await requireAdmin();
++  const userId = String(formData.get("userId") ?? "");
++  const newPassword = String(formData.get("newPassword") ?? "");
++  const confirmPassword = String(formData.get("confirmPassword") ?? "");
++
++  if (userId === admin.user.id) {
++    return {
++      error: "Change your own password from your Profile, not from Orbit.",
++    };
++  }
++  if (newPassword.length < MIN_PASSWORD_LENGTH) {
++    return {
++      error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
++    };
++  }
++  if (newPassword.length > MAX_PASSWORD_LENGTH) {
++    return {
++      error: `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`,
++    };
++  }
++  if (newPassword !== confirmPassword) {
++    return { error: "The passwords don't match." };
++  }
++
++  const target = await db
++    .select({ banned: user.banned, email: user.email, id: user.id })
++    .from(user)
++    .where(eq(user.id, userId))
++    .limit(1)
++    .then((r) => r[0] ?? null);
++  if (!target) {
++    return { error: "User not found." };
++  }
++  if (target.banned) {
++    return {
++      error: "This account is banned. Unban it before setting a password.",
++    };
++  }
++
++  try {
++    await auth.api.setUserPassword({
++      body: { newPassword, userId },
++      headers: await headers(),
++    });
++  } catch (error) {
++    if (isAPIError(error)) {
++      return { error: error.message || "Couldn't set the password." };
++    }
++    throw error;
++  }
++
++  await db
++    .delete(session)
++    .where(or(eq(session.userId, userId), eq(session.impersonatedBy, userId)));
++
++  await audit({
++    action: "user_password_set",
++    actorEmail: admin.user.email,
++    actorId: admin.user.id,
++    description: `Set a new password for ${target.email}`,
++    entityId: userId,
++    entityType: "user",
++  });
++
++  refreshUsers();
++  return {};
++}
++
+ export async function deleteUserAction(
+   userId: string
+ ): Promise<OrbitUserActionResult> {
+   const admin = await requireAdmin();
+ 
+   if (userId === admin.user.id) {
+     return { error: "You can't delete your own account from Orbit." };
+   }
+ 
+   const targetUser = await db
+diff --git a/app/actions/workspace-delete.test.ts b/app/actions/workspace-delete.test.ts
+index e5a71f4..4dc8fed 100644
+--- a/app/actions/workspace-delete.test.ts
++++ b/app/actions/workspace-delete.test.ts
+@@ -1,97 +1,170 @@
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ // The owner's "Delete forever" removes the workspace for good. The database
+ // cascade never touches storage, so the files must go first, and a file that
+ // cannot be deleted must keep the workspace rows so a retry still finds the keys.
+ 
+ const h = vi.hoisted(() => ({
+   getSession: vi.fn(),
+   refresh: vi.fn(),
++  audit: vi.fn(),
+   deleteWorkspaceFiles: vi.fn(),
++  deleteUnsentChannelUploads: vi.fn(),
++  // What had been written to the database when each step ran.
++  writesAt: {} as Record<string, string[]>,
++  // The write count at every refreshWorkspace call, in call order.
++  writesAtRefresh: [] as string[][],
+   order: [] as string[],
+ }));
+ 
+ vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+ vi.mock("@/lib/realtime/refresh", () => ({ refreshWorkspace: h.refresh }));
++vi.mock("@/lib/audit", () => ({ audit: h.audit }));
+ vi.mock("@/lib/email", () => ({ enqueueEmail: vi.fn() }));
+ vi.mock("@/lib/email/templates/workspace-invite", () => ({
+   workspaceInviteTemplate: vi.fn(async () => ({ html: "h", text: "t" })),
+ }));
+ vi.mock("@/lib/notifications/create-notification", () => ({
+   createNotifications: vi.fn(),
+ }));
+ vi.mock("@/lib/rate-limit", () => ({ rateLimit: vi.fn(() => ({ ok: true })) }));
+ vi.mock("@/lib/env", () => ({
+   env: { APP_URL: "http://localhost", NODE_ENV: "test" },
+ }));
+ vi.mock("@/lib/invite-link-server", () => ({ consumeInviteLinkUse: vi.fn() }));
+ vi.mock("@/lib/workspace-limits", () => ({ requireMemberCapacity: vi.fn() }));
+ vi.mock("@/lib/workspace-storage", () => ({
+   deleteWorkspaceFiles: h.deleteWorkspaceFiles,
++  deleteUnsentChannelUploads: h.deleteUnsentChannelUploads,
+ }));
+ vi.mock("@/lib/permissions", async () =>
+   (await import("@/test/authz-mock")).permissionsMock()
+ );
+ vi.mock("@/lib/db", async () => (await import("@/test/authz-mock")).dbMock());
+ 
+ import { workspace } from "@/db/schema";
+ import { deleteWorkspace } from "@/app/actions/workspace";
+ import { authz, dbState } from "@/test/authz-mock";
+ 
+ const input = { workspaceId: "ws-1", confirmName: "Acme" };
+ 
+ const writesOf = (op: string) =>
+   dbState.writes.filter((w) => w.op === op && w.table === workspace);
+ 
++const opsSoFar = () => dbState.writes.map((w) => w.op);
++
+ beforeEach(() => {
+   authz.reset();
+   dbState.reset();
+   h.order.length = 0;
++  h.writesAt = {};
++  h.writesAtRefresh.length = 0;
+   h.refresh.mockReset();
+-  h.getSession.mockResolvedValue({ user: { id: "u1" } });
++  h.refresh.mockImplementation(() => {
++    h.writesAtRefresh.push(opsSoFar());
++  });
++  h.audit.mockReset();
++  h.audit.mockImplementation(async () => {
++    h.order.push("audit");
++    h.writesAt.audit = opsSoFar();
++  });
++  h.getSession.mockResolvedValue({
++    user: { id: "u1", email: "o@example.com" },
++    session: {},
++  });
+   authz.memberships = { "ws-1": "OWNER" };
+   h.deleteWorkspaceFiles.mockReset();
+   h.deleteWorkspaceFiles.mockImplementation(async () => {
+     h.order.push("files");
++    h.writesAt.files = opsSoFar();
+     return { total: 3, failed: 0 };
+   });
++  h.deleteUnsentChannelUploads.mockReset();
++  h.deleteUnsentChannelUploads.mockImplementation(async () => {
++    h.order.push("unsent");
++    h.writesAt.unsent = opsSoFar();
++  });
+ });
+ 
+ describe("deleteWorkspace", () => {
+-  it("deletes the files first, then the workspace rows, and points at the next workspace", async () => {
++  it("shuts the workspace, deletes the files, then the rows, and points at the next workspace", async () => {
+     dbState.selectQueue.push([{ name: "Acme" }], [{ id: "ws-2" }]);
+ 
+     const res = await deleteWorkspace(input);
+ 
+     expect(res).toEqual({ ok: true, nextWorkspaceId: "ws-2" });
+     expect(h.deleteWorkspaceFiles).toHaveBeenCalledWith("ws-1");
+-    // The workspace is shut (DELETING) before the files go, and the rows are
+-    // deleted only after them.
+-    const ops = dbState.writes.map((w) => w.op);
+-    expect(ops).toEqual(["update", "delete"]);
++    // Only the DELETING update had been written when the files went, so the
++    // files go before the rows; the rows are deleted after them.
++    expect(h.writesAt.files).toEqual(["update"]);
++    expect(opsSoFar()).toEqual(["update", "delete"]);
+     expect(writesOf("delete")).toHaveLength(1);
+-    expect(h.refresh).toHaveBeenCalledWith("ws-1");
++  });
++
++  it("tells the members' open tabs while they still are members, and again after the delete", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }], []);
++
++    await deleteWorkspace(input);
++
++    // The first refresh runs after DELETING is set and before the cascade
++    // removes the member rows the broadcast reads; the second clears caches.
++    expect(h.refresh).toHaveBeenCalledTimes(2);
++    expect(h.refresh).toHaveBeenNthCalledWith(1, "ws-1");
++    expect(h.refresh).toHaveBeenNthCalledWith(2, "ws-1");
++    expect(h.writesAtRefresh).toEqual([["update"], ["update", "delete"]]);
++  });
++
++  it("writes an audit row before the workspace rows are deleted", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }], []);
++
++    await deleteWorkspace(input);
++
++    expect(h.audit).toHaveBeenCalledTimes(1);
++    expect(h.audit).toHaveBeenCalledWith({
++      action: "workspace_deleted",
++      actorId: "u1",
++      actorEmail: "o@example.com",
++      entityType: "workspace",
++      entityId: "ws-1",
++      description: 'Owner deleted workspace "Acme"',
++    });
++    // Files first, then the audit row, and the rows only after both.
++    expect(h.order).toEqual(["files", "unsent", "audit"]);
++    expect(h.writesAt.audit).toEqual(["update"]);
++  });
++
++  it("deletes the unsent channel upload rows after the files and before the workspace rows", async () => {
++    dbState.selectQueue.push([{ name: "Acme" }], []);
++
++    await deleteWorkspace(input);
++
++    expect(h.deleteUnsentChannelUploads).toHaveBeenCalledWith("ws-1");
++    expect(h.order.indexOf("unsent")).toBeGreaterThan(h.order.indexOf("files"));
++    expect(h.writesAt.unsent).toEqual(["update"]);
+   });
+ 
+   it("keeps the workspace rows and refuses when a file cannot be deleted", async () => {
+     dbState.selectQueue.push([{ name: "Acme" }]);
+     h.deleteWorkspaceFiles.mockResolvedValue({ total: 3, failed: 1 });
+ 
+     const res = await deleteWorkspace(input);
+ 
+     expect(res).toEqual({
+       error: "Some files could not be deleted. Try again.",
+     });
+     expect(writesOf("delete")).toEqual([]);
+-    expect(h.refresh).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++    expect(h.deleteUnsentChannelUploads).not.toHaveBeenCalled();
++    // The workspace is shut, so the members' tabs are told once.
++    expect(h.refresh).toHaveBeenCalledTimes(1);
+   });
+ 
+   it("lets the owner retry a workspace left in DELETING by a failed attempt", async () => {
+     dbState.selectQueue.push([{ name: "Acme" }]);
+     h.deleteWorkspaceFiles.mockResolvedValue({ total: 3, failed: 1 });
+     await deleteWorkspace(input);
+ 
+     dbState.reset();
+     dbState.selectQueue.push([{ name: "Acme" }], []);
+     h.deleteWorkspaceFiles.mockResolvedValue({ total: 2, failed: 0 });
+@@ -101,23 +174,43 @@ describe("deleteWorkspace", () => {
+     expect(writesOf("delete")).toHaveLength(1);
+   });
+ 
+   it("touches nothing when the typed name does not match", async () => {
+     dbState.selectQueue.push([{ name: "Acme" }]);
+ 
+     const res = await deleteWorkspace({ ...input, confirmName: "nope" });
+ 
+     expect(res).toEqual({ error: "Workspace name does not match" });
+     expect(h.deleteWorkspaceFiles).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++    expect(h.refresh).not.toHaveBeenCalled();
+     expect(dbState.writes).toEqual([]);
+   });
+ 
+   it("refuses anyone who is not the owner", async () => {
+     authz.memberships = { "ws-1": "ADMIN" };
+ 
+     const res = await deleteWorkspace(input);
+ 
+     expect(res).toEqual({ error: "Only the owner can delete the workspace" });
+     expect(h.deleteWorkspaceFiles).not.toHaveBeenCalled();
+     expect(dbState.writes).toEqual([]);
+   });
++
++  it("refuses while an admin is impersonating the owner, and touches nothing", async () => {
++    h.getSession.mockResolvedValue({
++      user: { id: "u1", email: "o@example.com" },
++      session: { impersonatedBy: "admin-1" },
++    });
++    dbState.selectQueue.push([{ name: "Acme" }]);
++
++    const res = await deleteWorkspace(input);
++
++    expect(res).toEqual({
++      error: "You can't delete a workspace while impersonating its owner.",
++    });
++    expect(h.deleteWorkspaceFiles).not.toHaveBeenCalled();
++    expect(h.audit).not.toHaveBeenCalled();
++    expect(h.refresh).not.toHaveBeenCalled();
++    expect(dbState.writes).toEqual([]);
++  });
+ });
+diff --git a/app/actions/workspace.ts b/app/actions/workspace.ts
+index 40c1c5c..4124dff 100644
+--- a/app/actions/workspace.ts
++++ b/app/actions/workspace.ts
+@@ -8,20 +8,21 @@ import {
+   channel,
+   channelMember,
+   space,
+   spaceMember,
+   user,
+   workspace,
+   workspaceMember,
+ } from "@/db/schema";
+ import { INVITE_LINK_ROLES, type InviteLinkRole } from "@/db/schema/workspace";
+ import { clearOwnedAgentClaims } from "@/lib/agent-owner-cleanup";
++import { audit } from "@/lib/audit";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { enqueueEmail } from "@/lib/email";
+ import { workspaceInviteTemplate } from "@/lib/email/templates/workspace-invite";
+ import { env } from "@/lib/env";
+ import {
+   expiryFromDays,
+   INVITE_LINK_EXPIRY_PRESETS,
+   isValidExpiryDays,
+   isValidInviteLinkMaxUses,
+@@ -40,21 +41,24 @@ import { createNotifications } from "@/lib/notifications/create-notification";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { userHasDisplayName } from "@/lib/profile-name";
+ import { rateLimit } from "@/lib/rate-limit";
+ import { refreshWorkspace } from "@/lib/realtime/refresh";
+ import {
+   isValidTaskLimit,
+   MAX_TASK_LIMIT,
+   MIN_TASK_LIMIT,
+ } from "@/lib/task-limit";
+ import { requireMemberCapacity } from "@/lib/workspace-limits";
+-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
++import {
++  deleteUnsentChannelUploads,
++  deleteWorkspaceFiles,
++} from "@/lib/workspace-storage";
+ 
+ /** "ADMIN" → "Admin" for user-facing notification titles. */
+ function roleLabel(role: string): string {
+   return role.charAt(0).toUpperCase() + role.slice(1).toLowerCase();
+ }
+ 
+ async function requireSession() {
+   const session = await auth.api.getSession({ headers: await headers() });
+   if (!session) {
+     return null;
+@@ -1402,20 +1406,27 @@ export async function transferOwnership(data: {
+ }
+ 
+ export async function deleteWorkspace(data: {
+   workspaceId: string;
+   confirmName: string;
+ }): Promise<{ ok: true; nextWorkspaceId: string | null } | { error: string }> {
+   const session = await requireSession();
+   if (!session) {
+     return { error: "Unauthorized" };
+   }
++  // An admin impersonating the owner must not delete the owner's workspace
++  // (deleting an account is refused the same way).
++  if (session.session.impersonatedBy) {
++    return {
++      error: "You can't delete a workspace while impersonating its owner.",
++    };
++  }
+   const owner = await requireOwner(session.user.id, data.workspaceId);
+   if (!owner) {
+     return { error: "Only the owner can delete the workspace" };
+   }
+ 
+   const [ws] = await db
+     .select({ name: workspace.name })
+     .from(workspace)
+     .where(eq(workspace.id, data.workspaceId));
+   if (!ws) {
+@@ -1427,27 +1438,43 @@ export async function deleteWorkspace(data: {
+ 
+   // Shut the workspace first (it reads as not found everywhere), then delete
+   // for good. The database cascade never touches storage and the rows are the
+   // only holders of the file keys, so the files go before the rows. If a file
+   // cannot be deleted the rows stay, and the workspace stays DELETING: the
+   // owner can run this again, and an admin can finish it in Orbit.
+   await db
+     .update(workspace)
+     .set({ status: "DELETING", updatedAt: new Date() })
+     .where(eq(workspace.id, data.workspaceId));
++  // Tell the members' open tabs now, while their member rows still exist: the
++  // broadcast reads them, and the cascade below removes them.
++  void refreshWorkspace(data.workspaceId);
+ 
+   const files = await deleteWorkspaceFiles(data.workspaceId);
+   if (files.failed > 0) {
+     return { error: "Some files could not be deleted. Try again." };
+   }
++  await deleteUnsentChannelUploads(data.workspaceId);
++
++  // The row delete leaves no workspace to look up later, so the trace is
++  // written first (an Orbit admin can then tell who deleted it and when).
++  await audit({
++    action: "workspace_deleted",
++    actorId: session.user.id,
++    actorEmail: session.user.email,
++    entityType: "workspace",
++    entityId: data.workspaceId,
++    description: `Owner deleted workspace "${ws.name}"`,
++  });
+ 
+   await db.delete(workspace).where(eq(workspace.id, data.workspaceId));
++  // Again for the caches: the members are gone, so this no longer broadcasts.
+   void refreshWorkspace(data.workspaceId);
+ 
+   // Where should the owner land now that this workspace is gone? Pick their
+   // next active workspace (if any) so the client can navigate straight there;
+   // otherwise the client sends them to onboarding (create-workspace step).
+   const [next] = await db
+     .select({ id: workspace.id })
+     .from(workspaceMember)
+     .innerJoin(workspace, eq(workspaceMember.workspaceId, workspace.id))
+     .where(
+diff --git a/app/api/admin/audit-log/route.ts b/app/api/admin/audit-log/route.ts
+index 009a7bc..13c4f72 100644
+--- a/app/api/admin/audit-log/route.ts
++++ b/app/api/admin/audit-log/route.ts
+@@ -1,31 +1,27 @@
+ import { and, count, desc, ilike } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { auditLogs } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
++import { parseAdminListParams } from "@/lib/admin-list-params";
+ import { db } from "@/lib/db";
+ import { likeContains } from "@/lib/like";
+ 
+ export async function GET(req: NextRequest) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+-  const { searchParams } = req.nextUrl;
+-  const page = Math.max(
+-    1,
+-    Number.parseInt(searchParams.get("page") ?? "1", 10)
++  const { offset, page, pageSize, search } = parseAdminListParams(
++    req.nextUrl.searchParams
+   );
+-  const search = searchParams.get("search") ?? "";
+-  const pageSize = 50;
+-  const offset = (page - 1) * pageSize;
+ 
+   // `%` and `_` in the search text are literal characters, not wildcards.
+   const conditions = search
+     ? [ilike(auditLogs.action, likeContains(search))]
+     : [];
+   const where = conditions.length > 0 ? and(...conditions) : undefined;
+ 
+   const [logs, [totalRow]] = await Promise.all([
+     db
+       .select()
+diff --git a/app/api/admin/list-routes.test.ts b/app/api/admin/list-routes.test.ts
+new file mode 100644
+index 0000000..c78ab03
+--- /dev/null
++++ b/app/api/admin/list-routes.test.ts
+@@ -0,0 +1,136 @@
++import { PgDialect } from "drizzle-orm/pg-core";
++import { NextRequest } from "next/server";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The three admin list routes (workspaces, tickets, audit log) share one query
++// string parser. A page that is not a number used to become OFFSET NaN and a
++// NUL in the search text a Postgres error, both answered 500; `%` and `_` in
++// the search acted as wildcards on two of the routes.
++
++const h = vi.hoisted(() => ({
++  getAdminSession: vi.fn(),
++  wheres: [] as unknown[],
++  offsets: [] as unknown[],
++}));
++
++vi.mock("@/lib/admin-auth", () => ({ getAdminSession: h.getAdminSession }));
++// The mocked db never evaluates anything, so the routes are proved by what
++// they hand to it: the rendered WHERE and the OFFSET.
++vi.mock("@/lib/db", () => {
++  const select = () => {
++    const chain: Record<string, unknown> = {};
++    chain.where = (condition: unknown) => {
++      h.wheres.push(condition);
++      return chain;
++    };
++    chain.offset = (n: unknown) => {
++      h.offsets.push(n);
++      // What Postgres does with OFFSET NaN, a negative or an out-of-range number.
++      if (
++        typeof n !== "number" ||
++        !Number.isSafeInteger(n) ||
++        n < 0 ||
++        n > 100_000_000
++      ) {
++        throw new Error("invalid OFFSET");
++      }
++      return chain;
++    };
++    for (const m of ["from", "orderBy", "limit", "leftJoin", "innerJoin"]) {
++      chain[m] = () => chain;
++    }
++    // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
++    chain.then = (resolve: (v: unknown) => unknown) =>
++      Promise.resolve([{ count: 0 }]).then(resolve);
++    return chain;
++  };
++  return { db: { select: vi.fn(select) } };
++});
++
++import { GET as auditLog } from "./audit-log/route";
++import { GET as tickets } from "./tickets/route";
++import { GET as workspaces } from "./workspaces/route";
++
++const ROUTES = [
++  ["workspaces", workspaces],
++  ["tickets", tickets],
++  ["audit-log", auditLog],
++] as const;
++
++const request = (name: string, query: string) =>
++  new NextRequest(`http://localhost/api/admin/${name}?${query}`);
++
++beforeEach(() => {
++  h.wheres.length = 0;
++  h.offsets.length = 0;
++  h.getAdminSession.mockReset().mockResolvedValue({ user: { id: "a1" } });
++});
++
++describe.each(ROUTES)("GET /api/admin/%s", (name, GET) => {
++  it("refuses a non-admin", async () => {
++    h.getAdminSession.mockResolvedValue(null);
++    expect((await GET(request(name, ""))).status).toBe(403);
++  });
++
++  it.each([
++    ["letters", "abc"],
++    ["a negative number", "-5"],
++    ["zero", "0"],
++    ["a float", "2.5"],
++    ["an exponent", "1e9"],
++    ["a huge number", "999999999999999999999"],
++  ])("answers 200 with page 1 for page=%s (%s)", async (_label, page) => {
++    const res = await GET(request(name, `page=${page}`));
++
++    expect(res.status).toBe(200);
++    expect((await res.json()).page).toBe(1);
++    expect(h.offsets).toHaveLength(1);
++    expect(h.offsets[0]).toBe(0);
++  });
++
++  it("turns page 3 into an offset of 100", async () => {
++    const res = await GET(request(name, "page=3"));
++
++    expect((await res.json()).page).toBe(3);
++    expect(h.offsets).toContain(100);
++  });
++
++  it("answers 200 for a search with a NUL byte, and sends no NUL to the database", async () => {
++    const res = await GET(request(name, "search=ab%00cd"));
++
++    expect(res.status).toBe(200);
++    const where = new PgDialect().sqlToQuery(h.wheres[0] as never);
++    expect(where.params).toEqual(["%abcd%"]);
++  });
++
++  it("matches % and _ in the search literally", async () => {
++    await GET(request(name, `search=${encodeURIComponent("50%_off")}`));
++
++    const where = new PgDialect().sqlToQuery(h.wheres[0] as never);
++    expect(where.sql).toContain("ilike");
++    expect(where.params).toEqual(["%50\\%\\_off%"]);
++  });
++
++  it("adds no search condition for an empty or control-only search", async () => {
++    await GET(request(name, "search=%00%01"));
++
++    // No WHERE at all (or an empty one): nothing to render.
++    expect(h.wheres.every((w) => w === undefined)).toBe(true);
++  });
++});
++
++describe("GET /api/admin/tickets filters", () => {
++  it("still applies a known status next to the search", async () => {
++    await tickets(request("tickets", "search=x&status=OPEN"));
++
++    const where = new PgDialect().sqlToQuery(h.wheres[0] as never);
++    expect(where.params).toEqual(["%x%", "OPEN"]);
++  });
++
++  it("ignores an unknown status", async () => {
++    const res = await tickets(request("tickets", "status=BOGUS"));
++
++    expect(res.status).toBe(200);
++    expect(h.wheres.every((w) => w === undefined)).toBe(true);
++  });
++});
+diff --git a/app/api/admin/tickets/route.ts b/app/api/admin/tickets/route.ts
+index 2187358..a368284 100644
+--- a/app/api/admin/tickets/route.ts
++++ b/app/api/admin/tickets/route.ts
+@@ -1,35 +1,33 @@
+ import { and, count, desc, eq, ilike } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { supportTicket, user } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
++import { parseAdminListParams } from "@/lib/admin-list-params";
+ import { db } from "@/lib/db";
++import { likeContains } from "@/lib/like";
+ 
+ export async function GET(req: NextRequest) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+   const { searchParams } = req.nextUrl;
+-  const page = Math.max(
+-    1,
+-    Number.parseInt(searchParams.get("page") ?? "1", 10)
+-  );
+-  const search = searchParams.get("search") ?? "";
++  const { offset, page, pageSize, search } =
++    parseAdminListParams(searchParams);
+   const status = searchParams.get("status") ?? "";
+-  const pageSize = 50;
+-  const offset = (page - 1) * pageSize;
+ 
+   const conditions = [];
+   if (search) {
+-    conditions.push(ilike(supportTicket.subject, `%${search}%`));
++    // `%` and `_` in the search text are literal characters, not wildcards.
++    conditions.push(ilike(supportTicket.subject, likeContains(search)));
+   }
+   if (status && ["OPEN", "IN_PROGRESS", "CLOSED"].includes(status)) {
+     conditions.push(
+       eq(supportTicket.status, status as "OPEN" | "IN_PROGRESS" | "CLOSED")
+     );
+   }
+   const where = conditions.length > 0 ? and(...conditions) : undefined;
+ 
+   const [tickets, [totalRow]] = await Promise.all([
+     db
+diff --git a/app/api/admin/workspaces/[id]/route.test.ts b/app/api/admin/workspaces/[id]/route.test.ts
+index e592c3f..f1b8f2f 100644
+--- a/app/api/admin/workspaces/[id]/route.test.ts
++++ b/app/api/admin/workspaces/[id]/route.test.ts
+@@ -1,44 +1,53 @@
+ import { NextRequest } from "next/server";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ const h = vi.hoisted(() => ({
+   getAdminSession: vi.fn(),
+   audit: vi.fn(),
+   enqueueEmail: vi.fn(),
+   storageDelete: vi.fn(),
+   selectQueue: [] as unknown[][],
+   order: [] as string[],
++  // A copy of `order` for each delete of unsent upload rows.
++  orderAtUnsentDelete: [] as string[][],
++  // How many unsent-upload deletes had run when each audit call was made.
++  unsentDeletesAtAudit: [] as number[],
+ }));
+ 
+ vi.mock("@/lib/admin-auth", () => ({ getAdminSession: h.getAdminSession }));
+ vi.mock("@/lib/audit", () => ({ audit: h.audit }));
+ vi.mock("@/lib/email", () => ({ enqueueEmail: h.enqueueEmail }));
+ vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
+-vi.mock("@/lib/db", () => {
++vi.mock("@/lib/db", async () => {
++  const { workspace } = await import("@/db/schema");
+   const select = () => {
+     const rows = h.selectQueue.shift() ?? [];
+     const chain: Record<string, unknown> = {};
+     for (const m of ["from", "where", "limit", "leftJoin", "innerJoin"]) {
+       chain[m] = () => chain;
+     }
+     // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+     chain.then = (resolve: (v: unknown) => unknown) =>
+       Promise.resolve(rows).then(resolve);
+     return chain;
+   };
+   return {
+     db: {
+       select: vi.fn(select),
+-      delete: vi.fn(() => ({
++      delete: vi.fn((table: unknown) => ({
+         where: async () => {
+-          h.order.push("delete-workspace");
++          if (table === workspace) {
++            h.order.push("delete-workspace");
++          } else {
++            h.orderAtUnsentDelete.push([...h.order]);
++          }
+         },
+       })),
+     },
+   };
+ });
+ 
+ import { DELETE } from "./route";
+ 
+ const ctx = { params: Promise.resolve({ id: "ws-1" }) };
+ const request = (body: Record<string, unknown> | null = {}) =>
+@@ -46,24 +55,28 @@ const request = (body: Record<string, unknown> | null = {}) =>
+     method: "DELETE",
+     body: JSON.stringify(
+       body === null ? null : { reason: "abuse", confirmName: "Acme", ...body }
+     ),
+   });
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.order.length = 0;
++  h.orderAtUnsentDelete.length = 0;
++  h.unsentDeletesAtAudit.length = 0;
+   h.getAdminSession.mockResolvedValue({
+     user: { id: "admin1", email: "admin@example.com" },
+   });
+-  h.audit.mockResolvedValue(undefined);
++  h.audit.mockImplementation(async () => {
++    h.unsentDeletesAtAudit.push(h.orderAtUnsentDelete.length);
++  });
+   h.enqueueEmail.mockResolvedValue(undefined);
+   h.storageDelete.mockImplementation(async (key: string) => {
+     h.order.push(`storage:${key}`);
+   });
+ });
+ 
+ // Selects, in order: the workspace, its creator, the files of its tasks
+ // (attachments and inline images), the files of its channel messages, then the
+ // agents' images.
+ function queueWorkspace(
+@@ -194,20 +207,39 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
+     expect(res.status).toBe(200);
+     expect(h.order).toEqual([
+       "storage:attachments/ws-1/t1/u1/report.pdf",
+       "storage:channels/ws-1/c1/m1/notes.txt",
+       "storage:channels/ws-1/c2/m2/photo.png",
+       "storage:avatars/agents/ag1/a.webp",
+       "delete-workspace",
+     ]);
+   });
+ 
++  it("deletes the unsent channel upload rows after the files, before the audit row and the workspace rows", async () => {
++    queueWorkspace(
++      [{ image: "avatars/agents/ag1/a.webp" }],
++      [{ fileUrl: "attachments/ws-1/t1/u1/report.pdf" }]
++    );
++
++    const res = await DELETE(request(), ctx);
++
++    expect(res.status).toBe(200);
++    // The unsent rows are deleted once, when every file was already deleted.
++    expect(h.orderAtUnsentDelete).toEqual([
++      [
++        "storage:attachments/ws-1/t1/u1/report.pdf",
++        "storage:avatars/agents/ag1/a.webp",
++      ],
++    ]);
++    expect(h.unsentDeletesAtAudit).toEqual([1]);
++  });
++
+   describe("when a stored file cannot be deleted", () => {
+     const failing = [
+       ["an agent avatar", [{ image: "avatars/agents/ag1/a.webp" }], [], []],
+       ["a task file", [], [{ fileUrl: "attachments/a/1" }], []],
+       ["a channel file", [], [], [{ fileUrl: "channels/a/1" }]],
+     ] as const;
+ 
+     it.each(failing)(
+       "answers 502 and keeps the workspace rows for %s",
+       async (_label, images, files, channelFiles) => {
+@@ -216,20 +248,21 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
+ 
+         const res = await DELETE(request(), ctx);
+ 
+         expect(res.status).toBe(502);
+         expect(await res.json()).toEqual({
+           error: "Some files could not be deleted. Try again.",
+         });
+         expect(h.order).not.toContain("delete-workspace");
+         expect(h.audit).not.toHaveBeenCalled();
+         expect(h.enqueueEmail).not.toHaveBeenCalled();
++        expect(h.orderAtUnsentDelete).toEqual([]);
+       }
+     );
+ 
+     it("tries every file and fails once, so a retry can finish", async () => {
+       queueWorkspace(
+         [],
+         [{ fileUrl: "attachments/a/1" }, { fileUrl: "attachments/a/2" }]
+       );
+       h.storageDelete.mockRejectedValueOnce(new Error("gone"));
+ 
+diff --git a/app/api/admin/workspaces/[id]/route.ts b/app/api/admin/workspaces/[id]/route.ts
+index d368d39..aa744fa 100644
+--- a/app/api/admin/workspaces/[id]/route.ts
++++ b/app/api/admin/workspaces/[id]/route.ts
+@@ -6,21 +6,24 @@ import {
+   task,
+   user,
+   workspace,
+   workspaceMember,
+ } from "@/db/schema";
+ import { canForceDelete } from "@/components/orbit/workspaces/force-delete";
+ import { getAdminSession } from "@/lib/admin-auth";
+ import { audit } from "@/lib/audit";
+ import { db } from "@/lib/db";
+ import { enqueueEmail } from "@/lib/email";
+-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
++import {
++  deleteUnsentChannelUploads,
++  deleteWorkspaceFiles,
++} from "@/lib/workspace-storage";
+ 
+ const HTML_ESCAPES: Record<string, string> = {
+   "&": "&amp;",
+   "<": "&lt;",
+   ">": "&gt;",
+   '"': "&quot;",
+   "'": "&#39;",
+ };
+ 
+ function escapeHtml(value: string): string {
+@@ -149,20 +152,21 @@ export async function DELETE(
+   // Storage first, then rows. The workspace delete cascades to every row that
+   // holds a storage key, so the files go before it. If any file cannot be
+   // deleted the rows stay, so a retry still finds the keys.
+   const files = await deleteWorkspaceFiles(id);
+   if (files.failed > 0) {
+     return NextResponse.json(
+       { error: "Some files could not be deleted. Try again." },
+       { status: 502 }
+     );
+   }
++  await deleteUnsentChannelUploads(id);
+ 
+   await audit({
+     action: "workspace_force_deleted",
+     actorId: adminSession.user.id,
+     actorEmail: adminSession.user.email,
+     entityType: "workspace",
+     entityId: id,
+     description: `Admin force deleted workspace "${ws.name}"`,
+     metadata: { reason },
+   });
+diff --git a/app/api/admin/workspaces/route.ts b/app/api/admin/workspaces/route.ts
+index 4a1ea5d..3b4537f 100644
+--- a/app/api/admin/workspaces/route.ts
++++ b/app/api/admin/workspaces/route.ts
+@@ -1,32 +1,32 @@
+ import { and, count, desc, eq, ilike } from "drizzle-orm";
+ import { type NextRequest, NextResponse } from "next/server";
+ import { user, workspace } from "@/db/schema";
+ import { getAdminSession } from "@/lib/admin-auth";
++import { parseAdminListParams } from "@/lib/admin-list-params";
+ import { db } from "@/lib/db";
++import { likeContains } from "@/lib/like";
+ 
+ export async function GET(req: NextRequest) {
+   const session = await getAdminSession();
+   if (!session) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
+-  const { searchParams } = req.nextUrl;
+-  const page = Math.max(
+-    1,
+-    Number.parseInt(searchParams.get("page") ?? "1", 10)
++  const { offset, page, pageSize, search } = parseAdminListParams(
++    req.nextUrl.searchParams
+   );
+-  const search = searchParams.get("search") ?? "";
+-  const pageSize = 50;
+-  const offset = (page - 1) * pageSize;
+ 
+-  const conditions = search ? [ilike(workspace.name, `%${search}%`)] : [];
++  // `%` and `_` in the search text are literal characters, not wildcards.
++  const conditions = search
++    ? [ilike(workspace.name, likeContains(search))]
++    : [];
+   const where = conditions.length > 0 ? and(...conditions) : undefined;
+ 
+   const [workspaces, [totalRow]] = await Promise.all([
+     db
+       .select({
+         id: workspace.id,
+         name: workspace.name,
+         slug: workspace.slug,
+         status: workspace.status,
+         createdAt: workspace.createdAt,
+diff --git a/app/api/channel-attachments/route.test.ts b/app/api/channel-attachments/route.test.ts
+index c71c026..95e2a4e 100644
+--- a/app/api/channel-attachments/route.test.ts
++++ b/app/api/channel-attachments/route.test.ts
+@@ -3,70 +3,89 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ const h = vi.hoisted(() => ({
+   getSession: vi.fn(),
+   getWorkspaceMembership: vi.fn(),
+   rateLimit: vi.fn(),
+   upload: vi.fn(),
+   remove: vi.fn(),
+   insertValues: vi.fn(),
+   deleteWhere: vi.fn(),
+   unsentCount: 0,
++  // The status of the workspace row, or null for no such workspace.
++  workspaceStatus: "ACTIVE" as string | null,
+   order: [] as string[],
+ }));
+ 
+ vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: h.getSession } } }));
+ vi.mock("@/lib/permissions", () => ({
+   getWorkspaceMembership: h.getWorkspaceMembership,
+ }));
+ vi.mock("@/lib/rate-limit", () => ({ rateLimit: h.rateLimit }));
+ vi.mock("@/lib/storage", () => ({
+   storage: { upload: h.upload, delete: h.remove },
+ }));
+-vi.mock("@/lib/db", () => ({
+-  db: {
+-    select: () => ({
+-      from: () => ({
+-        where: async () => [{ count: h.unsentCount }],
++vi.mock("@/lib/db", async () => {
++  const { workspace } = await import("@/db/schema");
++  return {
++    db: {
++      // Two reads: the workspace row (by its table) and the unsent-upload count.
++      select: () => ({
++        from: (table: unknown) => ({
++          where: () => {
++            const rows =
++              table === workspace
++                ? h.workspaceStatus === null
++                  ? []
++                  : [{ status: h.workspaceStatus }]
++                : [{ count: h.unsentCount }];
++            return Object.assign(Promise.resolve(rows), {
++              limit: async () => rows,
++            });
++          },
++        }),
+       }),
+-    }),
+-    insert: () => ({ values: h.insertValues }),
+-    delete: () => ({ where: h.deleteWhere }),
+-  },
+-}));
++      insert: () => ({ values: h.insertValues }),
++      delete: () => ({ where: h.deleteWhere }),
++    },
++  };
++});
+ 
+ import { POST } from "./route";
+ 
+ function uploadRequest() {
+   const form = new FormData();
+   form.set("file", new File(["hello"], "notes.txt", { type: "text/plain" }));
+   form.set("workspaceId", "ws-1");
+   return new NextRequest("http://localhost/api/channel-attachments", {
+     method: "POST",
+     body: form,
+   });
+ }
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.order.length = 0;
+   h.unsentCount = 0;
++  h.workspaceStatus = "ACTIVE";
+   h.getSession.mockResolvedValue({ user: { id: "u1" } });
+   h.getWorkspaceMembership.mockResolvedValue({ role: "MEMBER" });
+   h.rateLimit.mockReturnValue({ ok: true });
+   h.insertValues.mockImplementation(async () => {
+     h.order.push("insert-row");
+   });
+   h.upload.mockImplementation(async () => {
+     h.order.push("upload-file");
+   });
+-  h.remove.mockResolvedValue(undefined);
++  h.remove.mockImplementation(async () => {
++    h.order.push("delete-file");
++  });
+   h.deleteWhere.mockImplementation(async () => {
+     h.order.push("delete-row");
+   });
+   vi.spyOn(console, "error").mockImplementation(() => undefined);
+ });
+ 
+ describe("POST /api/channel-attachments", () => {
+   it("saves the row first, then uploads the file, and keeps both", async () => {
+     const res = await POST(uploadRequest());
+ 
+@@ -81,39 +100,103 @@ describe("POST /api/channel-attachments", () => {
+     await POST(uploadRequest());
+ 
+     const [values] = h.insertValues.mock.calls[0];
+     expect(values.messageId).toBeNull();
+     expect(values.uploadedBy).toBe("u1");
+     expect(values.fileUrl).toMatch(/^channels\/ws-1\//);
+     const [key] = h.upload.mock.calls[0];
+     expect(key).toBe(values.fileUrl);
+   });
+ 
+-  it("deletes the row when the upload fails", async () => {
+-    h.upload.mockRejectedValue(new Error("storage down"));
++  describe("workspace status", () => {
++    it.each([["DELETING"], ["SUSPENDED"]])(
++      "refuses a %s workspace and stores nothing",
++      async (status) => {
++        h.workspaceStatus = status;
+ 
+-    const res = await POST(uploadRequest());
++        const res = await POST(uploadRequest());
+ 
+-    expect(res.status).toBe(500);
+-    expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
+-    expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++        expect(res.status).toBe(404);
++        expect(await res.json()).toEqual({ error: "Workspace not found" });
++        expect(h.insertValues).not.toHaveBeenCalled();
++        expect(h.upload).not.toHaveBeenCalled();
++      }
++    );
++
++    it("refuses a workspace that does not exist", async () => {
++      h.workspaceStatus = null;
++
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(404);
++      expect(h.upload).not.toHaveBeenCalled();
++    });
++
++    it("still refuses a non-member before reading the workspace", async () => {
++      h.getWorkspaceMembership.mockResolvedValue(null);
++      h.workspaceStatus = "DELETING";
++
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(403);
++    });
+   });
+ 
+-  it("deletes the row when the upload throws synchronously", async () => {
+-    h.upload.mockImplementation(() => {
+-      throw new Error("sync");
++  describe("when the upload fails (the file may or may not be stored)", () => {
++    it("deletes the file, then the row, when the upload fails", async () => {
++      h.upload.mockRejectedValue(new Error("storage down"));
++
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(500);
++      expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
++      // A lost response can leave the object written, so the file is deleted
++      // (a missing file counts as deleted) before its row goes.
++      const [values] = h.insertValues.mock.calls[0];
++      expect(h.remove).toHaveBeenCalledWith(values.fileUrl);
++      expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++      expect(h.order).toEqual(["insert-row", "delete-file", "delete-row"]);
+     });
+ 
+-    const res = await POST(uploadRequest());
++    it("keeps the row when the file cannot be deleted either, so the sweep finds the key", async () => {
++      h.upload.mockRejectedValue(new Error("lost response"));
++      h.remove.mockRejectedValue(new Error("storage down"));
+ 
+-    expect(res.status).toBe(500);
+-    expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(500);
++      expect(h.deleteWhere).not.toHaveBeenCalled();
++    });
++
++    it("deletes the row when the file turns out to be missing", async () => {
++      h.upload.mockRejectedValue(new Error("never written"));
++      h.remove.mockRejectedValue(
++        Object.assign(new Error("missing"), { code: "NotFound" })
++      );
++
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(500);
++      expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++    });
++
++    it("handles an upload that throws synchronously the same way", async () => {
++      h.upload.mockImplementation(() => {
++        throw new Error("sync");
++      });
++
++      const res = await POST(uploadRequest());
++
++      expect(res.status).toBe(500);
++      expect(h.remove).toHaveBeenCalledTimes(1);
++      expect(h.deleteWhere).toHaveBeenCalledTimes(1);
++    });
+   });
+ 
+   it("still answers 500 when removing the row also fails", async () => {
+     h.upload.mockRejectedValue(new Error("storage down"));
+     h.deleteWhere.mockRejectedValue(new Error("db down"));
+ 
+     const res = await POST(uploadRequest());
+ 
+     expect(res.status).toBe(500);
+     expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
+diff --git a/app/api/channel-attachments/route.ts b/app/api/channel-attachments/route.ts
+index 9e698e1..9c9f51f 100644
+--- a/app/api/channel-attachments/route.ts
++++ b/app/api/channel-attachments/route.ts
+@@ -1,20 +1,21 @@
+ import { createId } from "@paralleldrive/cuid2";
+ import { and, count, eq, isNull } from "drizzle-orm";
+ import { headers } from "next/headers";
+ import { type NextRequest, NextResponse } from "next/server";
+-import { channelMessageAttachment } from "@/db/schema";
++import { channelMessageAttachment, workspace } from "@/db/schema";
+ import { auth } from "@/lib/auth";
+ import { db } from "@/lib/db";
+ import { getWorkspaceMembership } from "@/lib/permissions";
+ import { rateLimit } from "@/lib/rate-limit";
+ import { storage } from "@/lib/storage";
++import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
+ 
+ const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB
+ // Uploads a person can have waiting for a message at once.
+ const MAX_UNSENT_UPLOADS = 20;
+ const ALLOWED_MIME_PREFIXES = [
+   "image/",
+   "video/",
+   "audio/",
+   "application/pdf",
+   "application/msword",
+@@ -53,20 +54,32 @@ export async function POST(request: NextRequest) {
+       { error: "File and workspaceId required" },
+       { status: 400 }
+     );
+   }
+ 
+   const membership = await getWorkspaceMembership(session.user.id, workspaceId);
+   if (!membership) {
+     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+   }
+ 
++  // A workspace that is being deleted reads as not found, like everywhere
++  // else. A file stored after its files were listed for the delete would be
++  // orphaned by the cascade.
++  const [ws] = await db
++    .select({ status: workspace.status })
++    .from(workspace)
++    .where(eq(workspace.id, workspaceId))
++    .limit(1);
++  if (ws?.status !== "ACTIVE") {
++    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
++  }
++
+   if (file.size > MAX_FILE_SIZE) {
+     return NextResponse.json(
+       { error: "File too large (max 25MB)" },
+       { status: 400 }
+     );
+   }
+ 
+   if (!isAllowedMime(file.type)) {
+     return NextResponse.json(
+       { error: "File type not allowed" },
+@@ -122,29 +135,37 @@ export async function POST(request: NextRequest) {
+     return NextResponse.json(
+       { error: "Couldn't upload this file." },
+       { status: 500 }
+     );
+   }
+ 
+   try {
+     await storage.upload(key, buffer, { contentType: file.type });
+   } catch (err) {
+     console.error("[channel-attachments] could not store the file", err);
+-    // No file was stored, so the row would point at nothing. Remove it.
++    // A failed upload may still have written the object (a lost response), and
++    // the row is its only holder of the key. Delete the file first (a missing
++    // file counts as deleted) and the row only when that worked; otherwise the
++    // row stays and the daily sweep retries both.
+     try {
+-      await db
+-        .delete(channelMessageAttachment)
+-        .where(eq(channelMessageAttachment.id, attachmentId));
++      const removable = await deleteAttachmentFiles([
++        { id: attachmentId, fileUrl: key },
++      ]);
++      if (removable.length > 0) {
++        await db
++          .delete(channelMessageAttachment)
++          .where(eq(channelMessageAttachment.id, attachmentId));
++      }
+     } catch (deleteErr) {
+       // Left behind, the row is swept after 24 h.
+       console.error(
+-        "[channel-attachments] could not remove the row after a failed upload",
++        "[channel-attachments] could not clean up after a failed upload",
+         deleteErr
+       );
+     }
+     return NextResponse.json(
+       { error: "Couldn't upload this file." },
+       { status: 500 }
+     );
+   }
+ 
+   return NextResponse.json({
+diff --git a/components/orbit/user-actions.tsx b/components/orbit/user-actions.tsx
+index 88cde16..5431ddf 100644
+--- a/components/orbit/user-actions.tsx
++++ b/components/orbit/user-actions.tsx
+@@ -1,23 +1,33 @@
+ "use client";
+ 
+ import { TrashIcon } from "@phosphor-icons/react";
+ import { useRouter } from "next/navigation";
+ import * as React from "react";
+ import { toast } from "sonner";
+ import {
+   deleteUserAction,
++  setUserPasswordAction,
+   setUserRoleAction,
+   toggleUserBanAction,
+ } from "@/app/actions/orbit-users";
++import { PasswordInput } from "@/components/common/password-input";
++import { Alert, AlertDescription } from "@/components/ui/alert";
+ import { Button } from "@/components/ui/button";
+-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Label } from "@/components/ui/label";
++import { Spinner } from "@/components/ui/spinner";
+ import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
+ 
+ export function UserRoleForm({
+   role,
+   userId,
+ }: {
+   role: string | null;
+   userId: string;
+ }) {
+   const nextRole = role === ADMIN_ROLE ? USER_ROLE : ADMIN_ROLE;
+@@ -62,20 +72,168 @@ export function UserBanForm({
+         size="sm"
+         type="submit"
+         variant={banned ? "secondary" : "destructive"}
+       >
+         {banned ? "Unban" : "Ban"}
+       </Button>
+     </form>
+   );
+ }
+ 
++// Same bounds as the server action and Better Auth: 8 to 128 characters.
++const MIN_PASSWORD_LENGTH = 8;
++const MAX_PASSWORD_LENGTH = 128;
++
++/**
++ * "Set password": an admin gives another user a new sign-in password, for the
++ * person who lost theirs on an instance with no email. The server action
++ * checks everything again; this only saves a round trip.
++ */
++export function UserPasswordButton({
++  email,
++  userId,
++}: {
++  email: string;
++  userId: string;
++}) {
++  const [open, setOpen] = React.useState(false);
++  const [newPassword, setNewPassword] = React.useState("");
++  const [confirmPassword, setConfirmPassword] = React.useState("");
++  const [error, setError] = React.useState<string | null>(null);
++  const [saving, setSaving] = React.useState(false);
++
++  function changeOpen(next: boolean) {
++    setOpen(next);
++    if (!next) {
++      // Never keep a typed password around once the dialog closes.
++      setNewPassword("");
++      setConfirmPassword("");
++      setError(null);
++    }
++  }
++
++  function validate(): string | null {
++    if (newPassword.length < MIN_PASSWORD_LENGTH) {
++      return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
++    }
++    if (newPassword.length > MAX_PASSWORD_LENGTH) {
++      return `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`;
++    }
++    if (newPassword !== confirmPassword) {
++      return "The passwords don't match.";
++    }
++    return null;
++  }
++
++  async function submit(event: React.FormEvent) {
++    event.preventDefault();
++    const invalid = validate();
++    setError(invalid);
++    if (invalid) {
++      return;
++    }
++
++    setSaving(true);
++    const data = new FormData();
++    data.set("userId", userId);
++    data.set("newPassword", newPassword);
++    data.set("confirmPassword", confirmPassword);
++    const result = await setUserPasswordAction(data);
++    setSaving(false);
++
++    if (result.error) {
++      setError(result.error);
++      return;
++    }
++    changeOpen(false);
++    toast.success(`Password set for ${email}`, {
++      description: "They are signed out everywhere.",
++    });
++  }
++
++  return (
++    <>
++      <Button
++        onClick={() => setOpen(true)}
++        size="sm"
++        type="button"
++        variant="secondary"
++      >
++        Set password
++      </Button>
++      <Dialog onOpenChange={changeOpen} open={open}>
++        <DialogContent className="min-w-0 sm:max-w-sm">
++          <form className="flex min-w-0 flex-col gap-4" onSubmit={submit}>
++            <div className="min-w-0">
++              <DialogTitle className="text-base font-bold">
++                Set password
++              </DialogTitle>
++              <DialogDescription className="mt-1 whitespace-normal break-words text-sm text-base-content/60">
++                Sets a new password for {email} and signs them out everywhere.
++                Tell them the new password yourself; it is not emailed.
++              </DialogDescription>
++            </div>
++
++            <div className="space-y-2">
++              <Label htmlFor="orbit-new-password">New password</Label>
++              <PasswordInput
++                autoComplete="new-password"
++                disabled={saving}
++                id="orbit-new-password"
++                onChange={(e) => setNewPassword(e.target.value)}
++                placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
++                value={newPassword}
++              />
++            </div>
++
++            <div className="space-y-2">
++              <Label htmlFor="orbit-confirm-password">Confirm password</Label>
++              <PasswordInput
++                autoComplete="new-password"
++                disabled={saving}
++                id="orbit-confirm-password"
++                onChange={(e) => setConfirmPassword(e.target.value)}
++                value={confirmPassword}
++              />
++            </div>
++
++            {error && (
++              <Alert
++                className="overflow-hidden rounded-xl"
++                variant="destructive"
++              >
++                <AlertDescription>{error}</AlertDescription>
++              </Alert>
++            )}
++
++            <div className="flex min-w-0 gap-2">
++              <Button
++                className="flex-1"
++                disabled={saving}
++                onClick={() => changeOpen(false)}
++                type="button"
++                variant="outline"
++              >
++                Cancel
++              </Button>
++              <Button className="flex-1 gap-2" disabled={saving} type="submit">
++                {saving && <Spinner className="size-4" />}
++                {saving ? "Saving…" : "Set password"}
++              </Button>
++            </div>
++          </form>
++        </DialogContent>
++      </Dialog>
++    </>
++  );
++}
++
+ export function UserDeleteButton({
+   afterDeleteHref,
+   currentUserId,
+   email,
+   userId,
+ }: {
+   // Where to go after a successful delete. Set it on a page about this user,
+   // which no longer exists afterwards. Without it the page just refreshes.
+   afterDeleteHref?: string;
+   currentUserId: string;
+diff --git a/components/workspace/security-settings.tsx b/components/workspace/security-settings.tsx
+index ecb13fd..748e7cf 100644
+--- a/components/workspace/security-settings.tsx
++++ b/components/workspace/security-settings.tsx
+@@ -43,21 +43,21 @@ export function SecuritySettings({
+     const result = await deleteWorkspace({
+       workspaceId,
+       confirmName: deleteConfirm,
+     });
+     if ("error" in result) {
+       toast.error(result.error);
+       setPending(false);
+       return;
+     }
+     toast.success("Workspace deleted");
+-    // The workspace is now DELETING, so its route 404s — do a hard navigation to
++    // The workspace is now deleted, so its route 404s — do a hard navigation to
+     // a still-valid destination (another workspace, or the create-workspace step)
+     // rather than a client refresh of the dead route. Keep `pending` true so the
+     // button stays in its loading state until the page unloads.
+     window.location.assign(
+       result.nextWorkspaceId ? `/${result.nextWorkspaceId}` : "/onboarding"
+     );
+   }
+ 
+   return (
+     <div className="space-y-6">
+diff --git a/lib/admin-list-params.test.ts b/lib/admin-list-params.test.ts
+new file mode 100644
+index 0000000..72926ca
+--- /dev/null
++++ b/lib/admin-list-params.test.ts
+@@ -0,0 +1,69 @@
++import { describe, expect, it } from "vitest";
++import {
++  ADMIN_LIST_PAGE_SIZE,
++  parseAdminListParams,
++} from "@/lib/admin-list-params";
++
++const parse = (query: string) =>
++  parseAdminListParams(new URLSearchParams(query));
++
++describe("parseAdminListParams: page", () => {
++  it("defaults to page 1 with no offset", () => {
++    expect(parse("")).toEqual({
++      offset: 0,
++      page: 1,
++      pageSize: ADMIN_LIST_PAGE_SIZE,
++      search: "",
++    });
++  });
++
++  it("reads a plain page number into a page-size offset", () => {
++    expect(parse("page=3")).toMatchObject({ offset: 100, page: 3 });
++  });
++
++  it.each([
++    ["letters", "abc"],
++    ["a float", "1.5"],
++    ["a negative number", "-2"],
++    ["zero", "0"],
++    ["a sign", "+4"],
++    ["an exponent", "1e3"],
++    ["a huge number", "99999999999999999999"],
++    ["more than a million", "1000001"],
++    ["empty", ""],
++    ["a space", "%203"],
++  ])("falls back to page 1 for %s", (_label, value) => {
++    // `?page=abc` used to reach SQL as OFFSET NaN and answer 500.
++    expect(parse(`page=${value}`)).toMatchObject({ offset: 0, page: 1 });
++  });
++
++  it("accepts the largest allowed page", () => {
++    expect(parse("page=1000000")).toMatchObject({ page: 1_000_000 });
++  });
++
++  it("takes the first value of a repeated parameter", () => {
++    expect(parse("page=2&page=9")).toMatchObject({ page: 2 });
++  });
++});
++
++describe("parseAdminListParams: search", () => {
++  it("trims the text", () => {
++    expect(parse("search=%20%20hello%20").search).toBe("hello");
++  });
++
++  it("strips control characters, NUL included (Postgres refuses a NUL)", () => {
++    expect(parse("search=a%00b%07c%0Ad%09e%7Ff").search).toBe("abcdef");
++  });
++
++  it("caps the length at 100 characters", () => {
++    expect(parse(`search=${"x".repeat(500)}`).search).toHaveLength(100);
++  });
++
++  it("keeps % and _ for the caller to escape", () => {
++    expect(parse("search=50%25_off").search).toBe("50%_off");
++  });
++
++  it("is empty when only control characters were sent", () => {
++    expect(parse("search=%00%01").search).toBe("");
++  });
++});
+diff --git a/lib/admin-list-params.ts b/lib/admin-list-params.ts
+new file mode 100644
+index 0000000..1c3fc85
+--- /dev/null
++++ b/lib/admin-list-params.ts
+@@ -0,0 +1,40 @@
++import { withoutControlCharacters } from "@/lib/orbit/user-list-params";
++
++// Query parameters of the admin list routes (workspaces, tickets, audit log).
++// A page that is not a plain number used to reach SQL as OFFSET NaN (a 500),
++// and a NUL byte in the search text is rejected by Postgres (also a 500). Bad
++// input falls back to a default instead of failing.
++
++export const ADMIN_LIST_PAGE_SIZE = 50;
++
++const MAX_PAGE = 1_000_000;
++const MAX_SEARCH_LENGTH = 100;
++
++export type AdminListParams = {
++  offset: number;
++  page: number;
++  pageSize: number;
++  // Trimmed, control characters removed. `%` and `_` are left in: the caller
++  // matches it with `likeContains` (lib/like.ts), which makes them literal.
++  search: string;
++};
++
++export function parseAdminListParams(
++  searchParams: URLSearchParams
++): AdminListParams {
++  const rawPage = searchParams.get("page");
++  const parsed =
++    rawPage !== null && /^\d{1,7}$/u.test(rawPage) ? Number(rawPage) : 1;
++  const page = parsed >= 1 && parsed <= MAX_PAGE ? parsed : 1;
++
++  const search = withoutControlCharacters(searchParams.get("search") ?? "")
++    .trim()
++    .slice(0, MAX_SEARCH_LENGTH);
++
++  return {
++    offset: (page - 1) * ADMIN_LIST_PAGE_SIZE,
++    page,
++    pageSize: ADMIN_LIST_PAGE_SIZE,
++    search,
++  };
++}
+diff --git a/lib/auth-code.test.ts b/lib/auth-code.test.ts
+index c32c0d0..ade838e 100644
+--- a/lib/auth-code.test.ts
++++ b/lib/auth-code.test.ts
+@@ -9,20 +9,25 @@ const { sent, memDb, signup } = vi.hoisted(() => ({
+     session: [],
+     account: [],
+     verification: [],
+   } as Record<string, unknown[]>,
+ }));
+ 
+ vi.mock("better-auth/adapters/drizzle", () => ({
+   drizzleAdapter: () => memoryAdapter(memDb),
+ }));
+ vi.mock("@/lib/db", () => ({ db: {} }));
++// The per-account sign-in limit reads the database; this file has none.
++vi.mock("@/lib/rate-limit-db", () => ({
++  peekRateLimit: async () => ({ ok: true, retryAfter: 0, key: "k" }),
++  consumeRateLimits: async () => [],
++}));
+ vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
+ vi.mock("@/lib/email", () => ({
+   enqueueEmail: vi.fn(
+     async (m: { to: string; html: string; text?: string }) => {
+       sent.push(m);
+     }
+   ),
+ }));
+ vi.mock("@/lib/integration-settings", () => ({
+   getGoogleOAuthSettings: async () => null,
+diff --git a/lib/auth-disabled-paths.test.ts b/lib/auth-disabled-paths.test.ts
+index 0adcfb8..f2ee0df 100644
+--- a/lib/auth-disabled-paths.test.ts
++++ b/lib/auth-disabled-paths.test.ts
+@@ -65,21 +65,21 @@ describe("DISABLED_AUTH_PATHS", () => {
+   });
+ 
+   it("keeps the admin routes the app still needs", () => {
+     for (const path of ADMIN_PATHS_KEPT) {
+       expect(DISABLED_AUTH_PATHS).not.toContain(path);
+     }
+   });
+ });
+ 
+ describe("auth instance", () => {
+-  let auth: (typeof import("@/lib/auth"))["auth"];
++  let auth: typeof import("@/lib/auth")["auth"];
+ 
+   // The first import builds the whole Better Auth context; give it room.
+   beforeAll(async () => {
+     ({ auth } = await import("@/lib/auth"));
+   }, 60_000);
+ 
+   it("is configured with the disabled paths", async () => {
+     expect(auth.options.disabledPaths).toEqual(
+       expect.arrayContaining(EXPECTED_DISABLED)
+     );
+@@ -91,20 +91,59 @@ describe("auth instance", () => {
+       post(path, {
+         email: "victim@example.com",
+         otp: "000000",
+         type: "forget-password",
+         password: "hunter2hunter2",
+       })
+     );
+     expect(res.status).toBe(404);
+   });
+ 
++  // `disabledPaths` compares the request path to the listed string, while the
++  // router decides which endpoint answers. A spelling the comparison misses but
++  // the router still maps to the endpoint would bypass the block. Each variant
++  // below must still answer 404. Checked against Better Auth 1.7.29: its
++  // router (skipTrailingSlashes is off) does not map a trailing slash, a doubled
++  // slash, a different case or an encoded character to the endpoint at all, and
++  // the URL parser folds a dot segment into the exact path that `disabledPaths`
++  // compares. The test keeps it that way across upgrades.
++  const SPELLINGS: [string, (path: string) => string][] = [
++    ["a trailing slash", (p) => `${p}/`],
++    ["two trailing slashes", (p) => `${p}//`],
++    ["a doubled slash before the route", (p) => `/${p}`],
++    [
++      "a doubled slash inside the route",
++      (p) => p.replace(/^(\/[^/]+)\//, "$1//"),
++    ],
++    ["a dot segment", (p) => p.replace(/^(\/[^/]+)\//, "$1/./")],
++    ["a parent segment", (p) => p.replace(/^(\/[^/]+)\//, "$1/../$1/")],
++    ["upper case", (p) => p.toUpperCase()],
++    ["an encoded slash", (p) => p.replace(/^(\/[^/]+)\//, "$1%2F")],
++    ["an encoded letter", (p) => p.replace(/-/u, "%2d")],
++  ];
++
++  describe.each(SPELLINGS)("a request with %s", (_label, spell) => {
++    it.each(EXPECTED_DISABLED)("answers 404 for POST %s", async (path) => {
++      const res = await auth.handler(
++        post(spell(path), {
++          email: "victim@example.com",
++          otp: "000000",
++          type: "forget-password",
++          password: "hunter2hunter2",
++          userId: "u1",
++          role: "admin",
++        })
++      );
++      expect(res.status).toBe(404);
++    });
++  });
++
+   // Every admin endpoint the plugin registers is either disabled or kept on
+   // purpose. A new one arriving with a Better Auth upgrade fails this test
+   // instead of becoming a silent guard bypass.
+   it("accounts for every admin plugin endpoint", () => {
+     const registered = Object.values(auth.api as Record<string, unknown>)
+       .map((endpoint) => (endpoint as { path?: string }).path)
+       .filter((path): path is string => !!path?.startsWith("/admin/"));
+ 
+     expect(registered.length).toBeGreaterThan(0);
+     for (const path of registered) {
+diff --git a/lib/auth-errors.test.ts b/lib/auth-errors.test.ts
+index 4a1e3c9..9858764 100644
+--- a/lib/auth-errors.test.ts
++++ b/lib/auth-errors.test.ts
+@@ -10,11 +10,25 @@ describe("authErrorMessage", () => {
+ 
+   it("maps the same code through the client helper", () => {
+     expect(authClientErrorMessage({ code: "BANNED_USER" })).toBe(
+       authErrorMessage("BANNED_USER")
+     );
+   });
+ 
+   it("falls back to the given text for an unknown code", () => {
+     expect(authErrorMessage("SOMETHING_NEW", "Fallback")).toBe("Fallback");
+   });
++
++  it("shows the server's own text for the per-account sign-in lock", () => {
++    // The text says how long to wait, so it must not be replaced by the
++    // generic 429 copy.
++    const message =
++      "Too many failed sign-in attempts for this account. Try again in 12 minutes.";
++    expect(
++      authClientErrorMessage({
++        code: "TOO_MANY_SIGN_IN_ATTEMPTS",
++        message,
++        status: 429,
++      })
++    ).toBe(message);
++  });
+ });
+diff --git a/lib/auth-session-revocation.test.ts b/lib/auth-session-revocation.test.ts
+index acf8a02..10bd71e 100644
+--- a/lib/auth-session-revocation.test.ts
++++ b/lib/auth-session-revocation.test.ts
+@@ -8,20 +8,25 @@ const { sent, memDb } = vi.hoisted(() => ({
+     session: [],
+     account: [],
+     verification: [],
+   } as Record<string, unknown[]>,
+ }));
+ 
+ vi.mock("better-auth/adapters/drizzle", () => ({
+   drizzleAdapter: () => memoryAdapter(memDb),
+ }));
+ vi.mock("@/lib/db", () => ({ db: {} }));
++// The per-account sign-in limit reads the database; this file has none.
++vi.mock("@/lib/rate-limit-db", () => ({
++  peekRateLimit: async () => ({ ok: true, retryAfter: 0, key: "k" }),
++  consumeRateLimits: async () => [],
++}));
+ vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
+ vi.mock("@/lib/email", () => ({
+   enqueueEmail: vi.fn(
+     async (m: { to: string; html: string; text?: string }) => {
+       sent.push(m);
+     }
+   ),
+ }));
+ vi.mock("@/lib/integration-settings", () => ({
+   getGoogleOAuthSettings: async () => null,
+diff --git a/lib/auth-set-user-password.test.ts b/lib/auth-set-user-password.test.ts
+new file mode 100644
+index 0000000..cf6016c
+--- /dev/null
++++ b/lib/auth-set-user-password.test.ts
+@@ -0,0 +1,193 @@
++import { memoryAdapter } from "better-auth/adapters/memory";
++import { describe, expect, it, vi } from "vitest";
++
++// Orbit's "Set password" calls the admin plugin's `auth.api.setUserPassword` on
++// the server. The plugin's HTTP route (/api/auth/admin/set-user-password) is
++// switched off by `disabledPaths`, which only the HTTP router enforces, so the
++// server-side call must keep working. This runs the real Better Auth instance
++// on an in-memory store to prove both halves, and that the plugin still checks
++// the caller is a signed-in admin.
++
++const h = vi.hoisted(() => ({
++  memDb: {
++    user: [],
++    session: [],
++    account: [],
++    verification: [],
++  } as Record<string, unknown[]>,
++}));
++
++vi.mock("better-auth/adapters/drizzle", () => ({
++  drizzleAdapter: () => memoryAdapter(h.memDb),
++}));
++vi.mock("@/lib/db", () => ({ db: {} }));
++vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
++vi.mock("@/lib/email", () => ({ enqueueEmail: vi.fn() }));
++vi.mock("@/lib/integration-settings", () => ({
++  getGoogleOAuthSettings: async () => null,
++  isPasswordSignupEnabled: async () => true,
++  isSmtpConfigured: async () => false,
++}));
++vi.mock("@/lib/rate-limit-db", () => ({
++  peekRateLimit: async () => ({ ok: true, retryAfter: 0, key: "k" }),
++  consumeRateLimits: async () => [],
++}));
++
++import { auth } from "@/lib/auth";
++import { clientIpHeaders } from "@/lib/client-ip/test-helpers";
++
++const PASSWORD = "correct-horse-battery";
++const NEW_PASSWORD = "a-brand-new-passphrase";
++
++let ip = 0;
++const nextIp = () => clientIpHeaders(`10.2.0.${++ip}`);
++
++const post = (path: string, body: Record<string, unknown>, cookie?: string) =>
++  auth.handler(
++    new Request(`http://localhost:3000/api/auth${path}`, {
++      method: "POST",
++      headers: {
++        "content-type": "application/json",
++        origin: "http://localhost:3000",
++        ...(cookie ? { cookie } : {}),
++        ...nextIp(),
++      },
++      body: JSON.stringify(body),
++    })
++  );
++
++async function signUp(email: string) {
++  const res = await post("/sign-up/email", {
++    email,
++    password: PASSWORD,
++    name: email,
++  });
++  expect(res.status).toBe(200);
++  return ((await res.json()) as { user: { id: string } }).user.id;
++}
++
++async function sessionCookie(email: string, password = PASSWORD) {
++  const res = await post("/sign-in/email", { email, password });
++  expect(res.status).toBe(200);
++  const setCookie = res.headers.getSetCookie();
++  return setCookie.map((c) => c.split(";")[0]).join("; ");
++}
++
++describe("setUserPassword with the HTTP route disabled", () => {
++  it("works server-side for a signed-in admin, and the new password replaces the old", async () => {
++    const adminId = await signUp("setpw-admin@example.com");
++    const targetId = await signUp("setpw-target@example.com");
++    const admin = h.memDb.user.find(
++      (u) => (u as { id: string }).id === adminId
++    ) as { role: string };
++    admin.role = "admin";
++    const cookie = await sessionCookie("setpw-admin@example.com");
++
++    // The HTTP route is off, with the same admin cookie.
++    const http = await post(
++      "/admin/set-user-password",
++      { userId: targetId, newPassword: NEW_PASSWORD },
++      cookie
++    );
++    expect(http.status).toBe(404);
++    expect(
++      (
++        await post("/sign-in/email", {
++          email: "setpw-target@example.com",
++          password: NEW_PASSWORD,
++        })
++      ).status
++    ).toBe(401);
++
++    // The server-side call is not blocked.
++    const result = await auth.api.setUserPassword({
++      body: { userId: targetId, newPassword: NEW_PASSWORD },
++      headers: new Headers({ cookie }),
++    });
++    expect(result).toEqual({ status: true });
++
++    expect(
++      (
++        await post("/sign-in/email", {
++          email: "setpw-target@example.com",
++          password: NEW_PASSWORD,
++        })
++      ).status
++    ).toBe(200);
++    expect(
++      (
++        await post("/sign-in/email", {
++          email: "setpw-target@example.com",
++          password: PASSWORD,
++        })
++      ).status
++    ).toBe(401);
++  });
++
++  it("creates a sign-in password for an account that has none", async () => {
++    const adminId = await signUp("setpw-admin2@example.com");
++    const admin = h.memDb.user.find(
++      (u) => (u as { id: string }).id === adminId
++    ) as { role: string };
++    admin.role = "admin";
++    const cookie = await sessionCookie("setpw-admin2@example.com");
++    // A magic-link or Google account: a user row and no credential account.
++    h.memDb.user.push({
++      id: "setpw-nopw",
++      email: "setpw-nopw@example.com",
++      name: "No Password",
++      emailVerified: true,
++      role: "user",
++      banned: false,
++      createdAt: new Date(),
++      updatedAt: new Date(),
++    });
++
++    await auth.api.setUserPassword({
++      body: { userId: "setpw-nopw", newPassword: NEW_PASSWORD },
++      headers: new Headers({ cookie }),
++    });
++
++    expect(
++      (
++        await post("/sign-in/email", {
++          email: "setpw-nopw@example.com",
++          password: NEW_PASSWORD,
++        })
++      ).status
++    ).toBe(200);
++  });
++
++  it("refuses a caller who is not an admin", async () => {
++    await signUp("setpw-plain@example.com");
++    const targetId = await signUp("setpw-victim@example.com");
++    const cookie = await sessionCookie("setpw-plain@example.com");
++
++    await expect(
++      auth.api.setUserPassword({
++        body: { userId: targetId, newPassword: NEW_PASSWORD },
++        headers: new Headers({ cookie }),
++      })
++    ).rejects.toMatchObject({ status: "FORBIDDEN" });
++
++    expect(
++      (
++        await post("/sign-in/email", {
++          email: "setpw-victim@example.com",
++          password: PASSWORD,
++        })
++      ).status
++    ).toBe(200);
++  });
++
++  it("refuses a caller with no session", async () => {
++    const targetId = await signUp("setpw-anon-victim@example.com");
++
++    await expect(
++      auth.api.setUserPassword({
++        body: { userId: targetId, newPassword: NEW_PASSWORD },
++        headers: new Headers(),
++      })
++    ).rejects.toMatchObject({ status: "UNAUTHORIZED" });
++  });
++});
+diff --git a/lib/auth-sign-in-limit.test.ts b/lib/auth-sign-in-limit.test.ts
+new file mode 100644
+index 0000000..466b42f
+--- /dev/null
++++ b/lib/auth-sign-in-limit.test.ts
+@@ -0,0 +1,245 @@
++import { memoryAdapter } from "better-auth/adapters/memory";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++// The real Better Auth instance, its real hooks, an in-memory user store and a
++// counter store that stands in for the rate_limit_counter table (the SQL of
++// lib/rate-limit-db.ts is covered by its own tests). Per account: 10 failed
++// password sign-ins in 15 minutes, then 429.
++
++const h = vi.hoisted(() => ({
++  smtp: { configured: false },
++  counters: new Map<string, number>(),
++  limiterDown: false,
++  keysSeen: [] as string[],
++  memDb: {
++    user: [],
++    session: [],
++    account: [],
++    verification: [],
++  } as Record<string, unknown[]>,
++}));
++
++vi.mock("better-auth/adapters/drizzle", () => ({
++  drizzleAdapter: () => memoryAdapter(h.memDb),
++}));
++vi.mock("@/lib/db", () => ({ db: {} }));
++vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
++vi.mock("@/lib/email", () => ({ enqueueEmail: vi.fn() }));
++vi.mock("@/lib/email/templates/verify-email", () => ({
++  verifyEmailTemplate: async () => ({ html: "", text: "" }),
++}));
++vi.mock("@/lib/integration-settings", () => ({
++  getGoogleOAuthSettings: async () => null,
++  isPasswordSignupEnabled: async () => true,
++  isSmtpConfigured: async () => h.smtp.configured,
++}));
++vi.mock("@/lib/rate-limit-db", async () => {
++  const actual = await vi.importActual<typeof import("@/lib/rate-limit-db")>(
++    "@/lib/rate-limit-db"
++  );
++  return {
++    ...actual,
++    peekRateLimit: async (key: string, limit: number, windowMs: number) => {
++      if (h.limiterDown) {
++        throw new Error("db down");
++      }
++      h.keysSeen.push(key);
++      const ok = (h.counters.get(key) ?? 0) < limit;
++      return {
++        key,
++        ok,
++        retryAfter: ok ? 0 : actual.retryAfterSeconds(Date.now(), windowMs),
++      };
++    },
++    consumeRateLimits: async (checks: { key: string }[]) => {
++      if (h.limiterDown) {
++        throw new Error("db down");
++      }
++      for (const { key } of checks) {
++        h.keysSeen.push(key);
++        h.counters.set(key, (h.counters.get(key) ?? 0) + 1);
++      }
++      return [];
++    },
++  };
++});
++
++import { auth } from "@/lib/auth";
++import { clientIpHeaders } from "@/lib/client-ip/test-helpers";
++
++const PASSWORD = "correct-horse-battery";
++const WRONG = "not-the-password-1";
++
++let n = 0;
++const nextEmail = () => `limit${++n}@example.com`;
++let ip = 0;
++/** A fresh client address per request keeps Better Auth's per-IP limiter out of the way. */
++const nextIp = () =>
++  clientIpHeaders(`10.1.${Math.floor(++ip / 250)}.${ip % 250}`);
++
++const post = (path: string, body: Record<string, unknown>) =>
++  auth.handler(
++    new Request(`http://localhost:3000/api/auth${path}`, {
++      method: "POST",
++      headers: { "content-type": "application/json", ...nextIp() },
++      body: JSON.stringify(body),
++    })
++  );
++const signUp = async (email: string) => {
++  const res = await post("/sign-up/email", {
++    email,
++    password: PASSWORD,
++    name: "Test User",
++  });
++  expect(res.status).toBe(200);
++};
++const signIn = (email: string, password = PASSWORD) =>
++  post("/sign-in/email", { email, password });
++
++async function fail(email: string, times: number) {
++  for (let i = 0; i < times; i += 1) {
++    expect((await signIn(email, WRONG)).status).toBe(401);
++  }
++}
++
++beforeEach(() => {
++  h.counters.clear();
++  h.keysSeen.length = 0;
++  h.limiterDown = false;
++  h.smtp.configured = false;
++});
++
++describe("per-account failed sign-in limit", () => {
++  it("answers 401 for the first 10 wrong passwords, then 429 even with the right one", async () => {
++    const email = nextEmail();
++    await signUp(email);
++
++    await fail(email, 10);
++    const locked = await signIn(email, PASSWORD);
++
++    expect(locked.status).toBe(429);
++    const body = (await locked.json()) as { code?: string; message?: string };
++    expect(body.code).toBe("TOO_MANY_SIGN_IN_ATTEMPTS");
++    expect(body.message).toMatch(
++      /^Too many failed sign-in attempts for this account\. Try again in \d+ minutes?\.$/u
++    );
++    expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(0);
++    expect(locked.headers.get("set-cookie") ?? "").not.toContain(
++      "session_token"
++    );
++  });
++
++  it("still lets the right password in after 9 failures", async () => {
++    const email = nextEmail();
++    await signUp(email);
++
++    await fail(email, 9);
++
++    expect((await signIn(email, PASSWORD)).status).toBe(200);
++  });
++
++  it("counts only failures: successful sign-ins never lock an account", async () => {
++    const email = nextEmail();
++    await signUp(email);
++
++    for (let i = 0; i < 15; i += 1) {
++      expect((await signIn(email, PASSWORD)).status).toBe(200);
++    }
++    expect(h.counters.size).toBe(0);
++  });
++
++  it("a refused attempt costs nothing, so the window does not extend", async () => {
++    const email = nextEmail();
++    await signUp(email);
++    await fail(email, 10);
++    const [key] = [...h.counters.keys()];
++
++    await signIn(email, PASSWORD);
++    await signIn(email, WRONG);
++
++    expect(h.counters.get(key)).toBe(10);
++  });
++
++  it("does not lock another account, and a success elsewhere changes nothing", async () => {
++    const victim = nextEmail();
++    const other = nextEmail();
++    await signUp(victim);
++    await signUp(other);
++
++    await fail(victim, 10);
++
++    expect((await signIn(other, PASSWORD)).status).toBe(200);
++    expect((await signIn(victim, PASSWORD)).status).toBe(429);
++  });
++
++  it("treats the address the same however it is typed", async () => {
++    const email = nextEmail();
++    await signUp(email);
++
++    await fail(email.toUpperCase(), 5);
++    await fail(email, 5);
++
++    expect((await signIn(email, PASSWORD)).status).toBe(429);
++  });
++
++  it("counts an unknown email too, so a refusal reveals nothing about accounts", async () => {
++    const ghost = nextEmail();
++
++    await fail(ghost, 10);
++
++    const res = await signIn(ghost, WRONG);
++    expect(res.status).toBe(429);
++    expect(((await res.json()) as { code?: string }).code).toBe(
++      "TOO_MANY_SIGN_IN_ATTEMPTS"
++    );
++  });
++
++  it("does not count a correct password that is refused for another reason", async () => {
++    const email = nextEmail();
++    await signUp(email);
++    h.smtp.configured = true; // verification now required: this account is unverified
++
++    for (let i = 0; i < 12; i += 1) {
++      expect((await signIn(email, PASSWORD)).status).toBe(403);
++    }
++
++    expect(h.counters.size).toBe(0);
++  });
++
++  it("never puts the address in a counter key", async () => {
++    const email = nextEmail();
++    await signUp(email);
++    await fail(email, 2);
++    await signIn(email, PASSWORD);
++
++    expect(h.keysSeen.length).toBeGreaterThan(0);
++    for (const key of h.keysSeen) {
++      expect(key).not.toContain("example");
++      expect(key).not.toContain("@");
++      expect(key).toMatch(/^sign-in-fail:[0-9a-f]{64}$/u);
++    }
++  });
++
++  it("does not touch the code or magic-link sign-in routes", async () => {
++    const email = nextEmail();
++    await signUp(email);
++    await fail(email, 10);
++
++    const res = await post("/sign-in/email-otp", { email, otp: "000000" });
++
++    // Refused by its own checks, not by this limit.
++    expect(((await res.json()) as { code?: string }).code).not.toBe(
++      "TOO_MANY_SIGN_IN_ATTEMPTS"
++    );
++  });
++
++  it("falls back to the per-IP limit alone when the counter store is down", async () => {
++    const email = nextEmail();
++    await signUp(email);
++    h.limiterDown = true;
++    vi.spyOn(console, "error").mockImplementation(() => undefined);
++
++    expect((await signIn(email, WRONG)).status).toBe(401);
++    expect((await signIn(email, PASSWORD)).status).toBe(200);
++  });
++});
+diff --git a/lib/auth-signup-gate.test.ts b/lib/auth-signup-gate.test.ts
+index 77eaabb..b018370 100644
+--- a/lib/auth-signup-gate.test.ts
++++ b/lib/auth-signup-gate.test.ts
+@@ -11,20 +11,25 @@ const h = vi.hoisted(() => ({
+     session: [],
+     account: [],
+     verification: [],
+   } as Record<string, unknown[]>,
+ }));
+ 
+ vi.mock("better-auth/adapters/drizzle", () => ({
+   drizzleAdapter: () => memoryAdapter(h.memDb),
+ }));
+ vi.mock("@/lib/db", () => ({ db: {} }));
++// The per-account sign-in limit reads the database; this file has none.
++vi.mock("@/lib/rate-limit-db", () => ({
++  peekRateLimit: async () => ({ ok: true, retryAfter: 0, key: "k" }),
++  consumeRateLimits: async () => [],
++}));
+ vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
+ vi.mock("@/lib/email", () => ({
+   enqueueEmail: vi.fn(
+     async (m: { to: string; subject: string; html: string; text?: string }) => {
+       h.sent.push(m);
+     }
+   ),
+ }));
+ vi.mock("@/lib/email/templates/verify-email", () => ({
+   verifyEmailTemplate: async ({ verifyUrl }: { verifyUrl: string }) => ({
+diff --git a/lib/auth.ts b/lib/auth.ts
+index 48cdbd3..04126fa 100644
+--- a/lib/auth.ts
++++ b/lib/auth.ts
+@@ -1,13 +1,13 @@
+ import { betterAuth } from "better-auth";
+ import { drizzleAdapter } from "better-auth/adapters/drizzle";
+-import { APIError, createAuthMiddleware } from "better-auth/api";
++import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
+ import { admin } from "better-auth/plugins/admin";
+ import { emailOTP } from "better-auth/plugins/email-otp";
+ import { magicLink } from "better-auth/plugins/magic-link";
+ import { PRODUCT_NAME } from "@/config/platform";
+ import * as schema from "@/db/schema";
+ import { audit } from "@/lib/audit";
+ import {
+   canSendLoginEmail,
+   canVerifyLoginCode,
+   SIGN_IN_CODE_MAX_ATTEMPTS,
+@@ -29,20 +29,26 @@ import {
+   isSmtpConfigured,
+ } from "@/lib/integration-settings";
+ import {
+   deriveSignInCode,
+   LOGIN_PROOF_COOKIE,
+   LOGIN_PROOF_MAX_AGE_SECONDS,
+   LOGIN_TOKEN_HEADER,
+   loginProof,
+   proofMatches,
+ } from "@/lib/login-proof";
++import {
++  checkSignInAllowed,
++  recordSignInFailure,
++  SIGN_IN_LOCKED_CODE,
++  signInLockedMessage,
++} from "@/lib/sign-in-limit";
+ import { validateUserInfoGate } from "@/lib/signup-gate";
+ 
+ // Top-level await: resolved once, the first time this module is imported in
+ // a given server process, then baked into the betterAuth() singleton below
+ // for the process's lifetime. Google OAuth credentials changed later via
+ // Settings → Integrations therefore only take effect after an app restart —
+ // see docs/integrations.md. SMTP, storage, and Web Push all read their
+ // settings per-call instead and apply changes live; Google is the one
+ // exception because Better Auth builds `socialProviders` once, synchronously,
+ // right here.
+@@ -394,20 +400,56 @@ export const auth = betterAuth({
+       }
+       if (ctx.path === "/sign-in/email-otp") {
+         const email = (ctx.body as { email?: unknown } | undefined)?.email;
+         if (typeof email === "string" && !canVerifyLoginCode(email)) {
+           throw new APIError("TOO_MANY_REQUESTS", {
+             message: "Too many requests",
+             code: "TOO_MANY_REQUESTS",
+           });
+         }
+       }
++      // Per-account guess limit on password sign-in (the per-IP limit above
++      // does nothing against guessing spread over many addresses). Counts only
++      // failures (the `after` hook below); a refused attempt costs nothing.
++      if (ctx.path === "/sign-in/email") {
++        const email = (ctx.body as { email?: unknown } | undefined)?.email;
++        if (typeof email === "string") {
++          const gate = await checkSignInAllowed(email);
++          if (!gate.ok) {
++            throw new APIError(
++              "TOO_MANY_REQUESTS",
++              {
++                message: signInLockedMessage(gate.retryAfter),
++                code: SIGN_IN_LOCKED_CODE,
++              },
++              { "Retry-After": String(gate.retryAfter) }
++            );
++          }
++        }
++      }
++    }),
++    // Counts a failed password sign-in against the submitted email. Only a 401
++    // (unknown email, no password, or wrong password) counts: a correct
++    // password refused for another reason (unverified email, banned) and a
++    // malformed request do not.
++    after: createAuthMiddleware(async (ctx) => {
++      if (ctx.path !== "/sign-in/email") {
++        return;
++      }
++      const returned = ctx.context.returned;
++      if (!isAPIError(returned) || returned.statusCode !== 401) {
++        return;
++      }
++      const email = (ctx.body as { email?: unknown } | undefined)?.email;
++      if (typeof email === "string") {
++        await recordSignInFailure(email);
++      }
+     }),
+   },
+   databaseHooks: {
+     user: {
+       create: {
+         after: async (user) => {
+           await audit({
+             action: "user.created",
+             actorEmail: user.email,
+             actorId: user.id,
+diff --git a/lib/channel-attachments.pg.test.ts b/lib/channel-attachments.pg.test.ts
+index 6039f2c..d717d2c 100644
+--- a/lib/channel-attachments.pg.test.ts
++++ b/lib/channel-attachments.pg.test.ts
+@@ -62,21 +62,24 @@ vi.mock("@/lib/notifications/create-notification", () => ({
+ 
+ import {
+   deleteChannel,
+   deleteChannelMessage,
+   getChannelMessages,
+   sendChannelMessage,
+ } from "@/app/actions/channel";
+ import { POST } from "@/app/api/channel-attachments/route";
+ import { sweepChannelAttachments } from "@/lib/channel-attachment-sweep";
+ import { canReadStoredFile } from "@/lib/file-access";
+-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
++import {
++  deleteUnsentChannelUploads,
++  deleteWorkspaceFiles,
++} from "@/lib/workspace-storage";
+ 
+ const OLD = new Date(Date.now() - 48 * 60 * 60 * 1000);
+ 
+ async function cleanup() {
+   await db
+     .delete(channelMessageAttachment)
+     .where(
+       or(
+         like(channelMessageAttachment.id, "cap-%"),
+         like(channelMessageAttachment.fileUrl, "channels/cap-ws%")
+@@ -433,11 +436,113 @@ describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
+     h.remove.mockClear();
+ 
+     const result = await deleteWorkspaceFiles("cap-ws");
+ 
+     const keys = h.remove.mock.calls.map((c) => c[0]);
+     expect(keys).toContain("channels/cap-ws/cap-ws-sent.txt");
+     expect(keys).toContain("channels/cap-ws/cap-ws-unsent.txt");
+     expect(keys).not.toContain("channels/cap-ws2/cap-ws-other.txt");
+     expect(result.failed).toBe(0);
+   });
++
++  it("deleting a message touches no other message's file, in the same channel or elsewhere", async () => {
++    await db
++      .insert(channelMessageAttachment)
++      .values([unsent("cap-neg-a"), unsent("cap-neg-b")]);
++    const a = await sendChannelMessage("cap-ws", "cap-ch", "a", ["cap-neg-a"]);
++    await sendChannelMessage("cap-ws", "cap-ch", "b", ["cap-neg-b"]);
++    // An unsent upload (no message) must stay too.
++    await db.insert(channelMessageAttachment).values(unsent("cap-neg-unsent"));
++    h.remove.mockClear();
++
++    await deleteChannelMessage(
++      "cap-ws",
++      "cap-ch",
++      (a as { messageId: string }).messageId
++    );
++
++    expect(h.remove.mock.calls.map((c) => c[0])).toEqual([
++      "channels/cap-ws/cap-neg-a.txt",
++    ]);
++    expect(
++      (await rowIds(["cap-neg-a", "cap-neg-b", "cap-neg-unsent"])).sort()
++    ).toEqual(["cap-neg-b", "cap-neg-unsent"]);
++  });
++
++  it("deleting a channel touches no file of another channel, and refuses a workspace that does not own it", async () => {
++    await db.insert(channel).values({
++      id: "cap-ch3",
++      workspaceId: "cap-ws",
++      name: "doomed-too",
++      createdBy: "cap-u1",
++    });
++    await db
++      .insert(channelMessageAttachment)
++      .values([unsent("cap-keep"), unsent("cap-doomed")]);
++    await sendChannelMessage("cap-ws", "cap-ch", "stays", ["cap-keep"]);
++    await sendChannelMessage("cap-ws", "cap-ch3", "goes", ["cap-doomed"]);
++    h.remove.mockClear();
++
++    // The same caller owns a second workspace but asks for the wrong one: the
++    // channel is not in it, so nothing is deleted.
++    await db.insert(workspaceMember).values({
++      id: "cap-m3",
++      workspaceId: "cap-ws2",
++      userId: "cap-u1",
++      role: "OWNER",
++      status: "ACTIVE",
++    });
++    await deleteChannel("cap-ws2", "cap-ch3");
++    expect(h.remove).not.toHaveBeenCalled();
++    const kept = await db
++      .select({ id: channel.id })
++      .from(channel)
++      .where(eq(channel.id, "cap-ch3"));
++    expect(kept).toHaveLength(1);
++    expect(await rowIds(["cap-doomed"])).toEqual(["cap-doomed"]);
++
++    expect(await deleteChannel("cap-ws", "cap-ch3")).toEqual({ ok: true });
++
++    expect(h.remove.mock.calls.map((c) => c[0])).toEqual([
++      "channels/cap-ws/cap-doomed.txt",
++    ]);
++    expect(await rowIds(["cap-keep"])).toEqual(["cap-keep"]);
++  });
++
++  it("refuses an upload to a workspace that is being deleted", async () => {
++    await db
++      .update(workspace)
++      .set({ status: "DELETING" })
++      .where(eq(workspace.id, "cap-ws"));
++    try {
++      const res = await POST(uploadRequest("late.txt"));
++      expect(res.status).toBe(404);
++      expect(h.upload).not.toHaveBeenCalled();
++    } finally {
++      await db
++        .update(workspace)
++        .set({ status: "ACTIVE" })
++        .where(eq(workspace.id, "cap-ws"));
++    }
++  });
++
++  it("deleteUnsentChannelUploads removes the workspace's unsent rows only", async () => {
++    await db
++      .insert(channelMessageAttachment)
++      .values([
++        unsent("cap-un-mine"),
++        unsent("cap-un-sent"),
++        unsent("cap-un-other", {
++          fileUrl: "channels/cap-ws2/cap-un-other.txt",
++        }),
++      ]);
++    await sendChannelMessage("cap-ws", "cap-ch", "sent", ["cap-un-sent"]);
++
++    await deleteUnsentChannelUploads("cap-ws");
++
++    // The sent row goes with the cascade, not with this helper; the other
++    // workspace's unsent row is untouched.
++    expect(
++      (await rowIds(["cap-un-mine", "cap-un-sent", "cap-un-other"])).sort()
++    ).toEqual(["cap-un-other", "cap-un-sent"]);
++  });
+ });
+diff --git a/lib/orbit/admin-change-guard.pg.test.ts b/lib/orbit/admin-change-guard.pg.test.ts
+new file mode 100644
+index 0000000..092ff9b
+--- /dev/null
++++ b/lib/orbit/admin-change-guard.pg.test.ts
+@@ -0,0 +1,205 @@
++import { and, eq, like, notLike } from "drizzle-orm";
++import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
++import { session, user } from "@/db/schema";
++import { db, dbClient } from "@/lib/db";
++import {
++  AdminChangeError,
++  assertAdminChangeAllowed,
++} from "@/lib/orbit/admin-change-guard";
++
++// The last-admin guard works because it locks every live admin row, so a second
++// admin acting at the same moment waits and then sees the first one's committed
++// change. The mocked unit tests only show the query shape; this runs two real
++// transactions on two connections and checks that exactly one admin is left,
++// and that the lock does not stall a sign-in.
++// Off by default: set ADMIN_GUARD_PG_TEST=1 and DATABASE_URL to a scratch
++// database with the migrations applied. DATABASE_URL must be set explicitly:
++// lib/env.ts falls back to the developer's dev database when it is unset, and
++// this test must never write there. It writes users with the "agpg-" id prefix
++// and deletes them (and their sessions) afterwards. The guard locks every live
++// admin of the instance, so the database must hold no other live admin.
++const enabled =
++  process.env.ADMIN_GUARD_PG_TEST === "1" && Boolean(process.env.DATABASE_URL);
++
++function deferred() {
++  let resolve: () => void = () => undefined;
++  const promise = new Promise<void>((r) => {
++    resolve = r;
++  });
++  return { promise, resolve };
++}
++
++const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
++
++async function liveAdminIds(): Promise<string[]> {
++  const rows = await db
++    .select({ id: user.id })
++    .from(user)
++    .where(
++      and(
++        like(user.id, "agpg-%"),
++        eq(user.role, "admin"),
++        eq(user.banned, false)
++      )
++    );
++  return rows.map((r) => r.id).sort();
++}
++
++async function resetAdmins() {
++  await db.delete(user).where(like(user.id, "agpg-%"));
++  await db.insert(user).values(
++    ["agpg-a", "agpg-b"].map((id) => ({
++      id,
++      email: `${id}@example.test`,
++      name: id,
++      role: "admin",
++    }))
++  );
++}
++
++describe.skipIf(!enabled)("the last-admin guard on a real Postgres", () => {
++  beforeAll(async () => {
++    const [foreign] = await db
++      .select({ id: user.id })
++      .from(user)
++      .where(
++        and(
++          notLike(user.id, "agpg-%"),
++          eq(user.role, "admin"),
++          eq(user.banned, false)
++        )
++      )
++      .limit(1);
++    if (foreign) {
++      throw new Error(
++        "ADMIN_GUARD_PG_TEST needs a scratch database with no other live admin."
++      );
++    }
++  });
++
++  beforeEach(resetAdmins);
++
++  afterAll(async () => {
++    await db.delete(user).where(like(user.id, "agpg-%"));
++    await dbClient.end();
++  });
++
++  it("two admins demoting each other leave exactly one admin", async () => {
++    const lockTaken = deferred();
++    const release = deferred();
++
++    // A demotes B and holds its transaction open with the guard's lock taken.
++    const first = db.transaction(async (tx) => {
++      await assertAdminChangeAllowed(tx, {
++        actorId: "agpg-a",
++        change: "demote",
++        targetId: "agpg-b",
++      });
++      await tx.update(user).set({ role: "user" }).where(eq(user.id, "agpg-b"));
++      lockTaken.resolve();
++      await release.promise;
++    });
++    await lockTaken.promise;
++
++    // B demotes A on a second connection, while A's transaction is still open.
++    let secondSettled = false;
++    const second = db
++      .transaction(async (tx) => {
++        await assertAdminChangeAllowed(tx, {
++          actorId: "agpg-b",
++          change: "demote",
++          targetId: "agpg-a",
++        });
++        await tx
++          .update(user)
++          .set({ role: "user" })
++          .where(eq(user.id, "agpg-a"));
++      })
++      .then(
++        () => null,
++        (error: unknown) => error
++      )
++      .finally(() => {
++        secondSettled = true;
++      });
++
++    // It must wait for the lock, not read the old state and carry on.
++    await pause(300);
++    expect(secondSettled).toBe(false);
++
++    release.resolve();
++    await first;
++    const refusal = await second;
++
++    expect(refusal).toBeInstanceOf(AdminChangeError);
++    expect((refusal as AdminChangeError).message).toMatch(
++      /admin access ended/u
++    );
++    expect(await liveAdminIds()).toEqual(["agpg-a"]);
++  });
++
++  it("the last admin cannot be demoted even when asked twice at once", async () => {
++    // B is not an admin any more: A is the only live admin.
++    await db.update(user).set({ role: "user" }).where(eq(user.id, "agpg-b"));
++
++    const attempts = await Promise.all(
++      [1, 2].map(() =>
++        db
++          .transaction(async (tx) => {
++            await assertAdminChangeAllowed(tx, {
++              actorId: "agpg-a",
++              change: "demote",
++              targetId: "agpg-a",
++            });
++            await tx
++              .update(user)
++              .set({ role: "user" })
++              .where(eq(user.id, "agpg-a"));
++          })
++          .then(
++            () => null,
++            (error: unknown) => error
++          )
++      )
++    );
++
++    expect(attempts.every((e) => e instanceof AdminChangeError)).toBe(true);
++    expect(await liveAdminIds()).toEqual(["agpg-a"]);
++  });
++
++  it("holding the guard's lock does not block an admin's sign-in (a session insert)", async () => {
++    const lockTaken = deferred();
++    const release = deferred();
++    const holder = db.transaction(async (tx) => {
++      await assertAdminChangeAllowed(tx, {
++        actorId: "agpg-a",
++        change: "demote",
++        targetId: "agpg-b",
++      });
++      lockTaken.resolve();
++      await release.promise;
++    });
++    await lockTaken.promise;
++
++    // The insert takes FOR KEY SHARE on the user row, which FOR UPDATE would
++    // block until the holder commits and FOR NO KEY UPDATE does not.
++    const insert = db
++      .insert(session)
++      .values({
++        id: "agpg-session",
++        userId: "agpg-a",
++        token: "agpg-token",
++        expiresAt: new Date(Date.now() + 60_000),
++      })
++      .then(() => "inserted");
++    const outcome = await Promise.race([
++      insert,
++      pause(2000).then(() => "blocked"),
++    ]);
++
++    release.resolve();
++    await holder;
++    await insert;
++    expect(outcome).toBe("inserted");
++  });
++});
+diff --git a/lib/orbit/admin-change-guard.test.ts b/lib/orbit/admin-change-guard.test.ts
+index c7c7656..3f7b92f 100644
+--- a/lib/orbit/admin-change-guard.test.ts
++++ b/lib/orbit/admin-change-guard.test.ts
+@@ -52,21 +52,21 @@ async function message(promise: Promise<void>): Promise<string> {
+ describe("the live admin lock query", () => {
+   async function liveAdminSteps(
+     run: (tx: never) => Promise<void>,
+     queue: unknown[][]
+   ) {
+     const { tx, selects } = makeTx(queue);
+     await run(tx);
+     return selects[0];
+   }
+ 
+-  it("selects admin AND not banned, ordered by id, FOR UPDATE", async () => {
++  it("selects admin AND not banned, ordered by id, FOR NO KEY UPDATE", async () => {
+     const steps = await liveAdminSteps(
+       (tx) =>
+         assertAdminChangeAllowed(tx, {
+           actorId: "a1",
+           change: "ban",
+           targetId: "u1",
+         }),
+       [admins("a1", "a2"), target("u1")]
+     );
+ 
+@@ -78,41 +78,44 @@ describe("the live admin lock query", () => {
+     ]);
+ 
+     const where = steps.find((s) => s.method === "where")?.arg as SQL;
+     const { sql, params } = new PgDialect().sqlToQuery(where);
+     expect(sql).toContain('"user"."role" = $1');
+     expect(sql).toContain('"user"."banned" = $2');
+     expect(sql).toContain(" and ");
+     expect(params).toEqual(["admin", false]);
+ 
+     // Locking in id order is what keeps two admins acting on each other from
+-    // deadlocking.
++    // deadlocking. NO KEY UPDATE still excludes a second guard, a role or ban
++    // UPDATE and a user DELETE, but not the FOR KEY SHARE lock a foreign-key
++    // insert takes (a sign-in's session row), so a long purge does not stall
++    // admin sign-ins.
+     expect(steps.find((s) => s.method === "orderBy")?.arg).toBe(user.id);
+-    expect(steps.find((s) => s.method === "for")?.arg).toBe("update");
++    expect(steps.find((s) => s.method === "for")?.arg).toBe("no key update");
+   });
+ 
+   it("the account-deletion variant locks the same rows the same way", async () => {
+     const steps = await liveAdminSteps(
+       (tx) => assertNotLastAdminAccount(tx, "u1"),
+       [admins("a1", "a2")]
+     );
+ 
+     expect(steps.map((s) => s.method)).toEqual([
+       "from",
+       "where",
+       "orderBy",
+       "for",
+     ]);
+     const where = steps.find((s) => s.method === "where")?.arg as SQL;
+     expect(new PgDialect().sqlToQuery(where).params).toEqual(["admin", false]);
+     expect(steps.find((s) => s.method === "orderBy")?.arg).toBe(user.id);
+-    expect(steps.find((s) => s.method === "for")?.arg).toBe("update");
++    expect(steps.find((s) => s.method === "for")?.arg).toBe("no key update");
+   });
+ });
+ 
+ describe("assertAdminChangeAllowed", () => {
+   it("refuses a target that does not exist", async () => {
+     const { tx } = makeTx([admins("a1", "a2"), []]);
+     const text = await message(
+       assertAdminChangeAllowed(tx, {
+         actorId: "a1",
+         change: "delete",
+diff --git a/lib/orbit/admin-change-guard.ts b/lib/orbit/admin-change-guard.ts
+index e44214a..b696d90 100644
+--- a/lib/orbit/admin-change-guard.ts
++++ b/lib/orbit/admin-change-guard.ts
+@@ -17,45 +17,49 @@ export type AdminChange =
+ const REMOVES_ADMIN: readonly AdminChange[] = ["demote", "ban", "delete"];
+ 
+ /** A refusal with a message that is safe to show to the admin. */
+ export class AdminChangeError extends Error {
+   constructor(message: string) {
+     super(message);
+     this.name = "AdminChangeError";
+   }
+ }
+ 
+-// The live admins (role admin, not banned), locked FOR UPDATE in id order.
+-// Every caller takes these rows in the same order, so two of them cannot
++// The live admins (role admin, not banned), locked FOR NO KEY UPDATE in id
++// order. Every caller takes these rows in the same order, so two of them cannot
+ // deadlock; one that waits sees the other's committed change when it resumes.
++// NO KEY UPDATE conflicts with itself, with a role or ban UPDATE and with a
++// user DELETE, which is all the guard needs. A plain FOR UPDATE would also
++// block the FOR KEY SHARE lock a foreign-key insert takes, so an admin's
++// sign-in (a session insert) would wait for the whole of a purge.
+ async function lockLiveAdmins(tx: Executor): Promise<{ id: string }[]> {
+   return tx
+     .select({ id: user.id })
+     .from(user)
+     .where(and(eq(user.role, ADMIN_ROLE), eq(user.banned, false)))
+     .orderBy(user.id)
+-    .for("update");
++    .for("no key update");
+ }
+ 
+ const LAST_ADMIN_MESSAGE: Record<string, string> = {
+   ban: "This is the last active admin. Make another user an admin before banning them.",
+   delete:
+     "This is the last active admin. Make another user an admin before deleting them.",
+   demote:
+     "This is the last active admin. Make another user an admin before removing this role.",
+ };
+ 
+ /**
+  * Call as the first statement of the transaction that changes an admin
+  * account's role, ban state or existence.
+  *
+- * It locks every live admin row (`FOR UPDATE`, in id order so two callers
++ * It locks every live admin row (`FOR NO KEY UPDATE`, in id order so two callers
+  * cannot deadlock). A second admin acting at the same moment waits for the
+  * first to commit, then sees the new state: its own admin row no longer
+  * matches, so it is refused. Without the lock, admins A and B demoting each
+  * other at once would both pass their `requireAdmin` check and leave zero
+  * admins.
+  *
+  * Refuses (throws AdminChangeError) when the target does not exist, when the
+  * acting admin is no longer a live admin, and when the change would remove the
+  * last live admin.
+  */
+diff --git a/lib/orbit/user-list-params.ts b/lib/orbit/user-list-params.ts
+index 965b8bd..4ea85c6 100644
+--- a/lib/orbit/user-list-params.ts
++++ b/lib/orbit/user-list-params.ts
+@@ -18,21 +18,21 @@ export type OrbitUserListParams = {
+ type SearchParams = Record<string, string | string[] | undefined>;
+ 
+ // A repeated parameter (`?q=a&q=b`) arrives as an array. It is ambiguous, so
+ // it counts as missing.
+ function single(value: string | string[] | undefined): string | undefined {
+   return typeof value === "string" ? value : undefined;
+ }
+ 
+ // Postgres rejects a NUL (0x00) in a text parameter, which was a 500 for
+ // `?q=%00`. Tabs and newlines mean nothing in a name or email search either.
+-function withoutControlCharacters(value: string): string {
++export function withoutControlCharacters(value: string): string {
+   return [...value]
+     .filter((char) => {
+       const code = char.charCodeAt(0);
+       return code >= 0x20 && code !== 0x7f;
+     })
+     .join("");
+ }
+ 
+ export function parseOrbitUserListParams(
+   sp: SearchParams
+diff --git a/lib/sign-in-limit.test.ts b/lib/sign-in-limit.test.ts
+new file mode 100644
+index 0000000..bae5111
+--- /dev/null
++++ b/lib/sign-in-limit.test.ts
+@@ -0,0 +1,119 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const h = vi.hoisted(() => ({
++  peekRateLimit: vi.fn(),
++  consumeRateLimits: vi.fn(),
++}));
++
++vi.mock("@/lib/rate-limit-db", () => ({
++  peekRateLimit: h.peekRateLimit,
++  consumeRateLimits: h.consumeRateLimits,
++}));
++
++import {
++  checkSignInAllowed,
++  recordSignInFailure,
++  SIGN_IN_FAILURE_LIMIT,
++  SIGN_IN_FAILURE_WINDOW_MS,
++  signInFailureKey,
++} from "@/lib/sign-in-limit";
++
++beforeEach(() => {
++  h.peekRateLimit.mockReset();
++  h.consumeRateLimits.mockReset();
++  vi.spyOn(console, "error").mockImplementation(() => undefined);
++});
++
++describe("the limit", () => {
++  it("is 10 failures in 15 minutes", () => {
++    expect(SIGN_IN_FAILURE_LIMIT).toBe(10);
++    expect(SIGN_IN_FAILURE_WINDOW_MS).toBe(15 * 60_000);
++  });
++});
++
++describe("signInFailureKey", () => {
++  it("is the same for the same address however it is typed", () => {
++    const key = signInFailureKey("Victim@Example.com");
++    expect(signInFailureKey("victim@example.com")).toBe(key);
++    expect(signInFailureKey("  VICTIM@example.COM  ")).toBe(key);
++  });
++
++  it("differs per address", () => {
++    expect(signInFailureKey("a@example.com")).not.toBe(
++      signInFailureKey("b@example.com")
++    );
++  });
++
++  it("never contains the address, so the counter table holds no email", () => {
++    const key = signInFailureKey("victim@example.com");
++    expect(key).not.toContain("victim");
++    expect(key).not.toContain("@");
++    expect(key).not.toContain("example");
++    expect(key).toMatch(/^sign-in-fail:[0-9a-f]{64}$/u);
++  });
++});
++
++describe("checkSignInAllowed", () => {
++  it("peeks the account's counter without adding to it", async () => {
++    h.peekRateLimit.mockResolvedValue({ ok: true, retryAfter: 0, key: "k" });
++
++    const result = await checkSignInAllowed("Victim@example.com");
++
++    expect(result).toEqual({ ok: true });
++    expect(h.peekRateLimit).toHaveBeenCalledWith(
++      signInFailureKey("victim@example.com"),
++      10,
++      15 * 60_000
++    );
++    expect(h.consumeRateLimits).not.toHaveBeenCalled();
++  });
++
++  it("refuses once the window has counted 10, with the seconds to wait", async () => {
++    h.peekRateLimit.mockResolvedValue({ ok: false, retryAfter: 421, key: "k" });
++
++    expect(await checkSignInAllowed("victim@example.com")).toEqual({
++      ok: false,
++      retryAfter: 421,
++    });
++  });
++
++  it("lets the attempt through when the database fails, and never logs the address", async () => {
++    h.peekRateLimit.mockRejectedValue(new Error("db down"));
++
++    expect(await checkSignInAllowed("victim@example.com")).toEqual({
++      ok: true,
++    });
++    const logged = JSON.stringify(
++      (console.error as ReturnType<typeof vi.fn>).mock.calls
++    );
++    expect(logged).not.toContain("victim");
++  });
++});
++
++describe("recordSignInFailure", () => {
++  it("adds one to the account's counter", async () => {
++    h.consumeRateLimits.mockResolvedValue([]);
++
++    await recordSignInFailure("Victim@example.com");
++
++    expect(h.consumeRateLimits).toHaveBeenCalledWith([
++      {
++        key: signInFailureKey("victim@example.com"),
++        limit: 10,
++        windowMs: 15 * 60_000,
++      },
++    ]);
++  });
++
++  it("never throws into the sign-in, and never logs the address", async () => {
++    h.consumeRateLimits.mockRejectedValue(new Error("db down"));
++
++    await expect(
++      recordSignInFailure("victim@example.com")
++    ).resolves.toBeUndefined();
++    const logged = JSON.stringify(
++      (console.error as ReturnType<typeof vi.fn>).mock.calls
++    );
++    expect(logged).not.toContain("victim");
++  });
++});
+diff --git a/lib/sign-in-limit.ts b/lib/sign-in-limit.ts
+new file mode 100644
+index 0000000..10cdfa7
+--- /dev/null
++++ b/lib/sign-in-limit.ts
+@@ -0,0 +1,72 @@
++import { createHash } from "node:crypto";
++import { consumeRateLimits, peekRateLimit } from "@/lib/rate-limit-db";
++
++// Per-account limit on failed password sign-ins. Better Auth's own limiter is
++// per IP and in memory (it resets on restart and is per instance), so on its
++// own it does nothing against guessing spread over many addresses. This one
++// counts failures per submitted email in the database, so every process and
++// every restart sees the same count.
++//
++// The count is per account, never global: a failure or a success on one account
++// does not touch another's counter. Unknown emails count too, so a refusal does
++// not tell a visitor whether an account exists. A success resets nothing; the
++// fixed window just ends. The cost is that anyone can lock a known address out
++// for the rest of the window by guessing wrongly 10 times; that was accepted.
++
++export const SIGN_IN_FAILURE_LIMIT = 10;
++export const SIGN_IN_FAILURE_WINDOW_MS = 15 * 60_000;
++
++export const SIGN_IN_LOCKED_CODE = "TOO_MANY_SIGN_IN_ATTEMPTS";
++
++/**
++ * The counter key for an address. The address is normalized the way Better
++ * Auth does (trimmed, lower case) and hashed, so the counter table and the logs
++ * never hold an email.
++ */
++export function signInFailureKey(email: string): string {
++  const normalized = email.trim().toLowerCase();
++  return `sign-in-fail:${createHash("sha256").update(normalized).digest("hex")}`;
++}
++
++export function signInLockedMessage(retryAfterSeconds: number): string {
++  const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
++  return `Too many failed sign-in attempts for this account. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
++}
++
++/**
++ * Whether this account may try to sign in now. Reads the counter without
++ * adding to it, so a refused attempt costs nothing. Fails open: a database
++ * error must not lock everyone out (the sign-in itself needs the database too).
++ */
++export async function checkSignInAllowed(
++  email: string
++): Promise<{ ok: true } | { ok: false; retryAfter: number }> {
++  try {
++    const decision = await peekRateLimit(
++      signInFailureKey(email),
++      SIGN_IN_FAILURE_LIMIT,
++      SIGN_IN_FAILURE_WINDOW_MS
++    );
++    return decision.ok
++      ? { ok: true }
++      : { ok: false, retryAfter: decision.retryAfter };
++  } catch (error) {
++    console.error("[sign-in-limit] could not read the failure counter", error);
++    return { ok: true };
++  }
++}
++
++/** Counts one failed sign-in for this account. Never throws. */
++export async function recordSignInFailure(email: string): Promise<void> {
++  try {
++    await consumeRateLimits([
++      {
++        key: signInFailureKey(email),
++        limit: SIGN_IN_FAILURE_LIMIT,
++        windowMs: SIGN_IN_FAILURE_WINDOW_MS,
++      },
++    ]);
++  } catch (error) {
++    console.error("[sign-in-limit] could not count a failed sign-in", error);
++  }
++}
+diff --git a/lib/workspace-storage.test.ts b/lib/workspace-storage.test.ts
+index 5d36534..acce66a 100644
+--- a/lib/workspace-storage.test.ts
++++ b/lib/workspace-storage.test.ts
+@@ -1,20 +1,23 @@
+ import type { SQL } from "drizzle-orm";
+ import { PgDialect } from "drizzle-orm/pg-core";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ const h = vi.hoisted(() => ({
+   storageDelete: vi.fn(),
+   selectQueue: [] as unknown[][],
+   // One entry per select, in call order: its where clause and its joins.
+   selects: [] as { where: unknown; joins: { kind: string; on: unknown }[] }[],
+   order: [] as string[],
++  // The where clause of every delete, in call order.
++  deletes: [] as unknown[],
++  deleteFails: false,
+ }));
+ 
+ vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
+ vi.mock("@/lib/db", () => {
+   const select = () => {
+     const rows = h.selectQueue.shift() ?? [];
+     const record = {
+       where: undefined as unknown,
+       joins: [] as { kind: string; on: unknown }[],
+     };
+@@ -29,24 +32,35 @@ vi.mock("@/lib/db", () => {
+       chain[kind] = (_table: unknown, on: unknown) => {
+         record.joins.push({ kind, on });
+         return chain;
+       };
+     }
+     // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+     chain.then = (resolve: (v: unknown) => unknown) =>
+       Promise.resolve(rows).then(resolve);
+     return chain;
+   };
+-  return { db: { select } };
++  const remove = () => ({
++    where: async (clause: unknown) => {
++      h.deletes.push(clause);
++      if (h.deleteFails) {
++        throw new Error("db down");
++      }
++    },
++  });
++  return { db: { select, delete: remove } };
+ });
+ 
+-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
++import {
++  deleteUnsentChannelUploads,
++  deleteWorkspaceFiles,
++} from "@/lib/workspace-storage";
+ 
+ const render = (clause: unknown) => new PgDialect().sqlToQuery(clause as SQL);
+ 
+ // Select positions, matching the helper: task files, channel files, agent images.
+ const TASK_FILES = 0;
+ const CHANNEL_FILES = 1;
+ 
+ function queue(
+   taskFiles: string[] = [],
+   channelFiles: string[] = [],
+@@ -57,20 +71,22 @@ function queue(
+     channelFiles.map((fileUrl) => ({ fileUrl })),
+     images.map((image) => ({ image }))
+   );
+ }
+ 
+ beforeEach(() => {
+   vi.clearAllMocks();
+   h.selectQueue.length = 0;
+   h.selects.length = 0;
+   h.order.length = 0;
++  h.deletes.length = 0;
++  h.deleteFails = false;
+   h.storageDelete.mockImplementation(async (key: string) => {
+     h.order.push(key);
+   });
+   vi.spyOn(console, "error").mockImplementation(() => undefined);
+ });
+ 
+ describe("deleteWorkspaceFiles", () => {
+   it("deletes task files, channel files, then agent avatars, and counts them", async () => {
+     queue(["attachments/a"], ["channels/ws-1/b"], ["avatars/agents/c", null]);
+ 
+@@ -175,10 +191,38 @@ describe("deleteWorkspaceFiles", () => {
+       expect(joins.map((j) => j.kind)).toEqual(["leftJoin", "leftJoin"]);
+       expect(render(joins[0].on).sql).toBe(
+         '"channel_message_attachment"."message_id" = "channel_message"."id"'
+       );
+       expect(render(joins[1].on).sql).toBe(
+         '"channel_message"."channel_id" = "channel"."id"'
+       );
+     });
+   });
+ });
++
++describe("deleteUnsentChannelUploads", () => {
++  it("deletes only the unsent rows under the workspace's key prefix", async () => {
++    await deleteUnsentChannelUploads("ws-1");
++
++    expect(h.deletes).toHaveLength(1);
++    const where = render(h.deletes[0]);
++    // An AND of both: sent rows go with the cascade and must not be matched by
++    // a broader clause, and another workspace's rows must not be matched.
++    expect(where.sql).toBe(
++      '("channel_message_attachment"."message_id" is null and "channel_message_attachment"."file_url" like $1)'
++    );
++    expect(where.params).toEqual(["channels/ws-1/%"]);
++  });
++
++  it("matches a workspace id literally, with no wildcards", async () => {
++    await deleteUnsentChannelUploads("a_b%c");
++
++    expect(render(h.deletes[0]).params).toEqual(["channels/a\\_b\\%c/%"]);
++  });
++
++  it("does not throw when the delete fails: the daily sweep removes the rows", async () => {
++    h.deleteFails = true;
++
++    await expect(deleteUnsentChannelUploads("ws-1")).resolves.toBeUndefined();
++    expect(console.error).toHaveBeenCalled();
++  });
++});
+diff --git a/lib/workspace-storage.ts b/lib/workspace-storage.ts
+index f793d53..8c447f5 100644
+--- a/lib/workspace-storage.ts
++++ b/lib/workspace-storage.ts
+@@ -1,20 +1,21 @@
+-import { eq, like, or } from "drizzle-orm";
++import { and, eq, isNull, like, or } from "drizzle-orm";
+ import {
+   agent,
+   channel,
+   channelMessage,
+   channelMessageAttachment,
+   task,
+   taskAttachment,
+ } from "@/db/schema";
+ import { db } from "@/lib/db";
++import { escapeLike } from "@/lib/like";
+ import { storage } from "@/lib/storage";
+ import {
+   isMissingFileError,
+   STORAGE_DELETE_BATCH,
+ } from "@/lib/storage-cleanup";
+ 
+ // Where the channel upload route stores a workspace's files.
+ function channelKeyPrefix(workspaceId: string): string {
+   return `channels/${workspaceId}/`;
+ }
+@@ -85,10 +86,41 @@ export async function deleteWorkspaceFiles(
+     ).length;
+   }
+ 
+   if (failed > 0) {
+     console.error(
+       `[workspace-storage] ${failed} of ${keys.length} file(s) of workspace ${workspaceId} could not be deleted from storage`
+     );
+   }
+   return { total: keys.length, failed };
+ }
++
++// Deletes the channel upload rows that were never sent (no message) for a
++// workspace, found by their key prefix. Sent rows go with the workspace
++// cascade; unsent ones have no link to the workspace, so they would outlive it
++// (file name, uploader id) until the daily sweep. Call it after
++// `deleteWorkspaceFiles` returned `failed: 0`, which already removed their files.
++//
++// It never throws: a row left behind is removed by the sweep, which treats an
++// already-missing file as deleted.
++export async function deleteUnsentChannelUploads(
++  workspaceId: string
++): Promise<void> {
++  try {
++    await db
++      .delete(channelMessageAttachment)
++      .where(
++        and(
++          isNull(channelMessageAttachment.messageId),
++          like(
++            channelMessageAttachment.fileUrl,
++            `${escapeLike(channelKeyPrefix(workspaceId))}%`
++          )
++        )
++      );
++  } catch (err) {
++    console.error(
++      `[workspace-storage] could not delete the unsent upload rows of workspace ${workspaceId}`,
++      err
++    );
++  }
++}

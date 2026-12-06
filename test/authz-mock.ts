@@ -244,6 +244,9 @@ type SelectCall = {
   orderBy?: unknown[];
   // The row limit passed to .limit().
   limit?: number;
+  // The clause passed to .where(), so a test can render it with PgDialect and
+  // assert how the select is scoped (the mock itself never evaluates it).
+  where?: unknown;
 };
 
 export const dbState = {
@@ -280,9 +283,13 @@ function selectChain() {
   };
   dbState.selectLog.push(call);
   const chain: Record<string, unknown> = {};
-  for (const m of ["where", "leftJoin", "innerJoin", "groupBy"]) {
+  for (const m of ["leftJoin", "innerJoin", "groupBy"]) {
     chain[m] = () => chain;
   }
+  chain.where = (clause: unknown) => {
+    call.where = clause;
+    return chain;
+  };
   chain.limit = (n: number) => {
     call.limit = n;
     return chain;

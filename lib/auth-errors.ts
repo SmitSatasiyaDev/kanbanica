@@ -23,6 +23,9 @@ const MESSAGES: Record<string, string> = {
   EMAIL_NOT_VERIFIED:
     "Please verify your email address before signing in. Check your inbox for the verification link.",
   INVALID_EMAIL_OR_PASSWORD: "Incorrect email or password.",
+  // Better Auth's admin plugin refuses a banned user at every sign-in method.
+  BANNED_USER:
+    "This account has been suspended. Ask your admin if you think this is a mistake.",
   // Better Auth reports a bad reset/verification token generically.
   INVALID_TOKEN: "This link is invalid or has expired. Request a new one.",
   TOKEN_EXPIRED: "This link has expired. Request a new one.",

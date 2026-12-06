@@ -210,6 +210,62 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
 
+      - name: Run the channel-attachment test against the migrated database
+        run: |
+          CHANNEL_ATTACHMENT_PG_TEST=1 pnpm vitest run lib/channel-attachments.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/channel-attachment-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`channel-attachment pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The channel-attachment pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/channel-attachment-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the support-ticket numbering test against the migrated database
+        run: |
+          SUPPORT_TICKET_PG_TEST=1 pnpm vitest run lib/support/tickets.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/support-ticket-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`support-ticket pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The support-ticket pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/support-ticket-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the rate-limit counter test against the migrated database
+        run: |
+          RATE_LIMIT_PG_TEST=1 pnpm vitest run lib/rate-limit-db.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/rate-limit-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`rate-limit pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The rate-limit pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/rate-limit-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
+      - name: Run the last-admin guard test against the migrated database
+        run: |
+          ADMIN_GUARD_PG_TEST=1 pnpm vitest run lib/orbit/admin-change-guard.pg.test.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/admin-guard-pg.json"
+          node -e '
+            const r = require(process.argv[1]);
+            console.log(`admin-guard pg test: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+            if (r.numPassedTests < 1 || r.numFailedTests > 0 || r.numPendingTests > 0) {
+              console.error("::error::The last-admin guard pg test did not run to a pass (skipped or failed).");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/admin-guard-pg.json"
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kanbanica_ci
+
       - name: Fail if the schema has uncommitted migrations
         run: |
           pnpm db:generate

@@ -15,6 +15,7 @@ import {
 } from "@/db/schema";
 import { INVITE_LINK_ROLES, type InviteLinkRole } from "@/db/schema/workspace";
 import { clearOwnedAgentClaims } from "@/lib/agent-owner-cleanup";
+import { audit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
@@ -47,6 +48,10 @@ import {
   MIN_TASK_LIMIT,
 } from "@/lib/task-limit";
 import { requireMemberCapacity } from "@/lib/workspace-limits";
+import {
+  deleteUnsentChannelUploads,
+  deleteWorkspaceFiles,
+} from "@/lib/workspace-storage";
 
 /** "ADMIN" → "Admin" for user-facing notification titles. */
 function roleLabel(role: string): string {
@@ -1408,6 +1413,13 @@ export async function deleteWorkspace(data: {
   if (!session) {
     return { error: "Unauthorized" };
   }
+  // An admin impersonating the owner must not delete the owner's workspace
+  // (deleting an account is refused the same way).
+  if (session.session.impersonatedBy) {
+    return {
+      error: "You can't delete a workspace while impersonating its owner.",
+    };
+  }
   const owner = await requireOwner(session.user.id, data.workspaceId);
   if (!owner) {
     return { error: "Only the owner can delete the workspace" };
@@ -1424,10 +1436,41 @@ export async function deleteWorkspace(data: {
     return { error: "Workspace name does not match" };
   }
 
+  // Shut the workspace first (it reads as not found everywhere), then delete
+  // for good. The database cascade never touches storage and the rows are the
+  // only holders of the file keys, so the files go before the rows. If a file
+  // cannot be deleted the rows stay, and the workspace stays DELETING: the
+  // owner can run this again, and an admin can finish it in Orbit.
   await db
     .update(workspace)
     .set({ status: "DELETING", updatedAt: new Date() })
     .where(eq(workspace.id, data.workspaceId));
+  // Tell the members' open tabs now, while their member rows still exist: the
+  // broadcast reads them, and the cascade below removes them. Awaited so the
+  // read is done before the delete can start (the broadcast swallows its own
+  // errors, so this cannot fail the delete).
+  await refreshWorkspace(data.workspaceId);
+
+  const files = await deleteWorkspaceFiles(data.workspaceId);
+  if (files.failed > 0) {
+    return { error: "Some files could not be deleted. Try again." };
+  }
+  await deleteUnsentChannelUploads(data.workspaceId);
+
+  // The row delete leaves no workspace to look up later, so the trace is
+  // written first (an Orbit admin can then tell who deleted it and when).
+  await audit({
+    action: "workspace_deleted",
+    actorId: session.user.id,
+    actorEmail: session.user.email,
+    entityType: "workspace",
+    entityId: data.workspaceId,
+    description: `Owner deleted workspace "${ws.name}"`,
+  });
+
+  await db.delete(workspace).where(eq(workspace.id, data.workspaceId));
+  // Again for the caches: the members are gone, so this no longer broadcasts.
+  void refreshWorkspace(data.workspaceId);
 
   // Where should the owner land now that this workspace is gone? Pick their
   // next active workspace (if any) so the client can navigate straight there;

@@ -60,9 +60,12 @@ export const channelMessageAttachment = pgTable(
   "channel_message_attachment",
   {
     id: text("id").primaryKey(),
-    messageId: text("message_id")
-      .notNull()
-      .references(() => channelMessage.id, { onDelete: "cascade" }),
+    // Null while the upload waits for its message to be sent (still-unsent
+    // upload). sendChannelMessage links it; the daily sweep deletes the ones
+    // never sent after 24 h.
+    messageId: text("message_id").references(() => channelMessage.id, {
+      onDelete: "cascade",
+    }),
     uploadedBy: text("uploaded_by").notNull(),
     fileName: text("file_name").notNull(),
     fileUrl: text("file_url").notNull(),

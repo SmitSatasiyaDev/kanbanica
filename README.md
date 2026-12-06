@@ -109,7 +109,7 @@ It's built for teams who want a complete, production-grade project tool without 
 - **Flexible auth** — magic link (with a 6-digit code fallback across browsers), Google OAuth, or email + password, all converging on one account per email
 - **Notifications** — in-app, email digests, and Web Push
 - **Help Center & Support Tickets** — a self-serve article library plus a ticket-based support channel for your users
-- **Admin panel** — user management, integration settings, and platform-wide visibility
+- **Admin Console (Orbit)** — users, workspaces, support tickets, help center, analytics, audit log, and integration settings
 - **Integrations from the UI** — configure SMTP, Google OAuth, S3/R2 storage, and Web Push from Settings → Integrations, no `.env` editing or restart required (Google OAuth is the one exception)
 - **Your files, your storage** — local disk in dev, S3 or Cloudflare R2 in production, one setting
 - **Docker self-hosting** — one command brings up Postgres, the app, and the background worker
@@ -199,10 +199,10 @@ Point your platform at the published image directly rather than building from so
 Pin a version in production, because `latest` moves with every release:
 
 ```bash
-docker pull ghcr.io/stack256org/kanbanica:0.14.0
+docker pull ghcr.io/stack256org/kanbanica:0.15.0
 ```
 
-Also tagged `0`, `0.14`, and `latest` — every tag covers both Intel and ARM.
+Also tagged `0`, `0.15`, and `latest` — every tag covers both Intel and ARM.
 <!-- END GENERATED: image-tag -->
 
 **Railway, Render, Fly.io, or anything else building from source.**

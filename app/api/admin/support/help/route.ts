@@ -3,7 +3,9 @@ import { type NextRequest, NextResponse } from "next/server";
 import { helpArticle } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
+import { validateHelpArticleInput } from "@/lib/support/help-article-input";
 import { createHelpArticle } from "@/lib/support/help-articles";
+import { readJsonObject } from "@/lib/support/read-json-object";
 
 export async function GET(_req: NextRequest) {
   const session = await getAdminSession();
@@ -29,38 +31,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const read = await readJsonObject(req);
+  if (!read.ok) {
+    return read.response;
   }
 
-  const {
-    title,
-    slug,
-    category,
-    body: articleBody,
-  } = body as Record<string, unknown>;
-
-  if (!title || typeof title !== "string" || !title.trim()) {
-    return NextResponse.json({ error: "Title is required" }, { status: 400 });
+  const input = validateHelpArticleInput(read.value, "create");
+  if (!input.ok) {
+    return NextResponse.json({ error: input.error }, { status: 400 });
   }
-  if (!category || typeof category !== "string" || !category.trim()) {
-    return NextResponse.json(
-      { error: "Category is required" },
-      { status: 400 }
-    );
-  }
-  if (!articleBody) {
-    return NextResponse.json({ error: "Body is required" }, { status: 400 });
-  }
+  const { title, slug, category, body, isPublished } = input.value;
 
   const result = await createHelpArticle({
-    title: title.trim(),
-    slug: typeof slug === "string" ? slug : undefined,
-    category: category.trim(),
-    body: articleBody,
+    title: title as string,
+    slug,
+    category: category as string,
+    body,
+    isPublished: isPublished === true,
     authorId: session.user.id,
     authorEmail: session.user.email,
   });

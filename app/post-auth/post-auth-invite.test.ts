@@ -28,6 +28,7 @@ vi.mock("@/lib/auth", () => ({
 }));
 vi.mock("@/lib/db", () => ({ db: {} }));
 vi.mock("@/lib/setup", () => ({ redirectToSetupIfNeeded: vi.fn() }));
+vi.mock("@/lib/admin-auth", () => ({ liveAdminRow: vi.fn(async () => null) }));
 vi.mock("@/lib/workspace-landing", () => ({
   getWorkspaceLandingState: vi.fn(),
 }));
@@ -48,7 +49,7 @@ import PostAuthPage from "@/app/post-auth/page";
 
 async function run() {
   try {
-    await PostAuthPage();
+    await PostAuthPage({ searchParams: Promise.resolve({}) });
   } catch (e) {
     if (e instanceof Redirect) {
       return e.url;

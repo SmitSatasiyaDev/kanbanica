@@ -1,5 +1,5 @@
 import { count, desc } from "drizzle-orm";
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -58,7 +58,7 @@ export default async function OrbitEmailPage() {
     <div>
       <OrbitPageHeader
         description="Transactional email queue and inbound delivery events."
-        eyebrow="Admin"
+        eyebrow="System"
         title="Email"
       />
 

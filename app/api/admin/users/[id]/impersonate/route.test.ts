@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   admin: vi.fn(),
   audit: vi.fn(),
   imp: vi.fn(),
+  targetRows: [] as unknown[],
 }));
 
 vi.mock("next/headers", () => ({
@@ -14,6 +15,20 @@ vi.mock("next/headers", () => ({
 vi.mock("@/lib/admin-auth", () => ({ getAdminSession: h.admin }));
 vi.mock("@/lib/audit", () => ({ audit: h.audit }));
 vi.mock("@/lib/auth", () => ({ auth: { api: { impersonateUser: h.imp } } }));
+vi.mock("@/lib/db", () => ({
+  db: {
+    select: () => {
+      const chain: Record<string, unknown> = {};
+      for (const m of ["from", "where", "limit"]) {
+        chain[m] = () => chain;
+      }
+      // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
+      chain.then = (resolve: (v: unknown) => unknown) =>
+        Promise.resolve(h.targetRows).then(resolve);
+      return chain;
+    },
+  },
+}));
 vi.mock("@/lib/env", () => ({
   env: { APP_URL: "https://tasks.example.com" },
 }));
@@ -44,7 +59,48 @@ function adminWithCookies() {
 describe("POST /api/admin/users/[id]/impersonate", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    h.targetRows = [{ id: "u2", role: "user" }];
   });
+
+  it("refuses an admin target and creates nothing", async () => {
+    adminWithCookies();
+    h.targetRows = [{ id: "u2", role: "admin" }];
+
+    const res = await call();
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "Admins can't be impersonated.",
+    });
+    expect(h.imp).not.toHaveBeenCalled();
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses to impersonate yourself", async () => {
+    h.admin.mockResolvedValue({ user: { id: "u2", email: "a@x.io" } });
+
+    const res = await call();
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "You can't impersonate your own account.",
+    });
+    expect(h.imp).not.toHaveBeenCalled();
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it("an unknown user is a 404 and nothing is created", async () => {
+    adminWithCookies();
+    h.targetRows = [];
+
+    const res = await call();
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "User not found." });
+    expect(h.imp).not.toHaveBeenCalled();
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
 
   it("non-admin gets 403 and nothing is created", async () => {
     h.admin.mockResolvedValue(null);
@@ -138,5 +194,15 @@ describe("POST /api/admin/users/[id]/impersonate", () => {
 
     expect(layout).toContain("ImpersonationBanner");
     expect(layout).toContain("impersonatedBy");
+  });
+
+  it("the exit banner returns to the Orbit user page", () => {
+    const banner = readFileSync(
+      join(process.cwd(), "components/orbit/impersonation-banner.tsx"),
+      "utf8"
+    );
+
+    expect(banner).toContain("`/orbit/users/${userId}`");
+    expect(banner).not.toContain("/admin");
   });
 });

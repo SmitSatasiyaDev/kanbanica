@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { findMock, purgeMock, sweepMock } = vi.hoisted(() => ({
+const { findMock, purgeMock, sweepMock, unsentSweepMock } = vi.hoisted(() => ({
   findMock: vi.fn(),
   purgeMock: vi.fn(),
   sweepMock: vi.fn(),
+  unsentSweepMock: vi.fn(),
 }));
 
 vi.mock("@/lib/trash", () => ({
@@ -12,6 +13,9 @@ vi.mock("@/lib/trash", () => ({
 }));
 vi.mock("@/lib/deleted-comment-attachments", () => ({
   sweepDeletedCommentAttachments: sweepMock,
+}));
+vi.mock("@/lib/channel-attachment-sweep", () => ({
+  sweepChannelAttachments: unsentSweepMock,
 }));
 
 import {
@@ -26,6 +30,8 @@ beforeEach(() => {
   purgeMock.mockReset();
   sweepMock.mockReset();
   sweepMock.mockResolvedValue({ found: 0, removed: 0, kept: 0 });
+  unsentSweepMock.mockReset();
+  unsentSweepMock.mockResolvedValue({ found: 0, removed: 0, kept: 0 });
 });
 
 describe("runTrashAutoPurge", () => {
@@ -133,18 +139,52 @@ describe("handleTrashAutoPurge", () => {
     await handleTrashAutoPurge([]);
 
     expect(sweepMock).toHaveBeenCalledTimes(1);
-    expect(log).toHaveBeenCalledWith("[trash-auto-purge] deleted-comment files", {
-      found: 3,
-      removed: 2,
+    expect(log).toHaveBeenCalledWith(
+      "[trash-auto-purge] deleted-comment files",
+      {
+        found: 3,
+        removed: 2,
+        kept: 1,
+      }
+    );
+  });
+
+  it("also sweeps never-sent channel uploads and logs counts only", async () => {
+    findMock.mockResolvedValueOnce([]);
+    unsentSweepMock.mockResolvedValue({ found: 4, removed: 3, kept: 1 });
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await handleTrashAutoPurge([]);
+
+    expect(unsentSweepMock).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("[trash-auto-purge] channel attachments", {
+      found: 4,
+      removed: 3,
       kept: 1,
     });
+  });
+
+  it("a failing channel upload sweep is logged and the comment sweep still runs", async () => {
+    findMock.mockResolvedValueOnce([]);
+    unsentSweepMock.mockRejectedValue(new Error("storage down"));
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+
+    await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
+
+    expect(error).toHaveBeenCalled();
+    expect(sweepMock).toHaveBeenCalledTimes(1);
   });
 
   it("a failing sweep is logged and does not fail the job", async () => {
     findMock.mockResolvedValueOnce([]);
     sweepMock.mockRejectedValue(new Error("db down"));
     vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
 
     await expect(handleTrashAutoPurge([])).resolves.toBeUndefined();
     expect(error).toHaveBeenCalled();
