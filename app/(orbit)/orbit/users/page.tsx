@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { OrbitPagination } from "@/components/orbit/orbit-pagination";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import {
   UserBanForm,
   UserDeleteButton,
@@ -119,105 +120,107 @@ export default async function OrbitUsersPage({
         </CardContent>
 
         <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>User</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead>Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {users.length === 0 ? (
+          <OrbitTableScroll label="Users">
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell className="py-10 text-center" colSpan={5}>
-                    <p className="font-semibold">No users found</p>
-                    <p className="mt-1 text-base-content/60 text-sm">
-                      {filtered
-                        ? "No accounts match this search and status."
-                        : "No accounts exist on this instance yet."}
-                    </p>
-                    {filtered && (
-                      <Button
-                        asChild
-                        className="mt-4"
-                        size="sm"
-                        variant="outline"
-                      >
-                        <Link href="/orbit/users">Clear filters</Link>
-                      </Button>
-                    )}
-                  </TableCell>
+                  <TableHead>User</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Created</TableHead>
+                  <TableHead>Actions</TableHead>
                 </TableRow>
-              ) : (
-                users.map((item) => {
-                  const isSelf = item.id === admin.user.id;
-                  return (
-                    <TableRow key={item.id}>
-                      <TableCell className="max-w-72">
-                        <Link
-                          className={`break-all font-semibold hover:underline ${LINK_FOCUS}`}
-                          href={`/orbit/users/${item.id}`}
+              </TableHeader>
+              <TableBody>
+                {users.length === 0 ? (
+                  <TableRow>
+                    <TableCell className="py-10 text-center" colSpan={5}>
+                      <p className="font-semibold">No users found</p>
+                      <p className="mt-1 text-base-content/60 text-sm">
+                        {filtered
+                          ? "No accounts match this search and status."
+                          : "No accounts exist on this instance yet."}
+                      </p>
+                      {filtered && (
+                        <Button
+                          asChild
+                          className="mt-4"
+                          size="sm"
+                          variant="outline"
                         >
-                          {item.email}
-                        </Link>
-                        <div className="break-words text-base-content/60 text-xs">
-                          {item.name}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          className={
-                            item.role === ADMIN_ROLE
-                              ? "text-success"
-                              : undefined
-                          }
-                          variant={
-                            item.role === ADMIN_ROLE ? "default" : "secondary"
-                          }
-                        >
-                          {item.role === ADMIN_ROLE ? "Admin" : "User"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          className={item.banned ? undefined : "text-success"}
-                          variant={item.banned ? "destructive" : "default"}
-                        >
-                          {item.banned ? "Banned" : "Active"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <OrbitDateTime value={item.createdAt} />
-                      </TableCell>
-                      <TableCell>
-                        {isSelf ? (
-                          <span className="text-base-content/60 text-xs">
-                            This is you
-                          </span>
-                        ) : (
-                          <div className="flex flex-nowrap gap-2">
-                            <UserRoleForm role={item.role} userId={item.id} />
-                            <UserBanForm
-                              banned={item.banned}
-                              userId={item.id}
-                            />
-                            <UserDeleteButton
-                              currentUserId={admin.user.id}
-                              email={item.email}
-                              userId={item.id}
-                            />
+                          <Link href="/orbit/users">Clear filters</Link>
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  users.map((item) => {
+                    const isSelf = item.id === admin.user.id;
+                    return (
+                      <TableRow key={item.id}>
+                        <TableCell className="min-w-48 max-w-72 whitespace-normal">
+                          <Link
+                            className={`break-all font-semibold hover:underline ${LINK_FOCUS}`}
+                            href={`/orbit/users/${item.id}`}
+                          >
+                            {item.email}
+                          </Link>
+                          <div className="break-words text-base-content/60 text-xs">
+                            {item.name}
                           </div>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            className={
+                              item.role === ADMIN_ROLE
+                                ? "text-success"
+                                : undefined
+                            }
+                            variant={
+                              item.role === ADMIN_ROLE ? "default" : "secondary"
+                            }
+                          >
+                            {item.role === ADMIN_ROLE ? "Admin" : "User"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            className={item.banned ? undefined : "text-success"}
+                            variant={item.banned ? "destructive" : "default"}
+                          >
+                            {item.banned ? "Banned" : "Active"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <OrbitDateTime value={item.createdAt} />
+                        </TableCell>
+                        <TableCell>
+                          {isSelf ? (
+                            <span className="text-base-content/60 text-xs">
+                              This is you
+                            </span>
+                          ) : (
+                            <div className="flex flex-nowrap gap-2">
+                              <UserRoleForm role={item.role} userId={item.id} />
+                              <UserBanForm
+                                banned={item.banned}
+                                userId={item.id}
+                              />
+                              <UserDeleteButton
+                                currentUserId={admin.user.id}
+                                email={item.email}
+                                userId={item.id}
+                              />
+                            </div>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </OrbitTableScroll>
         </CardContent>
       </Card>
 
