@@ -16,8 +16,9 @@ export default async function ResetPasswordPage({
 }) {
   // No session redirect here: `revokeSessionsOnPasswordReset` means a valid
   // reset link should still work if the user happens to be signed in elsewhere.
+  // Follows SMTP only, like /forgot-password; the sign-up switch plays no part.
   const methods = await getAuthMethods();
-  if (!methods.passwordSignup || !methods.passwordReset) {
+  if (!methods.passwordReset) {
     notFound();
   }
 

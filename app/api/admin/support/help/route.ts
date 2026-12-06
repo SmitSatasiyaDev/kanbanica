@@ -41,6 +41,7 @@ export async function POST(req: NextRequest) {
     slug,
     category,
     body: articleBody,
+    isPublished,
   } = body as Record<string, unknown>;
 
   if (!title || typeof title !== "string" || !title.trim()) {
@@ -56,7 +57,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Body is required" }, { status: 400 });
   }
 
+  if (isPublished !== undefined && typeof isPublished !== "boolean") {
+    return NextResponse.json(
+      { error: "isPublished must be true or false" },
+      { status: 400 }
+    );
+  }
+
   const result = await createHelpArticle({
+    isPublished: isPublished === true,
     title: title.trim(),
     slug: typeof slug === "string" ? slug : undefined,
     category: category.trim(),

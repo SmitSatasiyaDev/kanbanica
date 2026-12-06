@@ -12,8 +12,14 @@ export const OPEN_TICKET_LIMIT = 5;
 type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function nextTicketNumber(tx: DbTransaction): Promise<string> {
+  // A fresh database has no sequence row (the migration creates only the
+  // table), so this is an upsert: the first ticket inserts the row at 1, every
+  // later one bumps it. One statement keeps it atomic: two concurrent first
+  // tickets cannot both insert, the loser waits on the row lock and then bumps.
   const rows = (await tx.execute(sql`
-    UPDATE support_ticket_sequence SET value = value + 1 WHERE id = 1 RETURNING value AS "nextNum"
+    INSERT INTO support_ticket_sequence (id, value) VALUES (1, 1)
+    ON CONFLICT (id) DO UPDATE SET value = support_ticket_sequence.value + 1
+    RETURNING value AS "nextNum"
   `)) as { nextNum: number }[];
   const nextNum = rows[0].nextNum;
   return `TKT-${String(nextNum).padStart(4, "0")}`;

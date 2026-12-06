@@ -14,7 +14,14 @@ export function OrbitPageHeader({
           {eyebrow}
         </p>
       )}
-      <h1 className="font-black text-2xl tracking-normal">{title}</h1>
+      {/* Titles can be user text (a ticket subject, a workspace name): two
+          lines at most, the full text stays in the DOM and in the tooltip. */}
+      <h1
+        className="line-clamp-2 break-words font-black text-2xl tracking-normal"
+        title={title}
+      >
+        {title}
+      </h1>
       {description && (
         <p className="mt-1.5 text-base-content/60 text-sm">{description}</p>
       )}

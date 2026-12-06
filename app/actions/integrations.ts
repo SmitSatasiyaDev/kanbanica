@@ -172,7 +172,7 @@ export async function saveIntegrationSettingsAction(
     }
     updates.passwordSignupEnabled = body.auth.passwordSignupEnabled;
     auditSections.push(
-      `auth (password sign-up ${body.auth.passwordSignupEnabled ? "on" : "off"})`
+      `auth (open sign-up ${body.auth.passwordSignupEnabled ? "on" : "off"})`
     );
   }
 

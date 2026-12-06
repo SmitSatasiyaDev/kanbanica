@@ -12,7 +12,7 @@ const alertVariants = cva(
         warning:
           "alert-warning bg-elevated text-warning after:bg-warning *:data-[slot=alert-description]:text-base-content/70 *:[svg]:text-current",
         destructive:
-          "alert-error bg-elevated text-error after:bg-error *:data-[slot=alert-description]:text-error/90 *:[svg]:text-current",
+          "alert-error bg-elevated text-error after:bg-error *:data-[slot=alert-description]:text-error *:[svg]:text-current",
       },
     },
     defaultVariants: {
