@@ -1,4 +1,5 @@
 import { createId } from "@paralleldrive/cuid2";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { channelMessageAttachment } from "@/db/schema";
@@ -9,6 +10,8 @@ import { rateLimit } from "@/lib/rate-limit";
 import { storage } from "@/lib/storage";
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB
+// Uploads a person can have waiting for a message at once.
+const MAX_UNSENT_UPLOADS = 20;
 const ALLOWED_MIME_PREFIXES = [
   "image/",
   "video/",
@@ -71,23 +74,78 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Uploads that wait for a message are swept after 24 h, but until then each
+  // one holds a file of up to 25 MB, so one person can only have so many.
+  const [unsent] = await db
+    .select({ count: count() })
+    .from(channelMessageAttachment)
+    .where(
+      and(
+        eq(channelMessageAttachment.uploadedBy, session.user.id),
+        isNull(channelMessageAttachment.messageId)
+      )
+    );
+  if ((unsent?.count ?? 0) >= MAX_UNSENT_UPLOADS) {
+    return NextResponse.json(
+      {
+        error:
+          "Too many files waiting to be sent. Send your message or remove some files first.",
+      },
+      { status: 429 }
+    );
+  }
+
   const ext = file.name.split(".").pop() ?? "bin";
   const key = `channels/${workspaceId}/${createId()}.${ext}`;
   const buffer = Buffer.from(await file.arrayBuffer());
 
-  await storage.upload(key, buffer, { contentType: file.type });
-
+  // The row goes in first and the file second, so every file that reaches
+  // storage has a row holding its key (the daily sweep can then find it, even
+  // if this process dies between the two steps).
   const attachmentId = createId();
-  await db.insert(channelMessageAttachment).values({
-    id: attachmentId,
-    messageId: "pending", // Will be updated when message is sent
-    uploadedBy: session.user.id,
-    fileName: file.name,
-    fileUrl: key,
-    fileSize: file.size,
-    mimeType: file.type,
-    createdAt: new Date(),
-  });
+  try {
+    await db.insert(channelMessageAttachment).values({
+      id: attachmentId,
+      messageId: null, // Linked by sendChannelMessage; swept after 24 h if never sent
+      uploadedBy: session.user.id,
+      fileName: file.name,
+      fileUrl: key,
+      fileSize: file.size,
+      mimeType: file.type,
+      createdAt: new Date(),
+    });
+  } catch (err) {
+    console.error(
+      "[channel-attachments] could not save the attachment row",
+      err
+    );
+    return NextResponse.json(
+      { error: "Couldn't upload this file." },
+      { status: 500 }
+    );
+  }
+
+  try {
+    await storage.upload(key, buffer, { contentType: file.type });
+  } catch (err) {
+    console.error("[channel-attachments] could not store the file", err);
+    // No file was stored, so the row would point at nothing. Remove it.
+    try {
+      await db
+        .delete(channelMessageAttachment)
+        .where(eq(channelMessageAttachment.id, attachmentId));
+    } catch (deleteErr) {
+      // Left behind, the row is swept after 24 h.
+      console.error(
+        "[channel-attachments] could not remove the row after a failed upload",
+        deleteErr
+      );
+    }
+    return NextResponse.json(
+      { error: "Couldn't upload this file." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({
     id: attachmentId,

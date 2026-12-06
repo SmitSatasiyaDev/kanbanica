@@ -337,6 +337,13 @@
       "when": 1796489317837,
       "tag": "0047_pm_integrations",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796526869629,
+      "tag": "0048_channel_attachment_pending",
+      "breakpoints": true
     }
   ]
 }

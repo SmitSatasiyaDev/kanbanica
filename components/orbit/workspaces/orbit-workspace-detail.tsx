@@ -14,7 +14,12 @@ import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -98,7 +103,10 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
       const res = await fetch(`/api/admin/workspaces/${id}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: "Force deleted by admin" }),
+        body: JSON.stringify({
+          reason: "Force deleted by admin",
+          confirmName,
+        }),
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as {
@@ -221,10 +229,10 @@ export function OrbitWorkspaceDetail({ id }: { id: string }) {
               <DialogTitle className="font-bold text-base">
                 Delete this workspace?
               </DialogTitle>
-              <p className="mt-1 w-full whitespace-normal break-words text-base-content/60 text-sm">
+              <DialogDescription className="mt-1 w-full whitespace-normal break-words">
                 This permanently deletes <strong>{ws.name}</strong> and all its
                 data. Type the workspace name to confirm.
-              </p>
+              </DialogDescription>
             </div>
           </div>
           <Input

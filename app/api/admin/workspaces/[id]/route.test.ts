@@ -41,10 +41,12 @@ vi.mock("@/lib/db", () => {
 import { DELETE } from "./route";
 
 const ctx = { params: Promise.resolve({ id: "ws-1" }) };
-const request = () =>
+const request = (body: Record<string, unknown> | null = {}) =>
   new NextRequest("http://localhost/api/admin/workspaces/ws-1", {
     method: "DELETE",
-    body: JSON.stringify({ reason: "abuse" }),
+    body: JSON.stringify(
+      body === null ? null : { reason: "abuse", confirmName: "Acme", ...body }
+    ),
   });
 
 beforeEach(() => {
@@ -87,6 +89,58 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
     expect(h.storageDelete).not.toHaveBeenCalled();
   });
 
+  describe("name confirmation", () => {
+    it.each([
+      ["no name", undefined],
+      ["a wrong name", "acme"],
+      ["a name with a trailing space", "Acme "],
+      ["an empty name", ""],
+      ["a name that is not a string", 42],
+    ])(
+      "answers 400 and touches nothing for %s",
+      async (_label, confirmName) => {
+        queueWorkspace(
+          [{ image: "avatars/agents/ag1/a.webp" }],
+          [{ fileUrl: "attachments/a/1" }],
+          "Acme",
+          [{ fileUrl: "channels/a/1" }]
+        );
+
+        const res = await DELETE(request({ confirmName }), ctx);
+
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({
+          error: "Type the workspace name to confirm.",
+        });
+        expect(h.audit).not.toHaveBeenCalled();
+        expect(h.storageDelete).not.toHaveBeenCalled();
+        expect(h.enqueueEmail).not.toHaveBeenCalled();
+        expect(h.order).toEqual([]);
+      }
+    );
+
+    it("deletes when the exact name is sent", async () => {
+      queueWorkspace([]);
+      const res = await DELETE(request({ confirmName: "Acme" }), ctx);
+      expect(res.status).toBe(200);
+      expect(h.audit).toHaveBeenCalledTimes(1);
+      expect(h.order).toEqual(["delete-workspace"]);
+    });
+
+    it("answers 404 for an unknown workspace before checking the name", async () => {
+      h.selectQueue.push([]);
+      const res = await DELETE(request({ confirmName: "whatever" }), ctx);
+      expect(res.status).toBe(404);
+    });
+  });
+
+  it("copes with a JSON null body", async () => {
+    queueWorkspace([]);
+    const res = await DELETE(request(null), ctx);
+    expect(res.status).toBe(400);
+    expect(h.storageDelete).not.toHaveBeenCalled();
+  });
+
   it("deletes the agents' avatar files before the workspace rows", async () => {
     queueWorkspace([
       { image: "avatars/agents/ag1/a.webp" },
@@ -102,20 +156,6 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
       "storage:avatars/agents/ag2/b.webp",
       "delete-workspace",
     ]);
-  });
-
-  it("still deletes the workspace when a stored file cannot be deleted", async () => {
-    queueWorkspace([
-      { image: "avatars/agents/ag1/a.webp" },
-      { image: "avatars/agents/ag2/b.webp" },
-    ]);
-    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
-
-    const res = await DELETE(request(), ctx);
-
-    expect(res.status).toBe(200);
-    expect(h.storageDelete).toHaveBeenCalledTimes(2);
-    expect(h.order).toContain("delete-workspace");
   });
 
   it("deletes the task attachment and inline image files before the workspace rows", async () => {
@@ -161,42 +201,101 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
     ]);
   });
 
-  it("still deletes the workspace when a channel file cannot be deleted", async () => {
-    queueWorkspace([], [], "Acme", [
-      { fileUrl: "channels/a/1" },
-      { fileUrl: "channels/a/2" },
-    ]);
-    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
+  describe("when a stored file cannot be deleted", () => {
+    const failing = [
+      ["an agent avatar", [{ image: "avatars/agents/ag1/a.webp" }], [], []],
+      ["a task file", [], [{ fileUrl: "attachments/a/1" }], []],
+      ["a channel file", [], [], [{ fileUrl: "channels/a/1" }]],
+    ] as const;
 
-    const res = await DELETE(request(), ctx);
+    it.each(failing)(
+      "answers 502 and keeps the workspace rows for %s",
+      async (_label, images, files, channelFiles) => {
+        queueWorkspace([...images], [...files], "Acme", [...channelFiles]);
+        h.storageDelete.mockRejectedValue(new Error("storage down"));
 
-    expect(res.status).toBe(200);
-    expect(h.storageDelete).toHaveBeenCalledTimes(2);
-    expect(h.order).toContain("delete-workspace");
-  });
+        const res = await DELETE(request(), ctx);
 
-  it("still deletes the workspace when a task file cannot be deleted", async () => {
-    queueWorkspace(
-      [],
-      [{ fileUrl: "attachments/a/1" }, { fileUrl: "attachments/a/2" }]
+        expect(res.status).toBe(502);
+        expect(await res.json()).toEqual({
+          error: "Some files could not be deleted. Try again.",
+        });
+        expect(h.order).not.toContain("delete-workspace");
+        expect(h.audit).not.toHaveBeenCalled();
+        expect(h.enqueueEmail).not.toHaveBeenCalled();
+      }
     );
-    h.storageDelete.mockRejectedValueOnce(new Error("gone"));
 
-    const res = await DELETE(request(), ctx);
+    it("tries every file and fails once, so a retry can finish", async () => {
+      queueWorkspace(
+        [],
+        [{ fileUrl: "attachments/a/1" }, { fileUrl: "attachments/a/2" }]
+      );
+      h.storageDelete.mockRejectedValueOnce(new Error("gone"));
 
-    expect(res.status).toBe(200);
-    expect(h.storageDelete).toHaveBeenCalledTimes(2);
-    expect(h.order).toContain("delete-workspace");
-  });
+      const res = await DELETE(request(), ctx);
 
-  it("escapes the workspace name and the reason in the notice email", async () => {
-    queueWorkspace([], [], `<img src=x onerror="alert(1)"> & Co`);
-    const req = new NextRequest("http://localhost/api/admin/workspaces/ws-1", {
-      method: "DELETE",
-      body: JSON.stringify({ reason: "<script>x</script>" }),
+      expect(res.status).toBe(502);
+      expect(h.storageDelete).toHaveBeenCalledTimes(2);
     });
 
-    const res = await DELETE(req, ctx);
+    it("counts a file that is already missing as deleted", async () => {
+      queueWorkspace([], [{ fileUrl: "attachments/a/1" }]);
+      h.storageDelete.mockRejectedValue(
+        Object.assign(new Error("missing"), { code: "NotFound" })
+      );
+
+      const res = await DELETE(request(), ctx);
+
+      expect(res.status).toBe(200);
+      expect(h.order).toContain("delete-workspace");
+    });
+
+    it("counts a synchronous throw from storage as a failed delete", async () => {
+      queueWorkspace([{ image: "avatars/agents/ag1/a.webp" }]);
+      h.storageDelete.mockImplementation(() => {
+        throw new Error("sync");
+      });
+
+      const res = await DELETE(request(), ctx);
+
+      expect(res.status).toBe(502);
+      expect(h.order).not.toContain("delete-workspace");
+    });
+  });
+
+  it("deletes files in batches of about 50", async () => {
+    const files = Array.from({ length: 120 }, (_, i) => ({
+      fileUrl: `attachments/ws-1/t/${i}`,
+    }));
+    queueWorkspace([], files);
+    let inFlight = 0;
+    let peak = 0;
+    h.storageDelete.mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight -= 1;
+    });
+
+    const res = await DELETE(request(), ctx);
+
+    expect(res.status).toBe(200);
+    expect(h.storageDelete).toHaveBeenCalledTimes(120);
+    expect(peak).toBeLessThanOrEqual(50);
+  });
+
+  // How the file selects are scoped to the workspace is proven where they live,
+  // in lib/workspace-storage.test.ts.
+
+  it("escapes the workspace name and the reason in the notice email", async () => {
+    const name = `<img src=x onerror="alert(1)"> & Co`;
+    queueWorkspace([], [], name);
+
+    const res = await DELETE(
+      request({ confirmName: name, reason: "<script>x</script>" }),
+      ctx
+    );
 
     expect(res.status).toBe(200);
     const mail = h.enqueueEmail.mock.calls[0][0] as {

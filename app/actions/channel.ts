@@ -1,7 +1,7 @@
 "use server";
 
 import { createId } from "@paralleldrive/cuid2";
-import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, like, lt } from "drizzle-orm";
 import { headers } from "next/headers";
 import {
   channel,
@@ -16,6 +16,7 @@ import { db } from "@/lib/db";
 import { createNotifications } from "@/lib/notifications/create-notification";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 import { resolveChannelContext } from "@/lib/services/resource-context";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -70,6 +71,11 @@ async function guestCanSee(
   }
   return (await channelRoleOf(userId, channelId)) !== null;
 }
+
+// Thrown inside the send transaction to roll back a message that would be empty.
+class NothingToPostError extends Error {}
+
+const FILES_NOT_DELETED = "Some files could not be deleted. Try again.";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -277,6 +283,35 @@ export async function deleteChannel(
 
     if (chMember?.role !== "ADMIN") {
       return { error: "Only channel admins can delete channels" };
+    }
+  }
+
+  // The delete cascades to the messages and their attachment rows, which hold
+  // the only copy of each file key. Delete the files first; if any cannot be
+  // deleted, keep the channel (and that file's row) so the delete can be retried.
+  const files = await db
+    .select({
+      id: channelMessageAttachment.id,
+      fileUrl: channelMessageAttachment.fileUrl,
+    })
+    .from(channelMessageAttachment)
+    .innerJoin(
+      channelMessage,
+      eq(channelMessageAttachment.messageId, channelMessage.id)
+    )
+    .innerJoin(channel, eq(channelMessage.channelId, channel.id))
+    .where(
+      and(eq(channel.id, channelId), eq(channel.workspaceId, workspaceId))
+    );
+  if (files.length > 0) {
+    const removable = await deleteAttachmentFiles(files);
+    if (removable.length > 0) {
+      await db
+        .delete(channelMessageAttachment)
+        .where(inArray(channelMessageAttachment.id, removable));
+    }
+    if (removable.length < files.length) {
+      return { error: FILES_NOT_DELETED };
     }
   }
 
@@ -522,8 +557,9 @@ export async function getChannelMessages(
   const hasMore = rows.length > PAGE_SIZE;
   const pageRows = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
 
-  // Fetch attachments for all messages
-  const messageIds = pageRows.map((r) => r.id);
+  // Fetch attachments for the live messages. A deleted message shows none, even
+  // while a file that could not be deleted keeps its row.
+  const messageIds = pageRows.filter((r) => !r.isDeleted).map((r) => r.id);
   const attachmentMap = new Map<string, ChannelMessageInfo["attachments"]>();
 
   if (messageIds.length > 0) {
@@ -541,6 +577,10 @@ export async function getChannelMessages(
       .orderBy(asc(channelMessageAttachment.createdAt));
 
     for (const a of attachments) {
+      // The query matches message ids, so none is null; this narrows the type.
+      if (!a.messageId) {
+        continue;
+      }
       if (!attachmentMap.has(a.messageId)) {
         attachmentMap.set(a.messageId, []);
       }
@@ -605,29 +645,54 @@ export async function sendChannelMessage(
   const messageId = createId();
   const now = new Date();
 
-  await db.insert(channelMessage).values({
-    id: messageId,
-    channelId,
-    senderId: sessionUser.id,
-    content: trimmed,
-    isDeleted: false,
-    createdAt: now,
-    updatedAt: now,
-  });
+  // The message and its uploads go in together: a message with nothing in it
+  // (no text and no upload that could still be linked) is rolled back.
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(channelMessage).values({
+        id: messageId,
+        channelId,
+        senderId: sessionUser.id,
+        content: trimmed,
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      });
 
-  // Link pre-uploaded attachments to this message: only the caller's own,
-  // still-unsent uploads.
-  if (attachmentIds && attachmentIds.length > 0) {
-    await db
-      .update(channelMessageAttachment)
-      .set({ messageId })
-      .where(
-        and(
-          inArray(channelMessageAttachment.id, attachmentIds),
-          eq(channelMessageAttachment.uploadedBy, sessionUser.id),
-          eq(channelMessageAttachment.messageId, "pending")
-        )
-      );
+      // Link pre-uploaded attachments to this message: only the caller's own,
+      // still-unsent uploads (no message yet), stored for this workspace. A row
+      // has no channel or workspace column; the upload route puts the workspace
+      // id in the key (`channels/<workspaceId>/...`), so a file from another
+      // workspace cannot be linked here. An upload can be gone by now (swept
+      // after 24 h), so the rows actually linked are counted.
+      if (attachmentIds && attachmentIds.length > 0) {
+        const linked = await tx
+          .update(channelMessageAttachment)
+          .set({ messageId })
+          .where(
+            and(
+              inArray(channelMessageAttachment.id, attachmentIds),
+              eq(channelMessageAttachment.uploadedBy, sessionUser.id),
+              isNull(channelMessageAttachment.messageId),
+              like(
+                channelMessageAttachment.fileUrl,
+                `channels/${workspaceId}/%`
+              )
+            )
+          )
+          .returning({ id: channelMessageAttachment.id });
+        if (!trimmed && linked.length === 0) {
+          throw new NothingToPostError();
+        }
+      }
+    });
+  } catch (err) {
+    if (err instanceof NothingToPostError) {
+      return {
+        error: "The attachments are no longer available. Upload them again.",
+      };
+    }
+    throw err;
   }
 
   // Send mention notifications, only to ACTIVE members of this workspace
@@ -744,10 +809,30 @@ export async function deleteChannelMessage(
     return { error: "You can only delete your own messages" };
   }
 
+  // Mark the message deleted first: readers and the file route refuse a deleted
+  // message's files from here on, even if a file below cannot be removed yet.
   await db
     .update(channelMessage)
     .set({ isDeleted: true, content: "", updatedAt: new Date() })
     .where(eq(channelMessage.id, messageId));
+
+  // Then its files, storage first. A file that cannot be deleted keeps its row
+  // (the key), and the daily sweep retries it.
+  const files = await db
+    .select({
+      id: channelMessageAttachment.id,
+      fileUrl: channelMessageAttachment.fileUrl,
+    })
+    .from(channelMessageAttachment)
+    .where(eq(channelMessageAttachment.messageId, messageId));
+  if (files.length > 0) {
+    const removable = await deleteAttachmentFiles(files);
+    if (removable.length > 0) {
+      await db
+        .delete(channelMessageAttachment)
+        .where(inArray(channelMessageAttachment.id, removable));
+    }
+  }
 
   return { ok: true };
 }

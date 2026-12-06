@@ -59,4 +59,25 @@ describe("deleteAttachmentFiles", () => {
     expect(await deleteAttachmentFiles(rows)).toEqual(["a1", "a2"]);
     expect(console.error).not.toHaveBeenCalled();
   });
+
+  it("deletes in batches of 50, in order, never more than 50 at once", async () => {
+    const many = Array.from({ length: 120 }, (_, i) => ({
+      id: `a${i}`,
+      fileUrl: `k${i}`,
+    }));
+    let inFlight = 0;
+    let peak = 0;
+    h.storageDelete.mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight -= 1;
+    });
+
+    const removable = await deleteAttachmentFiles(many);
+
+    expect(removable).toEqual(many.map((r) => r.id));
+    expect(h.storageDelete).toHaveBeenCalledTimes(120);
+    expect(peak).toBeLessThanOrEqual(50);
+  });
 });

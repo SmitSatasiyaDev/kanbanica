@@ -1,24 +1,19 @@
 import { count, eq, inArray, sql } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import {
-  agent,
-  channel,
-  channelMessage,
-  channelMessageAttachment,
   comment,
   space,
   task,
-  taskAttachment,
   user,
   workspace,
   workspaceMember,
 } from "@/db/schema";
+import { canForceDelete } from "@/components/orbit/workspaces/force-delete";
 import { getAdminSession } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
-import { storage } from "@/lib/storage";
-import { isMissingFileError } from "@/lib/storage-cleanup";
+import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -27,24 +22,6 @@ const HTML_ESCAPES: Record<string, string> = {
   '"': "&quot;",
   "'": "&#39;",
 };
-
-// Deletes stored files, never throws. A file that is already missing counts as
-// deleted; other failures are logged by count only (no keys) and do not stop the
-// workspace delete.
-async function deleteFilesBestEffort(keys: string[], label: string) {
-  const results = await Promise.allSettled(
-    // An async callback turns a synchronous throw into a rejection.
-    keys.map(async (key) => storage.delete(key))
-  );
-  const failed = results.filter(
-    (r) => r.status === "rejected" && !isMissingFileError(r.reason)
-  ).length;
-  if (failed > 0) {
-    console.error(
-      `[admin] ${failed} ${label} could not be deleted from storage`
-    );
-  }
-}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, (ch) => HTML_ESCAPES[ch]);
@@ -128,8 +105,9 @@ export async function DELETE(
   }
 
   const { id } = await params;
-  const body = await req.json().catch(() => ({}));
-  const reason = body.reason ?? null;
+  // A JSON `null` body is valid JSON, so read through `?.`.
+  const body = await req.json().catch(() => null);
+  const reason = body?.reason ?? null;
 
   const ws = await db
     .select({
@@ -146,6 +124,19 @@ export async function DELETE(
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
+  // The server enforces the typed-name confirmation too, so a script or stray
+  // request cannot delete a workspace the way the dialog would refuse.
+  const confirmName: unknown = body?.confirmName;
+  if (
+    typeof confirmName !== "string" ||
+    !canForceDelete(confirmName, ws.name)
+  ) {
+    return NextResponse.json(
+      { error: "Type the workspace name to confirm." },
+      { status: 400 }
+    );
+  }
+
   const ownerUser = ws.createdBy
     ? await db
         .select({ email: user.email })
@@ -154,6 +145,17 @@ export async function DELETE(
         .limit(1)
         .then((r) => r[0] ?? null)
     : null;
+
+  // Storage first, then rows. The workspace delete cascades to every row that
+  // holds a storage key, so the files go before it. If any file cannot be
+  // deleted the rows stay, so a retry still finds the keys.
+  const files = await deleteWorkspaceFiles(id);
+  if (files.failed > 0) {
+    return NextResponse.json(
+      { error: "Some files could not be deleted. Try again." },
+      { status: 502 }
+    );
+  }
 
   await audit({
     action: "workspace_force_deleted",
@@ -164,45 +166,6 @@ export async function DELETE(
     description: `Admin force deleted workspace "${ws.name}"`,
     metadata: { reason },
   });
-
-  // The workspace delete cascades to its tasks and their attachment rows, which
-  // leaves the stored files unreachable (rows hold the only keys). Delete the
-  // files of every task, trashed ones included, first. A failure does not stop
-  // the delete, and a file that is already missing is fine.
-  const taskFiles = await db
-    .select({ fileUrl: taskAttachment.fileUrl })
-    .from(taskAttachment)
-    .innerJoin(task, eq(taskAttachment.taskId, task.id))
-    .where(eq(task.workspaceId, id));
-  await deleteFilesBestEffort(
-    taskFiles.map((f) => f.fileUrl),
-    `task file(s) of workspace ${id}`
-  );
-
-  // Channel message attachments cascade the same way (workspace, channel,
-  // message, attachment row), so their files go first too.
-  const channelFiles = await db
-    .select({ fileUrl: channelMessageAttachment.fileUrl })
-    .from(channelMessageAttachment)
-    .innerJoin(
-      channelMessage,
-      eq(channelMessageAttachment.messageId, channelMessage.id)
-    )
-    .innerJoin(channel, eq(channelMessage.channelId, channel.id))
-    .where(eq(channel.workspaceId, id));
-  await deleteFilesBestEffort(
-    channelFiles.map((f) => f.fileUrl),
-    `channel file(s) of workspace ${id}`
-  );
-
-  // The same cascade reaches the workspace's agents and their avatar files.
-  const agentImages = await db
-    .select({ image: agent.image })
-    .from(agent)
-    .where(eq(agent.workspaceId, id));
-  await Promise.allSettled(
-    agentImages.flatMap(({ image }) => (image ? [storage.delete(image)] : []))
-  );
 
   await db.delete(workspace).where(eq(workspace.id, id));
 
