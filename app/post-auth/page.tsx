@@ -3,19 +3,35 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { activatePendingInvites } from "@/app/actions/workspace";
 import { workspace, workspaceMember } from "@/db/schema";
+import { liveAdminRow } from "@/lib/admin-auth";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { LAST_WORKSPACE_COOKIE } from "@/lib/last-workspace";
 import { readPendingInvite, readPendingJoin } from "@/lib/pending-join";
 import { completeProfileUrl, userHasDisplayName } from "@/lib/profile-name";
+import {
+  isAdminOnlyPath,
+  loginUrl,
+  postAuthUrl,
+  safeReturnPath,
+  singleParam,
+} from "@/lib/return-path";
 import { redirectToSetupIfNeeded } from "@/lib/setup";
 import { getWorkspaceLandingState } from "@/lib/workspace-landing";
 
-export default async function PostAuthPage() {
+export default async function PostAuthPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string | string[] }>;
+}) {
+  // The return path is parsed once, here. Never trust the hop: /login already
+  // sanitized it, but this is the only place that follows it.
+  const next = safeReturnPath(singleParam((await searchParams).next));
+
   await redirectToSetupIfNeeded();
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) {
-    redirect("/login");
+    redirect(loginUrl(next));
   }
 
   // A logged-out visitor's `/invite/<token>` was stashed across login — go back
@@ -28,7 +44,7 @@ export default async function PostAuthPage() {
   // First-time users (no display name) set one before any invite is
   // activated or a join link is continued; the form returns here afterwards.
   if (!(await userHasDisplayName(session.user.id))) {
-    redirect(completeProfileUrl("/post-auth"));
+    redirect(completeProfileUrl(postAuthUrl(next)));
   }
 
   // Activate pending email invitations for this user, but only when the email
@@ -46,6 +62,16 @@ export default async function PostAuthPage() {
   // explicitly. With no valid token it redirects back here to fall through.
   if (await readPendingJoin()) {
     redirect("/api/join/consume");
+  }
+
+  // Follow the return path. A path under /orbit or /admin is followed only for
+  // a live admin (role and ban re-read from the database); anyone else falls
+  // through to the normal landing below.
+  if (
+    next &&
+    (!isAdminOnlyPath(next) || (await liveAdminRow(session.user.id)))
+  ) {
+    redirect(next);
   }
 
   // Platform admins are normal users with extra capabilities — they land in the

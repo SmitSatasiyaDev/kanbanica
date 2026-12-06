@@ -1,0 +1,247 @@
+"use client";
+
+import { TrashIcon } from "@phosphor-icons/react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { toast } from "sonner";
+import useSWR from "swr";
+import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { canForceDelete } from "./force-delete";
+
+interface WorkspaceMemberRow {
+  email: string;
+  id: string;
+  role: string;
+  status: string;
+  userEmail: string | null;
+  userId: string | null;
+  userName: string | null;
+}
+
+interface WorkspaceDetailResponse {
+  members: WorkspaceMemberRow[];
+  stats: { comments: number; spaces: number; tasks: number };
+  workspace: { id: string; name: string; slug: string };
+}
+
+const DELETE_ERROR = "Couldn't delete this workspace.";
+
+export function OrbitWorkspaceDetail({ id }: { id: string }) {
+  const router = useRouter();
+  const { data, error, isLoading } = useSWR<WorkspaceDetailResponse>(
+    `/api/admin/workspaces/${id}`,
+    orbitFetcher
+  );
+  const [open, setOpen] = useState(false);
+  const [confirmName, setConfirmName] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  if (error) {
+    return <OrbitLoadError error={error} />;
+  }
+  if (isLoading || !data) {
+    return (
+      <div className="flex justify-center py-12 text-base-content/60">
+        <Spinner />
+      </div>
+    );
+  }
+
+  const { workspace: ws, members, stats } = data;
+
+  function closeDialog(next: boolean) {
+    if (deleting) {
+      return;
+    }
+    setOpen(next);
+    if (!next) {
+      setConfirmName("");
+    }
+  }
+
+  async function confirmDelete() {
+    if (!canForceDelete(confirmName, ws.name)) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/admin/workspaces/${id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Force deleted by admin" }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        toast.error(body?.error ?? DELETE_ERROR);
+        setDeleting(false);
+        return;
+      }
+    } catch {
+      toast.error(DELETE_ERROR);
+      setDeleting(false);
+      return;
+    }
+    router.push("/orbit/workspaces");
+  }
+
+  const statCards = [
+    { label: "Projects", value: stats.spaces },
+    { label: "Tasks", value: stats.tasks },
+    { label: "Comments", value: stats.comments },
+  ];
+
+  return (
+    <div>
+      <OrbitPageHeader
+        description={`/${ws.slug}`}
+        eyebrow="Workspace"
+        title={ws.name}
+      />
+
+      <div className="space-y-6">
+        <div className="flex justify-end">
+          <Button
+            onClick={() => setOpen(true)}
+            size="sm"
+            type="button"
+            variant="destructive"
+          >
+            Force delete
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {statCards.map(({ label, value }) => (
+            <Card className="text-center" key={label} size="sm">
+              <CardContent>
+                <div className="font-bold text-2xl">
+                  {value.toLocaleString()}
+                </div>
+                <div className="text-base-content/60 text-sm">{label}</div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Members ({members.length})</CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {members.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      className="py-6 text-center text-base-content/60"
+                      colSpan={4}
+                    >
+                      No members
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  members.map((m) => (
+                    <TableRow key={m.id}>
+                      <TableCell>
+                        {m.userId ? (
+                          <Link
+                            className="font-semibold hover:underline"
+                            href={`/orbit/users/${m.userId}`}
+                          >
+                            {m.userName ?? m.userEmail ?? m.email}
+                          </Link>
+                        ) : (
+                          (m.userName ?? "—")
+                        )}
+                      </TableCell>
+                      <TableCell className="text-base-content/60">
+                        {m.userEmail ?? m.email ?? "—"}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary">{m.role}</Badge>
+                      </TableCell>
+                      <TableCell>{m.status}</TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Dialog onOpenChange={closeDialog} open={open}>
+        <DialogContent className="min-w-0 text-center sm:max-w-sm">
+          <div className="flex min-w-0 flex-col items-center gap-3 pt-2">
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-error/10">
+              <TrashIcon className="size-6 text-error" weight="fill" />
+            </div>
+            <div className="w-full min-w-0">
+              <DialogTitle className="font-bold text-base">
+                Delete this workspace?
+              </DialogTitle>
+              <p className="mt-1 w-full whitespace-normal break-words text-base-content/60 text-sm">
+                This permanently deletes <strong>{ws.name}</strong> and all its
+                data. Type the workspace name to confirm.
+              </p>
+            </div>
+          </div>
+          <Input
+            aria-label="Workspace name"
+            autoComplete="off"
+            onChange={(e) => setConfirmName(e.target.value)}
+            placeholder={ws.name}
+            value={confirmName}
+          />
+          <div className="mt-2 flex min-w-0 gap-2">
+            <Button
+              className="flex-1"
+              disabled={deleting}
+              onClick={() => closeDialog(false)}
+              type="button"
+              variant="outline"
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1"
+              disabled={!canForceDelete(confirmName, ws.name) || deleting}
+              onClick={confirmDelete}
+              type="button"
+              variant="destructive"
+            >
+              {deleting ? "Deleting…" : "Delete workspace"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

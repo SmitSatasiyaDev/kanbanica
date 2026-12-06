@@ -1,17 +1,33 @@
 import { and, count, gte, sql } from "drizzle-orm";
-import { NextResponse } from "next/server";
 import { comment, space, task } from "@/db/schema";
-import { getAdminSession } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
 import { notDeleted } from "@/lib/task-visibility";
 
-export async function GET() {
-  const session = await getAdminSession();
-  if (!session) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+const WINDOW_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+export interface DailyCount {
+  count: number;
+  date: string;
+}
+
+export interface FeatureUsage {
+  commentsPerDay: DailyCount[];
+  spacesPerDay: DailyCount[];
+  tasksPerDay: DailyCount[];
+  totals: { tasks: number; comments: number; spaces: number };
+}
+
+/** The first instant of the analytics window: 30 days before `now`. */
+export function analyticsWindowStart(now: Date): Date {
+  return new Date(now.getTime() - WINDOW_DAYS * DAY_MS);
+}
+
+/** Platform usage for the last 30 days. The old feature-usage route's queries. */
+export async function getFeatureUsage(
+  now: Date = new Date()
+): Promise<FeatureUsage> {
+  const thirtyDaysAgo = analyticsWindowStart(now);
 
   const [tasksPerDay, commentsPerDay, spacesPerDay, totals] = await Promise.all(
     [
@@ -60,7 +76,7 @@ export async function GET() {
     ]
   );
 
-  return NextResponse.json({
+  return {
     tasksPerDay,
     commentsPerDay,
     spacesPerDay,
@@ -69,5 +85,5 @@ export async function GET() {
       comments: totals[1],
       spaces: totals[2],
     },
-  });
+  };
 }
