@@ -11,7 +11,14 @@ const LEGACY_ADMIN_LINK = /["'`]\/admin(?:\/|["'`?])/u;
 // `/admin/login` as paths a return target may never point at (the old URLs
 // redirect to Orbit, so a stale `next=/admin/...` must be refused, not followed).
 // That is a block list, not a link to the removed pages.
-const EXEMPT_FILES = new Set(["lib/return-path.ts"]);
+// `lib/auth-disabled-paths.ts` lists Better Auth's `/admin/*` API routes
+// (`/admin/stop-impersonating`, `/admin/list-users`, ...) that the admin plugin
+// mounts under `/api/auth` and that are switched off. Those are API paths in a
+// block list, not links to the removed `/admin` UI pages.
+const EXEMPT_FILES = new Set([
+  "lib/return-path.ts",
+  "lib/auth-disabled-paths.ts",
+]);
 const TEST_FILE = /\.test\.tsx?$/u;
 const SOURCE_FILE = /\.(?:ts|tsx)$/u;
 

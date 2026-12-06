@@ -157,7 +157,12 @@ export function ChannelMessageList({
               {/* Message */}
               <div
                 className={cn(
-                  "group flex gap-3 rounded-md px-2 py-1 transition-colors hover:bg-base-200/30",
+                  // No color transition here: it would also animate the inherited
+                  // text color and the background, so after a theme flip the
+                  // text and its background trail the page out of step (light
+                  // text on a still-light card, much longer in a throttled
+                  // tab). The hover tint switches at once instead.
+                  "group flex gap-3 rounded-md px-2 py-1 hover:bg-base-200/30",
                   showAvatar ? "mt-3" : "mt-0"
                 )}
               >
@@ -216,7 +221,7 @@ export function ChannelMessageList({
                               </a>
                             ) : (
                               <a
-                                className="flex items-center gap-2 rounded-lg border bg-base-100 px-3 py-2 text-sm transition-colors hover:bg-base-200"
+                                className="flex max-w-full items-center gap-2 rounded-lg border bg-base-100 px-3 py-2 text-base-content text-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100 hover:bg-base-200"
                                 href={att.fileUrl}
                                 key={att.id}
                                 rel="noopener noreferrer"
@@ -224,7 +229,10 @@ export function ChannelMessageList({
                               >
                                 <FileIcon className="size-5 shrink-0 text-base-content/60" />
                                 <div className="min-w-0">
-                                  <p className="truncate font-medium">
+                                  <p
+                                    className="truncate font-medium text-base-content"
+                                    title={att.fileName}
+                                  >
                                     {att.fileName}
                                   </p>
                                   <p className="text-xs text-base-content/60">
