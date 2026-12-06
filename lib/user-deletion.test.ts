@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   account,
@@ -30,6 +32,7 @@ const {
   transactionMock,
   storageDeleteMock,
   deleteCallOrder,
+  deleteWheres,
   updateCalls,
   refreshMock,
   events,
@@ -39,6 +42,7 @@ const {
   transactionMock: vi.fn(),
   storageDeleteMock: vi.fn(),
   deleteCallOrder: [] as unknown[],
+  deleteWheres: [] as { table: unknown; condition: unknown }[],
   // `order` = how many deletes had run when the update happened.
   updateCalls: [] as { table: unknown; order: number; set?: unknown }[],
   refreshMock: vi.fn(),
@@ -87,7 +91,12 @@ function stubTransaction() {
       const tx = {
         delete: (table: unknown) => {
           deleteCallOrder.push(table);
-          return { where: () => Promise.resolve(undefined) };
+          return {
+            where: (condition: unknown) => {
+              deleteWheres.push({ condition, table });
+              return Promise.resolve(undefined);
+            },
+          };
         },
         update: (table: unknown) => {
           updateCalls.push({ table, order: deleteCallOrder.length });
@@ -120,6 +129,7 @@ beforeEach(() => {
     events.push(`refresh:${id}`);
   });
   deleteCallOrder.length = 0;
+  deleteWheres.length = 0;
   updateCalls.length = 0;
   events.length = 0;
   claimRows.length = 0;
@@ -257,6 +267,43 @@ describe("purgeUser", () => {
     await purgeUser("u1", "avatars/u1/pic.webp");
     expect(storageDeleteMock).toHaveBeenCalledWith("avatars/u1/pic.webp");
     expect(transactionMock).toHaveBeenCalled();
+  });
+
+  it("also ends sessions this user opened as someone else (impersonated_by)", async () => {
+    stubTransaction();
+    await purgeUser("u1", null);
+    const sessionDeletes = deleteWheres.filter((d) => d.table === sessionTable);
+    expect(sessionDeletes).toHaveLength(1);
+    const { sql, params } = new PgDialect().sqlToQuery(
+      sessionDeletes[0].condition as SQL
+    );
+    expect(sql).toContain('"user_id"');
+    expect(sql).toContain('"impersonated_by"');
+    expect(params).toEqual(["u1", "u1"]);
+  });
+
+  it("runs a beforeDelete guard first, inside the transaction", async () => {
+    stubTransaction();
+    const guard = vi.fn(async () => {
+      events.push(`guard:deleted=${deleteCallOrder.length}`);
+    });
+    await purgeUser("u1", null, { beforeDelete: guard });
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(events[0]).toBe("guard:deleted=0");
+  });
+
+  it("a refusing guard deletes nothing and refreshes nothing", async () => {
+    stubTransaction();
+    claimRows.push({ workspaceId: "ws-1" });
+    await expect(
+      purgeUser("u1", null, {
+        beforeDelete: async () => {
+          throw new Error("refused");
+        },
+      })
+    ).rejects.toThrow("refused");
+    expect(deleteCallOrder).toEqual([]);
+    expect(refreshMock).not.toHaveBeenCalled();
   });
 
   it("does not touch storage when imageKey is null", async () => {
