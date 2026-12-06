@@ -2,7 +2,9 @@ import { and, count, desc, eq, ilike } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { user, workspace } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
+import { parseAdminListParams } from "@/lib/admin-list-params";
 import { db } from "@/lib/db";
+import { likeContains } from "@/lib/like";
 
 export async function GET(req: NextRequest) {
   const session = await getAdminSession();
@@ -10,16 +12,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const { searchParams } = req.nextUrl;
-  const page = Math.max(
-    1,
-    Number.parseInt(searchParams.get("page") ?? "1", 10)
+  const { offset, page, pageSize, search } = parseAdminListParams(
+    req.nextUrl.searchParams
   );
-  const search = searchParams.get("search") ?? "";
-  const pageSize = 50;
-  const offset = (page - 1) * pageSize;
 
-  const conditions = search ? [ilike(workspace.name, `%${search}%`)] : [];
+  // `%` and `_` in the search text are literal characters, not wildcards.
+  const conditions = search
+    ? [ilike(workspace.name, likeContains(search))]
+    : [];
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
   const [workspaces, [totalRow]] = await Promise.all([
