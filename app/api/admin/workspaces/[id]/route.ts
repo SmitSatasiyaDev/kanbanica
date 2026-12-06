@@ -5,6 +5,7 @@ import {
   comment,
   space,
   task,
+  taskAttachment,
   user,
   workspace,
   workspaceMember,
@@ -14,6 +15,19 @@ import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
 import { storage } from "@/lib/storage";
+import { isMissingFileError } from "@/lib/storage-cleanup";
+
+const HTML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/gu, (ch) => HTML_ESCAPES[ch]);
+}
 
 export async function GET(
   _req: NextRequest,
@@ -130,8 +144,29 @@ export async function DELETE(
     metadata: { reason },
   });
 
-  // The workspace delete cascades to its agents, which leaves their avatar
-  // files unreachable. Delete them first; a failure does not stop the delete.
+  // The workspace delete cascades to its tasks and their attachment rows, which
+  // leaves the stored files unreachable (rows hold the only keys). Delete the
+  // files of every task, trashed ones included, first. A failure does not stop
+  // the delete, and a file that is already missing is fine.
+  const taskFiles = await db
+    .select({ fileUrl: taskAttachment.fileUrl })
+    .from(taskAttachment)
+    .innerJoin(task, eq(taskAttachment.taskId, task.id))
+    .where(eq(task.workspaceId, id));
+  const taskFileResults = await Promise.allSettled(
+    // An async callback turns a synchronous throw into a rejection.
+    taskFiles.map(async ({ fileUrl }) => storage.delete(fileUrl))
+  );
+  const failedTaskFiles = taskFileResults.filter(
+    (r) => r.status === "rejected" && !isMissingFileError(r.reason)
+  ).length;
+  if (failedTaskFiles > 0) {
+    console.error(
+      `[admin] ${failedTaskFiles} task file(s) of workspace ${id} could not be deleted from storage`
+    );
+  }
+
+  // The same cascade reaches the workspace's agents and their avatar files.
   const agentImages = await db
     .select({ image: agent.image })
     .from(agent)
@@ -146,7 +181,7 @@ export async function DELETE(
     await enqueueEmail({
       to: ownerUser.email,
       subject: "Your workspace has been deleted",
-      html: `<p>Your workspace <strong>${ws.name}</strong> has been deleted by an administrator.${reason ? ` Reason: ${reason}` : ""}</p>`,
+      html: `<p>Your workspace <strong>${escapeHtml(ws.name)}</strong> has been deleted by an administrator.${reason ? ` Reason: ${escapeHtml(String(reason))}` : ""}</p>`,
       text: `Your workspace "${ws.name}" has been deleted by an administrator.${reason ? ` Reason: ${reason}` : ""}`,
     });
   }
