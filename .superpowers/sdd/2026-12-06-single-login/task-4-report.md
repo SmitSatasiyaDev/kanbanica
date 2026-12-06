@@ -117,3 +117,40 @@ Self-demote is a no-op and self-ban and self-delete are refused (no transaction,
 
 - CLAUDE.md "Account Deletion" and "Legacy admin impersonation": deletion by an admin runs under the last-admin guard, and `purgeUser` ends sessions opened via `impersonated_by`. The impersonate route refuses an admin target and yourself with 403.
 - `docs/authentication.md`: ban section should say sessions are removed by `user_id` and by `impersonated_by`.
+
+---
+
+## Fix round 2
+
+Started with `git merge origin/feat/single-login` (Task 3 and 7 came in, no conflicts).
+
+### Results
+
+Docker, own volume (removed afterwards): `pnpm exec vitest run lib app/actions app/api "app/(orbit)" "app/(auth)" app/post-auth proxy.test.ts next.config.test.ts components/orbit` gave 257 files passed (7 skipped) and 4858 tests passed (17 skipped). That includes `route-guards.test.ts` and the auth tests. `pnpm typecheck` and `pnpm lint:tokens` are clean. The disabled-paths, guard and account-deletion tests were run red first (13 failures against the old list). The "db.select is not a function" lines in the output come from the auth tests' inert DB stand-in and are expected.
+
+### 1. Better Auth admin HTTP routes bypassed every Orbit guard
+
+**Critical check, answered.** In the installed Better Auth 1.7.29, `disabledPaths` is read only in the HTTP router's `onRequest` (`dist/api/index.mjs`, returns a plain 404). `auth.api.*` calls never pass through it, so server-side calls keep working. No different block was needed. Two proofs:
+
+- Unit (`lib/auth-disabled-paths.test.ts`): over HTTP all 13 disabled admin routes answer 404; and `auth.api.impersonateUser`, `setRole`, `banUser` and `removeUser` called server-side with no session reject with `UNAUTHORIZED` (the endpoint's own session check), not `NOT_FOUND`. `/admin/stop-impersonating` and `/admin/has-permission` still reach their handlers over HTTP (not 404).
+- Live, on the throwaway stack with a real signed-in admin: POST `/api/auth/admin/set-role`, `ban-user`, `remove-user`, `impersonate-user` and `list-user-sessions` all returned 404; POST `/api/admin/users/<id>/impersonate` returned 200 `{"url":"/"}` (the server-side `auth.api.impersonateUser` path); POST `/api/auth/admin/stop-impersonating` then returned 200.
+
+**Change.** `DISABLED_AUTH_PATHS` now also lists `/admin/set-role`, `get-user`, `create-user`, `update-user`, `list-users`, `list-user-sessions`, `unban-user`, `ban-user`, `impersonate-user`, `revoke-user-session`, `revoke-user-sessions`, `remove-user`, `set-user-password` (names read from `dist/plugins/admin/routes.mjs`). Kept on purpose: `/admin/stop-impersonating` (the banner) and `/admin/has-permission`. I disabled the read-only `get-user` and `list-users` too (nothing calls them) and `list-user-sessions`, which returns live session tokens. A new test walks every `/admin/*` endpoint on `auth.api` and fails if one is neither disabled nor kept, so a Better Auth upgrade cannot silently add a bypass. `EXPECTED_DISABLED` in the test is updated. The comment block in `lib/auth-disabled-paths.ts` explains why.
+
+**For Task 8 (bug pair `better-auth-admin-endpoints-bypass-orbit-guards`):**
+- Symptom: any admin session (including a stolen one, or a script holding the session cookie) could POST to `/api/auth/admin/set-role`, `ban-user`, `unban-user`, `remove-user`, `impersonate-user`, `set-user-password`, `create-user`, `update-user`, `revoke-user-session(s)` and skip every rule Orbit enforces: the last live admin could be demoted, banned or deleted; `remove-user` skipped `purgeUser` (storage files, the FK-safe cleanup, agent claims); `ban-user` skipped the session cleanup (including sessions opened as someone else); `impersonate-user` skipped the `impersonation_started` audit row; none of these wrote an Orbit audit row; `list-user-sessions` returned live session tokens.
+- Root cause: `lib/auth.ts` mounts Better Auth's `admin()` plugin only for impersonation, but the plugin registers all its endpoints on the public catch-all `app/api/auth/[...all]/route.ts`. `DISABLED_AUTH_PATHS` only listed the emailOTP routes, so the admin routes were reachable, and the app's guards live in Orbit's server actions, not in Better Auth.
+- Fix: the thirteen admin routes above are added to `DISABLED_AUTH_PATHS` (HTTP router only); the impersonate route keeps calling `auth.api.impersonateUser` server-side.
+
+### 2. The last live admin could delete their own account
+
+`deleteAccountAction` (`app/actions/profile.ts`) now calls `assertNotLastAdminAccount(db, id)` before anything is deleted, then `purgeUser(..., { beforeDelete })` with the same guard under the row lock, and returns `{ error }` on refusal ("You are the only active admin. Make another user an admin before deleting your account."). `assertNotLastAdminAccount` is a new export of `lib/orbit/admin-change-guard.ts` that shares `lockLiveAdmins` with the Orbit guard and does not require the user to be an admin. I moved the `profile.account_deleted` audit row to after the purge so a refused deletion leaves no "Deleted account" row (`audit_logs.actor_id` has no FK, so a row for the deleted user is fine). Tests in `app/actions/profile-delete.test.ts`: early refusal deletes and audits nothing, a refusal raised inside the purge is reported and not audited, the locked re-check is wired with the transaction handle, other purge failures still throw, and audit runs only after the purge. The two existing `purgeUser` assertions now expect the third argument.
+
+### 3. Guard SQL test
+
+`lib/orbit/admin-change-guard.test.ts` records every builder call and asserts the live-admin query: `from`, `where`, `orderBy`, `for` in that order; the `where` rendered with `PgDialect` contains `"user"."role" = $1` and `"user"."banned" = $2` joined by `and` with params `["admin", false]`; `orderBy` is `user.id`; `for` is `"update"`. The same is asserted for the account-deletion variant. Dropping the role filter, the `banned = false` filter, the ordering or the lock now fails a test. I did not add a two-connection Postgres test: it would need a database in the unit run, and the lock behavior itself is Postgres's. Say so if you want an opt-in `*.pg.test.ts` gated on `DATABASE_URL`.
+
+### For Task 8 (docs)
+
+- CLAUDE.md "Auth": the `admin()` plugin's HTTP routes are all off except `stop-impersonating` and `has-permission`; impersonation starts from the server-side route. "Account Deletion": self-service deletion refuses the only live admin.
+- `docs/authentication.md`: the table row for "Ban (legacy admin)" and the impersonation paragraph, plus a note that `/api/auth/admin/*` is disabled.

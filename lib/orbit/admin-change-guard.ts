@@ -24,6 +24,18 @@ export class AdminChangeError extends Error {
   }
 }
 
+// The live admins (role admin, not banned), locked FOR UPDATE in id order.
+// Every caller takes these rows in the same order, so two of them cannot
+// deadlock; one that waits sees the other's committed change when it resumes.
+async function lockLiveAdmins(tx: Executor): Promise<{ id: string }[]> {
+  return tx
+    .select({ id: user.id })
+    .from(user)
+    .where(and(eq(user.role, ADMIN_ROLE), eq(user.banned, false)))
+    .orderBy(user.id)
+    .for("update");
+}
+
 const LAST_ADMIN_MESSAGE: Record<string, string> = {
   ban: "This is the last active admin. Make another user an admin before banning them.",
   delete:
@@ -51,12 +63,7 @@ export async function assertAdminChangeAllowed(
   tx: Executor,
   input: { actorId: string; targetId: string; change: AdminChange }
 ): Promise<void> {
-  const liveAdmins = await tx
-    .select({ id: user.id })
-    .from(user)
-    .where(and(eq(user.role, ADMIN_ROLE), eq(user.banned, false)))
-    .orderBy(user.id)
-    .for("update");
+  const liveAdmins = await lockLiveAdmins(tx);
 
   const [target] = await tx
     .select({ banned: user.banned, id: user.id, role: user.role })
@@ -81,5 +88,24 @@ export async function assertAdminChangeAllowed(
     liveAdmins.length === 1
   ) {
     throw new AdminChangeError(LAST_ADMIN_MESSAGE[input.change]);
+  }
+}
+
+/**
+ * For a user deleting their own account (`deleteAccountAction`): refuses when
+ * they are the only live admin, so the instance is never left without one.
+ * Locks the live admin rows like `assertAdminChangeAllowed`, but does not
+ * require the user to be an admin: any user may delete their own account while
+ * another admin remains.
+ */
+export async function assertNotLastAdminAccount(
+  tx: Executor,
+  userId: string
+): Promise<void> {
+  const liveAdmins = await lockLiveAdmins(tx);
+  if (liveAdmins.length === 1 && liveAdmins[0].id === userId) {
+    throw new AdminChangeError(
+      "You are the only active admin. Make another user an admin before deleting your account."
+    );
   }
 }
