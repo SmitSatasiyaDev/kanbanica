@@ -1,15 +1,20 @@
 import { eq } from "drizzle-orm";
 import { user } from "@/db/schema";
 import { db } from "@/lib/db";
+import { parseSafePath } from "@/lib/return-path";
 
 /** A user "has a name" only if it's non-blank — signup can leave it as "". */
 export function hasDisplayName(name: string | null | undefined): boolean {
   return !!name?.trim();
 }
 
-/** Same-origin path guard for the post-profile redirect (no open redirects). */
+/**
+ * Same-origin path guard for the post-profile redirect (no open redirects).
+ * Uses parseSafePath, not safeReturnPath: the legitimate target here is
+ * `/post-auth?next=...`, which safeReturnPath refuses.
+ */
 export function safeNextPath(next: string | null | undefined): string {
-  return next?.startsWith("/") && !next.startsWith("//") ? next : "/post-auth";
+  return parseSafePath(next) ?? "/post-auth";
 }
 
 export function completeProfileUrl(next: string): string {
