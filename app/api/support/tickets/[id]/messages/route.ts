@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { readJsonObject } from "@/lib/support/read-json-object";
 import { replyToTicket } from "@/lib/support/tickets";
 
 export async function POST(
@@ -14,16 +15,13 @@ export async function POST(
 
   const { id } = await params;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const read = await readJsonObject(req);
+  if (!read.ok) {
+    return read.response;
   }
+  const { body: messageBody } = read.value;
 
-  const { body: messageBody } = body as { body?: string };
-
-  if (!messageBody?.trim()) {
+  if (typeof messageBody !== "string" || !messageBody.trim()) {
     return NextResponse.json(
       { error: "Message body is required" },
       { status: 400 }

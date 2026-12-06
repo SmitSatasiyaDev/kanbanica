@@ -18,8 +18,20 @@ export async function GET(
   const { id } = await params;
 
   const [ticket, messages] = await Promise.all([
+    // Same fields as the list route. Not the assignee, and below not the
+    // author id of a reply: an admin's user id is not for the requester, and
+    // `isAdmin` is all the page needs to label a reply.
     db
-      .select()
+      .select({
+        id: supportTicket.id,
+        ticketNumber: supportTicket.ticketNumber,
+        subject: supportTicket.subject,
+        status: supportTicket.status,
+        category: supportTicket.category,
+        createdAt: supportTicket.createdAt,
+        updatedAt: supportTicket.updatedAt,
+        closedAt: supportTicket.closedAt,
+      })
       .from(supportTicket)
       .where(
         and(eq(supportTicket.id, id), eq(supportTicket.userId, session.user.id))
@@ -29,7 +41,6 @@ export async function GET(
     db
       .select({
         id: supportTicketMessage.id,
-        authorId: supportTicketMessage.authorId,
         isAdmin: supportTicketMessage.isAdmin,
         body: supportTicketMessage.body,
         createdAt: supportTicketMessage.createdAt,

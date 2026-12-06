@@ -73,4 +73,54 @@ describe("POST /api/admin/support/help", () => {
     }
     expect(h.create).not.toHaveBeenCalled();
   });
+
+  it("refuses wrong types, blank text and over-long text with a 400 error", async () => {
+    const bad = [
+      { ...valid, title: 4 },
+      { ...valid, title: "  " },
+      { ...valid, category: "" },
+      { ...valid, slug: 9 },
+      { ...valid, body: null },
+      { ...valid, title: "t".repeat(201) },
+      { ...valid, category: "c".repeat(101) },
+      { ...valid, slug: "s".repeat(101) },
+      { ...valid, body: "b".repeat(100_001) },
+    ];
+    for (const input of bad) {
+      const res = await post(input);
+      expect(res.status, JSON.stringify(input).slice(0, 80)).toBe(400);
+      expect(typeof (await res.json()).error).toBe("string");
+    }
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it("passes trimmed values and the slug to the service", async () => {
+    await post({ ...valid, title: "  Invite your team ", slug: " invite " });
+
+    expect(h.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Invite your team",
+        slug: "invite",
+        isPublished: false,
+      })
+    );
+  });
+
+  it("answers 400 for a body that is not JSON", async () => {
+    const res = await POST(
+      new Request("http://localhost/api/admin/support/help", {
+        method: "POST",
+        body: "{not json",
+      }) as never
+    );
+
+    expect(res.status).toBe(400);
+  });
+
+  it("answers 400 for a JSON body that is not an object", async () => {
+    for (const raw of [null, "text", 5, [1]]) {
+      const res = await post(raw);
+      expect(res.status).toBe(400);
+    }
+  });
 });

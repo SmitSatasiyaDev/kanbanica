@@ -38,8 +38,42 @@ export async function createTicket({
   body: string;
   category: "GENERAL" | "TASKS" | "BILLING" | "TECHNICAL" | "OTHER";
 }) {
+  try {
+    return await insertTicket({ userId, userEmail, subject, body, category });
+  } catch (error) {
+    if (error instanceof OpenTicketLimitError) {
+      return {
+        error: `Open ticket limit reached (${OPEN_TICKET_LIMIT}). Please resolve existing tickets first.`,
+        status: 422,
+      } as const;
+    }
+    throw error;
+  }
+}
+
+// Thrown inside the transaction so a refused create rolls back and does not
+// burn a ticket number.
+class OpenTicketLimitError extends Error {}
+
+function insertTicket({
+  userId,
+  userEmail,
+  subject,
+  body,
+  category,
+}: {
+  userId: string;
+  userEmail: string;
+  subject: string;
+  body: string;
+  category: "GENERAL" | "TASKS" | "BILLING" | "TECHNICAL" | "OTHER";
+}) {
   return db.transaction(async (tx) => {
-    // Atomic open-ticket limit check
+    // The sequence upsert takes a row lock that every create queues behind, so
+    // taking it first makes the open-ticket count below atomic: two concurrent
+    // creates by one user can no longer both see 4 open tickets and both pass.
+    const ticketNumber = await nextTicketNumber(tx);
+
     const [{ openCount }] = await tx
       .select({ openCount: count() })
       .from(supportTicket)
@@ -48,13 +82,9 @@ export async function createTicket({
       );
 
     if (openCount >= OPEN_TICKET_LIMIT) {
-      return {
-        error: `Open ticket limit reached (${OPEN_TICKET_LIMIT}). Please resolve existing tickets first.`,
-        status: 422,
-      } as const;
+      throw new OpenTicketLimitError();
     }
 
-    const ticketNumber = await nextTicketNumber(tx);
     const ticketId = createId();
     const now = new Date();
 
