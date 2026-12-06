@@ -109,7 +109,7 @@ It's built for teams who want a complete, production-grade project tool without 
 - **Flexible auth** — magic link (with a 6-digit code fallback across browsers), Google OAuth, or email + password, all converging on one account per email
 - **Notifications** — in-app, email digests, and Web Push
 - **Help Center & Support Tickets** — a self-serve article library plus a ticket-based support channel for your users
-- **Admin panel** — user management, integration settings, and platform-wide visibility
+- **Admin Console (Orbit)** — users, workspaces, support tickets, help center, analytics, audit log, and integration settings
 - **Integrations from the UI** — configure SMTP, Google OAuth, S3/R2 storage, and Web Push from Settings → Integrations, no `.env` editing or restart required (Google OAuth is the one exception)
 - **Your files, your storage** — local disk in dev, S3 or Cloudflare R2 in production, one setting
 - **Docker self-hosting** — one command brings up Postgres, the app, and the background worker
