@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import {
   UserBanForm,
   UserDeleteButton,
@@ -139,50 +140,52 @@ export default async function OrbitUserDetailPage({
           <CardTitle>Workspaces ({workspaces.length})</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table className="min-w-[36rem]">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Workspace</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Joined</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {workspaces.length === 0 ? (
+          <OrbitTableScroll label="Workspaces">
+            <Table className="min-w-[36rem]">
+              <TableHeader>
                 <TableRow>
-                  <TableCell
-                    className="py-8 text-center text-base-content/60"
-                    colSpan={4}
-                  >
-                    No workspaces
-                  </TableCell>
+                  <TableHead>Workspace</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Joined</TableHead>
                 </TableRow>
-              ) : (
-                workspaces.map((w) => (
-                  <TableRow key={w.workspaceId}>
-                    <TableCell className="min-w-40 max-w-64 whitespace-normal wrap-anywhere">
-                      <Link
-                        className={`font-semibold hover:underline ${LINK_FOCUS}`}
-                        href={`/orbit/workspaces/${w.workspaceId}`}
-                      >
-                        {w.workspaceName}
-                      </Link>
-                    </TableCell>
-                    <TableCell>{sentenceCase(w.role)}</TableCell>
-                    <TableCell>{sentenceCase(w.status)}</TableCell>
-                    <TableCell className="whitespace-nowrap text-base-content/60">
-                      <OrbitDateTime
-                        fallback="Not joined yet"
-                        value={w.joinedAt}
-                        variant="date"
-                      />
+              </TableHeader>
+              <TableBody>
+                {workspaces.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      className="py-8 text-center text-base-content/60"
+                      colSpan={4}
+                    >
+                      No workspaces
                     </TableCell>
                   </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
+                ) : (
+                  workspaces.map((w) => (
+                    <TableRow key={w.workspaceId}>
+                      <TableCell className="min-w-40 max-w-64 whitespace-normal wrap-anywhere">
+                        <Link
+                          className={`font-semibold hover:underline ${LINK_FOCUS}`}
+                          href={`/orbit/workspaces/${w.workspaceId}`}
+                        >
+                          {w.workspaceName}
+                        </Link>
+                      </TableCell>
+                      <TableCell>{sentenceCase(w.role)}</TableCell>
+                      <TableCell>{sentenceCase(w.status)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-base-content/60">
+                        <OrbitDateTime
+                          fallback="Not joined yet"
+                          value={w.joinedAt}
+                          variant="date"
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </OrbitTableScroll>
         </CardContent>
       </Card>
 
@@ -191,49 +194,51 @@ export default async function OrbitUserDetailPage({
           <CardTitle>Sessions ({sessions.length})</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table className="min-w-[36rem]">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Created</TableHead>
-                <TableHead>Expires</TableHead>
-                <TableHead>IP address</TableHead>
-                <TableHead>Impersonated by</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {sessions.length === 0 ? (
+          <OrbitTableScroll label="Sessions">
+            <Table className="min-w-[36rem]">
+              <TableHeader>
                 <TableRow>
-                  <TableCell
-                    className="py-8 text-center text-base-content/60"
-                    colSpan={4}
-                  >
-                    No active sessions
-                  </TableCell>
+                  <TableHead>Created</TableHead>
+                  <TableHead>Expires</TableHead>
+                  <TableHead>IP address</TableHead>
+                  <TableHead>Impersonated by</TableHead>
                 </TableRow>
-              ) : (
-                sessions.map((s) => (
-                  <TableRow key={s.id}>
-                    <TableCell className="whitespace-nowrap">
-                      <OrbitDateTime value={s.createdAt} />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <OrbitDateTime value={s.expiresAt} />
-                    </TableCell>
-                    <TableCell>
-                      {s.ipAddress ?? (
-                        <span className="text-base-content/60">Unknown</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="break-all">
-                      {s.impersonatedBy ?? (
-                        <span className="text-base-content/60">None</span>
-                      )}
+              </TableHeader>
+              <TableBody>
+                {sessions.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      className="py-8 text-center text-base-content/60"
+                      colSpan={4}
+                    >
+                      No active sessions
                     </TableCell>
                   </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
+                ) : (
+                  sessions.map((s) => (
+                    <TableRow key={s.id}>
+                      <TableCell className="whitespace-nowrap">
+                        <OrbitDateTime value={s.createdAt} />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <OrbitDateTime value={s.expiresAt} />
+                      </TableCell>
+                      <TableCell>
+                        {s.ipAddress ?? (
+                          <span className="text-base-content/60">Unknown</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="break-all">
+                        {s.impersonatedBy ?? (
+                          <span className="text-base-content/60">None</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </OrbitTableScroll>
         </CardContent>
       </Card>
     </div>
