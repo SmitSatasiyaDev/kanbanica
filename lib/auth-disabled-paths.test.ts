@@ -72,7 +72,7 @@ describe("DISABLED_AUTH_PATHS", () => {
 });
 
 describe("auth instance", () => {
-  let auth: (typeof import("@/lib/auth"))["auth"];
+  let auth: typeof import("@/lib/auth")["auth"];
 
   // The first import builds the whole Better Auth context; give it room.
   beforeAll(async () => {
@@ -96,6 +96,45 @@ describe("auth instance", () => {
       })
     );
     expect(res.status).toBe(404);
+  });
+
+  // `disabledPaths` compares the request path to the listed string, while the
+  // router decides which endpoint answers. A spelling the comparison misses but
+  // the router still maps to the endpoint would bypass the block. Each variant
+  // below must still answer 404. Checked against Better Auth 1.7.29: its
+  // router (skipTrailingSlashes is off) does not map a trailing slash, a doubled
+  // slash, a different case or an encoded character to the endpoint at all, and
+  // the URL parser folds a dot segment into the exact path that `disabledPaths`
+  // compares. The test keeps it that way across upgrades.
+  const SPELLINGS: [string, (path: string) => string][] = [
+    ["a trailing slash", (p) => `${p}/`],
+    ["two trailing slashes", (p) => `${p}//`],
+    ["a doubled slash before the route", (p) => `/${p}`],
+    [
+      "a doubled slash inside the route",
+      (p) => p.replace(/^(\/[^/]+)\//, "$1//"),
+    ],
+    ["a dot segment", (p) => p.replace(/^(\/[^/]+)\//, "$1/./")],
+    ["a parent segment", (p) => p.replace(/^(\/[^/]+)\//, "$1/../$1/")],
+    ["upper case", (p) => p.toUpperCase()],
+    ["an encoded slash", (p) => p.replace(/^(\/[^/]+)\//, "$1%2F")],
+    ["an encoded letter", (p) => p.replace(/-/u, "%2d")],
+  ];
+
+  describe.each(SPELLINGS)("a request with %s", (_label, spell) => {
+    it.each(EXPECTED_DISABLED)("answers 404 for POST %s", async (path) => {
+      const res = await auth.handler(
+        post(spell(path), {
+          email: "victim@example.com",
+          otp: "000000",
+          type: "forget-password",
+          password: "hunter2hunter2",
+          userId: "u1",
+          role: "admin",
+        })
+      );
+      expect(res.status).toBe(404);
+    });
   });
 
   // Every admin endpoint the plugin registers is either disabled or kept on

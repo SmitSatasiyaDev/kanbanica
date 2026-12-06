@@ -10,6 +10,11 @@ const h = vi.hoisted(() => ({
   insertValues: vi.fn(),
   deleteWhere: vi.fn(),
   unsentCount: 0,
+  // The status of the workspace row, or null for no such workspace.
+  workspaceStatus: "ACTIVE" as string | null,
+  // What the workspace row reads as once the file has been uploaded (the
+  // workspace may have started deleting meanwhile). Undefined: unchanged.
+  statusAfterUpload: undefined as string | null | undefined,
   order: [] as string[],
 }));
 
@@ -22,17 +27,36 @@ vi.mock("@/lib/rate-limit", () => ({ rateLimit: h.rateLimit }));
 vi.mock("@/lib/storage", () => ({
   storage: { upload: h.upload, delete: h.remove },
 }));
-vi.mock("@/lib/db", () => ({
-  db: {
-    select: () => ({
-      from: () => ({
-        where: async () => [{ count: h.unsentCount }],
+vi.mock("@/lib/db", async () => {
+  const { workspace } = await import("@/db/schema");
+  return {
+    db: {
+      // Two reads: the workspace row (by its table) and the unsent-upload count.
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            const status =
+              h.upload.mock.calls.length > 0 &&
+              h.statusAfterUpload !== undefined
+                ? h.statusAfterUpload
+                : h.workspaceStatus;
+            const rows =
+              table === workspace
+                ? status === null
+                  ? []
+                  : [{ status }]
+                : [{ count: h.unsentCount }];
+            return Object.assign(Promise.resolve(rows), {
+              limit: async () => rows,
+            });
+          },
+        }),
       }),
-    }),
-    insert: () => ({ values: h.insertValues }),
-    delete: () => ({ where: h.deleteWhere }),
-  },
-}));
+      insert: () => ({ values: h.insertValues }),
+      delete: () => ({ where: h.deleteWhere }),
+    },
+  };
+});
 
 import { POST } from "./route";
 
@@ -50,6 +74,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.order.length = 0;
   h.unsentCount = 0;
+  h.workspaceStatus = "ACTIVE";
+  h.statusAfterUpload = undefined;
   h.getSession.mockResolvedValue({ user: { id: "u1" } });
   h.getWorkspaceMembership.mockResolvedValue({ role: "MEMBER" });
   h.rateLimit.mockReturnValue({ ok: true });
@@ -59,7 +85,9 @@ beforeEach(() => {
   h.upload.mockImplementation(async () => {
     h.order.push("upload-file");
   });
-  h.remove.mockResolvedValue(undefined);
+  h.remove.mockImplementation(async () => {
+    h.order.push("delete-file");
+  });
   h.deleteWhere.mockImplementation(async () => {
     h.order.push("delete-row");
   });
@@ -88,25 +116,128 @@ describe("POST /api/channel-attachments", () => {
     expect(key).toBe(values.fileUrl);
   });
 
-  it("deletes the row when the upload fails", async () => {
-    h.upload.mockRejectedValue(new Error("storage down"));
+  describe("workspace status", () => {
+    it.each([["DELETING"], ["SUSPENDED"]])(
+      "refuses a %s workspace and stores nothing",
+      async (status) => {
+        h.workspaceStatus = status;
 
-    const res = await POST(uploadRequest());
+        const res = await POST(uploadRequest());
 
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
-    expect(h.deleteWhere).toHaveBeenCalledTimes(1);
-  });
+        expect(res.status).toBe(404);
+        expect(await res.json()).toEqual({ error: "Workspace not found" });
+        expect(h.insertValues).not.toHaveBeenCalled();
+        expect(h.upload).not.toHaveBeenCalled();
+      }
+    );
 
-  it("deletes the row when the upload throws synchronously", async () => {
-    h.upload.mockImplementation(() => {
-      throw new Error("sync");
+    it("refuses a workspace that does not exist", async () => {
+      h.workspaceStatus = null;
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(404);
+      expect(h.upload).not.toHaveBeenCalled();
     });
 
-    const res = await POST(uploadRequest());
+    it("still refuses a non-member before reading the workspace", async () => {
+      h.getWorkspaceMembership.mockResolvedValue(null);
+      h.workspaceStatus = "DELETING";
 
-    expect(res.status).toBe(500);
-    expect(h.deleteWhere).toHaveBeenCalledTimes(1);
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(403);
+    });
+  });
+
+  describe("when the workspace starts deleting while the file uploads", () => {
+    it("removes the file and the row, and answers 404, so nothing is orphaned", async () => {
+      h.statusAfterUpload = "DELETING";
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Workspace not found" });
+      const [values] = h.insertValues.mock.calls[0];
+      expect(h.remove).toHaveBeenCalledWith(values.fileUrl);
+      expect(h.order).toEqual([
+        "insert-row",
+        "upload-file",
+        "delete-file",
+        "delete-row",
+      ]);
+    });
+
+    it("keeps the row when the file cannot be removed, so the sweep finds the key", async () => {
+      h.statusAfterUpload = "DELETING";
+      h.remove.mockRejectedValue(new Error("storage down"));
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(404);
+      expect(h.deleteWhere).not.toHaveBeenCalled();
+    });
+
+    it("keeps the upload when the workspace is still ACTIVE", async () => {
+      h.statusAfterUpload = "ACTIVE";
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(200);
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.deleteWhere).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("when the upload fails (the file may or may not be stored)", () => {
+    it("deletes the file, then the row, when the upload fails", async () => {
+      h.upload.mockRejectedValue(new Error("storage down"));
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: "Couldn't upload this file." });
+      // A lost response can leave the object written, so the file is deleted
+      // (a missing file counts as deleted) before its row goes.
+      const [values] = h.insertValues.mock.calls[0];
+      expect(h.remove).toHaveBeenCalledWith(values.fileUrl);
+      expect(h.deleteWhere).toHaveBeenCalledTimes(1);
+      expect(h.order).toEqual(["insert-row", "delete-file", "delete-row"]);
+    });
+
+    it("keeps the row when the file cannot be deleted either, so the sweep finds the key", async () => {
+      h.upload.mockRejectedValue(new Error("lost response"));
+      h.remove.mockRejectedValue(new Error("storage down"));
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(500);
+      expect(h.deleteWhere).not.toHaveBeenCalled();
+    });
+
+    it("deletes the row when the file turns out to be missing", async () => {
+      h.upload.mockRejectedValue(new Error("never written"));
+      h.remove.mockRejectedValue(
+        Object.assign(new Error("missing"), { code: "NotFound" })
+      );
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(500);
+      expect(h.deleteWhere).toHaveBeenCalledTimes(1);
+    });
+
+    it("handles an upload that throws synchronously the same way", async () => {
+      h.upload.mockImplementation(() => {
+        throw new Error("sync");
+      });
+
+      const res = await POST(uploadRequest());
+
+      expect(res.status).toBe(500);
+      expect(h.remove).toHaveBeenCalledTimes(1);
+      expect(h.deleteWhere).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("still answers 500 when removing the row also fails", async () => {

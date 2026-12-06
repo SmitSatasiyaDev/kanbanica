@@ -25,7 +25,7 @@ function single(value: string | string[] | undefined): string | undefined {
 
 // Postgres rejects a NUL (0x00) in a text parameter, which was a 500 for
 // `?q=%00`. Tabs and newlines mean nothing in a name or email search either.
-function withoutControlCharacters(value: string): string {
+export function withoutControlCharacters(value: string): string {
   return [...value]
     .filter((char) => {
       const code = char.charCodeAt(0);

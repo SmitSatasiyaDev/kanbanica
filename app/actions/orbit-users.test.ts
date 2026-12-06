@@ -15,10 +15,19 @@ const h = vi.hoisted(() => ({
   soleOwnedWorkspacesMock: vi.fn(),
   purgeUserMock: vi.fn(),
   guardMock: vi.fn(),
+  setUserPasswordMock: vi.fn(),
   targetRows: [] as unknown[],
+  // Makes the next delete of a session row fail.
+  deleteFails: false,
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: h.revalidatePathMock }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers({ cookie: "admin-session" }),
+}));
+vi.mock("@/lib/auth", () => ({
+  auth: { api: { setUserPassword: h.setUserPasswordMock } },
+}));
 vi.mock("@/lib/authz", () => ({ requireAdmin: h.requireAdminMock }));
 vi.mock("@/lib/audit", () => ({ audit: h.auditMock }));
 vi.mock("@/lib/user-deletion", () => ({
@@ -48,7 +57,9 @@ function makeWriter() {
       return {
         where: (condition: unknown) => {
           h.deleteWheres.push({ condition, table });
-          return Promise.resolve(undefined);
+          return h.deleteFails
+            ? Promise.reject(new Error("db down"))
+            : Promise.resolve(undefined);
         },
       };
     },
@@ -72,8 +83,10 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { APIError } from "better-auth/api";
 import {
   deleteUserAction,
+  setUserPasswordAction,
   setUserRoleAction,
   toggleUserBanAction,
 } from "@/app/actions/orbit-users";
@@ -89,6 +102,18 @@ function banForm(userId: string, banned: boolean) {
   const data = new FormData();
   data.set("userId", userId);
   data.set("banned", String(banned));
+  return data;
+}
+
+function passwordForm(
+  userId: string,
+  newPassword: string,
+  confirmPassword = newPassword
+) {
+  const data = new FormData();
+  data.set("userId", userId);
+  data.set("newPassword", newPassword);
+  data.set("confirmPassword", confirmPassword);
   return data;
 }
 
@@ -110,13 +135,13 @@ function expectNoWrites() {
 beforeEach(() => {
   vi.clearAllMocks();
   h.deleteWheres.length = 0;
-  h.targetRows = [
-    { email: "target@example.com", id: "target1", image: null },
-  ];
+  h.deleteFails = false;
+  h.targetRows = [{ email: "target@example.com", id: "target1", image: null }];
   h.requireAdminMock.mockResolvedValue({
     user: { id: "admin1", email: "admin@example.com" },
   });
   h.guardMock.mockResolvedValue(undefined);
+  h.setUserPasswordMock.mockResolvedValue({ status: true });
   h.soleOwnedWorkspacesMock.mockResolvedValue([]);
   h.purgeUserMock.mockResolvedValue(undefined);
   h.transactionMock.mockImplementation(
@@ -374,7 +399,9 @@ describe("deleteUserAction", () => {
 
   it("a refusal raised inside the purge transaction is reported and not audited", async () => {
     h.purgeUserMock.mockRejectedValue(
-      new AdminChangeError("Your admin access ended. Reload the page to sign in again.")
+      new AdminChangeError(
+        "Your admin access ended. Reload the page to sign in again."
+      )
     );
 
     const result = await deleteUserAction("target1");
@@ -396,6 +423,213 @@ describe("deleteUserAction", () => {
 
     await expect(deleteUserAction("target1")).rejects.toThrow("redirect");
     expectNoWrites();
+  });
+});
+
+describe("setUserPasswordAction", () => {
+  const PASSWORD = "a-new-passphrase";
+
+  beforeEach(() => {
+    h.targetRows = [
+      {
+        banned: false,
+        email: "target@example.com",
+        id: "target1",
+        role: "user",
+      },
+    ];
+  });
+
+  it("sets the password through Better Auth with the admin's own request headers", async () => {
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result).toEqual({});
+    expect(h.setUserPasswordMock).toHaveBeenCalledTimes(1);
+    const call = h.setUserPasswordMock.mock.calls[0][0] as {
+      body: { newPassword: string; userId: string };
+      headers: Headers;
+    };
+    expect(call.body).toEqual({ newPassword: PASSWORD, userId: "target1" });
+    expect(call.headers.get("cookie")).toBe("admin-session");
+  });
+
+  it("ends the user's sessions, including ones they opened as someone else", async () => {
+    await setUserPasswordAction(passwordForm("target1", PASSWORD));
+
+    const { sql, params } = sessionDeleteSql();
+    expect(sql).toContain('"user_id"');
+    expect(sql).toContain('"impersonated_by"');
+    expect(params).toEqual(["target1", "target1"]);
+  });
+
+  it("changes the password, audits it at once, then ends the sessions", async () => {
+    await setUserPasswordAction(passwordForm("target1", PASSWORD));
+
+    const [password] = h.setUserPasswordMock.mock.invocationCallOrder;
+    const [audited] = h.auditMock.mock.invocationCallOrder;
+    const [sessions] = h.deleteMock.mock.invocationCallOrder;
+    expect(password).toBeLessThan(audited);
+    expect(audited).toBeLessThan(sessions);
+  });
+
+  it("when the sessions cannot be ended, the password change is still audited and the admin is told to run it again", async () => {
+    h.deleteFails = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result).toEqual({
+      error:
+        "Password set, but their sessions could not be ended. Run it again.",
+    });
+    expect(h.auditMock).toHaveBeenCalledTimes(1);
+    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+  });
+
+  it("running it again after a failed session delete works (the password change is idempotent)", async () => {
+    h.deleteFails = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await setUserPasswordAction(passwordForm("target1", PASSWORD));
+
+    h.deleteFails = false;
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result).toEqual({});
+    expect(h.setUserPasswordMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses another admin: a forgotten admin password needs demote first, or Profile", async () => {
+    h.targetRows = [
+      {
+        banned: false,
+        email: "other-admin@example.com",
+        id: "admin2",
+        role: "admin",
+      },
+    ];
+
+    const result = await setUserPasswordAction(
+      passwordForm("admin2", PASSWORD)
+    );
+
+    expect(result).toEqual({
+      error:
+        "Admins can't have their password set from Orbit. Demote them first, or ask them to use Profile.",
+    });
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  it("audits orbit.user_password_set and never records the password", async () => {
+    await setUserPasswordAction(passwordForm("target1", PASSWORD));
+
+    expect(h.auditMock).toHaveBeenCalledTimes(1);
+    const entry = h.auditMock.mock.calls[0][0] as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      action: "orbit.user_password_set",
+      actorEmail: "admin@example.com",
+      actorId: "admin1",
+      entityId: "target1",
+      entityType: "user",
+    });
+    expect(JSON.stringify(entry)).not.toContain(PASSWORD);
+    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+  });
+
+  it("checks the live admin first and writes nothing when that fails", async () => {
+    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
+
+    await expect(
+      setUserPasswordAction(passwordForm("target1", PASSWORD))
+    ).rejects.toThrow("redirect");
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  it("refuses your own account and points at Profile", async () => {
+    const result = await setUserPasswordAction(
+      passwordForm("admin1", PASSWORD)
+    );
+
+    expect(result.error).toMatch(/profile/iu);
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  it("refuses a user that does not exist", async () => {
+    h.targetRows = [];
+
+    const result = await setUserPasswordAction(passwordForm("ghost", PASSWORD));
+
+    expect(result).toEqual({ error: "User not found." });
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  it("refuses a banned user", async () => {
+    h.targetRows = [
+      { banned: true, email: "target@example.com", id: "target1" },
+    ];
+
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result.error).toMatch(/banned/iu);
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  it.each([
+    ["too short", "short12", "short12", /at least 8/u],
+    ["too long", "x".repeat(129), "x".repeat(129), /at most 128/u],
+    ["not matching its confirmation", PASSWORD, `${PASSWORD}!`, /match/u],
+    ["empty", "", "", /at least 8/u],
+  ])("refuses a password that is %s", async (_label, a, b, message) => {
+    const result = await setUserPasswordAction(passwordForm("target1", a, b));
+
+    expect(result.error).toMatch(message);
+    expect(h.setUserPasswordMock).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  it("accepts exactly 8 and exactly 128 characters", async () => {
+    expect(
+      await setUserPasswordAction(passwordForm("target1", "x".repeat(8)))
+    ).toEqual({});
+    expect(
+      await setUserPasswordAction(passwordForm("target1", "y".repeat(128)))
+    ).toEqual({});
+  });
+
+  it("reports Better Auth's refusal and ends no session and writes no audit row", async () => {
+    h.setUserPasswordMock.mockRejectedValue(
+      new APIError("FORBIDDEN", { message: "You are not allowed to do this." })
+    );
+
+    const result = await setUserPasswordAction(
+      passwordForm("target1", PASSWORD)
+    );
+
+    expect(result).toEqual({ error: "You are not allowed to do this." });
+    expect(h.deleteMock).not.toHaveBeenCalled();
+    expect(h.auditMock).not.toHaveBeenCalled();
+    expect(h.revalidatePathMock).not.toHaveBeenCalled();
+  });
+
+  it("lets an unexpected failure through instead of hiding it", async () => {
+    h.setUserPasswordMock.mockRejectedValue(new Error("db down"));
+
+    await expect(
+      setUserPasswordAction(passwordForm("target1", PASSWORD))
+    ).rejects.toThrow("db down");
+    expect(h.auditMock).not.toHaveBeenCalled();
   });
 });
 

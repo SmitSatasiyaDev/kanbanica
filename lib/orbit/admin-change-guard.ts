@@ -24,16 +24,20 @@ export class AdminChangeError extends Error {
   }
 }
 
-// The live admins (role admin, not banned), locked FOR UPDATE in id order.
-// Every caller takes these rows in the same order, so two of them cannot
+// The live admins (role admin, not banned), locked FOR NO KEY UPDATE in id
+// order. Every caller takes these rows in the same order, so two of them cannot
 // deadlock; one that waits sees the other's committed change when it resumes.
+// NO KEY UPDATE conflicts with itself, with a role or ban UPDATE and with a
+// user DELETE, which is all the guard needs. A plain FOR UPDATE would also
+// block the FOR KEY SHARE lock a foreign-key insert takes, so an admin's
+// sign-in (a session insert) would wait for the whole of a purge.
 async function lockLiveAdmins(tx: Executor): Promise<{ id: string }[]> {
   return tx
     .select({ id: user.id })
     .from(user)
     .where(and(eq(user.role, ADMIN_ROLE), eq(user.banned, false)))
     .orderBy(user.id)
-    .for("update");
+    .for("no key update");
 }
 
 const LAST_ADMIN_MESSAGE: Record<string, string> = {
@@ -48,7 +52,7 @@ const LAST_ADMIN_MESSAGE: Record<string, string> = {
  * Call as the first statement of the transaction that changes an admin
  * account's role, ban state or existence.
  *
- * It locks every live admin row (`FOR UPDATE`, in id order so two callers
+ * It locks every live admin row (`FOR NO KEY UPDATE`, in id order so two callers
  * cannot deadlock). A second admin acting at the same moment waits for the
  * first to commit, then sees the new state: its own admin row no longer
  * matches, so it is refused. Without the lock, admins A and B demoting each

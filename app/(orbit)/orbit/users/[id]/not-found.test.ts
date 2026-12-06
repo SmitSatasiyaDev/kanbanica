@@ -18,6 +18,36 @@ describe("/orbit/users/[id] not found", () => {
   });
 });
 
+describe("/orbit/users pages follow the rest of Orbit", () => {
+  const detail = read("page.tsx");
+  const list = read("../page.tsx");
+  const notFound = read("not-found.tsx");
+
+  it("use the People eyebrow, the name of their rail group", () => {
+    for (const source of [detail, list, notFound]) {
+      expect(source).toContain('eyebrow="People"');
+      expect(source).not.toContain('eyebrow="Admin"');
+      expect(source).not.toContain('eyebrow="User"');
+    }
+  });
+
+  it("share ORBIT_LINK_FOCUS instead of a private copy of the ring", () => {
+    for (const source of [detail, list]) {
+      expect(source).toContain("ORBIT_LINK_FOCUS");
+      expect(source).not.toMatch(/const LINK_FOCUS\b/u);
+    }
+  });
+
+  it("the detail page uses the one Orbit back link", () => {
+    expect(detail).toContain("<OrbitBackLink");
+    expect(detail).not.toContain("ArrowLeftIcon");
+  });
+
+  it("the ban reason alert clips its side stripe to the rounded corners", () => {
+    expect(detail).toMatch(/<Alert className="[^"]*overflow-hidden[^"]*"/u);
+  });
+});
+
 describe("/orbit/users tables", () => {
   const detail = read("page.tsx");
   const list = read("../page.tsx");

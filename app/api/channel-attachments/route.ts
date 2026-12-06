@@ -2,12 +2,13 @@ import { createId } from "@paralleldrive/cuid2";
 import { and, count, eq, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { channelMessageAttachment } from "@/db/schema";
+import { channelMessageAttachment, workspace } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getWorkspaceMembership } from "@/lib/permissions";
 import { rateLimit } from "@/lib/rate-limit";
 import { storage } from "@/lib/storage";
+import { deleteAttachmentFiles } from "@/lib/storage-cleanup";
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB
 // Uploads a person can have waiting for a message at once.
@@ -27,6 +28,33 @@ const ALLOWED_MIME_PREFIXES = [
 
 function isAllowedMime(mime: string): boolean {
   return ALLOWED_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix));
+}
+
+async function workspaceIsActive(workspaceId: string): Promise<boolean> {
+  const [ws] = await db
+    .select({ status: workspace.status })
+    .from(workspace)
+    .where(eq(workspace.id, workspaceId))
+    .limit(1);
+  return ws?.status === "ACTIVE";
+}
+
+// Deletes an upload's file, then its row, only when the file is gone (a missing
+// file counts as deleted). The row is the only holder of the key, so if the
+// file cannot be deleted the row stays and the daily sweep retries both.
+async function discardUpload(attachmentId: string, key: string): Promise<void> {
+  try {
+    const removable = await deleteAttachmentFiles([
+      { id: attachmentId, fileUrl: key },
+    ]);
+    if (removable.length > 0) {
+      await db
+        .delete(channelMessageAttachment)
+        .where(eq(channelMessageAttachment.id, attachmentId));
+    }
+  } catch (err) {
+    console.error("[channel-attachments] could not clean up an upload", err);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -58,6 +86,13 @@ export async function POST(request: NextRequest) {
   const membership = await getWorkspaceMembership(session.user.id, workspaceId);
   if (!membership) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  // A workspace that is being deleted reads as not found, like everywhere
+  // else. A file stored after its files were listed for the delete would be
+  // orphaned by the cascade.
+  if (!(await workspaceIsActive(workspaceId))) {
+    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
   }
 
   if (file.size > MAX_FILE_SIZE) {
@@ -129,22 +164,20 @@ export async function POST(request: NextRequest) {
     await storage.upload(key, buffer, { contentType: file.type });
   } catch (err) {
     console.error("[channel-attachments] could not store the file", err);
-    // No file was stored, so the row would point at nothing. Remove it.
-    try {
-      await db
-        .delete(channelMessageAttachment)
-        .where(eq(channelMessageAttachment.id, attachmentId));
-    } catch (deleteErr) {
-      // Left behind, the row is swept after 24 h.
-      console.error(
-        "[channel-attachments] could not remove the row after a failed upload",
-        deleteErr
-      );
-    }
+    // A failed upload may still have written the object (a lost response).
+    await discardUpload(attachmentId, key);
     return NextResponse.json(
       { error: "Couldn't upload this file." },
       { status: 500 }
     );
+  }
+
+  // The status was read before the upload, which can take seconds for a large
+  // file. A workspace that started deleting meanwhile has already had its files
+  // listed, so this one would be orphaned by the cascade: take it back.
+  if (!(await workspaceIsActive(workspaceId))) {
+    await discardUpload(attachmentId, key);
+    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
   }
 
   return NextResponse.json({

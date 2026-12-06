@@ -8,6 +8,9 @@ const h = vi.hoisted(() => ({
   // One entry per select, in call order: its where clause and its joins.
   selects: [] as { where: unknown; joins: { kind: string; on: unknown }[] }[],
   order: [] as string[],
+  // The where clause of every delete, in call order.
+  deletes: [] as unknown[],
+  deleteFails: false,
 }));
 
 vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
@@ -36,10 +39,21 @@ vi.mock("@/lib/db", () => {
       Promise.resolve(rows).then(resolve);
     return chain;
   };
-  return { db: { select } };
+  const remove = () => ({
+    where: async (clause: unknown) => {
+      h.deletes.push(clause);
+      if (h.deleteFails) {
+        throw new Error("db down");
+      }
+    },
+  });
+  return { db: { select, delete: remove } };
 });
 
-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
+import {
+  deleteUnsentChannelUploads,
+  deleteWorkspaceFiles,
+} from "@/lib/workspace-storage";
 
 const render = (clause: unknown) => new PgDialect().sqlToQuery(clause as SQL);
 
@@ -64,6 +78,8 @@ beforeEach(() => {
   h.selectQueue.length = 0;
   h.selects.length = 0;
   h.order.length = 0;
+  h.deletes.length = 0;
+  h.deleteFails = false;
   h.storageDelete.mockImplementation(async (key: string) => {
     h.order.push(key);
   });
@@ -180,5 +196,33 @@ describe("deleteWorkspaceFiles", () => {
         '"channel_message"."channel_id" = "channel"."id"'
       );
     });
+  });
+});
+
+describe("deleteUnsentChannelUploads", () => {
+  it("deletes only the unsent rows under the workspace's key prefix", async () => {
+    await deleteUnsentChannelUploads("ws-1");
+
+    expect(h.deletes).toHaveLength(1);
+    const where = render(h.deletes[0]);
+    // An AND of both: sent rows go with the cascade and must not be matched by
+    // a broader clause, and another workspace's rows must not be matched.
+    expect(where.sql).toBe(
+      '("channel_message_attachment"."message_id" is null and "channel_message_attachment"."file_url" like $1)'
+    );
+    expect(where.params).toEqual(["channels/ws-1/%"]);
+  });
+
+  it("matches a workspace id literally, with no wildcards", async () => {
+    await deleteUnsentChannelUploads("a_b%c");
+
+    expect(render(h.deletes[0]).params).toEqual(["channels/a\\_b\\%c/%"]);
+  });
+
+  it("does not throw when the delete fails: the daily sweep removes the rows", async () => {
+    h.deleteFails = true;
+
+    await expect(deleteUnsentChannelUploads("ws-1")).resolves.toBeUndefined();
+    expect(console.error).toHaveBeenCalled();
   });
 });

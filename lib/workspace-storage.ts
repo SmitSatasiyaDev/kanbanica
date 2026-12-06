@@ -1,4 +1,4 @@
-import { eq, like, or } from "drizzle-orm";
+import { and, eq, isNull, like, or } from "drizzle-orm";
 import {
   agent,
   channel,
@@ -8,6 +8,7 @@ import {
   taskAttachment,
 } from "@/db/schema";
 import { db } from "@/lib/db";
+import { escapeLike } from "@/lib/like";
 import { storage } from "@/lib/storage";
 import {
   isMissingFileError,
@@ -91,4 +92,35 @@ export async function deleteWorkspaceFiles(
     );
   }
   return { total: keys.length, failed };
+}
+
+// Deletes the channel upload rows that were never sent (no message) for a
+// workspace, found by their key prefix. Sent rows go with the workspace
+// cascade; unsent ones have no link to the workspace, so they would outlive it
+// (file name, uploader id) until the daily sweep. Call it after
+// `deleteWorkspaceFiles` returned `failed: 0`, which already removed their files.
+//
+// It never throws: a row left behind is removed by the sweep, which treats an
+// already-missing file as deleted.
+export async function deleteUnsentChannelUploads(
+  workspaceId: string
+): Promise<void> {
+  try {
+    await db
+      .delete(channelMessageAttachment)
+      .where(
+        and(
+          isNull(channelMessageAttachment.messageId),
+          like(
+            channelMessageAttachment.fileUrl,
+            `${escapeLike(channelKeyPrefix(workspaceId))}%`
+          )
+        )
+      );
+  } catch (err) {
+    console.error(
+      `[workspace-storage] could not delete the unsent upload rows of workspace ${workspaceId}`,
+      err
+    );
+  }
 }

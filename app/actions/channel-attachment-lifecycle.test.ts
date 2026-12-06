@@ -135,6 +135,21 @@ describe("deleteChannelMessage: its files go first", () => {
     expect(writesOn("delete", channelMessageAttachment)).toEqual([]);
   });
 
+  it("selects only the files of that message", async () => {
+    queueMessage();
+
+    await deleteChannelMessage("ws-1", "ch-A", "m1");
+
+    // The mock feeds rows from a queue and never evaluates the clause, so the
+    // clause itself is rendered: without it every attachment file in storage
+    // would be deleted.
+    const files = dbState.selectLog[2];
+    expect(files.table).toBe(channelMessageAttachment);
+    const where = new PgDialect().sqlToQuery(files.where as SQL);
+    expect(where.sql).toBe('"channel_message_attachment"."message_id" = $1');
+    expect(where.params).toEqual(["m1"]);
+  });
+
   it("still refuses to delete someone else's message", async () => {
     dbState.selectQueue.push(
       [channelRow({ workspaceId: "ws-1", channelId: "ch-A" })],
@@ -250,6 +265,22 @@ describe("deleteChannel: the files go before the channel", () => {
 
     expect(await deleteChannel("ws-1", "ch-A")).toEqual(FILES_FAILED);
     expect(dbState.writes).toEqual([]);
+  });
+
+  it("selects only the files of that channel in that workspace", async () => {
+    queueChannel();
+
+    await deleteChannel("ws-1", "ch-A");
+
+    // Rendered because the mock ignores the clause: dropping it would delete
+    // every channel attachment file in storage.
+    const files = dbState.selectLog[0];
+    expect(files.table).toBe(channelMessageAttachment);
+    const where = new PgDialect().sqlToQuery(files.where as SQL);
+    expect(where.sql).toBe(
+      '("channel"."id" = $1 and "channel"."workspace_id" = $2)'
+    );
+    expect(where.params).toEqual(["ch-A", "ws-1"]);
   });
 
   it("deletes a channel with no files straight away", async () => {

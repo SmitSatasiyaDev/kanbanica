@@ -2,7 +2,9 @@ import { and, count, desc, eq, ilike } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { supportTicket, user } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
+import { parseAdminListParams } from "@/lib/admin-list-params";
 import { db } from "@/lib/db";
+import { likeContains } from "@/lib/like";
 
 export async function GET(req: NextRequest) {
   const session = await getAdminSession();
@@ -11,18 +13,14 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = req.nextUrl;
-  const page = Math.max(
-    1,
-    Number.parseInt(searchParams.get("page") ?? "1", 10)
-  );
-  const search = searchParams.get("search") ?? "";
+  const { offset, page, pageSize, search } =
+    parseAdminListParams(searchParams);
   const status = searchParams.get("status") ?? "";
-  const pageSize = 50;
-  const offset = (page - 1) * pageSize;
 
   const conditions = [];
   if (search) {
-    conditions.push(ilike(supportTicket.subject, `%${search}%`));
+    // `%` and `_` in the search text are literal characters, not wildcards.
+    conditions.push(ilike(supportTicket.subject, likeContains(search)));
   }
   if (status && ["OPEN", "IN_PROGRESS", "CLOSED"].includes(status)) {
     conditions.push(

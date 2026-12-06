@@ -69,7 +69,10 @@ import {
 import { POST } from "@/app/api/channel-attachments/route";
 import { sweepChannelAttachments } from "@/lib/channel-attachment-sweep";
 import { canReadStoredFile } from "@/lib/file-access";
-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
+import {
+  deleteUnsentChannelUploads,
+  deleteWorkspaceFiles,
+} from "@/lib/workspace-storage";
 
 const OLD = new Date(Date.now() - 48 * 60 * 60 * 1000);
 
@@ -439,5 +442,107 @@ describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
     expect(keys).toContain("channels/cap-ws/cap-ws-unsent.txt");
     expect(keys).not.toContain("channels/cap-ws2/cap-ws-other.txt");
     expect(result.failed).toBe(0);
+  });
+
+  it("deleting a message touches no other message's file, in the same channel or elsewhere", async () => {
+    await db
+      .insert(channelMessageAttachment)
+      .values([unsent("cap-neg-a"), unsent("cap-neg-b")]);
+    const a = await sendChannelMessage("cap-ws", "cap-ch", "a", ["cap-neg-a"]);
+    await sendChannelMessage("cap-ws", "cap-ch", "b", ["cap-neg-b"]);
+    // An unsent upload (no message) must stay too.
+    await db.insert(channelMessageAttachment).values(unsent("cap-neg-unsent"));
+    h.remove.mockClear();
+
+    await deleteChannelMessage(
+      "cap-ws",
+      "cap-ch",
+      (a as { messageId: string }).messageId
+    );
+
+    expect(h.remove.mock.calls.map((c) => c[0])).toEqual([
+      "channels/cap-ws/cap-neg-a.txt",
+    ]);
+    expect(
+      (await rowIds(["cap-neg-a", "cap-neg-b", "cap-neg-unsent"])).sort()
+    ).toEqual(["cap-neg-b", "cap-neg-unsent"]);
+  });
+
+  it("deleting a channel touches no file of another channel, and refuses a workspace that does not own it", async () => {
+    await db.insert(channel).values({
+      id: "cap-ch3",
+      workspaceId: "cap-ws",
+      name: "doomed-too",
+      createdBy: "cap-u1",
+    });
+    await db
+      .insert(channelMessageAttachment)
+      .values([unsent("cap-keep"), unsent("cap-doomed")]);
+    await sendChannelMessage("cap-ws", "cap-ch", "stays", ["cap-keep"]);
+    await sendChannelMessage("cap-ws", "cap-ch3", "goes", ["cap-doomed"]);
+    h.remove.mockClear();
+
+    // The same caller owns a second workspace but asks for the wrong one: the
+    // channel is not in it, so nothing is deleted.
+    await db.insert(workspaceMember).values({
+      id: "cap-m3",
+      workspaceId: "cap-ws2",
+      userId: "cap-u1",
+      role: "OWNER",
+      status: "ACTIVE",
+    });
+    await deleteChannel("cap-ws2", "cap-ch3");
+    expect(h.remove).not.toHaveBeenCalled();
+    const kept = await db
+      .select({ id: channel.id })
+      .from(channel)
+      .where(eq(channel.id, "cap-ch3"));
+    expect(kept).toHaveLength(1);
+    expect(await rowIds(["cap-doomed"])).toEqual(["cap-doomed"]);
+
+    expect(await deleteChannel("cap-ws", "cap-ch3")).toEqual({ ok: true });
+
+    expect(h.remove.mock.calls.map((c) => c[0])).toEqual([
+      "channels/cap-ws/cap-doomed.txt",
+    ]);
+    expect(await rowIds(["cap-keep"])).toEqual(["cap-keep"]);
+  });
+
+  it("refuses an upload to a workspace that is being deleted", async () => {
+    await db
+      .update(workspace)
+      .set({ status: "DELETING" })
+      .where(eq(workspace.id, "cap-ws"));
+    try {
+      const res = await POST(uploadRequest("late.txt"));
+      expect(res.status).toBe(404);
+      expect(h.upload).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .update(workspace)
+        .set({ status: "ACTIVE" })
+        .where(eq(workspace.id, "cap-ws"));
+    }
+  });
+
+  it("deleteUnsentChannelUploads removes the workspace's unsent rows only", async () => {
+    await db
+      .insert(channelMessageAttachment)
+      .values([
+        unsent("cap-un-mine"),
+        unsent("cap-un-sent"),
+        unsent("cap-un-other", {
+          fileUrl: "channels/cap-ws2/cap-un-other.txt",
+        }),
+      ]);
+    await sendChannelMessage("cap-ws", "cap-ch", "sent", ["cap-un-sent"]);
+
+    await deleteUnsentChannelUploads("cap-ws");
+
+    // The sent row goes with the cascade, not with this helper; the other
+    // workspace's unsent row is untouched.
+    expect(
+      (await rowIds(["cap-un-mine", "cap-un-sent", "cap-un-other"])).sort()
+    ).toEqual(["cap-un-other", "cap-un-sent"]);
   });
 });

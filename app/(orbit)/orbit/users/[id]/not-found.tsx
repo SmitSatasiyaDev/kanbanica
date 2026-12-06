@@ -10,7 +10,7 @@ import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 export default function OrbitUserNotFound() {
   return (
     <div>
-      <OrbitPageHeader eyebrow="User" title="User not found" />
+      <OrbitPageHeader eyebrow="People" title="User not found" />
       <OrbitLoadError
         backHref="/orbit/users"
         backLabel="Back to users"

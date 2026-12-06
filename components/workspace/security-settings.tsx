@@ -50,7 +50,7 @@ export function SecuritySettings({
       return;
     }
     toast.success("Workspace deleted");
-    // The workspace is now DELETING, so its route 404s — do a hard navigation to
+    // The workspace is now deleted, so its route 404s — do a hard navigation to
     // a still-valid destination (another workspace, or the create-workspace step)
     // rather than a client refresh of the dead route. Keep `pending` true so the
     // button stays in its loading state until the page unloads.

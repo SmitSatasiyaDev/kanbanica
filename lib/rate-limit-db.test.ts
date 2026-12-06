@@ -11,6 +11,9 @@ const h = vi.hoisted(() => ({
   peeked: [] as { count: number }[],
   peekWhere: undefined as unknown,
   peekWrites: 0,
+  updateSet: undefined as unknown,
+  updateWhere: undefined as unknown,
+  updates: [] as { set: unknown; where: unknown }[],
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -54,6 +57,20 @@ vi.mock("@/lib/db", () => ({
         return { returning: async () => h.deleted };
       },
     })),
+    update: vi.fn(() => ({
+      set: (s: unknown) => {
+        h.updateSet = s;
+        return {
+          where: async (w: unknown) => {
+            if (h.fail) {
+              throw new Error("db down");
+            }
+            h.updateWhere = w;
+            h.updates.push({ set: s, where: w });
+          },
+        };
+      },
+    })),
   },
 }));
 
@@ -63,6 +80,7 @@ import {
   peekRateLimit,
   RATE_LIMIT_RETENTION_MS,
   rateLimitDb,
+  refundRateLimit,
   retryAfterSeconds,
   windowStartFor,
 } from "@/lib/rate-limit-db";
@@ -76,6 +94,9 @@ beforeEach(() => {
   h.fail = false;
   h.deleted = [];
   h.peeked = [];
+  h.updateSet = undefined;
+  h.updateWhere = undefined;
+  h.updates.length = 0;
 });
 
 describe("window math", () => {
@@ -120,6 +141,21 @@ describe("consumeRateLimits", () => {
     // The conflict adds to the stored count in SQL (atomic across processes).
     const set = (h.conflict as { set: { count: unknown } }).set.count;
     expect(dialect.sqlToQuery(set as never).sql).toContain("excluded.count");
+  });
+
+  it("lists the rows in key order whatever order the checks come in (no lock-order deadlocks)", async () => {
+    h.returned = [];
+    await consumeRateLimits(
+      [
+        { key: "zzz", limit: 5, windowMs: 60_000 },
+        { key: "aaa", limit: 5, windowMs: 60_000 },
+      ],
+      now
+    );
+    expect((h.inserted[0] as { key: string }[]).map((r) => r.key)).toEqual([
+      "aaa",
+      "zzz",
+    ]);
   });
 
   it("allows up to the limit and blocks the call after it", async () => {
@@ -211,6 +247,63 @@ describe("peekRateLimit", () => {
   it("throws when the database fails, so the caller chooses open or closed", async () => {
     h.fail = true;
     await expect(peekRateLimit("k", 5, 60_000, now)).rejects.toThrow("db down");
+  });
+});
+
+describe("refundRateLimit", () => {
+  const now = 10 * 60_000 + 5000;
+  const start = new Date(10 * 60_000);
+
+  it("takes one off each counter of the window the slot was taken in, never below zero", async () => {
+    await refundRateLimit(
+      [
+        { key: "a", windowMs: 60_000 },
+        { key: "b", windowMs: 15 * 60_000 },
+      ],
+      now
+    );
+
+    const set = h.updateSet as { count: never };
+    expect(dialect.sqlToQuery(set.count).sql).toBe(
+      'GREATEST("rate_limit_counter"."count" - 1, 0)'
+    );
+    // One statement per counter, each on its own (key, window start).
+    const wheres = h.updates.map((u) => dialect.sqlToQuery(u.where as never));
+    expect(wheres.map((w) => w.sql)).toEqual([
+      '("rate_limit_counter"."key" = $1 and "rate_limit_counter"."window_start" = $2)',
+      '("rate_limit_counter"."key" = $1 and "rate_limit_counter"."window_start" = $2)',
+    ]);
+    expect(wheres.map((w) => w.params)).toEqual([
+      ["a", start.toISOString()],
+      ["b", new Date(0).toISOString()],
+    ]);
+  });
+
+  it("works in key order, so it cannot deadlock with a concurrent upsert", async () => {
+    await refundRateLimit(
+      [
+        { key: "zzz", windowMs: 60_000 },
+        { key: "aaa", windowMs: 60_000 },
+      ],
+      now
+    );
+
+    const keys = h.updates.map(
+      (u) => dialect.sqlToQuery(u.where as never).params[0]
+    );
+    expect(keys).toEqual(["aaa", "zzz"]);
+  });
+
+  it("does nothing for an empty list", async () => {
+    await refundRateLimit([], now);
+    expect(h.updateWhere).toBeUndefined();
+  });
+
+  it("throws when the database fails, so the caller chooses", async () => {
+    h.fail = true;
+    await expect(
+      refundRateLimit([{ key: "a", windowMs: 60_000 }], now)
+    ).rejects.toThrow("db down");
   });
 });
 
