@@ -666,11 +666,12 @@ A local development database that applied an earlier draft of 0047 must be reset
 
 ### Upgrading to 0.15.0 (migration 0048, channel uploads)
 
-Back up the database first, as always (§ 7). Migration `0048_channel_attachment_pending` deletes no real data. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running. What to expect while it runs:
+Back up the database first, as always (§ 7). Migration `0048_channel_attachment_pending` deletes no rows and changes no existing value. It runs automatically on start: the compose `migrate` service does this. On other platforms, run `pnpm db:migrate:prod` with the new image before starting the app. The worker must be running. The file has two statements:
 
-- It limits its own lock wait: the first statement is `SET LOCAL lock_timeout = '5s'`. If the lock on `channel_message_attachment` can't be taken within 5 seconds, the migration rolls back and nothing is half applied. Run it again at a quieter time. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0048 get the same 5-second limit.
-- It deletes any `channel_message_attachment` row whose `message_id` is `'pending'`. No such row can exist, because the foreign key refused them. Then it runs `ALTER COLUMN "message_id" DROP NOT NULL`, which is a metadata change with no table rewrite.
-- Why: attaching a file in a channel never worked, because the upload inserted a placeholder message id that the foreign key rejected. A channel upload now waits with a null `message_id` until the message is sent. The daily `trash.auto-purge` job also deletes uploads that were never sent after 24 hours, files first. Nothing to configure; its log line `[trash-auto-purge] unsent channel uploads` shows counts only.
+- `SET LOCAL lock_timeout = '5s'`. If the lock on `channel_message_attachment` can't be taken within 5 seconds, the statement fails, the migration rolls back and nothing is half applied. Run it again at a quieter time. The migrator applies all pending migrations in one transaction, so when you skip several releases, the migrations after 0048 get the same 5-second limit.
+- `ALTER TABLE "channel_message_attachment" ALTER COLUMN "message_id" DROP NOT NULL`. This is a metadata change with no table rewrite. Nothing else changes in the schema.
+
+Why: attaching a file in a channel never worked, because the upload inserted a placeholder message id that the foreign key rejected. A channel upload now waits with a null `message_id` until the message is sent. The worker's daily `trash.auto-purge` job deletes uploads that were never sent after 24 hours, and the files of deleted channel messages that could not be deleted at the time, files first. Nothing to configure; its log line `[trash-auto-purge] channel attachments` shows counts only. A person can have 20 unsent uploads at once.
 
 What changes for you and your users:
 
@@ -680,7 +681,10 @@ What changes for you and your users:
 - **Signed-out visits to Orbit return to where they were.** A request to `/orbit` with no session cookie goes to `/login?next=<that page>`, and an admin lands back on it after sign-in. The redirect is built on `APP_URL`, so the proxy needs no change, but `APP_URL` must be the address people use. In development with `APP_URL` unset it points at `http://localhost:3000`.
 - **Impersonation starts from Orbit → Users → a user**, and "Exit impersonation" returns to that user's page.
 - **Removed admin API routes.** `GET /api/admin/dashboard`, `GET /api/admin/analytics/feature-usage` and the user routes `GET /api/admin/users`, `GET` and `DELETE /api/admin/users/[id]`, and `POST .../ban` and `.../unban` no longer exist. Only a browser session ever called them. Use Orbit.
-- **Workspace force delete is stricter.** The request must carry the workspace name, and the app deletes the workspace's stored files before its rows. If a file can't be deleted it answers 502 and keeps the workspace, so you can retry.
+- **Better Auth's admin HTTP endpoints answer 404.** `/api/auth/admin/set-role`, `ban-user`, `remove-user`, `impersonate-user`, `list-user-sessions` and the other admin routes are switched off, so a script that called them stops working. `stop-impersonating` and `has-permission` stay. Use Orbit. If a reverse proxy or monitor probes `/api/auth/admin/*`, expect 404.
+- **Deleting a workspace removes its files first.** The Orbit force delete needs the workspace name in the request. The owner's "Delete forever" is now a permanent delete at once: it used to mark the workspace `DELETING` and leave every row and file in place. Both delete the workspace's stored files (task attachments, inline images, channel files and agent avatars) before its rows. If a file can't be deleted, the force delete answers 502 and keeps the workspace, and the owner's delete returns an error and leaves the workspace `DELETING`, so you can retry. A workspace an owner deleted before this release stays `DELETING` with its rows; finish it with the force delete in Orbit → Workspaces.
+- **Deleting a channel or a channel message removes its files first.** A channel with a file that can't be deleted stays until you retry.
+- **The last admin is protected.** Orbit refuses to demote, ban or delete the only active admin, and so does "Delete account" on the Profile page.
 - **`/dashboard` no longer lists email subjects.** The instance-wide "Recent Email Outbox" panel is gone from that page. Admins still see the outbox in Orbit → Email.
 
 ---

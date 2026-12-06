@@ -6,6 +6,8 @@
 - `createHelpArticle` takes `isPublished` (default `false`) and stores `publishedAt` as the creation time when the article is published, `null` otherwise. That matches what `updateHelpArticle` does when it publishes.
 - The Orbit help center (`components/orbit/support/orbit-help-center.tsx`) sends one request for a new article and no follow-up publish call.
 
+The create and edit routes now share one validator (see the admin support routes pair), which is where `isPublished` is checked.
+
 ## Files touched
 
 - `app/api/admin/support/help/route.ts`

@@ -19,4 +19,4 @@ The first ticket inserts the row at 1. Every later ticket bumps it. No migration
 
 ## Why it works
 
-An upsert is one statement, so it stays atomic. Two tickets created at the same moment on an empty table cannot both insert: the second waits for the row lock and then bumps the counter. An existing install is unaffected, because its row already exists and the statement takes the update branch. The seed script is no longer needed. It was left in place.
+An upsert is one statement, so it stays atomic. Two tickets created at the same moment on an empty table cannot both insert: the second waits for the row lock and then bumps the counter. An existing install is unaffected, because its row already exists and the statement takes the update branch. The seed script is no longer needed. It was left in place. `createTicket` also takes this number before it counts open tickets (see the open ticket limit pair), and on a real Postgres five concurrent first tickets got `TKT-0001` to `TKT-0005`.
