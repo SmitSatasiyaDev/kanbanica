@@ -1,5 +1,5 @@
 import { desc } from "drizzle-orm";
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import {
   UserBanForm,
   UserDeleteButton,

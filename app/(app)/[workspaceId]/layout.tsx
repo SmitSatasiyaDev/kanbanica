@@ -1,8 +1,8 @@
 import { and, asc, count, eq, inArray, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { ImpersonationBanner } from "@/components/admin/impersonation-banner";
 import { TimezoneProvider } from "@/components/common/timezone-provider";
+import { ImpersonationBanner } from "@/components/orbit/impersonation-banner";
 import { RealtimeProvider } from "@/components/realtime/realtime-provider";
 import { ThemeProvider } from "@/components/theme/theme-provider";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
@@ -342,7 +342,10 @@ export default async function WorkspaceLayout({
       workspaceId={workspaceId}
     >
       {session.session.impersonatedBy ? (
-        <ImpersonationBanner name={session.user.name || session.user.email} />
+        <ImpersonationBanner
+          name={session.user.name || session.user.email}
+          userId={session.user.id}
+        />
       ) : null}
       <TimezoneProvider
         autoDetect={(currentUserRow?.timezone ?? "UTC") === "UTC"}
