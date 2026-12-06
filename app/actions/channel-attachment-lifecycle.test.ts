@@ -38,11 +38,7 @@ vi.mock("drizzle-orm", async (orig) => {
   return { ...actual, inArray: h.inArray };
 });
 
-import {
-  channel,
-  channelMessage,
-  channelMessageAttachment,
-} from "@/db/schema";
+import { channel, channelMessage, channelMessageAttachment } from "@/db/schema";
 import {
   deleteChannel,
   deleteChannelMessage,
@@ -62,12 +58,10 @@ beforeEach(() => {
   h.refreshWorkspace.mockReset();
   h.inArray.mockClear();
   h.deleteAttachmentFiles.mockReset();
-  h.deleteAttachmentFiles.mockImplementation(
-    async (rows: { id: string }[]) => {
-      h.order.push("files");
-      return rows.map((r) => r.id);
-    }
-  );
+  h.deleteAttachmentFiles.mockImplementation(async (rows: { id: string }[]) => {
+    h.order.push("files");
+    return rows.map((r) => r.id);
+  });
   h.getSession.mockResolvedValue({
     user: { id: "u1", name: "Sender", email: "s@example.com" },
   });
@@ -198,13 +192,15 @@ describe("getChannelMessages: a deleted message shows no attachments", () => {
 
     const res = await getChannelMessages("ws-1", "ch-A");
 
-    expect(h.inArray).toHaveBeenCalledWith(
-      channelMessageAttachment.messageId,
-      ["m-live"]
+    expect(h.inArray).toHaveBeenCalledWith(channelMessageAttachment.messageId, [
+      "m-live",
+    ]);
+    const messages = (
+      res as { messages: { id: string; attachments: unknown[] }[] }
+    ).messages;
+    expect(messages.find((m) => m.id === "m-live")?.attachments).toHaveLength(
+      1
     );
-    const messages = (res as { messages: { id: string; attachments: unknown[] }[] })
-      .messages;
-    expect(messages.find((m) => m.id === "m-live")?.attachments).toHaveLength(1);
     expect(messages.find((m) => m.id === "m-gone")?.attachments).toEqual([]);
   });
 });
@@ -226,7 +222,9 @@ describe("deleteChannel: the files go before the channel", () => {
     expect(await deleteChannel("ws-1", "ch-A")).toEqual({ ok: true });
 
     expect(h.deleteAttachmentFiles).toHaveBeenCalledWith(KEYS);
-    const ops = dbState.writes.map((w) => `${w.op}:${w.table === channel ? "channel" : "attachment"}`);
+    const ops = dbState.writes.map(
+      (w) => `${w.op}:${w.table === channel ? "channel" : "attachment"}`
+    );
     expect(ops).toEqual(["delete:attachment", "delete:channel"]);
     expect(h.refreshWorkspace).toHaveBeenCalledWith("ws-1");
   });

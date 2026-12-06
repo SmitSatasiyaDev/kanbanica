@@ -157,10 +157,11 @@ describe("handleTrashAutoPurge", () => {
     await handleTrashAutoPurge([]);
 
     expect(unsentSweepMock).toHaveBeenCalledTimes(1);
-    expect(log).toHaveBeenCalledWith(
-      "[trash-auto-purge] channel attachments",
-      { found: 4, removed: 3, kept: 1 }
-    );
+    expect(log).toHaveBeenCalledWith("[trash-auto-purge] channel attachments", {
+      found: 4,
+      removed: 3,
+      kept: 1,
+    });
   });
 
   it("a failing channel upload sweep is logged and the comment sweep still runs", async () => {

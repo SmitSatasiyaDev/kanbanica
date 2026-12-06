@@ -9,7 +9,10 @@ import {
 } from "@/db/schema";
 import { db } from "@/lib/db";
 import { storage } from "@/lib/storage";
-import { isMissingFileError, STORAGE_DELETE_BATCH } from "@/lib/storage-cleanup";
+import {
+  isMissingFileError,
+  STORAGE_DELETE_BATCH,
+} from "@/lib/storage-cleanup";
 
 // Where the channel upload route stores a workspace's files.
 function channelKeyPrefix(workspaceId: string): string {

@@ -74,12 +74,10 @@ beforeEach(() => {
   h.deletes.length = 0;
   h.order.length = 0;
   h.deleteAttachmentFiles.mockReset();
-  h.deleteAttachmentFiles.mockImplementation(
-    async (rows: { id: string }[]) => {
-      h.order.push("delete-files");
-      return rows.map((r) => r.id);
-    }
-  );
+  h.deleteAttachmentFiles.mockImplementation(async (rows: { id: string }[]) => {
+    h.order.push("delete-files");
+    return rows.map((r) => r.id);
+  });
 });
 
 describe("sweepChannelAttachments", () => {
@@ -158,9 +156,8 @@ describe("sweepChannelAttachments", () => {
 
   it("works through batches by id until a short batch, even when rows are kept", async () => {
     h.batches.push([row("a"), row("b")], [row("c")]);
-    h.deleteAttachmentFiles.mockImplementation(
-      async (rows: { id: string }[]) =>
-        rows.filter((r) => r.id !== "b").map((r) => r.id)
+    h.deleteAttachmentFiles.mockImplementation(async (rows: { id: string }[]) =>
+      rows.filter((r) => r.id !== "b").map((r) => r.id)
     );
 
     const stats = await sweepChannelAttachments({ now: NOW, batchSize: 2 });

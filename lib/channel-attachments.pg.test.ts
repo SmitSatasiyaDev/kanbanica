@@ -1,6 +1,14 @@
 import { eq, inArray, like, or, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   channel,
   channelMessage,
@@ -168,10 +176,12 @@ describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
     expect(saved.fileUrl).toMatch(/^channels\/cap-ws\//);
 
     // Rows that must not be linked: another user's, another workspace's key.
-    await db.insert(channelMessageAttachment).values([
-      unsent("cap-other-user", { uploadedBy: "cap-u2" }),
-      unsent("cap-other-ws", { fileUrl: "channels/cap-ws2/x.txt" }),
-    ]);
+    await db
+      .insert(channelMessageAttachment)
+      .values([
+        unsent("cap-other-user", { uploadedBy: "cap-u2" }),
+        unsent("cap-other-ws", { fileUrl: "channels/cap-ws2/x.txt" }),
+      ]);
 
     // 2. Sending links only the caller's own unsent upload of this workspace.
     const sent = await sendChannelMessage("cap-ws", "cap-ch", "hello", [
@@ -210,10 +220,9 @@ describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
 
     // 5. The sweep deletes a stale unsent upload and keeps a young one and a
     // sent one, however old.
-    await db.insert(channelMessageAttachment).values([
-      unsent("cap-stale", { createdAt: OLD }),
-      unsent("cap-young"),
-    ]);
+    await db
+      .insert(channelMessageAttachment)
+      .values([unsent("cap-stale", { createdAt: OLD }), unsent("cap-young")]);
     await db
       .update(channelMessageAttachment)
       .set({ createdAt: OLD })
@@ -349,11 +358,13 @@ describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
       role: "MEMBER",
       status: "ACTIVE",
     });
-    await db.insert(channelMessageAttachment).values(
-      Array.from({ length: 20 }, (_, i) =>
-        unsent(`cap-many-${i}`, { uploadedBy: "cap-u2" })
-      )
-    );
+    await db
+      .insert(channelMessageAttachment)
+      .values(
+        Array.from({ length: 20 }, (_, i) =>
+          unsent(`cap-many-${i}`, { uploadedBy: "cap-u2" })
+        )
+      );
     h.sessionUserId = "cap-u2";
 
     const res = await POST(uploadRequest("one-too-many.txt"));
