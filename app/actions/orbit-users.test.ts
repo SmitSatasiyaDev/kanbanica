@@ -464,13 +464,13 @@ describe("setUserPasswordAction", () => {
     expect(sessions).toBeLessThan(audited);
   });
 
-  it("audits user_password_set and never records the password", async () => {
+  it("audits orbit.user_password_set and never records the password", async () => {
     await setUserPasswordAction(passwordForm("target1", PASSWORD));
 
     expect(h.auditMock).toHaveBeenCalledTimes(1);
     const entry = h.auditMock.mock.calls[0][0] as Record<string, unknown>;
     expect(entry).toMatchObject({
-      action: "user_password_set",
+      action: "orbit.user_password_set",
       actorEmail: "admin@example.com",
       actorId: "admin1",
       entityId: "target1",

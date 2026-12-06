@@ -217,7 +217,7 @@ export async function setUserPasswordAction(
     .where(or(eq(session.userId, userId), eq(session.impersonatedBy, userId)));
 
   await audit({
-    action: "user_password_set",
+    action: "orbit.user_password_set",
     actorEmail: admin.user.email,
     actorId: admin.user.id,
     description: `Set a new password for ${target.email}`,

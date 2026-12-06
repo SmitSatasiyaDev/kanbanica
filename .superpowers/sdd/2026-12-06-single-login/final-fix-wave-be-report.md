@@ -69,7 +69,7 @@ Only one fix is for a bug that exists on main. The others were introduced and fi
 
 ## For the docs part (what changed in behavior)
 
-- New audit actions: `workspace_deleted` (owner delete) and `user_password_set`.
+- New audit actions: `workspace_deleted` (owner delete) and `orbit.user_password_set`.
 - M4 landed (FOR NO KEY UPDATE).
 - New CI step: "Run the last-admin guard test against the migrated database" (`ADMIN_GUARD_PG_TEST=1`).
 - Sign-in limit: 10 failures per account per 15 minutes, 429 code `TOO_MANY_SIGN_IN_ATTEMPTS`, DB-backed, so it survives restarts and covers every instance. Anyone can lock a known address out for the rest of the window (accepted cost). The per-IP limit (10 a minute, in memory) stays.
@@ -83,6 +83,6 @@ Add to `reference-project-map.md`: `lib/sign-in-limit.ts` (per-account failed pa
 
 ## Open questions
 
-None. Audit action names follow the ruling literally (`user_password_set`, no `orbit.` prefix, unlike the other Orbit user actions); say if you want `orbit.user_password_set` for consistency.
+None. The audit action is `orbit.user_password_set`, matching the other Orbit user actions (lead's follow-up). Earlier mentions of `user_password_set` in this report mean this action.
 
 Skills used: anthology-superpowers:test-driven-development, anthology-superpowers:verification-before-completion. No background commands remain.
