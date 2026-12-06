@@ -2,8 +2,7 @@ import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
-// SWAP(task-2): OrbitPageHeader moves to @/components/orbit/orbit-page-header.
-import { OrbitPageHeader } from "@/components/orbit/swap-task2";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import {
   UserBanForm,
   UserDeleteButton,

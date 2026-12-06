@@ -43,7 +43,7 @@ async function main() {
 
   if (result.outcome === "created") {
     console.log(`✓ Admin user created: ${args.email} (name: "${args.name}")`);
-    console.log("  Login at /admin/login with the password you provided.");
+    console.log("  Sign in at /login with the password you provided.");
   } else {
     console.log(
       `✓ Existing user ${args.email} promoted to admin with new password. All of their sessions were signed out.`

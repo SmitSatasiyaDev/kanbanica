@@ -1,12 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
-// SWAP(task-2): both come from @/components/orbit/orbit-page-header and
-// @/components/orbit/orbit-pagination once Task 2 has merged.
-import {
-  OrbitPageHeader,
-  OrbitPagination,
-} from "@/components/orbit/swap-task2";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
+import { OrbitPagination } from "@/components/orbit/orbit-pagination";
 import {
   UserBanForm,
   UserDeleteButton,

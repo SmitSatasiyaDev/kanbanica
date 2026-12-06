@@ -1,4 +1,4 @@
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { IntegrationsConsole } from "@/components/orbit/integrations/integrations-console";
 import { isGoogleOAuthLive } from "@/lib/auth";
 import { requireAdmin } from "@/lib/authz";

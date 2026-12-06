@@ -139,4 +139,14 @@ describe("POST /api/admin/users/[id]/impersonate", () => {
     expect(layout).toContain("ImpersonationBanner");
     expect(layout).toContain("impersonatedBy");
   });
+
+  it("the exit banner returns to the Orbit user page", () => {
+    const banner = readFileSync(
+      join(process.cwd(), "components/orbit/impersonation-banner.tsx"),
+      "utf8"
+    );
+
+    expect(banner).toContain("`/orbit/users/${userId}`");
+    expect(banner).not.toContain("/admin");
+  });
 });
