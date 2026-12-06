@@ -13,6 +13,7 @@ The create and edit routes now share one validator (see the admin support routes
 - `app/api/admin/support/help/route.ts`
 - `app/api/admin/support/help/route.test.ts`: a non-admin gets 403, `isPublished: true` is passed through, a missing or `false` value gives a draft, non-booleans give 400
 - `lib/support/help-articles.ts`
+- `lib/support/help-article-input.ts` and `lib/support/read-json-object.ts`: the shared validator and body reader that now guard the create route (with `lib/support/help-article-input.test.ts`)
 - `lib/support/help-articles.test.ts`: a published article gets a publish time, a draft does not
 - `components/orbit/support/orbit-help-center.tsx`
 
