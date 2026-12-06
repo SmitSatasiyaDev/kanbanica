@@ -1,9 +1,8 @@
 import { desc } from "drizzle-orm";
 import Link from "next/link";
-// SWAP(task-2): import OrbitPageHeader from "@/components/orbit/orbit-page-header".
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
 import { AuditEntity } from "@/components/orbit/audit-log/audit-entity";
 import { StatBlock } from "@/components/orbit/insights/stat-block";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {

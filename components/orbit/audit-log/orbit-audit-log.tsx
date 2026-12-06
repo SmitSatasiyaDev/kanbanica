@@ -2,6 +2,9 @@
 
 import { useCallback, useState } from "react";
 import useSWR from "swr";
+import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
+import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
+import { OrbitPagination } from "@/components/orbit/orbit-pagination";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { SearchInput } from "@/components/ui/search-input";
@@ -18,13 +21,6 @@ import { useDebouncedSearch } from "@/hooks/use-debounced-search";
 import { formatCount, formatInstant } from "@/lib/orbit/format";
 import { cn } from "@/lib/utils";
 import { AuditEntity } from "./audit-entity";
-// SWAP(task-2): point these imports at the real modules and delete
-// ./task-2-standins.tsx (see the note at the top of that file).
-import {
-  OrbitLoadError,
-  OrbitPagination,
-  orbitFetcher,
-} from "./task-2-standins";
 
 // A JSON-serialized `audit_logs` row from GET /api/admin/audit-log
 // (db/schema/audit-logs.ts): `createdAt` is an ISO string here, not a Date.

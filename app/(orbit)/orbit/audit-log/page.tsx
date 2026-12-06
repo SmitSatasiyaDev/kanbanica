@@ -1,6 +1,5 @@
-// SWAP(task-2): import OrbitPageHeader from "@/components/orbit/orbit-page-header".
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
 import { OrbitAuditLog } from "@/components/orbit/audit-log/orbit-audit-log";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { requireAdmin } from "@/lib/authz";
 import { getUserTimezone } from "@/lib/user-timezone";
 

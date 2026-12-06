@@ -1,6 +1,6 @@
 import { CaretRightIcon } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,

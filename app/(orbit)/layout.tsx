@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AdminSidebar } from "@/components/admin/admin-sidebar";
+import { OrbitSidebar } from "@/components/orbit/orbit-sidebar";
 import { requireAdmin } from "@/lib/authz";
 
 export default async function AdminLayout({
@@ -11,7 +11,7 @@ export default async function AdminLayout({
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-page lg:flex-row">
-      <AdminSidebar email={session.user.email} />
+      <OrbitSidebar email={session.user.email} />
       <main className="flex-1 overflow-y-auto p-4 sm:p-8">{children}</main>
     </div>
   );

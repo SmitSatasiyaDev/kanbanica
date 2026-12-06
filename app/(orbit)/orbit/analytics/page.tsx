@@ -1,6 +1,5 @@
-// SWAP(task-2): import OrbitPageHeader from "@/components/orbit/orbit-page-header".
-import { OrbitPageHeader } from "@/components/admin/orbit-page-header";
 import { StatBlock } from "@/components/orbit/insights/stat-block";
+import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import {
   Card,
   CardContent,
