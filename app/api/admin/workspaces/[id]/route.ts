@@ -13,7 +13,10 @@ import { getAdminSession } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { enqueueEmail } from "@/lib/email";
-import { deleteWorkspaceFiles } from "@/lib/workspace-storage";
+import {
+  deleteUnsentChannelUploads,
+  deleteWorkspaceFiles,
+} from "@/lib/workspace-storage";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -156,6 +159,7 @@ export async function DELETE(
       { status: 502 }
     );
   }
+  await deleteUnsentChannelUploads(id);
 
   await audit({
     action: "workspace_force_deleted",

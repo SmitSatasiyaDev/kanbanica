@@ -8,13 +8,18 @@ const h = vi.hoisted(() => ({
   storageDelete: vi.fn(),
   selectQueue: [] as unknown[][],
   order: [] as string[],
+  // A copy of `order` for each delete of unsent upload rows.
+  orderAtUnsentDelete: [] as string[][],
+  // How many unsent-upload deletes had run when each audit call was made.
+  unsentDeletesAtAudit: [] as number[],
 }));
 
 vi.mock("@/lib/admin-auth", () => ({ getAdminSession: h.getAdminSession }));
 vi.mock("@/lib/audit", () => ({ audit: h.audit }));
 vi.mock("@/lib/email", () => ({ enqueueEmail: h.enqueueEmail }));
 vi.mock("@/lib/storage", () => ({ storage: { delete: h.storageDelete } }));
-vi.mock("@/lib/db", () => {
+vi.mock("@/lib/db", async () => {
+  const { workspace } = await import("@/db/schema");
   const select = () => {
     const rows = h.selectQueue.shift() ?? [];
     const chain: Record<string, unknown> = {};
@@ -29,9 +34,13 @@ vi.mock("@/lib/db", () => {
   return {
     db: {
       select: vi.fn(select),
-      delete: vi.fn(() => ({
+      delete: vi.fn((table: unknown) => ({
         where: async () => {
-          h.order.push("delete-workspace");
+          if (table === workspace) {
+            h.order.push("delete-workspace");
+          } else {
+            h.orderAtUnsentDelete.push([...h.order]);
+          }
         },
       })),
     },
@@ -53,10 +62,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.selectQueue.length = 0;
   h.order.length = 0;
+  h.orderAtUnsentDelete.length = 0;
+  h.unsentDeletesAtAudit.length = 0;
   h.getAdminSession.mockResolvedValue({
     user: { id: "admin1", email: "admin@example.com" },
   });
-  h.audit.mockResolvedValue(undefined);
+  h.audit.mockImplementation(async () => {
+    h.unsentDeletesAtAudit.push(h.orderAtUnsentDelete.length);
+  });
   h.enqueueEmail.mockResolvedValue(undefined);
   h.storageDelete.mockImplementation(async (key: string) => {
     h.order.push(`storage:${key}`);
@@ -201,6 +214,25 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
     ]);
   });
 
+  it("deletes the unsent channel upload rows after the files, before the audit row and the workspace rows", async () => {
+    queueWorkspace(
+      [{ image: "avatars/agents/ag1/a.webp" }],
+      [{ fileUrl: "attachments/ws-1/t1/u1/report.pdf" }]
+    );
+
+    const res = await DELETE(request(), ctx);
+
+    expect(res.status).toBe(200);
+    // The unsent rows are deleted once, when every file was already deleted.
+    expect(h.orderAtUnsentDelete).toEqual([
+      [
+        "storage:attachments/ws-1/t1/u1/report.pdf",
+        "storage:avatars/agents/ag1/a.webp",
+      ],
+    ]);
+    expect(h.unsentDeletesAtAudit).toEqual([1]);
+  });
+
   describe("when a stored file cannot be deleted", () => {
     const failing = [
       ["an agent avatar", [{ image: "avatars/agents/ag1/a.webp" }], [], []],
@@ -223,6 +255,7 @@ describe("DELETE /api/admin/workspaces/[id]", () => {
         expect(h.order).not.toContain("delete-workspace");
         expect(h.audit).not.toHaveBeenCalled();
         expect(h.enqueueEmail).not.toHaveBeenCalled();
+        expect(h.orderAtUnsentDelete).toEqual([]);
       }
     );
 
