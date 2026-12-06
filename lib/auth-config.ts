@@ -17,9 +17,9 @@ export type AuthMethods = {
   google: boolean;
   /** Magic links can actually be delivered (or console-logged in dev). */
   magicLink: boolean;
-  /** Self-serve email + password registration is enabled. */
+  /** Open sign-up: /signup exists and anyone may register. */
   passwordSignup: boolean;
-  /** Password reset needs a working mail path — SMTP. */
+  /** SMTP configured; gates /forgot-password and /reset-password. */
   passwordReset: boolean;
   /**
    * Matches `emailAndPassword.requireEmailVerification`, which the `before`

@@ -14,9 +14,9 @@ interface Props {
   initial: Auth;
 }
 
-/** Platform-wide switch for email + password registration. Saves
- * immediately on toggle (no Save button) and applies with no restart — sign-in
- * (and magic link / Google) is never affected. */
+/** Platform-wide switch for open sign-up. Saves immediately on toggle (no
+ * Save button) and applies with no restart. Sign-in is never affected: anyone
+ * with an account can always sign in, with any method. */
 export function PasswordSignupSettingsForm({ initial }: Props) {
   const [enabled, setEnabled] = useState(initial.passwordSignupEnabled);
   const [saving, setSaving] = useState(false);
@@ -40,7 +40,7 @@ export function PasswordSignupSettingsForm({ initial }: Props) {
         return;
       }
       toast.success(
-        next ? "Email + password turned on." : "Email + password turned off."
+        next ? "Open sign-up turned on." : "Open sign-up turned off."
       );
     } catch {
       setEnabled(previous);
@@ -59,21 +59,20 @@ export function PasswordSignupSettingsForm({ initial }: Props) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-base-content">
-              Email + password
+              Open sign-up
             </h3>
             <OnOffBadge on={enabled} />
           </div>
           <p className="mt-0.5 text-xs font-normal text-base-content/60">
-            Lets people register with an email and password. While on, anyone
-            can also register with a magic link or Google. While off, every
-            method is invite-only: a new account, by password, magic link or
-            Google, needs a workspace invitation or an invite link. Existing
-            users can always sign in with any method.
+            While on, anyone can create an account with a password, a magic link
+            or Google. While off, a new account needs a workspace invitation or
+            an invite link. Everyone who has an account can always sign in,
+            including with a password they set on their Profile.
           </p>
         </div>
         <Switch
           aria-busy={saving}
-          aria-label="Email and password"
+          aria-label="Open sign-up"
           checked={enabled}
           onCheckedChange={handleChange}
         />

@@ -26,7 +26,7 @@ export default async function OrbitAuthenticationSettingsPage() {
         Back to Settings
       </Link>
       <OrbitPageHeader
-        description="Control how people can create an account and sign in. Changes apply immediately, with no restart."
+        description="Control who can create an account on this instance."
         eyebrow="Settings"
         title="Authentication"
       />
