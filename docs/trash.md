@@ -87,12 +87,25 @@ Archiving doesn't free a ref. An archived task keeps it.
 ## Deleting a list / project / workspace
 Still a hard cascade — it also removes any trashed tasks inside (their rows
 cascade away, so they cannot be restored). `deleteList` and `deleteSpace` now
-delete attachment files first via `deleteStorageForTasks`. The admin
-force-delete of a whole workspace (`app/api/admin/workspaces/[id]`) deletes
-the files of every task (trashed ones too), the channel message files and the
-agent avatars first, and answers 502 and keeps the workspace if any of them
-can't be deleted. It also needs the exact workspace name in the request. The
-`DELETING` workspace status still does **not** clean up storage (pre-existing).
+delete attachment files first via `deleteStorageForTasks`.
+
+Deleting a whole workspace has two entry points, and both call the same helper,
+`deleteWorkspaceFiles` (`lib/workspace-storage.ts`). It deletes the files of
+every task (trashed ones too, inline images included), the channel message
+files (sent and unsent) and the agent avatars first, 50 at a time. A file that
+is already missing counts as deleted.
+
+- The owner's "Delete forever" (`deleteWorkspace`, `app/actions/workspace.ts`)
+  sets the status to `DELETING`, runs the helper, and then deletes the
+  workspace row, so it is a permanent delete. If a file can't be deleted it
+  returns an error and keeps every row, and the workspace stays `DELETING`.
+  The owner can try again, or an admin can finish it.
+- The admin force-delete (`app/api/admin/workspaces/[id]`) needs the exact
+  workspace name in the request (400 otherwise), runs the helper, and answers
+  502 and keeps the workspace if any file can't be deleted.
+
+Deleting a channel or a channel message works the same way: the files go
+first, and a failure keeps the channel (or the failed file's row).
 
 ## Not built
 No undo toast on delete (restore is Owner/Admin-only, a task deleter with

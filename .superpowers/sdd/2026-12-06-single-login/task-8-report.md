@@ -115,3 +115,93 @@ Only changes since 0.14.0. The return-path normalization bug (pair 3) never ship
 ## Skills used
 
 None matched beyond the startup knowledge files (caveman, documentation, humanizer).
+
+## Follow-up
+
+Done on `wt-15-task8` after merging `origin/feat/single-login` (2138668, then cd1b379 with the final UI pass). Read: task-4 round 2, task-5 rounds 3 and 4, task-7 round 2, task-2-fix-report, progress.md rulings and final-ui-report.md. Every claim below was checked against the merged code.
+
+### Bug pairs added or changed (20 pairs for 0.15.0, 40 files; the folder holds 6 older pairs with the same date)
+
+New:
+- `better-auth-admin-endpoints-bypass-orbit-guards` (13 routes now 404; two kept on purpose).
+- `deleted-channel-message-files-stay-readable`.
+- `channel-delete-orphans-files`.
+- `owner-workspace-delete-keeps-rows-and-files` (the `DELETING` status was never acted on; the owner delete is now a real delete).
+- `channel-file-card-name-faint-and-clipped`, written from `final-ui-report.md`. The report says the settled contrast was fine, so the bug file names the cause as the `transition-colors` lag after a theme flip, plus the missing `max-w-full`.
+- `last-admin-deletes-own-account` (Profile delete path; Task 4 round 2).
+- `user-ticket-api-leaks-admin-ids` (main returned `assignedTo` and message `authorId` to the ticket's owner).
+- `admin-support-routes-trust-request-bodies` (help PATCH and the admin ticket routes).
+- `open-ticket-limit-race`.
+
+Renamed and rewritten: `channel-attachment-upload-fails-on-foreign-key` is now `channel-attachment-upload-always-fails` (migration 0048 is two statements, the upload route inserts the row first, the 20-upload cap, the link transaction, `sweepChannelAttachments`).
+
+Updated, no new pair: `workspace-force-delete-leaves-files-and-unescaped-name` (now through `deleteWorkspaceFiles`), `support-ticket-sequence-missing-row` (this is the "first-support-ticket-fails-on-fresh-database" pair; I kept its name instead of adding a duplicate), `help-article-publish-ignored-on-create`.
+
+I checked each new bug on `main`. All are pre-existing. The return-path normalization pair stays out of the CHANGELOG.
+
+### Docs changed
+
+- `docs/trash.md`: owner delete and force delete both call `deleteWorkspaceFiles`, files first, and a failure keeps everything. The stale "(pre-existing) no cleanup" sentence is gone. Channel and message deletes are mentioned.
+- `docs/agents.md`: the "failed delete doesn't stop" sentence is replaced.
+- `CLAUDE.md`: File Uploads (channel upload order, the 20-upload cap, the link transaction, `lib/channel-attachment-sweep.ts`, a files-first rule for storage-backed deletes); Trash (`deleteWorkspaceFiles` in `lib/workspace-storage.ts`, the owner delete, the sweep inside `trash.auto-purge`); Auth (Better Auth `/api/auth/admin/*` is 404 except two routes, server-side `auth.api` still works, `assertAdminChangeAllowed` and `assertNotLastAdminAccount`); Account Deletion (last-admin refusal).
+- `docs/authentication.md`: section 7 last-admin refusal and audit order; section 9 "Better Auth's admin routes answer 404".
+- `DEPLOYMENT.md` "Upgrading to 0.15.0": migration 0048 is described as exactly `SET LOCAL lock_timeout = '5s'` and `DROP NOT NULL` (the earlier "deletes `pending` rows" bullet is gone, matching the shipped SQL); Better Auth admin endpoints 404; the owner workspace delete is permanent at once, and a workspace already stuck in `DELETING` is finished with the Orbit force delete; channel and message deletes; the last-admin protection. The `/admin` redirects and the `APP_URL` development note were already there.
+- `docs/bugs/`: the pairs above.
+
+### Checks
+
+- `node scripts/sync-readme.mjs --check` in a container: in sync.
+- `grep` for the old names (`unsent-channel-attachments`, `sweepUnsentChannelAttachments`, `fails-on-foreign-key`, "(pre-existing)") in `CLAUDE.md`, `DEPLOYMENT.md` and `docs`: no hits.
+
+### Notes for you
+
+- The legacy-link test exemption for `lib/auth-disabled-paths.ts` is in the final UI pass (9030d0b), so that known red is closed.
+- Task 5's report says channel files of failed uploads from before this release can't be swept. The DEPLOYMENT note does not repeat it; the channel bug pair does.
+- The earlier "Deviations" item 1 (the migration) is settled: the heading names 0048.
+
+## CHANGELOG lines for the lead (replaces the list above)
+
+Only changes since 0.14.0. The return-path normalization bug never shipped, so it has no line.
+
+### Added
+- Orbit has Tickets and Help center (Support), an Overview with live counts, Analytics, an Audit log, a searchable Users list with a user page (sessions, workspaces, impersonation) and Workspaces. They replace the old `/admin` pages.
+- Email and password sign-in is on `/login` for everyone. "Email me a magic link instead" is the secondary button when SMTP is configured or the app is not in production. "Forgot password?" shows whenever SMTP is configured, and without SMTP in production the form tells people to ask an admin.
+- A page that needs a login brings you back to where you were (`?next=`). An admin who opens an Orbit link while signed out lands on it after signing in.
+- Orbit keeps the last live admin: demoting, banning or deleting the only active admin is refused, even when two admins act at the same moment. "Delete account" on the Profile page refuses the only active admin too.
+- Channel attachments work. A file waits as an unsent upload (up to 20 per person) until the message is sent, and a daily job removes uploads that were never sent after 24 hours.
+
+### Changed
+- The `/admin` panel is gone. Every `/admin/*` URL redirects (307) to its Orbit page, and `/admin/login` redirects to `/login`.
+- The sign-up switch in Orbit → Settings → Authentication is called "Open sign-up". It controls only who can create an account, and the login form no longer changes with it.
+- `/forgot-password` and `/reset-password` follow SMTP only. A reset also lets a magic-link or Google user add a password.
+- Impersonation starts from Orbit → Users → a user, and "Exit impersonation" returns to that user's page. The route refuses admins and your own account.
+- Better Auth's admin HTTP endpoints under `/api/auth/admin/*` answer 404, except `stop-impersonating` and `has-permission`.
+- The owner's "Delete forever" for a workspace now deletes it for good (it used to leave every row and file in place). The Orbit force delete needs the workspace name in the request. Both delete the stored files first and refuse, keeping everything, if a file can't be deleted.
+- Deleting a channel or a channel message deletes its files first.
+- Migration `0048` makes `channel_message_attachment.message_id` nullable (a quick `DROP NOT NULL` with a 5-second lock timeout).
+- A reply to a ticket and a help article are validated: length limits, types, and an existing admin for assignment.
+
+### Removed
+- `GET /api/admin/dashboard`, `GET /api/admin/analytics/feature-usage`, `GET /api/admin/users`, `GET` and `DELETE /api/admin/users/[id]`, and `POST /api/admin/users/[id]/ban` and `/unban`. Orbit pages read the data on the server.
+- The "Recent Email Outbox" card on `/dashboard`.
+
+### Fixed
+- A password set on the Profile page could not be used on `/login`, and a first admin on an instance without SMTP could not sign in there.
+- `/complete-profile?next=/\evil.com` could redirect to another site.
+- `/dashboard` showed every signed-in user the subjects of the instance's five newest emails.
+- Attaching a file in a channel always failed with a 500 and left the file in storage.
+- Deleting a channel message left its files in storage and readable. Deleting a channel left its files in storage.
+- Force deleting a workspace left its task attachments, inline images and channel files in storage, and put the unescaped workspace name into the notice email.
+- The first support ticket on a new install failed with a 500. Two simultaneous creates could pass the open-ticket limit.
+- The ticket page returned the ids of the admins who handled a ticket to its owner.
+- The Publish switch did nothing when creating a help article, and help article edits were not validated.
+- `%` and `_` in the Orbit audit log search matched as wildcards.
+- Banning, demoting or deleting an admin left the sessions they had opened as other users alive for up to an hour.
+- Two admins demoting or banning each other at once could leave the instance with no admin, and the only admin could delete their own account.
+- Any admin session could call Better Auth's admin endpoints and skip Orbit's rules, and `list-user-sessions` returned live session tokens.
+- In channels, the file name on a file card could look faint right after a theme change, and a long name ran off a narrow screen.
+
+### Upgrade notes
+- Back up first. Migration `0048` runs automatically. See DEPLOYMENT.md § 8, "Upgrading to 0.15.0".
+- A workspace an owner deleted before this release stays `DELETING` with its rows. Finish it with the force delete in Orbit → Workspaces.
+- Reverse-proxy rules that special-cased `/admin` can be removed. Scripts that called `/api/auth/admin/*` or the removed `/api/admin/users` routes get 404.
