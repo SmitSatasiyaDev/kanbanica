@@ -78,16 +78,35 @@ export async function POST(request: NextRequest) {
   await storage.upload(key, buffer, { contentType: file.type });
 
   const attachmentId = createId();
-  await db.insert(channelMessageAttachment).values({
-    id: attachmentId,
-    messageId: "pending", // Will be updated when message is sent
-    uploadedBy: session.user.id,
-    fileName: file.name,
-    fileUrl: key,
-    fileSize: file.size,
-    mimeType: file.type,
-    createdAt: new Date(),
-  });
+  try {
+    await db.insert(channelMessageAttachment).values({
+      id: attachmentId,
+      messageId: "pending", // Will be updated when message is sent
+      uploadedBy: session.user.id,
+      fileName: file.name,
+      fileUrl: key,
+      fileSize: file.size,
+      mimeType: file.type,
+      createdAt: new Date(),
+    });
+  } catch (err) {
+    // The row holds the only copy of the key, so a file without a row can
+    // never be found again. Delete it before reporting the failure.
+    console.error(
+      "[channel-attachments] could not save the attachment row",
+      err
+    );
+    await storage.delete(key).catch((deleteErr) => {
+      console.error(
+        "[channel-attachments] could not remove the stored file after a failed insert",
+        deleteErr
+      );
+    });
+    return NextResponse.json(
+      { error: "Couldn't upload this file." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({
     id: attachmentId,
