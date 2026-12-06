@@ -526,11 +526,15 @@ describe.skipIf(!enabled)("channel attachments on a real Postgres", () => {
   });
 
   it("deleteUnsentChannelUploads removes the workspace's unsent rows only", async () => {
-    await db.insert(channelMessageAttachment).values([
-      unsent("cap-un-mine"),
-      unsent("cap-un-sent"),
-      unsent("cap-un-other", { fileUrl: "channels/cap-ws2/cap-un-other.txt" }),
-    ]);
+    await db
+      .insert(channelMessageAttachment)
+      .values([
+        unsent("cap-un-mine"),
+        unsent("cap-un-sent"),
+        unsent("cap-un-other", {
+          fileUrl: "channels/cap-ws2/cap-un-other.txt",
+        }),
+      ]);
     await sendChannelMessage("cap-ws", "cap-ch", "sent", ["cap-un-sent"]);
 
     await deleteUnsentChannelUploads("cap-ws");

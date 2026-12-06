@@ -108,19 +108,19 @@ describe("POST /api/channel-attachments", () => {
   });
 
   describe("workspace status", () => {
-    it.each([
-      ["DELETING"],
-      ["SUSPENDED"],
-    ])("refuses a %s workspace and stores nothing", async (status) => {
-      h.workspaceStatus = status;
+    it.each([["DELETING"], ["SUSPENDED"]])(
+      "refuses a %s workspace and stores nothing",
+      async (status) => {
+        h.workspaceStatus = status;
 
-      const res = await POST(uploadRequest());
+        const res = await POST(uploadRequest());
 
-      expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ error: "Workspace not found" });
-      expect(h.insertValues).not.toHaveBeenCalled();
-      expect(h.upload).not.toHaveBeenCalled();
-    });
+        expect(res.status).toBe(404);
+        expect(await res.json()).toEqual({ error: "Workspace not found" });
+        expect(h.insertValues).not.toHaveBeenCalled();
+        expect(h.upload).not.toHaveBeenCalled();
+      }
+    );
 
     it("refuses a workspace that does not exist", async () => {
       h.workspaceStatus = null;

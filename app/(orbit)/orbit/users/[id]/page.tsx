@@ -1,12 +1,14 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { OrbitBackLink } from "@/components/orbit/orbit-back-link";
 import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
+import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import {
   UserBanForm,
   UserDeleteButton,
+  UserPasswordButton,
   UserRoleForm,
 } from "@/components/orbit/user-actions";
 import { UserImpersonateButton } from "@/components/orbit/user-impersonate-button";
@@ -28,9 +30,6 @@ import { getOrbitUserDetail } from "@/lib/orbit/users";
 export const metadata = {
   title: "User",
 };
-
-const LINK_FOCUS =
-  "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
 
 // Workspace roles and statuses are stored in capitals ("OWNER", "ACTIVE").
 function sentenceCase(value: string): string {
@@ -57,29 +56,33 @@ export default async function OrbitUserDetailPage({
   return (
     <div className="space-y-6">
       <div>
-        <Link
-          className={`mb-4 inline-flex items-center gap-1.5 text-base-content/60 text-sm hover:text-base-content ${LINK_FOCUS}`}
-          href="/orbit/users"
-        >
-          <ArrowLeftIcon className="size-3.5" />
-          Back to users
-        </Link>
+        <div className="mb-4">
+          <OrbitBackLink href="/orbit/users">Back to users</OrbitBackLink>
+        </div>
+        {/* With no name the email is the title: repeating it as the
+            description would show it twice. */}
         <OrbitPageHeader
-          description={target.email}
-          eyebrow="User"
+          description={target.name ? target.email : undefined}
+          eyebrow="People"
           title={target.name || target.email}
         />
       </div>
 
       {isSelf ? (
         <p className="text-base-content/60 text-sm">
-          This is your own account. Role, ban, impersonation and delete are not
-          available here.
+          This is your own account. Role, ban, impersonation, delete and
+          password changes are not available here. Change your password from
+          your Profile.
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
           <UserRoleForm role={target.role} userId={target.id} />
           <UserBanForm banned={target.banned} userId={target.id} />
+          {/* A banned user cannot sign in, so there is nothing to reset until
+              they are unbanned. */}
+          {!target.banned && (
+            <UserPasswordButton email={target.email} userId={target.id} />
+          )}
           {/* Better Auth refuses to impersonate an admin, so the button is not
               offered for one. */}
           {!isAdminTarget && <UserImpersonateButton userId={target.id} />}
@@ -129,7 +132,7 @@ export default async function OrbitUserDetailPage({
       </Card>
 
       {target.banReason && (
-        <Alert className="rounded-xl" variant="destructive">
+        <Alert className="overflow-hidden rounded-xl" variant="destructive">
           <AlertTitle>Ban reason</AlertTitle>
           <AlertDescription>{target.banReason}</AlertDescription>
         </Alert>
@@ -165,7 +168,7 @@ export default async function OrbitUserDetailPage({
                     <TableRow key={w.workspaceId}>
                       <TableCell className="min-w-40 max-w-64 whitespace-normal wrap-anywhere">
                         <Link
-                          className={`font-semibold hover:underline ${LINK_FOCUS}`}
+                          className={`font-semibold hover:underline ${ORBIT_LINK_FOCUS}`}
                           href={`/orbit/workspaces/${w.workspaceId}`}
                         >
                           {w.workspaceName}

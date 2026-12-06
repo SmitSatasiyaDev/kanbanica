@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { OrbitDateTime } from "@/components/orbit/orbit-date-time";
+import { ORBIT_LINK_FOCUS } from "@/components/orbit/orbit-link-focus";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { OrbitPagination } from "@/components/orbit/orbit-pagination";
 import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
@@ -41,9 +42,6 @@ const STATUS_TABS: readonly { label: string; value: OrbitUserStatus }[] = [
   { label: "Banned", value: "banned" },
 ];
 
-const LINK_FOCUS =
-  "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-base-content focus-visible:ring-offset-1 focus-visible:ring-offset-base-100";
-
 export default async function OrbitUsersPage({
   searchParams,
 }: {
@@ -64,7 +62,7 @@ export default async function OrbitUsersPage({
     <div className="space-y-6">
       <OrbitPageHeader
         description={`Search accounts, change roles, ban and delete. Open a user for sessions, workspaces and impersonation. ${total} ${total === 1 ? "user" : "users"}.`}
-        eyebrow="Admin"
+        eyebrow="People"
         title="Users"
       />
 
@@ -160,7 +158,7 @@ export default async function OrbitUsersPage({
                       <TableRow key={item.id}>
                         <TableCell className="min-w-48 max-w-72 whitespace-normal">
                           <Link
-                            className={`break-all font-semibold hover:underline ${LINK_FOCUS}`}
+                            className={`break-all font-semibold hover:underline ${ORBIT_LINK_FOCUS}`}
                             href={`/orbit/users/${item.id}`}
                           >
                             {item.email}

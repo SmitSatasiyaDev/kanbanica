@@ -69,7 +69,10 @@ beforeEach(() => {
     h.order.push("audit");
     h.writesAt.audit = opsSoFar();
   });
-  h.getSession.mockResolvedValue({ user: { id: "u1", email: "o@example.com" }, session: {} });
+  h.getSession.mockResolvedValue({
+    user: { id: "u1", email: "o@example.com" },
+    session: {},
+  });
   authz.memberships = { "ws-1": "OWNER" };
   h.deleteWorkspaceFiles.mockReset();
   h.deleteWorkspaceFiles.mockImplementation(async () => {

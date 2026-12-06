@@ -72,7 +72,7 @@ describe("DISABLED_AUTH_PATHS", () => {
 });
 
 describe("auth instance", () => {
-  let auth: (typeof import("@/lib/auth"))["auth"];
+  let auth: typeof import("@/lib/auth")["auth"];
 
   // The first import builds the whole Better Auth context; give it room.
   beforeAll(async () => {
@@ -110,7 +110,10 @@ describe("auth instance", () => {
     ["a trailing slash", (p) => `${p}/`],
     ["two trailing slashes", (p) => `${p}//`],
     ["a doubled slash before the route", (p) => `/${p}`],
-    ["a doubled slash inside the route", (p) => p.replace(/^(\/[^/]+)\//, "$1//")],
+    [
+      "a doubled slash inside the route",
+      (p) => p.replace(/^(\/[^/]+)\//, "$1//"),
+    ],
     ["a dot segment", (p) => p.replace(/^(\/[^/]+)\//, "$1/./")],
     ["a parent segment", (p) => p.replace(/^(\/[^/]+)\//, "$1/../$1/")],
     ["upper case", (p) => p.toUpperCase()],

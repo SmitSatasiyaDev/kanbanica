@@ -18,6 +18,11 @@ vi.mock("better-auth/adapters/drizzle", () => ({
   drizzleAdapter: () => memoryAdapter(h.memDb),
 }));
 vi.mock("@/lib/db", () => ({ db: {} }));
+// The per-account sign-in limit reads the database; this file has none.
+vi.mock("@/lib/rate-limit-db", () => ({
+  peekRateLimit: async () => ({ ok: true, retryAfter: 0, key: "k" }),
+  consumeRateLimits: async () => [],
+}));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
 vi.mock("@/lib/email", () => ({
   enqueueEmail: vi.fn(

@@ -34,10 +34,9 @@ vi.mock("@/lib/integration-settings", () => ({
   isSmtpConfigured: async () => h.smtp.configured,
 }));
 vi.mock("@/lib/rate-limit-db", async () => {
-  const actual =
-    await vi.importActual<typeof import("@/lib/rate-limit-db")>(
-      "@/lib/rate-limit-db"
-    );
+  const actual = await vi.importActual<typeof import("@/lib/rate-limit-db")>(
+    "@/lib/rate-limit-db"
+  );
   return {
     ...actual,
     peekRateLimit: async (key: string, limit: number, windowMs: number) => {

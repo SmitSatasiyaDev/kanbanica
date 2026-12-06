@@ -1,10 +1,13 @@
 "use server";
 
+import { isAPIError } from "better-auth/api";
 import { eq, or } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { ADMIN_ROLE, USER_ROLE } from "@/config/platform";
 import { session, user } from "@/db/schema";
 import { audit } from "@/lib/audit";
+import { auth } from "@/lib/auth";
 import { requireAdmin } from "@/lib/authz";
 import { db } from "@/lib/db";
 import {
@@ -128,6 +131,96 @@ export async function toggleUserBanAction(
     actorEmail: admin.user.email,
     actorId: admin.user.id,
     description: banned ? "Banned user" : "Unbanned user",
+    entityId: userId,
+    entityType: "user",
+  });
+
+  refreshUsers();
+  return {};
+}
+
+// Same bounds Better Auth enforces on every password (8 to 128 characters).
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+
+/**
+ * Sets a new password for another user, for the person who has lost theirs on
+ * an instance with no email (the login form tells them to ask an admin).
+ *
+ * It goes through Better Auth's server-side `auth.api.setUserPassword`, called
+ * with the admin's own request headers: the plugin checks that session and the
+ * admin role again. The HTTP route `/api/auth/admin/set-user-password` is
+ * switched off (lib/auth-disabled-paths.ts); `disabledPaths` applies to the
+ * router only, so this call still works. It creates the sign-in password when
+ * the account has none.
+ *
+ * Every session of the user ends (their own, and any they opened as someone
+ * else), so a stolen session does not survive the reset. The audit row never
+ * holds the password.
+ */
+export async function setUserPasswordAction(
+  formData: FormData
+): Promise<OrbitUserActionResult> {
+  const admin = await requireAdmin();
+  const userId = String(formData.get("userId") ?? "");
+  const newPassword = String(formData.get("newPassword") ?? "");
+  const confirmPassword = String(formData.get("confirmPassword") ?? "");
+
+  if (userId === admin.user.id) {
+    return {
+      error: "Change your own password from your Profile, not from Orbit.",
+    };
+  }
+  if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    return {
+      error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
+    };
+  }
+  if (newPassword.length > MAX_PASSWORD_LENGTH) {
+    return {
+      error: `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`,
+    };
+  }
+  if (newPassword !== confirmPassword) {
+    return { error: "The passwords don't match." };
+  }
+
+  const target = await db
+    .select({ banned: user.banned, email: user.email, id: user.id })
+    .from(user)
+    .where(eq(user.id, userId))
+    .limit(1)
+    .then((r) => r[0] ?? null);
+  if (!target) {
+    return { error: "User not found." };
+  }
+  if (target.banned) {
+    return {
+      error: "This account is banned. Unban it before setting a password.",
+    };
+  }
+
+  try {
+    await auth.api.setUserPassword({
+      body: { newPassword, userId },
+      headers: await headers(),
+    });
+  } catch (error) {
+    if (isAPIError(error)) {
+      return { error: error.message || "Couldn't set the password." };
+    }
+    throw error;
+  }
+
+  await db
+    .delete(session)
+    .where(or(eq(session.userId, userId), eq(session.impersonatedBy, userId)));
+
+  await audit({
+    action: "user_password_set",
+    actorEmail: admin.user.email,
+    actorId: admin.user.id,
+    description: `Set a new password for ${target.email}`,
     entityId: userId,
     entityType: "user",
   });

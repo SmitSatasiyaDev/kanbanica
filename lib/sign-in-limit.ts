@@ -47,7 +47,9 @@ export async function checkSignInAllowed(
       SIGN_IN_FAILURE_LIMIT,
       SIGN_IN_FAILURE_WINDOW_MS
     );
-    return decision.ok ? { ok: true } : { ok: false, retryAfter: decision.retryAfter };
+    return decision.ok
+      ? { ok: true }
+      : { ok: false, retryAfter: decision.retryAfter };
   } catch (error) {
     console.error("[sign-in-limit] could not read the failure counter", error);
     return { ok: true };
