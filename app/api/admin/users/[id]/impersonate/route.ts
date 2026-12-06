@@ -1,8 +1,12 @@
+import { eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
+import { ADMIN_ROLE } from "@/config/platform";
+import { user } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
+import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 
 // Calling auth.api.impersonateUser from the server skips Better Auth's own
@@ -33,6 +37,30 @@ export async function POST(
   }
 
   const { id } = await params;
+
+  // These two refusals are made here as well as in Better Auth's config
+  // (`allowImpersonatingAdmins: false`), so a later auth edit cannot quietly
+  // allow them.
+  if (id === adminSession.user.id) {
+    return NextResponse.json(
+      { error: "You can't impersonate your own account." },
+      { status: 403 }
+    );
+  }
+  const [target] = await db
+    .select({ id: user.id, role: user.role })
+    .from(user)
+    .where(eq(user.id, id))
+    .limit(1);
+  if (!target) {
+    return NextResponse.json({ error: "User not found." }, { status: 404 });
+  }
+  if (target.role === ADMIN_ROLE) {
+    return NextResponse.json(
+      { error: "Admins can't be impersonated." },
+      { status: 403 }
+    );
+  }
 
   try {
     const { headers: authHeaders } = await auth.api.impersonateUser({

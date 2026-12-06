@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  escapeLikePattern,
   ORBIT_USERS_PAGE_SIZE,
   orbitUsersHref,
   parseOrbitUserListParams,
@@ -33,6 +32,19 @@ describe("parseOrbitUserListParams", () => {
     );
   });
 
+  it("strips control characters, NUL included, before trimming and capping", () => {
+    // Postgres rejects a 0x00 in a text parameter, which was a 500.
+    expect(parseOrbitUserListParams({ q: "an\u0000n\u0007\u001f" }).q).toBe(
+      "ann"
+    );
+    expect(parseOrbitUserListParams({ q: "\u0000\u007f" }).q).toBe("");
+    expect(parseOrbitUserListParams({ q: " \tann\n " }).q).toBe("ann");
+    expect(
+      parseOrbitUserListParams({ q: `${"\u0000".repeat(50)}${"a".repeat(120)}` })
+        .q
+    ).toHaveLength(100);
+  });
+
   it("unknown status and bad page fall back", () => {
     expect(parseOrbitUserListParams({ page: "-3", status: "x" })).toEqual({
       page: 1,
@@ -52,13 +64,6 @@ describe("parseOrbitUserListParams", () => {
         status: ["banned", "active"],
       })
     ).toEqual({ page: 1, q: "", status: "all" });
-  });
-});
-
-describe("escapeLikePattern", () => {
-  it("escapes LIKE wildcards and the escape character", () => {
-    expect(escapeLikePattern("50%_off\\")).toBe("50\\%\\_off\\\\");
-    expect(escapeLikePattern("plain")).toBe("plain");
   });
 });
 

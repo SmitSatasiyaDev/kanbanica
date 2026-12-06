@@ -1,9 +1,17 @@
+import { ilike } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   selectQueue: [] as unknown[][],
   selectCalls: 0,
 }));
+
+// A spy that still builds the real condition, so the test can see the pattern
+// the search hands to ILIKE (the db mock cannot see SQL).
+vi.mock("drizzle-orm", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("drizzle-orm")>();
+  return { ...actual, ilike: vi.fn(actual.ilike) };
+});
 
 vi.mock("@/lib/db", () => {
   const select = () => {
@@ -143,6 +151,25 @@ describe("listOrbitUsers", () => {
     expect(result.total).toBe(51);
     expect(result.users).toHaveLength(1);
     expect(result.users[0].email).toBe("ann@example.com");
+  });
+
+  it("hands an escaped pattern to ILIKE for name and email", async () => {
+    vi.mocked(ilike).mockClear();
+    h.selectQueue.push([], [{ count: 0 }]);
+
+    await listOrbitUsers({ page: 1, q: "50%_a\\", status: "all" });
+
+    const patterns = vi.mocked(ilike).mock.calls.map((call) => call[1]);
+    expect(patterns).toEqual(["%50\\%\\_a\\\\%", "%50\\%\\_a\\\\%"]);
+  });
+
+  it("does not search when q is empty", async () => {
+    vi.mocked(ilike).mockClear();
+    h.selectQueue.push([], [{ count: 0 }]);
+
+    await listOrbitUsers({ page: 1, q: "", status: "all" });
+
+    expect(ilike).not.toHaveBeenCalled();
   });
 
   it("totals zero when the count row is missing", async () => {

@@ -22,8 +22,15 @@ export function UserRoleForm({
 }) {
   const nextRole = role === ADMIN_ROLE ? USER_ROLE : ADMIN_ROLE;
 
+  async function submit(formData: FormData) {
+    const result = await setUserRoleAction(formData);
+    if (result.error) {
+      toast.error(result.error);
+    }
+  }
+
   return (
-    <form action={setUserRoleAction}>
+    <form action={submit}>
       <input name="userId" type="hidden" value={userId} />
       <input name="role" type="hidden" value={nextRole} />
       <Button size="sm" type="submit" variant="secondary">
@@ -40,8 +47,15 @@ export function UserBanForm({
   banned: boolean;
   userId: string;
 }) {
+  async function submit(formData: FormData) {
+    const result = await toggleUserBanAction(formData);
+    if (result.error) {
+      toast.error(result.error);
+    }
+  }
+
   return (
-    <form action={toggleUserBanAction}>
+    <form action={submit}>
       <input name="userId" type="hidden" value={userId} />
       <input name="banned" type="hidden" value={String(!banned)} />
       <Button

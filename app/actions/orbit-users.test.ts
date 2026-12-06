@@ -1,30 +1,33 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { session as sessionTable, user as userTable } from "@/db/schema";
+import { AdminChangeError } from "@/lib/orbit/admin-change-guard";
 
-const {
-  requireAdminMock,
-  transactionMock,
-  auditMock,
-  updateMock,
-  deleteMock,
-  revalidatePathMock,
-  soleOwnedWorkspacesMock,
-} = vi.hoisted(() => ({
+const h = vi.hoisted(() => ({
   requireAdminMock: vi.fn(),
   transactionMock: vi.fn(),
   auditMock: vi.fn(),
   updateMock: vi.fn(),
   deleteMock: vi.fn(),
+  deleteWheres: [] as { table: unknown; condition: unknown }[],
   revalidatePathMock: vi.fn(),
   soleOwnedWorkspacesMock: vi.fn(),
+  purgeUserMock: vi.fn(),
+  guardMock: vi.fn(),
+  targetRows: [] as unknown[],
 }));
 
-vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
-vi.mock("@/lib/authz", () => ({ requireAdmin: requireAdminMock }));
-vi.mock("@/lib/audit", () => ({ audit: auditMock }));
+vi.mock("next/cache", () => ({ revalidatePath: h.revalidatePathMock }));
+vi.mock("@/lib/authz", () => ({ requireAdmin: h.requireAdminMock }));
+vi.mock("@/lib/audit", () => ({ audit: h.auditMock }));
 vi.mock("@/lib/user-deletion", () => ({
-  purgeUser: vi.fn(),
-  soleOwnedWorkspaces: soleOwnedWorkspacesMock,
+  purgeUser: h.purgeUserMock,
+  soleOwnedWorkspaces: h.soleOwnedWorkspacesMock,
+}));
+vi.mock("@/lib/orbit/admin-change-guard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/orbit/admin-change-guard")>()),
+  assertAdminChangeAllowed: h.guardMock,
 }));
 
 // Both `db` and the transaction handle expose the same update/delete spies, so
@@ -32,17 +35,22 @@ vi.mock("@/lib/user-deletion", () => ({
 function makeWriter() {
   return {
     update: (table: unknown) => {
-      updateMock(table);
+      h.updateMock(table);
       return {
         set: (values: unknown) => {
-          updateMock(values);
+          h.updateMock(values);
           return { where: () => Promise.resolve(undefined) };
         },
       };
     },
     delete: (table: unknown) => {
-      deleteMock(table);
-      return { where: () => Promise.resolve(undefined) };
+      h.deleteMock(table);
+      return {
+        where: (condition: unknown) => {
+          h.deleteWheres.push({ condition, table });
+          return Promise.resolve(undefined);
+        },
+      };
     },
   };
 }
@@ -57,12 +65,10 @@ vi.mock("@/lib/db", () => ({
       }
       // biome-ignore lint/suspicious/noThenProperty: mirrors Drizzle's own thenable query builder
       chain.then = (resolve: (v: unknown) => unknown) =>
-        Promise.resolve([
-          { email: "target@example.com", id: "target1", image: null },
-        ]).then(resolve);
+        Promise.resolve(h.targetRows).then(resolve);
       return chain;
     },
-    transaction: transactionMock,
+    transaction: h.transactionMock,
   },
 }));
 
@@ -72,19 +78,48 @@ import {
   toggleUserBanAction,
 } from "@/app/actions/orbit-users";
 
-function form(userId: string, banned: boolean) {
+function roleForm(userId: string, role: string) {
+  const data = new FormData();
+  data.set("userId", userId);
+  data.set("role", role);
+  return data;
+}
+
+function banForm(userId: string, banned: boolean) {
   const data = new FormData();
   data.set("userId", userId);
   data.set("banned", String(banned));
   return data;
 }
 
+function sessionDeleteSql() {
+  const found = h.deleteWheres.filter((d) => d.table === sessionTable);
+  expect(found).toHaveLength(1);
+  return new PgDialect().sqlToQuery(found[0].condition as SQL);
+}
+
+function expectNoWrites() {
+  expect(h.updateMock).not.toHaveBeenCalled();
+  expect(h.deleteMock).not.toHaveBeenCalled();
+  expect(h.transactionMock).not.toHaveBeenCalled();
+  expect(h.purgeUserMock).not.toHaveBeenCalled();
+  expect(h.auditMock).not.toHaveBeenCalled();
+  expect(h.revalidatePathMock).not.toHaveBeenCalled();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  requireAdminMock.mockResolvedValue({
+  h.deleteWheres.length = 0;
+  h.targetRows = [
+    { email: "target@example.com", id: "target1", image: null },
+  ];
+  h.requireAdminMock.mockResolvedValue({
     user: { id: "admin1", email: "admin@example.com" },
   });
-  transactionMock.mockImplementation(
+  h.guardMock.mockResolvedValue(undefined);
+  h.soleOwnedWorkspacesMock.mockResolvedValue([]);
+  h.purgeUserMock.mockResolvedValue(undefined);
+  h.transactionMock.mockImplementation(
     async (callback: (tx: unknown) => Promise<void>) => {
       await callback(makeWriter());
     }
@@ -93,18 +128,18 @@ beforeEach(() => {
 
 describe("toggleUserBanAction", () => {
   it("revokes every session of the target user when banning", async () => {
-    await toggleUserBanAction(form("target1", true));
+    await toggleUserBanAction(banForm("target1", true));
 
-    expect(updateMock).toHaveBeenCalledWith(userTable);
-    expect(updateMock).toHaveBeenCalledWith(
+    expect(h.updateMock).toHaveBeenCalledWith(userTable);
+    expect(h.updateMock).toHaveBeenCalledWith(
       expect.objectContaining({
         banned: true,
         banReason: "Disabled by Orbit admin",
       })
     );
-    expect(deleteMock).toHaveBeenCalledTimes(1);
-    expect(deleteMock).toHaveBeenCalledWith(sessionTable);
-    expect(auditMock).toHaveBeenCalledWith(
+    expect(h.deleteMock).toHaveBeenCalledTimes(1);
+    expect(h.deleteMock).toHaveBeenCalledWith(sessionTable);
+    expect(h.auditMock).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "orbit.user_banned",
         entityId: "target1",
@@ -112,46 +147,272 @@ describe("toggleUserBanAction", () => {
     );
   });
 
-  it("does not touch sessions when unbanning", async () => {
-    await toggleUserBanAction(form("target1", false));
+  it("also revokes sessions the banned user opened as someone else", async () => {
+    await toggleUserBanAction(banForm("target1", true));
 
-    expect(updateMock).toHaveBeenCalledWith(
+    const { sql, params } = sessionDeleteSql();
+    expect(sql).toContain('"user_id"');
+    expect(sql).toContain('"impersonated_by"');
+    expect(params).toEqual(["target1", "target1"]);
+  });
+
+  it("does not touch sessions when unbanning", async () => {
+    await toggleUserBanAction(banForm("target1", false));
+
+    expect(h.updateMock).toHaveBeenCalledWith(
       expect.objectContaining({ banned: false, banReason: null })
     );
-    expect(deleteMock).not.toHaveBeenCalled();
-    expect(auditMock).toHaveBeenCalledWith(
+    expect(h.deleteMock).not.toHaveBeenCalled();
+    expect(h.auditMock).toHaveBeenCalledWith(
       expect.objectContaining({ action: "orbit.user_unbanned" })
     );
   });
 
   it("is a no-op when an admin tries to ban themselves", async () => {
-    await toggleUserBanAction(form("admin1", true));
+    const result = await toggleUserBanAction(banForm("admin1", true));
 
-    expect(updateMock).not.toHaveBeenCalled();
-    expect(deleteMock).not.toHaveBeenCalled();
-    expect(transactionMock).not.toHaveBeenCalled();
-    expect(auditMock).not.toHaveBeenCalled();
+    expect(result.error).toBeTruthy();
+    expectNoWrites();
+  });
+
+  it("checks the admin rules inside the transaction before writing", async () => {
+    await toggleUserBanAction(banForm("target1", true));
+
+    expect(h.guardMock).toHaveBeenCalledWith(expect.anything(), {
+      actorId: "admin1",
+      change: "ban",
+      targetId: "target1",
+    });
+    expect(h.guardMock.mock.invocationCallOrder[0]).toBeLessThan(
+      h.updateMock.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("a refused change writes nothing and reports the reason", async () => {
+    h.guardMock.mockRejectedValue(
+      new AdminChangeError("This is the last active admin.")
+    );
+
+    const result = await toggleUserBanAction(banForm("target1", true));
+
+    expect(result).toEqual({ error: "This is the last active admin." });
+    expect(h.updateMock).not.toHaveBeenCalled();
+    expect(h.deleteMock).not.toHaveBeenCalled();
+    expect(h.auditMock).not.toHaveBeenCalled();
+    expect(h.revalidatePathMock).not.toHaveBeenCalled();
+  });
+
+  it("does not write when requireAdmin rejects", async () => {
+    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
+
+    await expect(toggleUserBanAction(banForm("target1", true))).rejects.toThrow(
+      "redirect"
+    );
+    expectNoWrites();
+  });
+});
+
+describe("setUserRoleAction", () => {
+  it("promotes a user and audits it", async () => {
+    const result = await setUserRoleAction(roleForm("target1", "admin"));
+
+    expect(result).toEqual({});
+    expect(h.guardMock).toHaveBeenCalledWith(expect.anything(), {
+      actorId: "admin1",
+      change: "promote",
+      targetId: "target1",
+    });
+    expect(h.updateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ role: "admin" })
+    );
+    expect(h.auditMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "orbit.user_role_updated",
+        entityId: "target1",
+      })
+    );
+  });
+
+  it("demotes inside the guard and ends the sessions the demoted user opened as someone else", async () => {
+    await setUserRoleAction(roleForm("target1", "user"));
+
+    expect(h.guardMock).toHaveBeenCalledWith(expect.anything(), {
+      actorId: "admin1",
+      change: "demote",
+      targetId: "target1",
+    });
+    expect(h.updateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ role: "user" })
+    );
+    const { sql, params } = sessionDeleteSql();
+    expect(sql).toContain('"impersonated_by"');
+    expect(sql).not.toContain('"user_id"');
+    expect(params).toEqual(["target1"]);
+  });
+
+  it("self-demote is a no-op", async () => {
+    const result = await setUserRoleAction(roleForm("admin1", "user"));
+
+    expect(result.error).toBeTruthy();
+    expectNoWrites();
+  });
+
+  it("an unknown role is refused without a write", async () => {
+    const result = await setUserRoleAction(roleForm("target1", "owner"));
+
+    expect(result.error).toBeTruthy();
+    expectNoWrites();
+  });
+
+  it("a refused change (last admin, missing target) writes and audits nothing", async () => {
+    h.guardMock.mockRejectedValue(new AdminChangeError("User not found."));
+
+    const result = await setUserRoleAction(roleForm("ghost", "user"));
+
+    expect(result).toEqual({ error: "User not found." });
+    expect(h.updateMock).not.toHaveBeenCalled();
+    expect(h.deleteMock).not.toHaveBeenCalled();
+    expect(h.auditMock).not.toHaveBeenCalled();
+    expect(h.revalidatePathMock).not.toHaveBeenCalled();
+  });
+
+  it("does not write when requireAdmin rejects", async () => {
+    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
+
+    await expect(
+      setUserRoleAction(roleForm("target1", "admin"))
+    ).rejects.toThrow("redirect");
+    expectNoWrites();
+  });
+});
+
+describe("deleteUserAction", () => {
+  it("deletes a user, passing the avatar key to purgeUser", async () => {
+    h.targetRows = [
+      { email: "target@example.com", id: "target1", image: "avatars/t/a.webp" },
+    ];
+
+    const result = await deleteUserAction("target1");
+
+    expect(result).toEqual({});
+    expect(h.purgeUserMock).toHaveBeenCalledWith(
+      "target1",
+      "avatars/t/a.webp",
+      expect.objectContaining({ beforeDelete: expect.any(Function) })
+    );
+    expect(h.auditMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "orbit.user_deleted",
+        entityId: "target1",
+      })
+    );
+  });
+
+  it("passes null when the user has no avatar", async () => {
+    await deleteUserAction("target1");
+
+    expect(h.purgeUserMock).toHaveBeenCalledWith(
+      "target1",
+      null,
+      expect.anything()
+    );
+  });
+
+  it("re-checks the admin rules inside purgeUser's transaction", async () => {
+    await deleteUserAction("target1");
+
+    const options = h.purgeUserMock.mock.calls[0][2] as {
+      beforeDelete: (tx: unknown) => Promise<void>;
+    };
+    const tx = { marker: "tx" };
+    await options.beforeDelete(tx);
+    expect(h.guardMock).toHaveBeenLastCalledWith(tx, {
+      actorId: "admin1",
+      change: "delete",
+      targetId: "target1",
+    });
+  });
+
+  it("self-delete is refused", async () => {
+    const result = await deleteUserAction("admin1");
+
+    expect(result.error).toBeTruthy();
+    expectNoWrites();
+  });
+
+  it("a missing user is refused with no audit row", async () => {
+    h.targetRows = [];
+
+    const result = await deleteUserAction("ghost");
+
+    expect(result).toEqual({ error: "User not found." });
+    expectNoWrites();
+  });
+
+  it("a sole workspace owner is refused: no purge, no audit", async () => {
+    h.soleOwnedWorkspacesMock.mockResolvedValue(["w1"]);
+
+    const result = await deleteUserAction("target1");
+
+    expect(result.error).toContain("sole owner");
+    expect(h.purgeUserMock).not.toHaveBeenCalled();
+    expect(h.auditMock).not.toHaveBeenCalled();
+    expect(h.revalidatePathMock).not.toHaveBeenCalled();
+  });
+
+  it("the last live admin is refused before anything is deleted", async () => {
+    h.guardMock.mockRejectedValue(
+      new AdminChangeError("This is the last active admin.")
+    );
+
+    const result = await deleteUserAction("target1");
+
+    expect(result).toEqual({ error: "This is the last active admin." });
+    expect(h.purgeUserMock).not.toHaveBeenCalled();
+    expect(h.auditMock).not.toHaveBeenCalled();
+  });
+
+  it("a refusal raised inside the purge transaction is reported and not audited", async () => {
+    h.purgeUserMock.mockRejectedValue(
+      new AdminChangeError("Your admin access ended. Reload the page to sign in again.")
+    );
+
+    const result = await deleteUserAction("target1");
+
+    expect(result.error).toContain("admin access ended");
+    expect(h.auditMock).not.toHaveBeenCalled();
+    expect(h.revalidatePathMock).not.toHaveBeenCalled();
+  });
+
+  it("other purge failures still throw", async () => {
+    h.purgeUserMock.mockRejectedValue(new Error("db down"));
+
+    await expect(deleteUserAction("target1")).rejects.toThrow("db down");
+    expect(h.auditMock).not.toHaveBeenCalled();
+  });
+
+  it("does not write when requireAdmin rejects", async () => {
+    h.requireAdminMock.mockRejectedValue(new Error("redirect"));
+
+    await expect(deleteUserAction("target1")).rejects.toThrow("redirect");
+    expectNoWrites();
   });
 });
 
 describe("Orbit user actions revalidate the whole users tree", () => {
   it("ban refreshes the list and the detail page", async () => {
-    await toggleUserBanAction(form("target1", true));
-    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+    await toggleUserBanAction(banForm("target1", true));
+    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
   });
 
   it("role change refreshes the list and the detail page", async () => {
-    const data = new FormData();
-    data.set("userId", "target1");
-    data.set("role", "admin");
-    await setUserRoleAction(data);
-    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+    await setUserRoleAction(roleForm("target1", "admin"));
+    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
   });
 
   it("delete refreshes the list and the detail page", async () => {
-    soleOwnedWorkspacesMock.mockResolvedValue([]);
     const result = await deleteUserAction("target1");
     expect(result).toEqual({});
-    expect(revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
+    expect(h.revalidatePathMock).toHaveBeenCalledWith("/orbit/users", "layout");
   });
 });

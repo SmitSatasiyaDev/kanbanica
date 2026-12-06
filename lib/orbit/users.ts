@@ -2,8 +2,8 @@ import { and, count, desc, eq, gt, ilike, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { session, user, workspace, workspaceMember } from "@/db/schema";
 import { db } from "@/lib/db";
+import { likeContains } from "@/lib/like";
 import {
-  escapeLikePattern,
   ORBIT_USERS_PAGE_SIZE,
   type OrbitUserListParams,
 } from "@/lib/orbit/user-list-params";
@@ -39,7 +39,7 @@ export async function listOrbitUsers(
 ): Promise<{ users: OrbitUserRow[]; total: number }> {
   const conditions = [];
   if (p.q) {
-    const pattern = `%${escapeLikePattern(p.q)}%`;
+    const pattern = likeContains(p.q);
     conditions.push(or(ilike(user.name, pattern), ilike(user.email, pattern)));
   }
   if (p.status === "active") {

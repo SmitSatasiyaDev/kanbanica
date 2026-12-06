@@ -1,4 +1,4 @@
-import { and, count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, or } from "drizzle-orm";
 import {
   account,
   apiToken,
@@ -28,6 +28,11 @@ import {
 import { db } from "@/lib/db";
 import { refreshWorkspace } from "@/lib/realtime/refresh";
 import { storage } from "@/lib/storage";
+
+/** The handle `db.transaction` passes to its callback. */
+export type PurgeTransaction = Parameters<
+  Parameters<typeof db.transaction>[0]
+>[0];
 
 /**
  * If the user is the ONLY active owner of one or more workspaces, returns those
@@ -78,7 +83,13 @@ export async function soleOwnedWorkspaces(userId: string): Promise<string[]> {
  */
 export async function purgeUser(
   userId: string,
-  imageKey: string | null
+  imageKey: string | null,
+  options: {
+    // Runs first inside the transaction. Throwing rolls everything back, so a
+    // caller can enforce a rule under a row lock (the admin console uses it to
+    // keep the last live admin).
+    beforeDelete?: (tx: PurgeTransaction) => Promise<void>;
+  } = {}
 ): Promise<void> {
   if (imageKey) {
     try {
@@ -89,6 +100,7 @@ export async function purgeUser(
   }
 
   const clearedWorkspaceIds = await db.transaction(async (tx) => {
+    await options.beforeDelete?.(tx);
     // Notification & preferences
     await tx.delete(notification).where(eq(notification.recipientId, userId));
     await tx
@@ -128,8 +140,17 @@ export async function purgeUser(
     await tx.delete(spaceMember).where(eq(spaceMember.userId, userId));
     await tx.delete(workspaceMember).where(eq(workspaceMember.userId, userId));
     await tx.delete(channelMember).where(eq(channelMember.userId, userId));
-    // Auth records last
-    await tx.delete(sessionTable).where(eq(sessionTable.userId, userId));
+    // Auth records last. A session this user opened while impersonating
+    // someone else (`impersonated_by`) belongs to the user's powers too, so it
+    // goes with them instead of living on for up to an hour.
+    await tx
+      .delete(sessionTable)
+      .where(
+        or(
+          eq(sessionTable.userId, userId),
+          eq(sessionTable.impersonatedBy, userId)
+        )
+      );
     await tx.delete(account).where(eq(account.userId, userId));
     await tx.delete(user).where(eq(user.id, userId));
     return clearedIds;

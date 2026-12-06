@@ -72,3 +72,48 @@ Not rendered: 1024 and 768 widths; the load-error states (the pages have none, t
 
 - `lib/orbit/` - server reads for Orbit pages (`users.ts`: `listOrbitUsers`, `getOrbitUserDetail`; `user-list-params.ts`: URL params for `/orbit/users`); `components/orbit/orbit-date-time.tsx` shows UTC timestamps in the viewer's zone.
 - Memory note saved (git-ignored here): `reference-private-host-nip-io-cookie-jar`.
+
+---
+
+## Fix round 1
+
+Started with `git merge origin/feat/single-login` (Tasks 1, 5, 6 and `lib/like.ts` came in, no conflicts). All seven review items are fixed; none are deferred.
+
+### Results
+
+Docker, own volume: `pnpm exec vitest run lib/orbit lib/user-deletion.test.ts lib/like app/actions app/api/admin "app/(orbit)" app/post-auth` gave 65 files, 691 tests passed (includes `app/api/admin/route-guards.test.ts`, which now checks the impersonate route and the deleted routes). `pnpm typecheck` and `pnpm lint:tokens` are clean. The new tests were run red first (the guard, actions and route tests failed before the code). I did not re-render the UI in the browser; the only UI change is that the role and ban forms now toast a refusal.
+
+### I1: guard tests (`app/actions/orbit-users.test.ts`, rewritten)
+
+Self-demote is a no-op and self-ban and self-delete are refused (no transaction, no update, no audit, no revalidate). The sole-owner case returns the 409-style error with no `purgeUser` and no audit. A successful delete calls `purgeUser("target1", <image key or null>, { beforeDelete })`. With `requireAdmin` rejecting, each of the three actions leaves update, delete, transaction, purge, audit and revalidate untouched. The three actions now return `{ error?: string }` instead of `void`, and the role and ban forms in `components/orbit/user-actions.tsx` show it as a toast (a refusal used to be a silent button).
+
+### I2: last-admin rule under a row lock
+
+- New `lib/orbit/admin-change-guard.ts`: `assertAdminChangeAllowed(tx, { actorId, targetId, change })` selects the live admin rows (`role = admin AND banned = false`) `FOR UPDATE` ordered by id (so two callers cannot deadlock), then refuses with `AdminChangeError` when the target does not exist ("User not found."), when the acting admin is no longer a live admin ("Your admin access ended..."; this is what stops admins A and B demoting each other at once, because the second waits for the lock and then sees its own row gone), and when a demote, ban or delete would remove the only live admin. Promote and unban skip the last-admin rule.
+- `setUserRoleAction` and `toggleUserBanAction` call it first in their transaction. `deleteUserAction` calls it twice: once early with `db`, before the avatar file is deleted (so a refusal does not cost a user who stays their picture), and once under the lock through `purgeUser(..., { beforeDelete })`, which is a new optional third parameter run first inside the transaction. A refusal writes no audit row and does not revalidate.
+- Tests: `lib/orbit/admin-change-guard.test.ts` (lock requested, missing target, lost actor access, last admin for all three changes, two admins allowed, promote and unban exempt), the action tests above, and two `purgeUser` tests (guard runs first; a refusing guard deletes nothing and refreshes nothing).
+
+### M1, M2, M3, M4
+
+- M1: `escapeLikePattern` and its test are gone; `lib/orbit/users.ts` uses `likeContains`. A test spies on `ilike` and asserts both calls get `%50\%\_a\\%` for `q = "50%_a\"`, and none for an empty `q`.
+- M2: `parseOrbitUserListParams` strips every control character (below U+0020 and U+007F, NUL included) before trimming and capping at 100; tested, including NULs ahead of a 120-character string.
+- M3: `app/api/admin/users/legacy-routes-removed.test.ts` pins that the folder holds only `[id]/impersonate` (plus this test) and that the four route files do not exist.
+- M4: the impersonate route now returns 403 `"You can't impersonate your own account."` for yourself and 403 `"Admins can't be impersonated."` for an admin target, and 404 `"User not found."` for an unknown id (before, Better Auth's error became a 500). The `getAdminSession()` call is still the first await. Three new tests in the route test; the file now mocks `@/lib/db`. `allowImpersonatingAdmins: false` in `lib/auth.ts` is unchanged, so this is a second layer.
+
+### M5: sessions opened as someone else survive a ban or delete (for Task 8's bug pair)
+
+- Suggested pair title: `orbit-ban-and-delete-keep-impersonation-sessions`.
+- Symptom: an admin is banned, or their account is deleted, or (as found while fixing) demoted. Everything they were doing as themselves ends at once, but a session they had already opened as another user (Impersonate) keeps working until it expires, up to 3600 seconds. Through that session the banned or removed admin still acts with the impersonated user's rights. The new "Impersonated by" column on the user detail page makes these rows visible.
+- Root cause: Better Auth stores an impersonation as an ordinary `session` row whose `user_id` is the impersonated user and whose `impersonated_by` is the admin. The ban transaction in `toggleUserBanAction` and the auth-records step in `purgeUser` deleted sessions by `session.user_id = <banned user>` only, so rows where the banned user is `impersonated_by` were never matched. The legacy ban route had the same gap.
+- Fix: `session` rows are deleted by `user_id = X OR impersonated_by = X` in the ban transaction and in `purgeUser` (same transaction, so self-service account deletion in `app/actions/profile.ts` gets it too). I also delete `impersonated_by = X` rows in the demotion transaction, since a demoted admin should lose that power at once; the review only named ban and delete, so tell me if you would rather leave demotion out.
+- Tests: `app/actions/orbit-users.test.ts` and `lib/user-deletion.test.ts` render the delete condition with `PgDialect` and assert it names both `user_id` and `impersonated_by` with the right parameters; the demotion test asserts only `impersonated_by`.
+- Not covered, noted for the owner: removing an admin's role by SQL or `scripts/create-admin.ts` bypasses all of this, and an impersonation session already open when a role is demoted by another path (none exists today) would not be closed.
+
+### Other changes
+
+`PurgeTransaction` (type of the `db.transaction` handle) is exported from `lib/user-deletion.ts`. The existing purge tests still pass unchanged apart from capturing the `where` argument.
+
+### For Task 8 (docs)
+
+- CLAUDE.md "Account Deletion" and "Legacy admin impersonation": deletion by an admin runs under the last-admin guard, and `purgeUser` ends sessions opened via `impersonated_by`. The impersonate route refuses an admin target and yourself with 403.
+- `docs/authentication.md`: ban section should say sessions are removed by `user_id` and by `impersonated_by`.

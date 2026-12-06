@@ -23,10 +23,23 @@ function single(value: string | string[] | undefined): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+// Postgres rejects a NUL (0x00) in a text parameter, which was a 500 for
+// `?q=%00`. Tabs and newlines mean nothing in a name or email search either.
+function withoutControlCharacters(value: string): string {
+  return [...value]
+    .filter((char) => {
+      const code = char.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+    .join("");
+}
+
 export function parseOrbitUserListParams(
   sp: SearchParams
 ): OrbitUserListParams {
-  const q = (single(sp.q) ?? "").trim().slice(0, MAX_QUERY_LENGTH);
+  const q = withoutControlCharacters(single(sp.q) ?? "")
+    .trim()
+    .slice(0, MAX_QUERY_LENGTH);
 
   const rawStatus = single(sp.status);
   const status = STATUSES.find((s) => s === rawStatus) ?? "all";
@@ -37,12 +50,6 @@ export function parseOrbitUserListParams(
   const page = parsedPage >= 1 && parsedPage <= MAX_PAGE ? parsedPage : 1;
 
   return { page, q, status };
-}
-
-// `%` and `_` are wildcards in LIKE. A search for "50%" or "a_b" means those
-// characters, so the backslash escape character and both wildcards are escaped.
-export function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/gu, "\\$&");
 }
 
 export function orbitUsersHref(p: OrbitUserListParams): string {
