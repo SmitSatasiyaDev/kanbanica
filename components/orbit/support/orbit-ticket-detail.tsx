@@ -112,7 +112,17 @@ export function OrbitTicketDetail({ id }: { id: string }) {
   }
 
   if (error) {
-    return <OrbitLoadError error={error} />;
+    // A header keeps the page's h1 and its place when the ticket is gone.
+    return (
+      <div>
+        <OrbitPageHeader eyebrow="Admin" title="Ticket" />
+        <OrbitLoadError
+          backHref="/orbit/tickets"
+          backLabel="Back to tickets"
+          error={error}
+        />
+      </div>
+    );
   }
 
   if (!data) {

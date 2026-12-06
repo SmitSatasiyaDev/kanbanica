@@ -7,6 +7,7 @@ import { orbitFetcher } from "@/components/orbit/orbit-fetcher";
 import { OrbitLoadError } from "@/components/orbit/orbit-load-error";
 import { OrbitPageHeader } from "@/components/orbit/orbit-page-header";
 import { OrbitPagination } from "@/components/orbit/orbit-pagination";
+import { OrbitTableScroll } from "@/components/orbit/orbit-table-scroll";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -97,84 +98,91 @@ export function OrbitWorkspacesList() {
             <CardHeader>
               <CardTitle>Workspaces</CardTitle>
               <CardDescription>
-                {total.toLocaleString()} total workspaces
+                {total.toLocaleString()}{" "}
+                {total === 1 ? "workspace" : "workspaces"}
               </CardDescription>
             </CardHeader>
-            <CardContent className="overflow-x-auto p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Owner</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isLoading ? (
+            <CardContent className="p-0">
+              <OrbitTableScroll label="Workspaces">
+                <Table>
+                  <TableHeader>
                     <TableRow>
-                      <TableCell
-                        className="py-6 text-center text-base-content/60"
-                        colSpan={4}
-                      >
-                        <Spinner />
-                      </TableCell>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Owner</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Created</TableHead>
                     </TableRow>
-                  ) : workspaces.length === 0 ? (
-                    <TableRow>
-                      <TableCell
-                        className="py-6 text-center text-base-content/60"
-                        colSpan={4}
-                      >
-                        No workspaces found
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    workspaces.map((w) => (
-                      <TableRow key={w.id}>
-                        <TableCell>
-                          <Link
-                            className="font-semibold hover:underline"
-                            href={`/orbit/workspaces/${w.id}`}
-                          >
-                            {w.name}
-                          </Link>
-                          <div className="text-base-content/60 text-xs">
-                            {w.slug}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-base-content/60">
-                          {w.ownerEmail ? (
-                            <Link
-                              className="hover:text-base-content hover:underline"
-                              href={`/orbit/users/${w.createdBy}`}
-                            >
-                              {w.ownerEmail}
-                            </Link>
-                          ) : (
-                            w.createdBy
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            className={
-                              w.status === "ACTIVE" ? "text-success" : undefined
-                            }
-                            variant={
-                              w.status === "ACTIVE" ? "default" : "destructive"
-                            }
-                          >
-                            {w.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-base-content/60">
-                          {formatDateTime(w.createdAt)}
+                  </TableHeader>
+                  <TableBody>
+                    {isLoading ? (
+                      <TableRow>
+                        <TableCell
+                          className="py-6 text-center text-base-content/60"
+                          colSpan={4}
+                        >
+                          <Spinner />
                         </TableCell>
                       </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                    ) : workspaces.length === 0 ? (
+                      <TableRow>
+                        <TableCell
+                          className="py-6 text-center text-base-content/60"
+                          colSpan={4}
+                        >
+                          No workspaces found
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      workspaces.map((w) => (
+                        <TableRow key={w.id}>
+                          <TableCell>
+                            <Link
+                              className="font-semibold hover:underline"
+                              href={`/orbit/workspaces/${w.id}`}
+                            >
+                              {w.name}
+                            </Link>
+                            <div className="text-base-content/60 text-xs">
+                              {w.slug}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-base-content/60">
+                            {w.ownerEmail ? (
+                              <Link
+                                className="hover:text-base-content hover:underline"
+                                href={`/orbit/users/${w.createdBy}`}
+                              >
+                                {w.ownerEmail}
+                              </Link>
+                            ) : (
+                              w.createdBy
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              className={
+                                w.status === "ACTIVE"
+                                  ? "text-success"
+                                  : undefined
+                              }
+                              variant={
+                                w.status === "ACTIVE"
+                                  ? "default"
+                                  : "destructive"
+                              }
+                            >
+                              {w.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-base-content/60">
+                            {formatDateTime(w.createdAt)}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </OrbitTableScroll>
             </CardContent>
           </Card>
         )}

@@ -18,10 +18,17 @@ import {
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type ComponentType, useState } from "react";
+import {
+  type ComponentType,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { PRODUCT_NAME } from "@/config/platform";
 import { authClient } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
+import { drawerIsHidden } from "./orbit-drawer";
 import { isOrbitNavActive, ORBIT_NAV, type OrbitNavIcon } from "./orbit-nav";
 
 const ICONS: Record<OrbitNavIcon, ComponentType<{ className?: string }>> = {
@@ -43,6 +50,10 @@ const ICONS: Record<OrbitNavIcon, ComponentType<{ className?: string }>> = {
 const FOCUS_RING =
   "outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-inset";
 
+const DRAWER_ID = "orbit-sidebar";
+// Tailwind's `lg` breakpoint, where the rail stops being a drawer.
+const DESKTOP_QUERY = "(min-width: 1024px)";
+
 interface OrbitSidebarProps {
   email?: string;
 }
@@ -53,6 +64,43 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
   // No persistent sidebar below `lg` — this drawer mirrors the pattern in
   // components/workspace/workspace-shell.tsx (hamburger + slide-in + backdrop).
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Assume desktop until the browser says otherwise: the server render then
+  // leaves the rail's links usable before hydration. Small screens also hide
+  // the closed drawer with CSS (`max-lg:invisible`), so nothing is reachable
+  // in the gap.
+  const [isDesktop, setIsDesktop] = useState(true);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const firstLinkRef = useRef<HTMLAnchorElement>(null);
+  const hidden = drawerIsHidden({ isDesktop, open: mobileOpen });
+
+  useEffect(() => {
+    const query = window.matchMedia(DESKTOP_QUERY);
+    const sync = () => setIsDesktop(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+
+  // Close, and put focus back on the hamburger so a keyboard user is not left
+  // on an element that just became inert.
+  const closeAndReturnFocus = useCallback(() => {
+    setMobileOpen(false);
+    menuButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!mobileOpen) {
+      return;
+    }
+    firstLinkRef.current?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        closeAndReturnFocus();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen, closeAndReturnFocus]);
 
   async function handleSignOut() {
     await authClient.signOut();
@@ -67,12 +115,15 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
           static again). */}
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-950 px-3 text-slate-100 lg:hidden">
         <button
+          aria-controls={DRAWER_ID}
+          aria-expanded={mobileOpen}
           aria-label="Open menu"
           className={cn(
             "flex size-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-white",
             FOCUS_RING
           )}
           onClick={() => setMobileOpen(true)}
+          ref={menuButtonRef}
           type="button"
         >
           <ListIcon className="size-5" />
@@ -84,16 +135,25 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
         <button
           aria-label="Close menu"
           className="fixed inset-0 z-20 border-0 bg-black/50 p-0 lg:hidden"
-          onClick={() => setMobileOpen(false)}
+          onClick={closeAndReturnFocus}
           type="button"
         />
       )}
 
       <aside
+        aria-hidden={hidden || undefined}
         className={cn(
-          "fixed inset-y-0 left-0 z-30 flex w-60 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 transition-transform duration-200 lg:static lg:h-full",
-          mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+          // No slide at all for reduced motion.
+          "fixed inset-y-0 left-0 z-30 flex w-60 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 duration-200 motion-reduce:transition-none lg:static lg:h-full",
+          // Opening: visibility flips at once, so focus can move in on the
+          // same commit. Closing: visibility waits for the slide to finish,
+          // so the drawer stays on screen until it is off screen.
+          mobileOpen
+            ? "translate-x-0 transition-transform"
+            : "-translate-x-full transition-[transform,visibility] max-lg:invisible lg:translate-x-0"
         )}
+        id={DRAWER_ID}
+        inert={hidden}
       >
         <div className="px-4 py-5 border-b border-slate-800 flex items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/30">
@@ -113,7 +173,7 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
             </svg>
           </div>
           <div>
-            <div className="text-2xs font-semibold text-slate-500 uppercase tracking-wider">
+            <div className="text-2xs font-semibold text-slate-400 uppercase tracking-wider">
               {PRODUCT_NAME}
             </div>
             <div className="text-sm font-bold leading-tight">Admin Console</div>
@@ -129,6 +189,7 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
             )}
             href="/post-auth"
             onClick={() => setMobileOpen(false)}
+            ref={firstLinkRef}
           >
             <ArrowLeftIcon className="w-4 h-4 shrink-0" />
             Back to app
@@ -136,7 +197,7 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
           {ORBIT_NAV.map((group, index) => (
             <div className="space-y-0.5" key={group.label ?? `group-${index}`}>
               {group.label ? (
-                <p className="text-2xs font-semibold uppercase tracking-wider text-slate-500 px-3 pt-4 pb-1">
+                <p className="text-2xs font-semibold uppercase tracking-wider text-slate-400 px-3 pt-4 pb-1">
                   {group.label}
                 </p>
               ) : null}
@@ -176,7 +237,7 @@ export function OrbitSidebar({ email }: OrbitSidebarProps) {
 
         <div className="px-2 py-4 border-t border-slate-800 space-y-2">
           {email ? (
-            <div className="px-3 text-xs text-slate-500 truncate" title={email}>
+            <div className="px-3 text-xs text-slate-400 truncate" title={email}>
               {email}
             </div>
           ) : null}
