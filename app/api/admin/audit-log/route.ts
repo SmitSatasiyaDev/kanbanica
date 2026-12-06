@@ -3,6 +3,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { auditLogs } from "@/db/schema";
 import { getAdminSession } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
+import { likeContains } from "@/lib/like";
 
 export async function GET(req: NextRequest) {
   const session = await getAdminSession();
@@ -19,7 +20,10 @@ export async function GET(req: NextRequest) {
   const pageSize = 50;
   const offset = (page - 1) * pageSize;
 
-  const conditions = search ? [ilike(auditLogs.action, `%${search}%`)] : [];
+  // `%` and `_` in the search text are literal characters, not wildcards.
+  const conditions = search
+    ? [ilike(auditLogs.action, likeContains(search))]
+    : [];
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
   const [logs, [totalRow]] = await Promise.all([
