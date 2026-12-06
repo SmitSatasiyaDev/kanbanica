@@ -107,27 +107,27 @@ describe("requireAdmin", () => {
     expect(redirectMock).not.toHaveBeenCalled();
   });
 
-  it("redirects to /dashboard when the fresh role is not admin", async () => {
+  it("redirects to /post-auth when the fresh role is not admin", async () => {
     getSessionMock.mockResolvedValue(baseSession);
     queueUserRow([
       { id: "u1", role: "user", banned: false, email: "u1@example.com" },
     ]);
-    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
-    expect(redirectMock).toHaveBeenCalledWith("/dashboard");
+    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/post-auth");
+    expect(redirectMock).toHaveBeenCalledWith("/post-auth");
   });
 
-  it("redirects to /dashboard when the user is banned, even if their role is admin", async () => {
+  it("redirects to /post-auth when the user is banned, even if their role is admin", async () => {
     getSessionMock.mockResolvedValue(baseSession);
     queueUserRow([
       { id: "u1", role: "admin", banned: true, email: "u1@example.com" },
     ]);
-    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/post-auth");
   });
 
-  it("redirects to /dashboard when the user row no longer exists", async () => {
+  it("redirects to /post-auth when the user row no longer exists", async () => {
     getSessionMock.mockResolvedValue(baseSession);
     queueUserRow([]);
-    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/post-auth");
   });
 
   it("redirects to /login before ever querying the DB when there is no session", async () => {

@@ -20,7 +20,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ADMIN_ROLE } from "@/config/platform";
-import { auditLogs, emailOutbox, user } from "@/db/schema";
+import { auditLogs, user } from "@/db/schema";
 import { requireSession } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { formatDateTime } from "@/lib/utils";
@@ -37,15 +37,12 @@ export default async function DashboardPage() {
     .where(eq(user.id, session.user.id))
     .limit(1);
 
-  const [emails, audits] = await Promise.all([
-    db.select().from(emailOutbox).orderBy(desc(emailOutbox.createdAt)).limit(5),
-    db
-      .select()
-      .from(auditLogs)
-      .where(eq(auditLogs.actorId, session.user.id))
-      .orderBy(desc(auditLogs.createdAt))
-      .limit(8),
-  ]);
+  const audits = await db
+    .select()
+    .from(auditLogs)
+    .where(eq(auditLogs.actorId, session.user.id))
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(8);
 
   return (
     <AppShell
@@ -120,45 +117,7 @@ export default async function DashboardPage() {
         </Card>
       </div>
 
-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent Email Outbox</CardTitle>
-            <CardDescription>
-              Latest transactional emails sent from this workspace.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="overflow-x-auto p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Subject</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Created</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {emails.map((email) => (
-                  <TableRow key={email.id}>
-                    <TableCell>{email.payload.subject}</TableCell>
-                    <TableCell>
-                      <Badge
-                        className={
-                          email.status === "sent"
-                            ? "text-success"
-                            : "text-warning"
-                        }
-                      >
-                        {email.status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>{formatDateTime(email.createdAt)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+      <div className="mt-6 grid gap-4">
         <Card>
           <CardHeader>
             <CardTitle>Recent Audit</CardTitle>
